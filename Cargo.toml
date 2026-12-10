@@ -45,7 +45,7 @@ quick-xml = "0.37"
 
 # Reporting / Typst
 typst = "0.14"
-typst-pdf = "0.14"
+typst-pdf = "0.15"
 typst-assets = { version = "0.14", features = ["fonts"] }
 
 # CLI
