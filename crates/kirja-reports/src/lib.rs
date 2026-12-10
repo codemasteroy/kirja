@@ -107,9 +107,12 @@ pub fn generate_report_json(
     end_date: Option<NaiveDate>,
 ) -> Result<String, ReportError> {
     let val = match kind {
-        ReportKind::Paivakirja => {
-            serde_json::to_value(build_paivakirja(store, fiscal_year_id, start_date, end_date)?)
-        }
+        ReportKind::Paivakirja => serde_json::to_value(build_paivakirja(
+            store,
+            fiscal_year_id,
+            start_date,
+            end_date,
+        )?),
         ReportKind::Paakirja => {
             serde_json::to_value(build_paakirja(store, fiscal_year_id, start_date, end_date)?)
         }
@@ -120,9 +123,12 @@ pub fn generate_report_json(
             end_date,
         )?),
         ReportKind::Tase => serde_json::to_value(build_tase(store, fiscal_year_id, end_date)?),
-        ReportKind::AlvLaskelma => {
-            serde_json::to_value(build_alv_laskelma(store, fiscal_year_id, start_date, end_date)?)
-        }
+        ReportKind::AlvLaskelma => serde_json::to_value(build_alv_laskelma(
+            store,
+            fiscal_year_id,
+            start_date,
+            end_date,
+        )?),
     }
     .map_err(|e| ReportError::TypstCompile(e.to_string()))?;
 

@@ -93,7 +93,9 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
     let Some(ref path) = *guard else {
-        return Err("Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.".into());
+        return Err(
+            "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.".into(),
+        );
     };
     let store = LedgerStore::open(path).map_err(|e| e.to_string())?;
     Ok((path.clone(), store))
@@ -388,8 +390,13 @@ fn import_camt_file(
 
     let mut vouchers_committed = 0usize;
     if commit {
-        let drafts =
-            stmt.to_voucher_drafts(&fiscal_year_id, "PA", &bank_account, &default_contra, &rules);
+        let drafts = stmt.to_voucher_drafts(
+            &fiscal_year_id,
+            "PA",
+            &bank_account,
+            &default_contra,
+            &rules,
+        );
         for d in drafts {
             store.commit_voucher(d).map_err(|e| e.to_string())?;
             vouchers_committed += 1;
@@ -409,7 +416,10 @@ fn check_integrity(state: State<'_, AppState>) -> Result<IntegrityCheckReport, S
 }
 
 #[tauri::command]
-fn lock_fiscal_year(state: State<'_, AppState>, fiscal_year_id: String) -> Result<FiscalYear, String> {
+fn lock_fiscal_year(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+) -> Result<FiscalYear, String> {
     let (_path, store) = open_active(&state)?;
     store
         .lock_fiscal_year(&fiscal_year_id)
@@ -427,7 +437,12 @@ fn lock_vat_period(
     let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
         .map_err(|e| e.to_string())?;
     store
-        .lock_vat_period(&fiscal_year_id, start_date, end_date, Some(alv.net_vat_payable))
+        .lock_vat_period(
+            &fiscal_year_id,
+            start_date,
+            end_date,
+            Some(alv.net_vat_payable),
+        )
         .map_err(|e| e.to_string())
 }
 

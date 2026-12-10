@@ -35,8 +35,8 @@ pub fn parse_eur(raw: &str) -> Result<Decimal, DomainError> {
         .trim_end_matches('€')
         .replace([' ', '\u{00A0}'], "")
         .replace(',', ".");
-    let parsed = Decimal::from_str(&cleaned)
-        .map_err(|_| DomainError::InvalidMoney(raw.to_string()))?;
+    let parsed =
+        Decimal::from_str(&cleaned).map_err(|_| DomainError::InvalidMoney(raw.to_string()))?;
     normalize_eur(parsed)
 }
 

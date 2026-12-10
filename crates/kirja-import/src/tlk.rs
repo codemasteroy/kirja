@@ -521,7 +521,8 @@ impl TreeContext {
                 report_group: ReportGroup::Equity,
             };
         }
-        if low.contains("tilinpäätössiirtojen kertymä") || low.contains("pakolliset varaukset") {
+        if low.contains("tilinpäätössiirtojen kertymä") || low.contains("pakolliset varaukset")
+        {
             return Self {
                 account_type: AccountType::Liability,
                 report_group: ReportGroup::Appropriations,
@@ -547,13 +548,20 @@ impl TreeContext {
         }
 
         // Income statement sub-sections
-        if low.contains("myyntituotot") || low.contains("liikevaihto") || low.contains("varsinaisen toiminnan tuotot") {
+        if low.contains("myyntituotot")
+            || low.contains("liikevaihto")
+            || low.contains("varsinaisen toiminnan tuotot")
+        {
             return Self {
                 account_type: AccountType::Revenue,
                 report_group: ReportGroup::Revenue,
             };
         }
-        if low.contains("muut tuotot") || low.contains("satunnaiset tuotot") || low.contains("varainhankinta") || low.contains("avustukset") {
+        if low.contains("muut tuotot")
+            || low.contains("satunnaiset tuotot")
+            || low.contains("varainhankinta")
+            || low.contains("avustukset")
+        {
             return Self {
                 account_type: AccountType::Revenue,
                 report_group: ReportGroup::OtherOperatingIncome,
@@ -577,7 +585,10 @@ impl TreeContext {
                 report_group: ReportGroup::Depreciation,
             };
         }
-        if low.contains("liiketoiminnan muut kulut") || low.contains("satunnaiset kulut") || low.contains("tilinpäätössiirrot") {
+        if low.contains("liiketoiminnan muut kulut")
+            || low.contains("satunnaiset kulut")
+            || low.contains("tilinpäätössiirrot")
+        {
             return Self {
                 account_type: AccountType::Expense,
                 report_group: ReportGroup::OtherOperatingExpenses,

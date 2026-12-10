@@ -274,11 +274,8 @@ mod tests {
             ],
         };
 
-        let rev = original.build_reversal_draft(
-            NaiveDate::from_ymd_opt(2026, 2, 2).unwrap(),
-            "KO",
-            None,
-        );
+        let rev =
+            original.build_reversal_draft(NaiveDate::from_ymd_opt(2026, 2, 2).unwrap(), "KO", None);
         assert_eq!(rev.corrects_voucher_id.as_deref(), Some("v-1"));
         assert_eq!(rev.lines[0].side, Side::Credit);
         assert_eq!(rev.lines[1].side, Side::Debit);

@@ -90,12 +90,11 @@ impl LedgerStore {
         let conn = Connection::open(path)?;
         configure_connection(&conn)?;
         // Verify schema exists
-        let has_org: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization')",
-                [],
-                |r| r.get(0),
-            )?;
+        let has_org: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization')",
+            [],
+            |r| r.get(0),
+        )?;
         if !has_org {
             return Err(StorageError::CorruptedData(
                 "file is not a valid .kirja database".into(),
@@ -417,7 +416,14 @@ impl LedgerStore {
         let mut out = Vec::new();
         for row in rows {
             let (id, name, s, e, status_s, locked_s) = row?;
-            out.push(parse_fiscal_year(id, name, &s, &e, &status_s, locked_s.as_deref())?);
+            out.push(parse_fiscal_year(
+                id,
+                name,
+                &s,
+                &e,
+                &status_s,
+                locked_s.as_deref(),
+            )?);
         }
         Ok(out)
     }
@@ -526,10 +532,8 @@ impl LedgerStore {
                         ));
                     } else {
                         // Credit balance (Credit > Debit)
-                        opening_lines.push(kirja_core::VoucherLineDraft::credit(
-                            &acc.code,
-                            *c_minus_d,
-                        ));
+                        opening_lines
+                            .push(kirja_core::VoucherLineDraft::credit(&acc.code, *c_minus_d));
                     }
                 }
             }
@@ -646,7 +650,9 @@ impl LedgerStore {
         }
         let existing = self.list_vat_periods(fiscal_year_id)?;
         for p in &existing {
-            if p.status == PeriodStatus::Locked && start_date <= p.end_date && end_date >= p.start_date
+            if p.status == PeriodStatus::Locked
+                && start_date <= p.end_date
+                && end_date >= p.start_date
             {
                 return Err(StorageError::OverlappingVatPeriod {
                     start: p.start_date.to_string(),
@@ -975,9 +981,8 @@ impl LedgerStore {
                 vat_rate_s,
                 vat_amount_s,
             ) = row?;
-            let side = Side::parse(&side_s).ok_or_else(|| {
-                StorageError::CorruptedData(format!("invalid side '{side_s}'"))
-            })?;
+            let side = Side::parse(&side_s)
+                .ok_or_else(|| StorageError::CorruptedData(format!("invalid side '{side_s}'")))?;
             let amount = Decimal::from_str(&amount_s).map_err(|e| {
                 StorageError::CorruptedData(format!("invalid line amount '{amount_s}': {e}"))
             })?;
@@ -1091,7 +1096,10 @@ impl LedgerStore {
     }
 
     /// List receipts attached to a specific voucher.
-    pub fn list_voucher_receipts(&self, voucher_id: &str) -> Result<Vec<ReceiptMeta>, StorageError> {
+    pub fn list_voucher_receipts(
+        &self,
+        voucher_id: &str,
+    ) -> Result<Vec<ReceiptMeta>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.filename, r.mime_type, r.sha256_hex, r.byte_size, r.uploaded_at
              FROM receipts r
@@ -1146,7 +1154,8 @@ impl LedgerStore {
             )
             .optional()?;
 
-        let Some((id, filename, mime_type, sha256_hex, byte_size, content, uploaded_s)) = row else {
+        let Some((id, filename, mime_type, sha256_hex, byte_size, content, uploaded_s)) = row
+        else {
             return Err(StorageError::NotFound(format!("receipt '{receipt_id}'")));
         };
 
@@ -1178,9 +1187,9 @@ impl LedgerStore {
         let mut issues = Vec::new();
 
         // 1. SQLite PRAGMA integrity_check
-        let sqlite_ok: String =
-            self.conn
-                .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let sqlite_ok: String = self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         if sqlite_ok != "ok" {
             issues.push(IntegrityIssue {
                 check: "sqlite_integrity".into(),
@@ -1402,16 +1411,13 @@ fn resolve_retained_earnings_account(
 
     // Name-based match for custom charts
     if let Some(acc) = accounts.iter().find(|a| {
-        !a.is_heading
-            && a.is_active
-            && a.account_type == AccountType::Equity
-            && {
-                let low = a.name.to_ascii_lowercase();
-                low.contains("edellisten")
-                    || low.contains("retained")
-                    || low.contains("ylijäämä")
-                    || low.contains("voitto")
-            }
+        !a.is_heading && a.is_active && a.account_type == AccountType::Equity && {
+            let low = a.name.to_ascii_lowercase();
+            low.contains("edellisten")
+                || low.contains("retained")
+                || low.contains("ylijäämä")
+                || low.contains("voitto")
+        }
     }) {
         return Ok(acc.code.clone());
     }

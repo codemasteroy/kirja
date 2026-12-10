@@ -445,7 +445,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         d.lines[1].account_code
                     );
                 }
-                println!("Re-run with --commit to write these vouchers to '{}'.", file.display());
+                println!(
+                    "Re-run with --commit to write these vouchers to '{}'.",
+                    file.display()
+                );
             }
         }
 
@@ -676,7 +679,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 }
             }
             if !report.ok {
-                bail!("integrity verification failed with {} issue(s)", report.issues.len());
+                bail!(
+                    "integrity verification failed with {} issue(s)",
+                    report.issues.len()
+                );
             }
         }
 
@@ -715,7 +721,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let txt = generate_report_text(&store, &fy_id, kind, start, end)?;
                     if let Some(out_path) = output {
                         std::fs::write(&out_path, &txt)?;
-                        println!("Wrote {} report to '{}'", kind.fi_title(), out_path.display());
+                        println!(
+                            "Wrote {} report to '{}'",
+                            kind.fi_title(),
+                            out_path.display()
+                        );
                     } else {
                         print!("{txt}");
                     }
@@ -756,9 +766,7 @@ fn parse_line_spec(
     // Format: ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]
     let parts: Vec<&str> = raw.split(':').collect();
     if parts.len() < 3 || parts.len() > 5 {
-        bail!(
-            "invalid --line '{raw}'; expected ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]"
-        );
+        bail!("invalid --line '{raw}'; expected ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]");
     }
     let account_code = parts[0].trim().to_string();
     let side = Side::parse(parts[1])
