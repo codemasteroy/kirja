@@ -1,0 +1,10 @@
+[package]
+name = "kirja-templates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded Finnish charts of accounts (Liikekirjuri, Yhdistys, Asunto-Oy) and VAT codes"
+
+[dependencies]
+kirja-core.workspace = true
+rust_decimal.workspace = true

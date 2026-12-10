@@ -1,0 +1,26 @@
+[package]
+name = "kirja-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri v2 keyboard-first desktop application for kirja"
+
+[lib]
+name = "kirja_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+kirja-core.workspace = true
+kirja-templates.workspace = true
+kirja-storage.workspace = true
+kirja-import.workspace = true
+kirja-reports.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true

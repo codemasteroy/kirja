@@ -1,0 +1,197 @@
+//! Embedded Finnish charts of accounts (*tilikartta*), VAT codes (*ALV-koodit*),
+//! and default voucher series (*tositelajit*).
+
+pub mod asunto_oy;
+pub mod liikekirjuri;
+pub mod yhdistys;
+
+use kirja_core::{Account, TemplateKind, VatCode, VatDirection, VoucherSeries};
+use rust_decimal::Decimal;
+use std::str::FromStr;
+
+/// Return the embedded chart of accounts for a Finnish organization template.
+pub fn accounts_for_template(kind: TemplateKind) -> Vec<Account> {
+    match kind {
+        TemplateKind::Liikekirjuri => liikekirjuri::accounts(),
+        TemplateKind::Yhdistys => yhdistys::accounts(),
+        TemplateKind::AsuntoOy => asunto_oy::accounts(),
+        TemplateKind::Custom => Vec::new(),
+    }
+}
+
+/// Standard Finnish VAT codes including the current 25.5% general rate (effective 1 Sep 2024),
+/// reduced 14% and 10% rates, legacy 24% rate, EU reverse charge, and tax-exempt codes.
+pub fn default_vat_codes() -> Vec<VatCode> {
+    let d = |s: &str| Decimal::from_str(s).expect("valid decimal constant");
+    vec![
+        VatCode {
+            code: "ALV255".into(),
+            description: "Kotimaan myynti 25,5 % (yleinen verokanta)".into(),
+            rate: d("25.5"),
+            direction: VatDirection::Sales,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ALV14".into(),
+            description: "Kotimaan myynti 14 % (alennettu verokanta)".into(),
+            rate: d("14.0"),
+            direction: VatDirection::Sales,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ALV10".into(),
+            description: "Kotimaan myynti 10 % (alennettu verokanta)".into(),
+            rate: d("10.0"),
+            direction: VatDirection::Sales,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ALV24".into(),
+            description: "Kotimaan myynti 24 % (historiallinen yleinen verokanta)".into(),
+            rate: d("24.0"),
+            direction: VatDirection::Sales,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ALV0".into(),
+            description: "Nollaverokannan alainen myynti 0 %".into(),
+            rate: d("0.0"),
+            direction: VatDirection::Exempt,
+            vat_account_code: None,
+            is_active: true,
+        },
+        VatCode {
+            code: "OSTO255".into(),
+            description: "Kotimaan vähennettävä osto 25,5 %".into(),
+            rate: d("25.5"),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "OSTO14".into(),
+            description: "Kotimaan vähennettävä osto 14 %".into(),
+            rate: d("14.0"),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "OSTO10".into(),
+            description: "Kotimaan vähennettävä osto 10 %".into(),
+            rate: d("10.0"),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "OSTO24".into(),
+            description: "Kotimaan vähennettävä osto 24 % (historiallinen)".into(),
+            rate: d("24.0"),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "EU-OSTO255".into(),
+            description: "EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)".into(),
+            rate: d("25.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "VEROTON".into(),
+            description: "Arvonlisäveroton tapahtuma".into(),
+            rate: d("0.0"),
+            direction: VatDirection::Exempt,
+            vat_account_code: None,
+            is_active: true,
+        },
+    ]
+}
+
+/// Default Finnish voucher series (*tositelajit*).
+pub fn default_voucher_series() -> Vec<VoucherSeries> {
+    vec![
+        VoucherSeries {
+            code: "MU".into(),
+            name: "Muistiotosite".into(),
+        },
+        VoucherSeries {
+            code: "MY".into(),
+            name: "Myyntitosite".into(),
+        },
+        VoucherSeries {
+            code: "OS".into(),
+            name: "Ostotosite".into(),
+        },
+        VoucherSeries {
+            code: "PA".into(),
+            name: "Pankkitosite".into(),
+        },
+        VoucherSeries {
+            code: "KA".into(),
+            name: "Kassatosite".into(),
+        },
+        VoucherSeries {
+            code: "KO".into(),
+            name: "Korjaustosite".into(),
+        },
+        VoucherSeries {
+            code: "TP".into(),
+            name: "Tilinpäätöstosite".into(),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_templates_have_unique_codes_and_valid_parents_and_vat_codes() {
+        let vat_codes: HashSet<String> = default_vat_codes()
+            .into_iter()
+            .map(|v| v.code)
+            .collect();
+
+        for kind in [
+            TemplateKind::Liikekirjuri,
+            TemplateKind::Yhdistys,
+            TemplateKind::AsuntoOy,
+        ] {
+            let accounts = accounts_for_template(kind);
+            assert!(accounts.len() >= 25, "{kind:?} should have full chart");
+            let mut seen = HashSet::new();
+            for acc in &accounts {
+                assert!(
+                    seen.insert(acc.code.clone()),
+                    "duplicate code {} in {kind:?}",
+                    acc.code
+                );
+            }
+            for acc in &accounts {
+                if let Some(ref parent) = acc.parent_code {
+                    assert!(
+                        seen.contains(parent),
+                        "missing parent {parent} for {} in {kind:?}",
+                        acc.code
+                    );
+                }
+                if let Some(ref vc) = acc.default_vat_code {
+                    assert!(
+                        vat_codes.contains(vc),
+                        "unknown default_vat_code {vc} on {} in {kind:?}",
+                        acc.code
+                    );
+                }
+            }
+        }
+    }
+}

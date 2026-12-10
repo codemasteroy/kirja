@@ -1,0 +1,34 @@
+use kirja_core::DomainError;
+use thiserror::Error;
+
+/// Storage, SQLite, and receipt vault errors.
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("domain validation failed: {0}")]
+    Domain(#[from] DomainError),
+
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("database already exists at '{0}'")]
+    AlreadyExists(String),
+
+    #[error("record not found: {0}")]
+    NotFound(String),
+
+    #[error("unknown voucher series '{0}'")]
+    UnknownSeries(String),
+
+    #[error("corrupted stored data: {0}")]
+    CorruptedData(String),
+
+    #[error("receipt integrity failure for '{receipt_id}': expected SHA-256 {expected}, computed {actual}")]
+    ReceiptHashMismatch {
+        receipt_id: String,
+        expected: String,
+        actual: String,
+    },
+
+    #[error("VAT period {start}..={end} overlaps an existing locked VAT period")]
+    OverlappingVatPeriod { start: String, end: String },
+}

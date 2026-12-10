@@ -1,0 +1,581 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::NaiveDate;
+use kirja_core::{
+    Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus, ReceiptMeta,
+    ReceiptMimeType, TemplateKind, VatCode, Voucher, VoucherDraft, VoucherSeries,
+};
+use kirja_import::{parse_camt053, parse_tlk_bytes, CamtMappingRule, CamtStatement};
+use kirja_reports::{
+    build_alv_laskelma, generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
+};
+use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+pub struct AppState {
+    pub active_path: Mutex<Option<PathBuf>>,
+    pub active_fy_id: Mutex<Option<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LedgerSnapshot {
+    pub file_path: String,
+    pub active_fiscal_year_id: Option<String>,
+    pub organization: Organization,
+    pub fiscal_years: Vec<FiscalYear>,
+    pub accounts: Vec<Account>,
+    pub vat_codes: Vec<VatCode>,
+    pub voucher_series: Vec<VoucherSeries>,
+    pub vouchers: Vec<Voucher>,
+    pub vat_periods: Vec<PeriodLock>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartFiscalYearRequest {
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub carry_forward_from_fy_id: Option<String>,
+    pub retained_earnings_account: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartFiscalYearResponse {
+    pub snapshot: LedgerSnapshot,
+    pub opening_voucher: Option<Voucher>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateLedgerRequest {
+    pub path: String,
+    pub org_name: String,
+    pub business_id: Option<String>,
+    pub domicile: Option<String>,
+    pub template: String,
+    pub fy_name: String,
+    pub fy_start: NaiveDate,
+    pub fy_end: NaiveDate,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportTlkSummary {
+    pub target_path: String,
+    pub title: String,
+    pub accounts_imported: usize,
+    pub vouchers_committed: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CamtPreviewSummary {
+    pub statement: CamtStatement,
+    pub vouchers_committed: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReportPreviewResponse {
+    pub kind: ReportKind,
+    pub text: String,
+    pub json: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PdfExportResponse {
+    pub output_path: String,
+    pub byte_size: usize,
+}
+
+fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), String> {
+    let guard = state
+        .active_path
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let Some(ref path) = *guard else {
+        return Err("Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.".into());
+    };
+    let store = LedgerStore::open(path).map_err(|e| e.to_string())?;
+    Ok((path.clone(), store))
+}
+
+fn build_snapshot(
+    path: &Path,
+    store: &LedgerStore,
+    preferred_fy_id: Option<&str>,
+) -> Result<LedgerSnapshot, String> {
+    let organization = store.organization().map_err(|e| e.to_string())?;
+    let fiscal_years = store.list_fiscal_years().map_err(|e| e.to_string())?;
+    let accounts = store.list_accounts().map_err(|e| e.to_string())?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    let voucher_series = store.list_voucher_series().map_err(|e| e.to_string())?;
+
+    let selected_fy = preferred_fy_id
+        .and_then(|id| fiscal_years.iter().find(|f| f.id == id))
+        .or_else(|| {
+            fiscal_years
+                .iter()
+                .rev()
+                .find(|f| f.status == PeriodStatus::Open)
+        })
+        .or_else(|| fiscal_years.last());
+
+    let (active_fiscal_year_id, vouchers, vat_periods) = if let Some(fy) = selected_fy {
+        (
+            Some(fy.id.clone()),
+            store
+                .list_vouchers(&fy.id, None, None)
+                .map_err(|e| e.to_string())?,
+            store.list_vat_periods(&fy.id).map_err(|e| e.to_string())?,
+        )
+    } else {
+        (None, vec![], vec![])
+    };
+
+    Ok(LedgerSnapshot {
+        file_path: path.display().to_string(),
+        active_fiscal_year_id,
+        organization,
+        fiscal_years,
+        accounts,
+        vat_codes,
+        voucher_series,
+        vouchers,
+        vat_periods,
+    })
+}
+
+fn current_fy_id(state: &State<'_, AppState>) -> Option<String> {
+    state.active_fy_id.lock().ok().and_then(|g| g.clone())
+}
+
+fn set_current_fy_id(state: &State<'_, AppState>, fy_id: Option<String>) {
+    if let Ok(mut guard) = state.active_fy_id.lock() {
+        *guard = fy_id;
+    }
+}
+
+#[tauri::command]
+fn create_ledger(
+    state: State<'_, AppState>,
+    req: CreateLedgerRequest,
+) -> Result<LedgerSnapshot, String> {
+    let template = TemplateKind::parse(&req.template)
+        .ok_or_else(|| format!("Tuntematon tilikarttamalli: {}", req.template))?;
+    let path = PathBuf::from(&req.path);
+    let store = LedgerStore::create(
+        &path,
+        InitLedgerParams {
+            org_name: req.org_name,
+            business_id: req.business_id.filter(|s| !s.trim().is_empty()),
+            domicile: req.domicile.filter(|s| !s.trim().is_empty()),
+            template,
+            fiscal_year_name: req.fy_name,
+            fiscal_year_start: req.fy_start,
+            fiscal_year_end: req.fy_end,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    {
+        let mut guard = state
+            .active_path
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        *guard = Some(path.clone());
+    }
+    let snap = build_snapshot(&path, &store, None)?;
+    set_current_fy_id(&state, snap.active_fiscal_year_id.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapshot, String> {
+    let pb = PathBuf::from(&path);
+    let store = LedgerStore::open(&pb).map_err(|e| e.to_string())?;
+    {
+        let mut guard = state
+            .active_path
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        *guard = Some(pb.clone());
+    }
+    let snap = build_snapshot(&pb, &store, None)?;
+    set_current_fy_id(&state, snap.active_fiscal_year_id.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn get_ledger_snapshot(state: State<'_, AppState>) -> Result<LedgerSnapshot, String> {
+    let (path, store) = open_active(&state)?;
+    let preferred = current_fy_id(&state);
+    let snap = build_snapshot(&path, &store, preferred.as_deref())?;
+    set_current_fy_id(&state, snap.active_fiscal_year_id.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn select_fiscal_year(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+) -> Result<LedgerSnapshot, String> {
+    let (path, store) = open_active(&state)?;
+    store
+        .get_fiscal_year(&fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+    set_current_fy_id(&state, Some(fiscal_year_id.clone()));
+    build_snapshot(&path, &store, Some(&fiscal_year_id))
+}
+
+#[tauri::command]
+fn start_new_fiscal_year(
+    state: State<'_, AppState>,
+    req: StartFiscalYearRequest,
+) -> Result<StartFiscalYearResponse, String> {
+    let (path, mut store) = open_active(&state)?;
+    let opened = store
+        .open_new_fiscal_year(OpenNewFiscalYearParams {
+            name: req.name,
+            start_date: req.start_date,
+            end_date: req.end_date,
+            carry_forward_from_fy_id: req.carry_forward_from_fy_id,
+            retained_earnings_account: req.retained_earnings_account,
+        })
+        .map_err(|e| e.to_string())?;
+
+    let new_id = opened.fiscal_year.id.clone();
+    set_current_fy_id(&state, Some(new_id.clone()));
+    let snapshot = build_snapshot(&path, &store, Some(&new_id))?;
+    Ok(StartFiscalYearResponse {
+        snapshot,
+        opening_voucher: opened.opening_voucher,
+    })
+}
+
+#[tauri::command]
+fn commit_voucher(state: State<'_, AppState>, draft: VoucherDraft) -> Result<Voucher, String> {
+    let (_path, mut store) = open_active(&state)?;
+    store.commit_voucher(draft).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reverse_voucher(
+    state: State<'_, AppState>,
+    voucher_id: String,
+    reversal_date: NaiveDate,
+    custom_description: Option<String>,
+) -> Result<Voucher, String> {
+    let (_path, mut store) = open_active(&state)?;
+    store
+        .reverse_voucher(&voucher_id, reversal_date, Some("KO"), custom_description)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn attach_receipt_file(
+    state: State<'_, AppState>,
+    voucher_id: String,
+    file_path: String,
+) -> Result<ReceiptMeta, String> {
+    let (_path, mut store) = open_active(&state)?;
+    let pb = PathBuf::from(&file_path);
+    let filename = pb
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Virheellinen tiedostonimi".to_string())?;
+    let mime = ReceiptMimeType::from_filename(filename).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&pb).map_err(|e| format!("Kuitin luku epäonnistui: {e}"))?;
+    store
+        .store_and_attach_receipt(&voucher_id, filename, mime, &bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_voucher_receipts(
+    state: State<'_, AppState>,
+    voucher_id: String,
+) -> Result<Vec<ReceiptMeta>, String> {
+    let (_path, store) = open_active(&state)?;
+    store
+        .list_voucher_receipts(&voucher_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_tlk_file(
+    state: State<'_, AppState>,
+    tlk_path: String,
+    target_kirja_path: Option<String>,
+) -> Result<ImportTlkSummary, String> {
+    let bytes =
+        std::fs::read(&tlk_path).map_err(|e| format!("TLK-tiedoston luku epäonnistui: {e}"))?;
+    let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
+
+    let (target_pb, mut store) = if let Some(target) = target_kirja_path {
+        let pb = PathBuf::from(target);
+        let store = if pb.exists() {
+            LedgerStore::open(&pb).map_err(|e| e.to_string())?
+        } else {
+            LedgerStore::create(
+                &pb,
+                InitLedgerParams {
+                    org_name: tlk.title.clone(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Custom,
+                    fiscal_year_name: tlk.title.clone(),
+                    fiscal_year_start: tlk.start_date,
+                    fiscal_year_end: tlk.end_date,
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
+        {
+            let mut guard = state
+                .active_path
+                .lock()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            *guard = Some(pb.clone());
+        }
+        (pb, store)
+    } else {
+        open_active(&state)?
+    };
+
+    let accounts = tlk.to_kirja_accounts();
+    for acc in &accounts {
+        store.upsert_account(acc).map_err(|e| e.to_string())?;
+    }
+
+    let fy = store
+        .list_fiscal_years()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|f| f.start_date <= tlk.start_date && f.end_date >= tlk.end_date)
+        .map(Ok)
+        .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
+        .map_err(|e| e.to_string())?;
+
+    let drafts = tlk.to_voucher_drafts(&fy.id, "MU");
+    let mut committed = 0usize;
+    for d in drafts {
+        store.commit_voucher(d).map_err(|e| e.to_string())?;
+        committed += 1;
+    }
+
+    Ok(ImportTlkSummary {
+        target_path: target_pb.display().to_string(),
+        title: tlk.title,
+        accounts_imported: accounts.len(),
+        vouchers_committed: committed,
+    })
+}
+
+#[tauri::command]
+fn import_camt_file(
+    state: State<'_, AppState>,
+    xml_path: String,
+    fiscal_year_id: String,
+    bank_account: String,
+    default_contra: String,
+    rules: Vec<CamtMappingRule>,
+    commit: bool,
+) -> Result<CamtPreviewSummary, String> {
+    let (_path, mut store) = open_active(&state)?;
+    let xml = std::fs::read_to_string(&xml_path)
+        .map_err(|e| format!("CAMT.053-tiedoston luku epäonnistui: {e}"))?;
+    let stmt = parse_camt053(&xml).map_err(|e| e.to_string())?;
+
+    let mut vouchers_committed = 0usize;
+    if commit {
+        let drafts =
+            stmt.to_voucher_drafts(&fiscal_year_id, "PA", &bank_account, &default_contra, &rules);
+        for d in drafts {
+            store.commit_voucher(d).map_err(|e| e.to_string())?;
+            vouchers_committed += 1;
+        }
+    }
+
+    Ok(CamtPreviewSummary {
+        statement: stmt,
+        vouchers_committed,
+    })
+}
+
+#[tauri::command]
+fn check_integrity(state: State<'_, AppState>) -> Result<IntegrityCheckReport, String> {
+    let (_path, store) = open_active(&state)?;
+    store.verify_integrity().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn lock_fiscal_year(state: State<'_, AppState>, fiscal_year_id: String) -> Result<FiscalYear, String> {
+    let (_path, store) = open_active(&state)?;
+    store
+        .lock_fiscal_year(&fiscal_year_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn lock_vat_period(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Result<PeriodLock, String> {
+    let (_path, store) = open_active(&state)?;
+    let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
+        .map_err(|e| e.to_string())?;
+    store
+        .lock_vat_period(&fiscal_year_id, start_date, end_date, Some(alv.net_vat_payable))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn preview_report(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    report_type: String,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+) -> Result<ReportPreviewResponse, String> {
+    let kind = ReportKind::parse(&report_type)
+        .ok_or_else(|| format!("Tuntematon raporttityyppi: {report_type}"))?;
+    let (_path, store) = open_active(&state)?;
+    let text = generate_report_text(&store, &fiscal_year_id, kind, start_date, end_date)
+        .map_err(|e| e.to_string())?;
+    let json_str = generate_report_json(&store, &fiscal_year_id, kind, start_date, end_date)
+        .map_err(|e| e.to_string())?;
+    let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
+    Ok(ReportPreviewResponse { kind, text, json })
+}
+
+#[tauri::command]
+fn export_report_pdf(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    report_type: String,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let kind = ReportKind::parse(&report_type)
+        .ok_or_else(|| format!("Tuntematon raporttityyppi: {report_type}"))?;
+    let (_path, store) = open_active(&state)?;
+    let pdf = generate_report_pdf(&store, &fiscal_year_id, kind, start_date, end_date)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&output_path, &pdf).map_err(|e| format!("PDF:n tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path,
+        byte_size: pdf.len(),
+    })
+}
+
+#[tauri::command]
+async fn pick_open_file(
+    app: AppHandle,
+    title: String,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title(&title);
+        if let (Some(name), Some(exts)) = (filter_name, extensions) {
+            if !exts.is_empty() {
+                let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+                builder = builder.add_filter(&name, &ext_refs);
+            }
+        }
+        let picked = builder.blocking_pick_file();
+        match picked {
+            Some(fp) => fp
+                .into_path()
+                .map(|p| Some(p.display().to_string()))
+                .map_err(|e| format!("Tiedostopolun luku epäonnistui: {e}")),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("Dialogivirhe: {e}"))?
+}
+
+#[tauri::command]
+async fn pick_save_file(
+    app: AppHandle,
+    title: String,
+    default_name: Option<String>,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title(&title);
+        if let Some(ref name) = default_name {
+            builder = builder.set_file_name(name);
+        }
+        if let (Some(name), Some(exts)) = (filter_name, extensions) {
+            if !exts.is_empty() {
+                let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+                builder = builder.add_filter(&name, &ext_refs);
+            }
+        }
+        let picked = builder.blocking_save_file();
+        match picked {
+            Some(fp) => fp
+                .into_path()
+                .map(|p| Some(p.display().to_string()))
+                .map_err(|e| format!("Tallennuspolun luku epäonnistui: {e}")),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("Dialogivirhe: {e}"))?
+}
+
+#[tauri::command]
+async fn ask_confirm(app: AppHandle, title: String, message: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(&message)
+            .title(&title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Lukitse pysyvästi".into(),
+                "Peruuta".into(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| format!("Dialogivirhe: {e}"))
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            active_path: Mutex::new(None),
+            active_fy_id: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            pick_open_file,
+            pick_save_file,
+            ask_confirm,
+            create_ledger,
+            open_ledger,
+            get_ledger_snapshot,
+            select_fiscal_year,
+            start_new_fiscal_year,
+            commit_voucher,
+            reverse_voucher,
+            attach_receipt_file,
+            list_voucher_receipts,
+            import_tlk_file,
+            import_camt_file,
+            check_integrity,
+            lock_fiscal_year,
+            lock_vat_period,
+            preview_report,
+            export_report_pdf,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running kirja desktop application");
+}

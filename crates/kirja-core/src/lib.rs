@@ -1,0 +1,298 @@
+//! Pure domain models, exact decimal math, and Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)
+//! invariants for `kirja`.
+
+pub mod error;
+pub mod model;
+pub mod money;
+pub mod validation;
+
+pub use error::DomainError;
+pub use model::{
+    Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,
+    PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReportGroup, Side,
+    TemplateKind, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
+    VoucherSeries,
+};
+pub use money::{
+    compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
+    split_gross_to_net_and_vat,
+};
+pub use validation::{ValidatedVoucher, ValidationContext};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{NaiveDate, Utc};
+    use rust_decimal::Decimal;
+    use std::collections::HashMap;
+    use std::str::FromStr;
+
+    fn dec(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    fn sample_context() -> (
+        FiscalYear,
+        HashMap<String, Account>,
+        HashMap<String, VatCode>,
+        Vec<PeriodLock>,
+    ) {
+        let fy = FiscalYear {
+            id: "fy-2026".into(),
+            name: "Tilikausi 2026".into(),
+            start_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            status: PeriodStatus::Open,
+            locked_at: None,
+        };
+
+        let mut accounts = HashMap::new();
+        accounts.insert(
+            "1000".into(),
+            Account {
+                code: "1000".into(),
+                name: "VASTAAVAA".into(),
+                account_type: AccountType::Asset,
+                parent_code: None,
+                is_heading: true,
+                default_vat_code: None,
+                report_group: ReportGroup::FixedAssets,
+                is_active: true,
+            },
+        );
+        accounts.insert(
+            "1910".into(),
+            Account {
+                code: "1910".into(),
+                name: "Pankkitili".into(),
+                account_type: AccountType::Asset,
+                parent_code: Some("1000".into()),
+                is_heading: false,
+                default_vat_code: None,
+                report_group: ReportGroup::CashAndBank,
+                is_active: true,
+            },
+        );
+        accounts.insert(
+            "3000".into(),
+            Account {
+                code: "3000".into(),
+                name: "Myynti 25,5 %".into(),
+                account_type: AccountType::Revenue,
+                parent_code: None,
+                is_heading: false,
+                default_vat_code: Some("ALV255".into()),
+                report_group: ReportGroup::Revenue,
+                is_active: true,
+            },
+        );
+        accounts.insert(
+            "2939".into(),
+            Account {
+                code: "2939".into(),
+                name: "Arvonlisäverovelka".into(),
+                account_type: AccountType::Liability,
+                parent_code: None,
+                is_heading: false,
+                default_vat_code: None,
+                report_group: ReportGroup::ShortTermLiabilities,
+                is_active: true,
+            },
+        );
+
+        let mut vat_codes = HashMap::new();
+        vat_codes.insert(
+            "ALV255".into(),
+            VatCode {
+                code: "ALV255".into(),
+                description: "Kotimaan myynti 25,5 %".into(),
+                rate: dec("25.5"),
+                direction: VatDirection::Sales,
+                vat_account_code: Some("2939".into()),
+                is_active: true,
+            },
+        );
+
+        (fy, accounts, vat_codes, vec![])
+    }
+
+    #[test]
+    fn validates_balanced_vat_voucher() {
+        let (fy, accounts, vat_codes, locks) = sample_context();
+        let (net, vat) = split_gross_to_net_and_vat(dec("125.50"), dec("25.5"));
+        assert_eq!(net, dec("100.00"));
+        assert_eq!(vat, dec("25.50"));
+
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "my".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Konsultointilasku #1".into(),
+            reference: Some("RF18539007547034".into()),
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("125.50")),
+                VoucherLineDraft::credit("3000", net).with_vat("ALV255", dec("25.5"), vat),
+                VoucherLineDraft::credit("2939", vat),
+            ],
+        };
+
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+        let validated = draft.validate(&ctx).expect("should validate");
+        assert_eq!(validated.total_amount(), dec("125.50"));
+        assert_eq!(validated.draft().series_code, "MY");
+    }
+
+    #[test]
+    fn rejects_unbalanced_voucher() {
+        let (fy, accounts, vat_codes, locks) = sample_context();
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Virheellinen tosite".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("100.00")),
+                VoucherLineDraft::credit("3000", dec("99.99")),
+            ],
+        };
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+        let err = draft.validate(&ctx).unwrap_err();
+        assert!(matches!(err, DomainError::UnbalancedVoucher { .. }));
+    }
+
+    #[test]
+    fn rejects_posting_to_heading_account() {
+        let (fy, accounts, vat_codes, locks) = sample_context();
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Otsikkotilille kirjaus".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1000", dec("50.00")),
+                VoucherLineDraft::credit("3000", dec("50.00")),
+            ],
+        };
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+        assert_eq!(
+            draft.validate(&ctx).unwrap_err(),
+            DomainError::HeadingAccountNotPostable("1000".into())
+        );
+    }
+
+    #[test]
+    fn rejects_locked_vat_period() {
+        let (fy, accounts, vat_codes, mut locks) = sample_context();
+        locks.push(PeriodLock {
+            id: "vat-2026-01".into(),
+            fiscal_year_id: fy.id.clone(),
+            start_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+            status: PeriodStatus::Locked,
+            locked_at: Some(Utc::now()),
+            net_vat_payable: Some(dec("100.00")),
+        });
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+            description: "Lukittu kausi".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("50.00")),
+                VoucherLineDraft::credit("3000", dec("50.00")),
+            ],
+        };
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+        assert!(matches!(
+            draft.validate(&ctx).unwrap_err(),
+            DomainError::DateInLockedVatPeriod { .. }
+        ));
+    }
+
+    #[test]
+    fn reversal_voucher_swaps_sides_and_links_original() {
+        let original = Voucher {
+            id: "v-1".into(),
+            fiscal_year_id: "fy-2026".into(),
+            series_code: "MY".into(),
+            voucher_number: 7,
+            entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+            description: "Myynti".into(),
+            reference: Some("12345".into()),
+            corrects_voucher_id: None,
+            committed_at: Utc::now(),
+            lines: vec![
+                VoucherLine {
+                    id: "l-1".into(),
+                    line_no: 1,
+                    account_code: "1910".into(),
+                    side: Side::Debit,
+                    amount: dec("100.00"),
+                    description: None,
+                    vat_code: None,
+                    vat_rate: None,
+                    vat_amount: None,
+                },
+                VoucherLine {
+                    id: "l-2".into(),
+                    line_no: 2,
+                    account_code: "3000".into(),
+                    side: Side::Credit,
+                    amount: dec("100.00"),
+                    description: None,
+                    vat_code: Some("ALV0".into()),
+                    vat_rate: Some(dec("0")),
+                    vat_amount: Some(dec("0.00")),
+                },
+            ],
+        };
+
+        let rev = original.build_reversal_draft(
+            NaiveDate::from_ymd_opt(2026, 2, 2).unwrap(),
+            "KO",
+            None,
+        );
+        assert_eq!(rev.corrects_voucher_id.as_deref(), Some("v-1"));
+        assert_eq!(rev.lines[0].side, Side::Credit);
+        assert_eq!(rev.lines[1].side, Side::Debit);
+    }
+
+    #[test]
+    fn exact_decimal_vat_split_and_formatting() {
+        // 99.99 EUR gross @ 25.5% VAT -> vat = 20.32, net = 79.67 -> sum = 99.99 exactly
+        let (net, vat) = split_gross_to_net_and_vat(dec("99.99"), dec("25.5"));
+        assert_eq!(net + vat, dec("99.99"));
+        assert_eq!(vat, dec("20.32"));
+        assert_eq!(net, dec("79.67"));
+        assert_eq!(format_fi_eur(dec("12345.67")), "12 345,67");
+        assert_eq!(format_fi_eur(dec("-42.50")), "-42,50");
+        assert_eq!(parse_eur("1 234,56 €").unwrap(), dec("1234.56"));
+    }
+}

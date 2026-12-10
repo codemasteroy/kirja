@@ -1,0 +1,276 @@
+use rusqlite::Connection;
+
+use crate::StorageError;
+
+/// Expected SQLite application ID: ASCII `"KIRJ"` (`0x4B49524A`).
+pub const KIRJA_APPLICATION_ID: i32 = 0x4B49_524A;
+
+/// Names of all mandatory immutability and period-guard SQLite triggers.
+pub const REQUIRED_TRIGGERS: &[&str] = &[
+    "trg_vouchers_no_update",
+    "trg_vouchers_no_delete",
+    "trg_voucher_lines_no_update",
+    "trg_voucher_lines_no_delete",
+    "trg_vouchers_open_fiscal_year",
+    "trg_vouchers_open_vat_period",
+    "trg_fiscal_years_locked_no_update",
+    "trg_fiscal_years_no_delete",
+    "trg_vat_periods_locked_no_update",
+    "trg_vat_periods_no_delete",
+    "trg_receipts_no_update",
+    "trg_receipts_no_delete",
+    "trg_voucher_receipts_no_update",
+    "trg_voucher_receipts_no_delete",
+];
+
+const MIGRATION_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organization (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT NOT NULL,
+    business_id TEXT,
+    domicile TEXT,
+    template_kind TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'EUR',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vat_codes (
+    code TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    rate TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('sales', 'purchase', 'reverse_charge', 'exempt')),
+    vat_account_code TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    account_type TEXT NOT NULL CHECK (account_type IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+    parent_code TEXT REFERENCES accounts(code),
+    is_heading INTEGER NOT NULL DEFAULT 0 CHECK (is_heading IN (0, 1)),
+    default_vat_code TEXT REFERENCES vat_codes(code),
+    report_group TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS fiscal_years (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'locked')),
+    locked_at TEXT,
+    CHECK (start_date <= end_date)
+);
+
+CREATE TABLE IF NOT EXISTS vat_periods (
+    id TEXT PRIMARY KEY,
+    fiscal_year_id TEXT NOT NULL REFERENCES fiscal_years(id),
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'locked')),
+    locked_at TEXT,
+    net_vat_payable TEXT,
+    CHECK (start_date <= end_date)
+);
+
+CREATE TABLE IF NOT EXISTS voucher_series (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vouchers (
+    id TEXT PRIMARY KEY,
+    fiscal_year_id TEXT NOT NULL REFERENCES fiscal_years(id),
+    series_code TEXT NOT NULL REFERENCES voucher_series(code),
+    voucher_number INTEGER NOT NULL CHECK (voucher_number >= 1),
+    entry_date TEXT NOT NULL,
+    description TEXT NOT NULL,
+    reference TEXT,
+    corrects_voucher_id TEXT REFERENCES vouchers(id),
+    committed_at TEXT NOT NULL,
+    UNIQUE (fiscal_year_id, series_code, voucher_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_vouchers_fy_date
+    ON vouchers (fiscal_year_id, entry_date, series_code, voucher_number);
+
+CREATE TABLE IF NOT EXISTS voucher_lines (
+    id TEXT PRIMARY KEY,
+    voucher_id TEXT NOT NULL REFERENCES vouchers(id),
+    line_no INTEGER NOT NULL CHECK (line_no >= 1),
+    account_code TEXT NOT NULL REFERENCES accounts(code),
+    side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
+    amount TEXT NOT NULL,
+    description TEXT,
+    vat_code TEXT REFERENCES vat_codes(code),
+    vat_rate TEXT,
+    vat_amount TEXT,
+    UNIQUE (voucher_id, line_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_voucher_lines_account
+    ON voucher_lines (account_code, voucher_id);
+
+CREATE TABLE IF NOT EXISTS receipts (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL CHECK (mime_type IN ('application/pdf', 'image/jpeg', 'image/png')),
+    sha256_hex TEXT NOT NULL UNIQUE,
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    content BLOB NOT NULL,
+    uploaded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS voucher_receipts (
+    voucher_id TEXT NOT NULL REFERENCES vouchers(id),
+    receipt_id TEXT NOT NULL REFERENCES receipts(id),
+    attached_at TEXT NOT NULL,
+    PRIMARY KEY (voucher_id, receipt_id)
+);
+
+-- =========================================================================
+-- Kirjanpitolaki 1336/1997 Immutability & Period-Guard Triggers
+-- =========================================================================
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_no_update
+BEFORE UPDATE ON vouchers
+BEGIN
+    SELECT RAISE(ABORT, 'Committed vouchers are immutable (Kirjanpitolaki); create a correcting voucher instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_no_delete
+BEFORE DELETE ON vouchers
+BEGIN
+    SELECT RAISE(ABORT, 'Committed vouchers cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_no_update
+BEFORE UPDATE ON voucher_lines
+BEGIN
+    SELECT RAISE(ABORT, 'Committed voucher lines are immutable (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_no_delete
+BEFORE DELETE ON voucher_lines
+BEGIN
+    SELECT RAISE(ABORT, 'Committed voucher lines cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_open_fiscal_year
+BEFORE INSERT ON vouchers
+BEGIN
+    SELECT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM fiscal_years
+            WHERE id = NEW.fiscal_year_id
+              AND status = 'open'
+              AND NEW.entry_date >= start_date
+              AND NEW.entry_date <= end_date
+        )
+        THEN RAISE(ABORT, 'Voucher date must fall within an open fiscal year')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_open_vat_period
+BEFORE INSERT ON vouchers
+BEGIN
+    SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM vat_periods
+            WHERE fiscal_year_id = NEW.fiscal_year_id
+              AND status = 'locked'
+              AND NEW.entry_date >= start_date
+              AND NEW.entry_date <= end_date
+        )
+        THEN RAISE(ABORT, 'Voucher date falls within a locked VAT period')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_locked_no_update
+BEFORE UPDATE ON fiscal_years
+WHEN OLD.status = 'locked'
+BEGIN
+    SELECT RAISE(ABORT, 'Locked fiscal years are immutable (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_no_delete
+BEFORE DELETE ON fiscal_years
+BEGIN
+    SELECT RAISE(ABORT, 'Fiscal years cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vat_periods_locked_no_update
+BEFORE UPDATE ON vat_periods
+WHEN OLD.status = 'locked'
+BEGIN
+    SELECT RAISE(ABORT, 'Locked VAT periods are immutable (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vat_periods_no_delete
+BEFORE DELETE ON vat_periods
+BEGIN
+    SELECT RAISE(ABORT, 'VAT periods cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_receipts_no_update
+BEFORE UPDATE ON receipts
+BEGIN
+    SELECT RAISE(ABORT, 'Stored receipts are immutable (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_receipts_no_delete
+BEFORE DELETE ON receipts
+BEGIN
+    SELECT RAISE(ABORT, 'Stored receipts cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_no_update
+BEFORE UPDATE ON voucher_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'Voucher receipt links are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_no_delete
+BEFORE DELETE ON voucher_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'Voucher receipt links cannot be deleted');
+END;
+"#;
+
+pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
+    configure_connection(conn)?;
+    conn.pragma_update(None, "application_id", KIRJA_APPLICATION_ID)?;
+
+    conn.execute_batch(MIGRATION_V1)?;
+
+    let applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    Ok(())
+}

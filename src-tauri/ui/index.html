@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>kirja — Paikallinen kirjanpito</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo">K</span>
+        <div>
+          <div class="brand-name">kirja</div>
+          <div class="brand-sub" id="org-subtitle">Ei avointa .kirja-tiedostoa</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <select id="fy-select" class="fy-select" title="Valitse aktiivinen tilikausi" disabled>
+          <option value="">Ei tilikautta</option>
+        </select>
+        <button class="btn btn-secondary" id="btn-new-fy" disabled>Uusi tilikausi</button>
+        <button class="btn btn-secondary" id="btn-new-ledger">Uusi .kirja</button>
+        <button class="btn btn-primary" id="btn-open-ledger">Avaa .kirja</button>
+      </div>
+    </header>
+
+    <!-- Main Layout: Sidebar + Content -->
+    <div class="workspace">
+      <nav class="sidebar" aria-label="Päävalikko">
+        <button class="nav-item active" data-view="entry"><kbd>F2</kbd> Tositesyöttö</button>
+        <button class="nav-item" data-view="journal"><kbd>F3</kbd> Päiväkirja</button>
+        <button class="nav-item" data-view="accounts"><kbd>F4</kbd> Tilikartta</button>
+        <button class="nav-item" data-view="reports"><kbd>F5</kbd> Raportit &amp; PDF</button>
+        <button class="nav-item" data-view="import"><kbd>F6</kbd> Tuonti (.tlk / CAMT)</button>
+        <button class="nav-item" data-view="audit"><kbd>F7</kbd> Tarkistus &amp; Lukitus</button>
+
+        <div class="sidebar-footer">
+          <div class="shortcut-hint"><kbd>Ctrl+Enter</kbd> Tallenna tosite</div>
+          <div class="shortcut-hint"><kbd>Alt+N</kbd> Lisää vientirivi</div>
+          <div class="shortcut-hint"><kbd>Alt+B</kbd> Täsmäytä erotus</div>
+        </div>
+      </nav>
+
+      <main class="content">
+        <div id="toast" class="toast hidden" role="status"></div>
+
+        <!-- VIEW 1: Keyboard-first Voucher Entry (Tositesyöttö) -->
+        <section id="view-entry" class="view active">
+          <div class="view-header">
+            <h1>Tositesyöttö</h1>
+            <div class="balance-pill" id="balance-pill">Debet 0,00 € · Kredit 0,00 € · Erotus 0,00 €</div>
+          </div>
+
+          <form id="voucher-form" class="card">
+            <div class="form-row">
+              <label>
+                Tositelaji
+                <select id="v-series"></select>
+              </label>
+              <label>
+                Päivämäärä
+                <input type="date" id="v-date" required />
+              </label>
+              <label class="grow">
+                Selite
+                <input type="text" id="v-desc" placeholder="esim. Konsultointilasku #1042" required />
+              </label>
+              <label>
+                Viite
+                <input type="text" id="v-ref" placeholder="RF / viitenumero" />
+              </label>
+            </div>
+
+            <table class="entry-table">
+              <thead>
+                <tr>
+                  <th style="width: 28%">Tili</th>
+                  <th style="width: 14%">Debet €</th>
+                  <th style="width: 14%">Kredit €</th>
+                  <th style="width: 16%">ALV-koodi</th>
+                  <th style="width: 22%">Riviselite</th>
+                  <th style="width: 6%"></th>
+                </tr>
+              </thead>
+              <tbody id="v-lines-body"></tbody>
+            </table>
+
+            <datalist id="account-datalist"></datalist>
+
+            <div class="form-footer">
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary" id="btn-add-line">+ Lisää rivi (Alt+N)</button>
+                <button type="button" class="btn btn-secondary" id="btn-balance-line">Täsmäytä erotus (Alt+B)</button>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-commit-voucher">Tallenna tosite (Ctrl+Enter)</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- VIEW 2: Journal (Päiväkirja) -->
+        <section id="view-journal" class="view">
+          <div class="view-header">
+            <h1>Päiväkirja (Tositteet)</h1>
+            <input type="search" id="journal-filter" class="search-input" placeholder="Suodata selitteellä tai tositenumerolla…" />
+          </div>
+          <div id="journal-list" class="stack"></div>
+        </section>
+
+        <!-- VIEW 3: Chart of Accounts (Tilikartta) -->
+        <section id="view-accounts" class="view">
+          <div class="view-header">
+            <h1>Tilikartta</h1>
+            <input type="search" id="account-filter" class="search-input" placeholder="Hae tilinumerolla tai nimellä…" />
+          </div>
+          <div class="card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tili</th>
+                  <th>Nimi</th>
+                  <th>Tyyppi</th>
+                  <th>Oletus-ALV</th>
+                </tr>
+              </thead>
+              <tbody id="accounts-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW 4: Reports & Offline Typst PDF -->
+        <section id="view-reports" class="view">
+          <div class="view-header">
+            <h1>Lakisääteiset raportit (Offline Typst PDF)</h1>
+          </div>
+          <div class="card">
+            <div class="form-row">
+              <label>
+                Raportti
+                <select id="rep-type">
+                  <option value="paivakirja">Päiväkirja</option>
+                  <option value="paakirja">Pääkirja</option>
+                  <option value="tuloslaskelma">Tuloslaskelma</option>
+                  <option value="tase">Tase</option>
+                  <option value="alv">ALV-laskelma (OmaVero)</option>
+                </select>
+              </label>
+              <label>
+                Alkupvm (valinnainen)
+                <input type="date" id="rep-start" />
+              </label>
+              <label>
+                Loppupvm (valinnainen)
+                <input type="date" id="rep-end" />
+              </label>
+              <div class="btn-group align-end">
+                <button class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
+                <button class="btn btn-primary" id="btn-export-pdf">Vie PDF (Typst)</button>
+              </div>
+            </div>
+            <pre id="report-preview" class="report-pre">Valitse raportti ja paina Esikatsele.</pre>
+          </div>
+        </section>
+
+        <!-- VIEW 5: Importers (.tlk & CAMT.053) -->
+        <section id="view-import" class="view">
+          <div class="view-header">
+            <h1>Tuonti — Tappio .tlk &amp; ISO 20022 CAMT.053</h1>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <h2>Tuo vanha Tappio .tlk -tiedosto</h2>
+              <p class="muted">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja muuntaa summat tarkaksi Decimal-muodoksi.</p>
+              <label>
+                Lähdetiedosto (.tlk)
+                <div class="input-with-btn">
+                  <input type="text" id="imp-tlk-path" placeholder="/polku/tilikausi2025.tlk" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
+                </div>
+              </label>
+              <label>
+                Kohde .kirja (tyhjä = nykyinen)
+                <div class="input-with-btn">
+                  <input type="text" id="imp-tlk-target" placeholder="Valinnainen uusi .kirja-polku" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
+                </div>
+              </label>
+              <button class="btn btn-primary" id="btn-import-tlk">Tuo .tlk-tiedosto</button>
+            </div>
+
+            <div class="card">
+              <h2>Tuo pankin CAMT.053 XML -tiliote</h2>
+              <p class="muted">Tukee suomalaisten pankkien ISO 20022 CAMT.053 -tiliotteita (IBAN, viitenumerot, CRDT/DBIT).</p>
+              <label>
+                CAMT.053 XML -polku
+                <div class="input-with-btn">
+                  <input type="text" id="imp-camt-path" placeholder="/polku/tiliote.xml" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-camt">Selaa…</button>
+                </div>
+              </label>
+              <div class="form-row">
+                <label>
+                  Pankkitili
+                  <input type="text" id="imp-camt-bank" value="1910" />
+                </label>
+                <label>
+                  Vastatili (oletus)
+                  <input type="text" id="imp-camt-contra" value="2990" />
+                </label>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-camt-preview">Esikatsele</button>
+                <button class="btn btn-primary" id="btn-camt-commit">Kirjaa tiliote</button>
+              </div>
+            </div>
+          </div>
+          <pre id="import-output" class="report-pre hidden"></pre>
+        </section>
+
+        <!-- VIEW 6: Integrity Check & Period Locking -->
+        <section id="view-audit" class="view">
+          <div class="view-header">
+            <h1>Kirjanpitolaki-tarkistus &amp; Kausilukitukset</h1>
+            <button class="btn btn-primary" id="btn-run-check">Suorita eheystarkistus</button>
+          </div>
+          <div id="audit-result" class="card">
+            <p class="muted">Tarkistaa SQLite-eheyden, muuttumattomuustriggerit, nollasummavaatimuksen, aukottoman tositenumeroinnin ja kuittien SHA-256-tiivisteet.</p>
+          </div>
+
+          <div class="grid-2" style="margin-top: 16px;">
+            <div class="card">
+              <h2>Lukitse ALV-verokausi</h2>
+              <p class="muted">Lukitulle ALV-kaudelle ei voi enää tehdä kirjauksia (varmistettu SQLite-triggerillä).</p>
+              <div class="form-row">
+                <label>Alku <input type="date" id="lock-vat-start" /></label>
+                <label>Loppu <input type="date" id="lock-vat-end" /></label>
+              </div>
+              <button class="btn btn-danger" id="btn-lock-vat">Lukitse ALV-kausi</button>
+            </div>
+            <div class="card">
+              <h2>Tilikausi — Lukitus &amp; Uusi tilikausi</h2>
+              <p class="muted">Tilikauden lukitus on lopullinen Kirjanpitolain muuttumattomuusvaatimuksen mukaisesti. Lukituksen jälkeen voit avata uuden tilikauden ja siirtää loppusaldot automaattisesti tilinavaukseksi.</p>
+              <div class="btn-group">
+                <button class="btn btn-danger" id="btn-lock-fy">Lukitse aktiivinen tilikausi</button>
+                <button class="btn btn-primary" id="btn-audit-new-fy">Aloita uusi tilikausi</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal: Create New Ledger -->
+  <dialog id="new-ledger-dialog" class="modal">
+    <form method="dialog" id="new-ledger-form">
+      <h2>Luo uusi .kirja-kirjanpitotiedosto</h2>
+      <label>
+        Tiedostopolku (.kirja)
+        <div class="input-with-btn">
+          <input type="text" id="nl-path" required placeholder="/polku/yritys.kirja" />
+          <button type="button" class="btn btn-secondary" id="nl-browse">Selaa…</button>
+        </div>
+      </label>
+      <label>Organisaation nimi <input type="text" id="nl-org" required placeholder="Esimerkki Oy" /></label>
+      <div class="form-row">
+        <label>Y-tunnus <input type="text" id="nl-bid" placeholder="1234567-8" /></label>
+        <label>Kotipaikka <input type="text" id="nl-domicile" placeholder="Helsinki" /></label>
+      </div>
+      <label>
+        Tilikarttamalli
+        <select id="nl-template">
+          <option value="liikekirjuri">Liikekirjuri (Oy / Tmi)</option>
+          <option value="yhdistys">Yhdistys (ry)</option>
+          <option value="asunto-oy">Asunto-osakeyhtiö (As Oy)</option>
+        </select>
+      </label>
+      <div class="form-row">
+        <label>Tilikauden nimi <input type="text" id="nl-fy-name" value="Tilikausi 2026" required /></label>
+        <label>Alku <input type="date" id="nl-fy-start" value="2026-01-01" required /></label>
+        <label>Loppu <input type="date" id="nl-fy-end" value="2026-12-31" required /></label>
+      </div>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="nl-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary">Luo kirjanpito</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Start New Fiscal Year (Uusi tilikausi & Tilinavaus) -->
+  <dialog id="new-fy-dialog" class="modal">
+    <form method="dialog" id="new-fy-form">
+      <h2>Aloita uusi tilikausi</h2>
+      <p class="muted">Luo uusi avoin tilikausi samaan .kirja-tiedostoon. Voit siirtää edellisen tilikauden taseen loppusaldot ja tuloksen automaattisesti tilinavaustositteeksi (TP-0001).</p>
+      <label>Tilikauden nimi <input type="text" id="nfy-name" required placeholder="Tilikausi 2026" /></label>
+      <div class="form-row">
+        <label>Alkupäivä <input type="date" id="nfy-start" required /></label>
+        <label>Loppupäivä <input type="date" id="nfy-end" required /></label>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="nfy-carry" checked />
+        <span>Siirrä loppusaldot ja tulos edelliseltä tilikaudelta (Tilinavaus)</span>
+      </label>
+      <div id="nfy-carry-options">
+        <label>
+          Lähdetilikausi
+          <select id="nfy-source-fy"></select>
+        </label>
+        <label>
+          Edellisten tilikausien voitto/tappio -tili
+          <select id="nfy-re-account"></select>
+        </label>
+      </div>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="nfy-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary">Aloita tilikausi</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

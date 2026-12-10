@@ -1,0 +1,70 @@
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use thiserror::Error;
+
+/// Domain-level validation and accounting invariant errors.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DomainError {
+    #[error("voucher description cannot be empty")]
+    EmptyDescription,
+
+    #[error("voucher series code cannot be empty or invalid: '{0}'")]
+    InvalidSeriesCode(String),
+
+    #[error("voucher must contain at least 2 lines, got {0}")]
+    InsufficientLines(usize),
+
+    #[error("line {line_no} has non-positive amount {amount}; all line amounts must be > 0")]
+    NonPositiveAmount { line_no: usize, amount: Decimal },
+
+    #[error("voucher is unbalanced: debit {total_debit} EUR != credit {total_credit} EUR (diff {difference} EUR)")]
+    UnbalancedVoucher {
+        total_debit: Decimal,
+        total_credit: Decimal,
+        difference: Decimal,
+    },
+
+    #[error("unknown account code '{0}'")]
+    UnknownAccount(String),
+
+    #[error("account '{0}' is a structural heading and cannot receive postings")]
+    HeadingAccountNotPostable(String),
+
+    #[error("account '{0}' is inactive and cannot receive postings")]
+    InactiveAccount(String),
+
+    #[error("unknown VAT code '{0}'")]
+    UnknownVatCode(String),
+
+    #[error("fiscal year '{fiscal_year_id}' is locked and cannot accept new vouchers")]
+    ClosedFiscalYear { fiscal_year_id: String },
+
+    #[error("entry date {entry_date} falls outside fiscal year range {start_date}..={end_date}")]
+    DateOutsideFiscalYear {
+        entry_date: NaiveDate,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    },
+
+    #[error("entry date {entry_date} falls inside locked VAT period {period_start}..={period_end}")]
+    DateInLockedVatPeriod {
+        entry_date: NaiveDate,
+        period_start: NaiveDate,
+        period_end: NaiveDate,
+    },
+
+    #[error("invalid date range: start {start_date} is after end {end_date}")]
+    InvalidDateRange {
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    },
+
+    #[error("invalid monetary amount '{0}'")]
+    InvalidMoney(String),
+
+    #[error("monetary amount {0} has more than 2 decimal places")]
+    ExcessivePrecision(Decimal),
+
+    #[error("unsupported receipt MIME type '{0}'; allowed: application/pdf, image/jpeg, image/png")]
+    UnsupportedReceiptMimeType(String),
+}

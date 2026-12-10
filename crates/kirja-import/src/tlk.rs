@@ -1,0 +1,1069 @@
+use chrono::NaiveDate;
+use encoding_rs::WINDOWS_1252;
+use kirja_core::{
+    from_cents, Account, AccountType, ReportGroup, Side, VoucherDraft, VoucherLineDraft,
+};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::ImportError;
+
+/// Parsed legacy Tappio `.tlk` fiscal year file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkLedger {
+    pub identity: String,
+    pub version: Option<String>,
+    pub title: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub accounts: Vec<TlkAccount>,
+    pub documents: Vec<TlkDocument>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkAccount {
+    pub code: String,
+    pub name: String,
+    pub account_type: AccountType,
+    pub report_group: ReportGroup,
+    pub parent_code: Option<String>,
+    pub is_heading: bool,
+    /// Opening balance in exact EUR (positive = Debit, negative = Credit).
+    #[serde(with = "rust_decimal::serde::str")]
+    pub opening_balance: Decimal,
+    pub vat_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkDocument {
+    pub original_number: u64,
+    pub date: NaiveDate,
+    pub description: String,
+    pub lines: Vec<TlkEntryLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkEntryLine {
+    pub account_code: String,
+    pub side: Side,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub description: Option<String>,
+}
+
+impl TlkLedger {
+    /// Convert parsed Tappio accounts into `kirja-core` `Account` records (pre-order: parents first).
+    pub fn to_kirja_accounts(&self) -> Vec<Account> {
+        self.accounts
+            .iter()
+            .map(|a| Account {
+                code: a.code.clone(),
+                name: a.name.clone(),
+                account_type: a.account_type,
+                parent_code: a.parent_code.clone(),
+                is_heading: a.is_heading,
+                default_vat_code: a.vat_code.clone(),
+                report_group: a.report_group,
+                is_active: true,
+            })
+            .collect()
+    }
+
+    /// Convert parsed Tappio documents (plus optional account-level opening balance voucher) into `VoucherDraft`s.
+    pub fn to_voucher_drafts(&self, fiscal_year_id: &str, series_code: &str) -> Vec<VoucherDraft> {
+        let mut drafts = Vec::new();
+
+        // If any accounts carry non-zero inline opening balances, emit an opening balance voucher.
+        let opening_lines: Vec<VoucherLineDraft> = self
+            .accounts
+            .iter()
+            .filter(|a| !a.is_heading && !a.opening_balance.is_zero())
+            .map(|a| {
+                if a.opening_balance.is_sign_positive() {
+                    VoucherLineDraft::debit(&a.code, a.opening_balance)
+                } else {
+                    VoucherLineDraft::credit(&a.code, a.opening_balance.abs())
+                }
+            })
+            .collect();
+
+        if opening_lines.len() >= 2 {
+            drafts.push(VoucherDraft {
+                fiscal_year_id: fiscal_year_id.to_string(),
+                series_code: "TP".into(),
+                entry_date: self.start_date,
+                description: format!("Tilikauden avaus ({})", self.title),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: opening_lines,
+            });
+        }
+
+        for doc in &self.documents {
+            let lines: Vec<VoucherLineDraft> = doc
+                .lines
+                .iter()
+                .filter(|l| l.amount > Decimal::ZERO)
+                .map(|l| VoucherLineDraft {
+                    account_code: l.account_code.clone(),
+                    side: l.side,
+                    amount: l.amount,
+                    description: l.description.clone(),
+                    vat_code: None,
+                    vat_rate: None,
+                    vat_amount: None,
+                })
+                .collect();
+
+            if lines.len() < 2 {
+                continue;
+            }
+
+            // In Tappio, event 0 is typically "alkusaldot" (opening balances) -> assign TP series.
+            let target_series = if doc.original_number == 0
+                || doc.description.to_ascii_lowercase().contains("alkusaldo")
+            {
+                "TP"
+            } else {
+                series_code
+            };
+
+            drafts.push(VoucherDraft {
+                fiscal_year_id: fiscal_year_id.to_string(),
+                series_code: target_series.to_string(),
+                entry_date: doc.date,
+                description: if doc.description.trim().is_empty() {
+                    format!("Tappio tosite #{}", doc.original_number)
+                } else {
+                    doc.description.clone()
+                },
+                reference: Some(format!("TLK-{}", doc.original_number)),
+                corrects_voucher_id: None,
+                lines,
+            });
+        }
+
+        drafts
+    }
+}
+
+/// Decode legacy Tappio `.tlk` bytes using `encoding_rs::WINDOWS_1252`
+/// (preserving UTF-8 automatically if a UTF-8 BOM or valid multi-byte UTF-8 is present).
+pub fn decode_tlk_bytes(bytes: &[u8]) -> String {
+    if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(stripped).into_owned();
+    }
+    if bytes.iter().any(|&b| b >= 0x80) {
+        if let Ok(utf8) = std::str::from_utf8(bytes) {
+            return utf8.to_string();
+        }
+    }
+    let (cow, _, _) = WINDOWS_1252.decode(bytes);
+    cow.into_owned()
+}
+
+/// Parse a legacy Tappio `.tlk` file from raw bytes (Windows-1252 or UTF-8).
+pub fn parse_tlk_bytes(bytes: &[u8]) -> Result<TlkLedger, ImportError> {
+    let text = decode_tlk_bytes(bytes);
+    parse_tlk_str(&text)
+}
+
+/// Parse a decoded Tappio `.tlk` S-expression string.
+pub fn parse_tlk_str(input: &str) -> Result<TlkLedger, ImportError> {
+    let mut parser = SexpParser::new(input);
+    let root = parser.parse_one()?;
+    parse_tlk_root(&root)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sexp {
+    Int(i64),
+    Symbol(String),
+    Str(String),
+    List(Vec<Sexp>),
+}
+
+impl Sexp {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Sexp::Str(s) | Sexp::Symbol(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_int(&self) -> Option<i64> {
+        match self {
+            Sexp::Int(n) => Some(*n),
+            Sexp::Symbol(s) | Sexp::Str(s) => s.parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
+    fn as_list(&self) -> Option<&[Sexp]> {
+        match self {
+            Sexp::List(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+struct SexpParser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SexpParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b';' {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_one(&mut self) -> Result<Sexp, ImportError> {
+        self.skip_ws_and_comments();
+        if self.pos >= self.bytes.len() {
+            return Err(ImportError::TlkSyntax {
+                offset: self.pos,
+                message: "unexpected end of input".into(),
+            });
+        }
+        match self.bytes[self.pos] {
+            b'(' => self.parse_list(),
+            b'"' => self.parse_string(),
+            b')' => Err(ImportError::TlkSyntax {
+                offset: self.pos,
+                message: "unexpected ')'".into(),
+            }),
+            _ => self.parse_atom(),
+        }
+    }
+
+    fn parse_list(&mut self) -> Result<Sexp, ImportError> {
+        let start = self.pos;
+        self.pos += 1;
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.pos >= self.bytes.len() {
+                return Err(ImportError::TlkSyntax {
+                    offset: start,
+                    message: "unclosed '('".into(),
+                });
+            }
+            if self.bytes[self.pos] == b')' {
+                self.pos += 1;
+                return Ok(Sexp::List(items));
+            }
+            items.push(self.parse_one()?);
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<Sexp, ImportError> {
+        let start = self.pos;
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let ch = self.src[self.pos..].chars().next().unwrap();
+            self.pos += ch.len_utf8();
+            match ch {
+                '"' => return Ok(Sexp::Str(out)),
+                '\\' => {
+                    if self.pos >= self.bytes.len() {
+                        return Err(ImportError::TlkSyntax {
+                            offset: start,
+                            message: "unterminated escape sequence".into(),
+                        });
+                    }
+                    let esc = self.src[self.pos..].chars().next().unwrap();
+                    self.pos += esc.len_utf8();
+                    match esc {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        other => out.push(other),
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        Err(ImportError::TlkSyntax {
+            offset: start,
+            message: "unterminated string literal".into(),
+        })
+    }
+
+    fn parse_atom(&mut self) -> Result<Sexp, ImportError> {
+        let start = self.pos;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_whitespace() || b == b'(' || b == b')' || b == b'"' || b == b';' {
+                break;
+            }
+            self.pos += 1;
+        }
+        let token = &self.src[start..self.pos];
+        if let Ok(n) = token.parse::<i64>() {
+            Ok(Sexp::Int(n))
+        } else {
+            Ok(Sexp::Symbol(token.to_string()))
+        }
+    }
+}
+
+fn parse_tlk_root(root: &Sexp) -> Result<TlkLedger, ImportError> {
+    let items = root.as_list().ok_or_else(|| {
+        ImportError::TlkStructure("top-level TLK expression must be a list".into())
+    })?;
+
+    if items.first().and_then(Sexp::as_str) == Some("fiscal-year") {
+        return parse_fiscal_year_node("Tappio".into(), None, items);
+    }
+
+    let mut identity = String::from("Tappio");
+    let mut version = None;
+    let mut finances_node: Option<&Sexp> = None;
+
+    let mut i = 0;
+    while i + 1 < items.len() {
+        if let Some(key) = items[i].as_str() {
+            match key {
+                "identity" => {
+                    if let Some(v) = items[i + 1].as_str() {
+                        identity = v.to_string();
+                    }
+                }
+                "version" => {
+                    if let Some(v) = items[i + 1].as_str() {
+                        version = Some(v.to_string());
+                    }
+                }
+                "finances" => {
+                    finances_node = Some(&items[i + 1]);
+                }
+                _ => {}
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+
+    let fy_list = finances_node.and_then(Sexp::as_list).ok_or_else(|| {
+        ImportError::TlkStructure("missing 'finances' (fiscal-year ...) block".into())
+    })?;
+
+    parse_fiscal_year_node(identity, version, fy_list)
+}
+
+fn parse_fiscal_year_node(
+    identity: String,
+    version: Option<String>,
+    fy: &[Sexp],
+) -> Result<TlkLedger, ImportError> {
+    if fy.len() < 6 || fy[0].as_str() != Some("fiscal-year") {
+        return Err(ImportError::TlkStructure(
+            "expected (fiscal-year title start-date end-date chart-of-accounts journal)".into(),
+        ));
+    }
+
+    let title = fy[1]
+        .as_str()
+        .ok_or_else(|| ImportError::TlkStructure("fiscal-year title must be a string".into()))?
+        .to_string();
+    let start_date = parse_sexp_date(&fy[2])?;
+    let end_date = parse_sexp_date(&fy[3])?;
+
+    let accounts_raw = fy[4]
+        .as_list()
+        .ok_or_else(|| ImportError::TlkStructure("chart of accounts must be a list".into()))?;
+    let journal_raw = fy[5]
+        .as_list()
+        .ok_or_else(|| ImportError::TlkStructure("journal must be a list".into()))?;
+
+    let mut accounts = Vec::new();
+    let mut heading_counter = 1u32;
+
+    if accounts_raw.first().and_then(Sexp::as_str) == Some("account-map") {
+        // Real Tappio format: (account-map (account -1 "Vastaavaa" (...)) (account -1 "Vastattavaa" (...)) (account -1 "TULOS" (...)))
+        for branch in &accounts_raw[1..] {
+            parse_tappio_account_tree(
+                branch,
+                None,
+                TreeContext::default(),
+                &mut heading_counter,
+                &mut accounts,
+            )?;
+        }
+    } else {
+        // Flat / legacy simplified format: ((title 0 "...") (asset "1910" "Pankkitili") ...)
+        for node in accounts_raw {
+            if let Some(acc) = parse_flat_account_node(node, &mut heading_counter)? {
+                accounts.push(acc);
+            }
+        }
+    }
+
+    let mut documents = Vec::new();
+    let mut fallback_doc_no = 1u64;
+    for node in journal_raw {
+        if let Some(doc) = parse_document_node(node, &mut fallback_doc_no)? {
+            documents.push(doc);
+        }
+    }
+
+    Ok(TlkLedger {
+        identity,
+        version,
+        title,
+        start_date,
+        end_date,
+        accounts,
+        documents,
+    })
+}
+
+/// Inherited accounting classification while recursively walking Tappio's `(account-map ...)` tree.
+#[derive(Debug, Clone, Copy)]
+struct TreeContext {
+    account_type: AccountType,
+    report_group: ReportGroup,
+}
+
+impl Default for TreeContext {
+    fn default() -> Self {
+        Self {
+            account_type: AccountType::Asset,
+            report_group: ReportGroup::CashAndBank,
+        }
+    }
+}
+
+impl TreeContext {
+    fn refine_from_label(self, label: &str) -> Self {
+        let low = label.to_ascii_lowercase();
+        let low = low.as_str();
+
+        // Top-level balance sheet & income statement roots
+        if low == "vastaavaa" {
+            return Self {
+                account_type: AccountType::Asset,
+                report_group: ReportGroup::FixedAssets,
+            };
+        }
+        if low == "vastattavaa" {
+            return Self {
+                account_type: AccountType::Liability,
+                report_group: ReportGroup::ShortTermLiabilities,
+            };
+        }
+        if low == "tulos" || low.contains("tuloslaskelma") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::OtherOperatingExpenses,
+            };
+        }
+
+        // Assets sub-sections
+        if self.account_type == AccountType::Asset
+            && (low.contains("pysyvät vastaavat")
+                || low.contains("aineettomat")
+                || low.contains("aineelliset")
+                || low.contains("sijoitukset"))
+        {
+            return Self {
+                account_type: AccountType::Asset,
+                report_group: ReportGroup::FixedAssets,
+            };
+        }
+        if low.contains("vaihto-omaisuus") {
+            return Self {
+                account_type: AccountType::Asset,
+                report_group: ReportGroup::Inventory,
+            };
+        }
+        if low.contains("rahat ja pankki") {
+            return Self {
+                account_type: AccountType::Asset,
+                report_group: ReportGroup::CashAndBank,
+            };
+        }
+        if low.contains("saamiset") && self.account_type == AccountType::Asset {
+            return Self {
+                account_type: AccountType::Asset,
+                report_group: ReportGroup::Receivables,
+            };
+        }
+
+        // Equity & Liabilities sub-sections
+        if low.contains("oma pääoma") || low.contains("tilikauden voitto") {
+            return Self {
+                account_type: AccountType::Equity,
+                report_group: ReportGroup::Equity,
+            };
+        }
+        if low.contains("tilinpäätössiirtojen kertymä") || low.contains("pakolliset varaukset") {
+            return Self {
+                account_type: AccountType::Liability,
+                report_group: ReportGroup::Appropriations,
+            };
+        }
+        if low.contains("vieras pääoma") {
+            return Self {
+                account_type: AccountType::Liability,
+                report_group: ReportGroup::ShortTermLiabilities,
+            };
+        }
+        if low.contains("pitkäaikaine") && self.account_type == AccountType::Liability {
+            return Self {
+                account_type: AccountType::Liability,
+                report_group: ReportGroup::LongTermLiabilities,
+            };
+        }
+        if low.contains("lyhytaikaine") && self.account_type == AccountType::Liability {
+            return Self {
+                account_type: AccountType::Liability,
+                report_group: ReportGroup::ShortTermLiabilities,
+            };
+        }
+
+        // Income statement sub-sections
+        if low.contains("myyntituotot") || low.contains("liikevaihto") || low.contains("varsinaisen toiminnan tuotot") {
+            return Self {
+                account_type: AccountType::Revenue,
+                report_group: ReportGroup::Revenue,
+            };
+        }
+        if low.contains("muut tuotot") || low.contains("satunnaiset tuotot") || low.contains("varainhankinta") || low.contains("avustukset") {
+            return Self {
+                account_type: AccountType::Revenue,
+                report_group: ReportGroup::OtherOperatingIncome,
+            };
+        }
+        if low.contains("materiaalit ja palvelut") || low.contains("aineet, tarvikkeet") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::MaterialsAndServices,
+            };
+        }
+        if low.contains("henkilöstökulut") || low.contains("palkat ja palkkiot") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::PersonnelExpenses,
+            };
+        }
+        if low.contains("poistot") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::Depreciation,
+            };
+        }
+        if low.contains("liiketoiminnan muut kulut") || low.contains("satunnaiset kulut") || low.contains("tilinpäätössiirrot") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::OtherOperatingExpenses,
+            };
+        }
+        if low.contains("rahoitustuotot ja -kulut") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::FinancialIncomeAndExpenses,
+            };
+        }
+        if self.report_group == ReportGroup::FinancialIncomeAndExpenses {
+            if low.contains("tuotot") || low.contains("tuotto") {
+                return Self {
+                    account_type: AccountType::Revenue,
+                    report_group: ReportGroup::FinancialIncomeAndExpenses,
+                };
+            }
+            if low.contains("kulut") || low.contains("kulu") || low.contains("arvonalentumi") {
+                return Self {
+                    account_type: AccountType::Expense,
+                    report_group: ReportGroup::FinancialIncomeAndExpenses,
+                };
+            }
+        }
+        if low.contains("tuloverot") || low.contains("välittömät verot") {
+            return Self {
+                account_type: AccountType::Expense,
+                report_group: ReportGroup::IncomeTaxes,
+            };
+        }
+
+        self
+    }
+}
+
+/// Recursively parse authentic Tappio `(account <int> "<name>" (<children...>) [(vat ...)])` nodes.
+fn parse_tappio_account_tree(
+    node: &Sexp,
+    parent_code: Option<&str>,
+    ctx: TreeContext,
+    heading_counter: &mut u32,
+    out: &mut Vec<TlkAccount>,
+) -> Result<(), ImportError> {
+    let Some(list) = node.as_list() else {
+        return Ok(());
+    };
+    if list.first().and_then(Sexp::as_str) != Some("account") || list.len() < 3 {
+        return Ok(());
+    }
+
+    let acc_num = list[1].as_int();
+    let name = list[2]
+        .as_str()
+        .ok_or_else(|| ImportError::TlkStructure("Tappio account node missing name string".into()))?
+        .to_string();
+
+    let refined_ctx = ctx.refine_from_label(&name);
+
+    let (code, is_heading) = match acc_num {
+        Some(n) if n < 0 => {
+            let hcode = format!("TLK-H{:03}", *heading_counter);
+            *heading_counter += 1;
+            (hcode, true)
+        }
+        Some(n) => (n.to_string(), false),
+        None => {
+            let s = list[1].as_str().unwrap_or("").trim().to_string();
+            if s.is_empty() {
+                let hcode = format!("TLK-H{:03}", *heading_counter);
+                *heading_counter += 1;
+                (hcode, true)
+            } else {
+                (s, false)
+            }
+        }
+    };
+
+    let mut children_slice: &[Sexp] = &[];
+    let mut vat_code: Option<String> = None;
+    let mut opening_balance = Decimal::ZERO;
+
+    for extra in &list[3..] {
+        if let Some(sub) = extra.as_list() {
+            match sub.first().and_then(Sexp::as_str) {
+                Some("vat") => {
+                    vat_code = parse_tappio_vat_tag(sub, refined_ctx.account_type);
+                }
+                Some("money") => {
+                    opening_balance = parse_sexp_money(extra)?;
+                }
+                _ => {
+                    // Children list: `()` or `((account ...) ...)`
+                    children_slice = sub;
+                }
+            }
+        }
+    }
+
+    // Avoid duplicate codes if a `.tlk` file defines the same number twice
+    if !out.iter().any(|a| a.code == code) {
+        out.push(TlkAccount {
+            code: code.clone(),
+            name,
+            account_type: refined_ctx.account_type,
+            report_group: refined_ctx.report_group,
+            parent_code: parent_code.map(str::to_string),
+            is_heading,
+            opening_balance,
+            vat_code,
+        });
+    }
+
+    for child in children_slice {
+        parse_tappio_account_tree(child, Some(&code), refined_ctx, heading_counter, out)?;
+    }
+
+    Ok(())
+}
+
+/// Parse Tappio VAT tags such as:
+/// - `(vat sales 2400)` -> `Some("ALV24")`
+/// - `(vat sales 2550)` -> `Some("ALV255")`
+/// - `(vat sales 1400)` -> `Some("ALV14")`
+/// - `(vat sales 1000)` -> `Some("ALV10")`
+/// - `(vat sales 0)` -> `Some("ALV0")`
+/// - `(vat purchase 2400)` -> `Some("OSTO24")`
+/// - `(vat debit)` / `(vat credit 2400)` / `(vat payments)` -> `None` (VAT balance sheet account)
+fn parse_tappio_vat_tag(sub: &[Sexp], account_type: AccountType) -> Option<String> {
+    if sub.len() < 2 {
+        return None;
+    }
+    match sub[1].as_str() {
+        Some("sales") => {
+            let bps = sub.get(2).and_then(Sexp::as_int)?;
+            map_basis_points_to_vat_code(bps, true)
+        }
+        Some("purchase") => {
+            let bps = sub.get(2).and_then(Sexp::as_int)?;
+            map_basis_points_to_vat_code(bps, false)
+        }
+        Some("debit" | "credit" | "payments") => None,
+        // Simplified format `(vat 14)` or `(vat 25.5)` (where sub[1] may be Sexp::Int or Symbol)
+        _ => map_simple_vat_rate(&sub[1], account_type),
+    }
+}
+
+fn map_basis_points_to_vat_code(bps: i64, is_sales: bool) -> Option<String> {
+    match (is_sales, bps) {
+        (true, 2550) => Some("ALV255".into()),
+        (true, 2400) => Some("ALV24".into()),
+        (true, 1400) => Some("ALV14".into()),
+        (true, 1000) => Some("ALV10".into()),
+        (_, 0) => Some("ALV0".into()),
+        (false, 2550) => Some("OSTO255".into()),
+        (false, 2400) => Some("OSTO24".into()),
+        (false, 1400) => Some("OSTO14".into()),
+        (false, 1000) => Some("OSTO10".into()),
+        _ => None,
+    }
+}
+
+fn map_simple_vat_rate(node: &Sexp, ty: AccountType) -> Option<String> {
+    let raw = match node {
+        Sexp::Int(n) => n.to_string(),
+        Sexp::Symbol(s) | Sexp::Str(s) => s.replace(',', "."),
+        _ => return None,
+    };
+    let is_sales = ty == AccountType::Revenue;
+    match raw.as_str() {
+        "25.5" | "255" | "2550" => Some(if is_sales { "ALV255" } else { "OSTO255" }.into()),
+        "24" | "24.0" | "2400" => Some(if is_sales { "ALV24" } else { "OSTO24" }.into()),
+        "14" | "14.0" | "1400" => Some(if is_sales { "ALV14" } else { "OSTO14" }.into()),
+        "10" | "10.0" | "1000" => Some(if is_sales { "ALV10" } else { "OSTO10" }.into()),
+        "0" | "0.0" => Some("ALV0".into()),
+        _ => None,
+    }
+}
+
+fn parse_flat_account_node(
+    node: &Sexp,
+    heading_counter: &mut u32,
+) -> Result<Option<TlkAccount>, ImportError> {
+    let Some(list) = node.as_list() else {
+        return Ok(None);
+    };
+    let Some(tag) = list.first().and_then(Sexp::as_str) else {
+        return Ok(None);
+    };
+
+    if matches!(tag, "title" | "heading" | "group" | "header") {
+        let name = list
+            .iter()
+            .rev()
+            .find_map(|x| match x {
+                Sexp::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "Otsikko".into());
+        let code = format!("TLK-H{:03}", *heading_counter);
+        *heading_counter += 1;
+        return Ok(Some(TlkAccount {
+            code,
+            name,
+            account_type: AccountType::Asset,
+            report_group: ReportGroup::FixedAssets,
+            parent_code: None,
+            is_heading: true,
+            opening_balance: Decimal::ZERO,
+            vat_code: None,
+        }));
+    }
+
+    let (account_type, rest) = if tag == "account" && list.len() >= 4 {
+        let ty_str = list[1].as_str().unwrap_or("asset");
+        (parse_tlk_account_type(ty_str), &list[2..])
+    } else if let Some(ty) = try_parse_tlk_account_type(tag) {
+        (ty, &list[1..])
+    } else {
+        return Ok(None);
+    };
+
+    if rest.len() < 2 {
+        return Err(ImportError::TlkStructure(format!(
+            "account entry '{tag}' missing code or name"
+        )));
+    }
+
+    let code = match &rest[0] {
+        Sexp::Int(n) => n.to_string(),
+        Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
+        _ => {
+            return Err(ImportError::TlkStructure(
+                "account code must be string or integer".into(),
+            ))
+        }
+    };
+    let name = rest[1]
+        .as_str()
+        .ok_or_else(|| ImportError::TlkStructure(format!("account {code} missing name")))?
+        .to_string();
+
+    let mut opening_balance = Decimal::ZERO;
+    let mut vat_code = None;
+    for extra in &rest[2..] {
+        if let Some(sub) = extra.as_list() {
+            match sub.first().and_then(Sexp::as_str) {
+                Some("money") => opening_balance = parse_sexp_money(extra)?,
+                Some("vat") => vat_code = parse_tappio_vat_tag(sub, account_type),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(Some(TlkAccount {
+        report_group: infer_report_group(&code, account_type),
+        code,
+        name,
+        account_type,
+        parent_code: None,
+        is_heading: false,
+        opening_balance,
+        vat_code,
+    }))
+}
+
+fn try_parse_tlk_account_type(s: &str) -> Option<AccountType> {
+    match s.to_ascii_lowercase().as_str() {
+        "asset" | "assets" | "vastaavaa" => Some(AccountType::Asset),
+        "liability" | "liabilities" | "vastattavaa" | "debt" => Some(AccountType::Liability),
+        "equity" | "capital" | "oma-paaoma" => Some(AccountType::Equity),
+        "income" | "revenue" | "profit" | "tuotto" => Some(AccountType::Revenue),
+        "expense" | "expenses" | "cost" | "loss" | "kulu" => Some(AccountType::Expense),
+        _ => None,
+    }
+}
+
+fn parse_tlk_account_type(s: &str) -> AccountType {
+    try_parse_tlk_account_type(s).unwrap_or(AccountType::Expense)
+}
+
+fn parse_sexp_date(node: &Sexp) -> Result<NaiveDate, ImportError> {
+    let list = node
+        .as_list()
+        .ok_or_else(|| ImportError::InvalidDate("expected (date Y M D)".into()))?;
+    if list.len() != 4 || list[0].as_str() != Some("date") {
+        return Err(ImportError::InvalidDate(
+            "date must be (date YYYY MM DD)".into(),
+        ));
+    }
+    let y = list[1]
+        .as_int()
+        .ok_or_else(|| ImportError::InvalidDate("invalid year".into()))? as i32;
+    let m = list[2]
+        .as_int()
+        .ok_or_else(|| ImportError::InvalidDate("invalid month".into()))? as u32;
+    let d = list[3]
+        .as_int()
+        .ok_or_else(|| ImportError::InvalidDate("invalid day".into()))? as u32;
+    NaiveDate::from_ymd_opt(y, m, d)
+        .ok_or_else(|| ImportError::InvalidDate(format!("{y}-{m:02}-{d:02}")))
+}
+
+fn parse_sexp_money(node: &Sexp) -> Result<Decimal, ImportError> {
+    let list = node
+        .as_list()
+        .ok_or_else(|| ImportError::InvalidDecimal("expected (money CENTS)".into()))?;
+    if list.len() != 2 || list[0].as_str() != Some("money") {
+        return Err(ImportError::InvalidDecimal(
+            "money must be (money CENTS)".into(),
+        ));
+    }
+    let cents = list[1]
+        .as_int()
+        .ok_or_else(|| ImportError::InvalidDecimal("money cents must be integer".into()))?;
+    Ok(from_cents(cents))
+}
+
+fn parse_document_node(
+    node: &Sexp,
+    fallback_no: &mut u64,
+) -> Result<Option<TlkDocument>, ImportError> {
+    let Some(list) = node.as_list() else {
+        return Ok(None);
+    };
+    let Some(tag) = list.first().and_then(Sexp::as_str) else {
+        return Ok(None);
+    };
+    if !matches!(tag, "document" | "voucher" | "event" | "receipt" | "tosite") {
+        return Ok(None);
+    }
+
+    let mut original_number: Option<u64> = None;
+    let mut date: Option<NaiveDate> = None;
+    let mut description = String::new();
+    let mut lines = Vec::new();
+
+    for item in &list[1..] {
+        match item {
+            Sexp::Int(n) if original_number.is_none() && *n >= 0 => {
+                original_number = Some(*n as u64);
+            }
+            Sexp::Str(s) if description.is_empty() => {
+                description = s.clone();
+            }
+            Sexp::List(sub) => match sub.first().and_then(Sexp::as_str) {
+                Some("date") => {
+                    date = Some(parse_sexp_date(item)?);
+                }
+                Some("entry" | "posting" | "line" | "vienti") => {
+                    lines.push(parse_tagged_entry_line(sub)?);
+                }
+                // Nested list of entries:
+                // - Authentic Tappio: `((1931 (money 14)) (8100 (money -14)))`
+                // - Tagged list: `((entry "1910" (money 5000)) ...)`
+                _ => {
+                    for maybe_entry in sub {
+                        if let Some(el) = maybe_entry.as_list() {
+                            if matches!(
+                                el.first().and_then(Sexp::as_str),
+                                Some("entry" | "posting" | "line" | "vienti")
+                            ) {
+                                lines.push(parse_tagged_entry_line(el)?);
+                            } else if is_tappio_money_pair(el) {
+                                lines.push(parse_tappio_money_pair(el)?);
+                            }
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    let doc_no = original_number.unwrap_or_else(|| {
+        let n = *fallback_no;
+        *fallback_no += 1;
+        n
+    });
+    let date = date.ok_or_else(|| {
+        ImportError::TlkStructure(format!("document #{doc_no} missing (date Y M D)"))
+    })?;
+
+    Ok(Some(TlkDocument {
+        original_number: doc_no,
+        date,
+        description,
+        lines,
+    }))
+}
+
+/// Checks whether a list is an authentic Tappio posting pair: `(<account_code> (money <cents>))`.
+fn is_tappio_money_pair(el: &[Sexp]) -> bool {
+    el.len() >= 2
+        && el[1]
+            .as_list()
+            .and_then(|m| m.first())
+            .and_then(Sexp::as_str)
+            == Some("money")
+}
+
+fn parse_tappio_money_pair(el: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
+    let account_code = match &el[0] {
+        Sexp::Int(n) => n.to_string(),
+        Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
+        _ => {
+            return Err(ImportError::TlkStructure(
+                "Tappio event posting account code must be integer or string".into(),
+            ))
+        }
+    };
+    let signed_amount = parse_sexp_money(&el[1])?;
+    let (side, amount) = if signed_amount.is_sign_negative() {
+        (Side::Credit, signed_amount.abs())
+    } else {
+        (Side::Debit, signed_amount)
+    };
+    let description = el.get(2).and_then(Sexp::as_str).map(str::to_string);
+    Ok(TlkEntryLine {
+        account_code,
+        side,
+        amount,
+        description,
+    })
+}
+
+fn parse_tagged_entry_line(sub: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
+    if sub.len() < 3 {
+        return Err(ImportError::TlkStructure(
+            "entry requires account code and (money CENTS)".into(),
+        ));
+    }
+    let account_code = match &sub[1] {
+        Sexp::Int(n) => n.to_string(),
+        Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
+        _ => {
+            return Err(ImportError::TlkStructure(
+                "entry account code must be string or integer".into(),
+            ))
+        }
+    };
+    let signed_amount = parse_sexp_money(&sub[2])?;
+    let (side, amount) = if signed_amount.is_sign_negative() {
+        (Side::Credit, signed_amount.abs())
+    } else {
+        (Side::Debit, signed_amount)
+    };
+    let description = sub.get(3).and_then(Sexp::as_str).map(str::to_string);
+    Ok(TlkEntryLine {
+        account_code,
+        side,
+        amount,
+        description,
+    })
+}
+
+fn infer_report_group(code: &str, ty: AccountType) -> ReportGroup {
+    let prefix = code.chars().take(2).collect::<String>();
+    match (ty, prefix.as_str()) {
+        (AccountType::Asset, "10" | "11" | "12" | "13" | "14") => ReportGroup::FixedAssets,
+        (AccountType::Asset, "15") => ReportGroup::Inventory,
+        (AccountType::Asset, "16" | "17" | "18") => ReportGroup::Receivables,
+        (AccountType::Asset, "19") => ReportGroup::CashAndBank,
+        (AccountType::Equity, _) => ReportGroup::Equity,
+        (AccountType::Liability, "25" | "26" | "27") => ReportGroup::LongTermLiabilities,
+        (AccountType::Liability, _) => ReportGroup::ShortTermLiabilities,
+        (AccountType::Revenue, "34" | "38" | "39") => ReportGroup::OtherOperatingIncome,
+        (AccountType::Revenue, "80" | "81" | "90" | "91" | "92") => {
+            ReportGroup::FinancialIncomeAndExpenses
+        }
+        (AccountType::Revenue, _) => ReportGroup::Revenue,
+        (
+            AccountType::Expense,
+            "40" | "41" | "42" | "43" | "44" | "45" | "46" | "47" | "48" | "49",
+        ) => ReportGroup::MaterialsAndServices,
+        (
+            AccountType::Expense,
+            "50" | "51" | "52" | "53" | "54" | "55" | "56" | "57" | "58" | "59" | "60" | "61"
+            | "62" | "63" | "64" | "65" | "66" | "67",
+        ) => ReportGroup::PersonnelExpenses,
+        (AccountType::Expense, "68" | "69") => ReportGroup::Depreciation,
+        (AccountType::Expense, "80" | "81" | "82" | "83" | "84" | "95") => {
+            ReportGroup::FinancialIncomeAndExpenses
+        }
+        (AccountType::Expense, "94" | "99") => ReportGroup::IncomeTaxes,
+        (AccountType::Expense, _) => ReportGroup::OtherOperatingExpenses,
+        (AccountType::Asset, _) => ReportGroup::CashAndBank,
+    }
+}

@@ -1,0 +1,604 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::DomainError;
+
+/// Supported built-in Finnish chart-of-accounts templates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TemplateKind {
+    /// Commercial company / sole proprietor (*Liikekirjuri* — Oy / Tmi).
+    Liikekirjuri,
+    /// Finnish registered association (*Yhdistys ry*).
+    Yhdistys,
+    /// Finnish housing company (*Asunto-osakeyhtiö*).
+    AsuntoOy,
+    /// Imported or custom chart of accounts.
+    Custom,
+}
+
+impl TemplateKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Liikekirjuri => "liikekirjuri",
+            Self::Yhdistys => "yhdistys",
+            Self::AsuntoOy => "asunto-oy",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "liikekirjuri" | "oy" | "tmi" => Some(Self::Liikekirjuri),
+            "yhdistys" | "ry" => Some(Self::Yhdistys),
+            "asunto-oy" | "asunto_oy" | "asuntooy" | "asoy" => Some(Self::AsuntoOy),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Organization metadata stored inside a single `.kirja` ledger file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Organization {
+    pub name: String,
+    /// Finnish Business ID (*Y-tunnus*), e.g. `1234567-8`. Optional for unregistered associations.
+    pub business_id: Option<String>,
+    /// Municipality of domicile (*Kotipaikka*).
+    pub domicile: Option<String>,
+    pub template_kind: TemplateKind,
+    /// Reporting currency, always `"EUR"` for Finnish statutory bookkeeping.
+    pub currency: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Fundamental double-entry account class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountType {
+    /// *Vastaavaa* (Assets) — debit-normal.
+    Asset,
+    /// *Vieras pääoma* (Liabilities) — credit-normal.
+    Liability,
+    /// *Oma pääoma* (Equity) — credit-normal.
+    Equity,
+    /// *Tuotot* (Revenue / Income) — credit-normal.
+    Revenue,
+    /// *Kulut* (Expenses) — debit-normal.
+    Expense,
+}
+
+impl AccountType {
+    /// Normal balance side of the account type.
+    pub fn normal_side(&self) -> Side {
+        match self {
+            Self::Asset | Self::Expense => Side::Debit,
+            Self::Liability | Self::Equity | Self::Revenue => Side::Credit,
+        }
+    }
+
+    pub fn is_balance_sheet(&self) -> bool {
+        matches!(self, Self::Asset | Self::Liability | Self::Equity)
+    }
+
+    pub fn is_income_statement(&self) -> bool {
+        matches!(self, Self::Revenue | Self::Expense)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Liability => "liability",
+            Self::Equity => "equity",
+            Self::Revenue => "revenue",
+            Self::Expense => "expense",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "asset" | "assets" | "vastaavaa" => Some(Self::Asset),
+            "liability" | "liabilities" | "vieras_paaoma" | "velat" => Some(Self::Liability),
+            "equity" | "oma_paaoma" => Some(Self::Equity),
+            "revenue" | "income" | "tuotot" => Some(Self::Revenue),
+            "expense" | "expenses" | "kulut" => Some(Self::Expense),
+            _ => None,
+        }
+    }
+}
+
+/// Statutory Finnish financial statement grouping (*Kirjanpitoasetus 1339/1997*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportGroup {
+    // --- Tase: Vastaavaa (Assets) ---
+    FixedAssets,
+    Inventory,
+    Receivables,
+    CashAndBank,
+
+    // --- Tase: Vastattavaa (Equity & Liabilities) ---
+    Equity,
+    Appropriations,
+    LongTermLiabilities,
+    ShortTermLiabilities,
+
+    // --- Tuloslaskelma (Income Statement) ---
+    Revenue,
+    OtherOperatingIncome,
+    MaterialsAndServices,
+    PersonnelExpenses,
+    Depreciation,
+    OtherOperatingExpenses,
+    FinancialIncomeAndExpenses,
+    IncomeTaxes,
+}
+
+impl ReportGroup {
+    pub fn fi_label(&self) -> &'static str {
+        match self {
+            Self::FixedAssets => "Pysyvät vastaavat",
+            Self::Inventory => "Vaihto-omaisuus",
+            Self::Receivables => "Saamiset",
+            Self::CashAndBank => "Rahat ja pankkisaamiset",
+            Self::Equity => "Oma pääoma",
+            Self::Appropriations => "Tilinpäätössiirtojen kertymä ja varaukset",
+            Self::LongTermLiabilities => "Pitkäaikainen vieras pääoma",
+            Self::ShortTermLiabilities => "Lyhytaikainen vieras pääoma",
+            Self::Revenue => "Liikevaihto / Varsinaisen toiminnan tuotot",
+            Self::OtherOperatingIncome => "Liiketoiminnan muut tuotot",
+            Self::MaterialsAndServices => "Materiaalit ja palvelut",
+            Self::PersonnelExpenses => "Henkilöstökulut",
+            Self::Depreciation => "Poistot ja arvonalentumiset",
+            Self::OtherOperatingExpenses => "Liiketoiminnan muut kulut",
+            Self::FinancialIncomeAndExpenses => "Rahoitustuotot ja -kulut",
+            Self::IncomeTaxes => "Tuloverot",
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::FixedAssets => "fixed_assets",
+            Self::Inventory => "inventory",
+            Self::Receivables => "receivables",
+            Self::CashAndBank => "cash_and_bank",
+            Self::Equity => "equity",
+            Self::Appropriations => "appropriations",
+            Self::LongTermLiabilities => "long_term_liabilities",
+            Self::ShortTermLiabilities => "short_term_liabilities",
+            Self::Revenue => "revenue",
+            Self::OtherOperatingIncome => "other_operating_income",
+            Self::MaterialsAndServices => "materials_and_services",
+            Self::PersonnelExpenses => "personnel_expenses",
+            Self::Depreciation => "depreciation",
+            Self::OtherOperatingExpenses => "other_operating_expenses",
+            Self::FinancialIncomeAndExpenses => "financial_income_and_expenses",
+            Self::IncomeTaxes => "income_taxes",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fixed_assets" => Some(Self::FixedAssets),
+            "inventory" => Some(Self::Inventory),
+            "receivables" => Some(Self::Receivables),
+            "cash_and_bank" => Some(Self::CashAndBank),
+            "equity" => Some(Self::Equity),
+            "appropriations" => Some(Self::Appropriations),
+            "long_term_liabilities" => Some(Self::LongTermLiabilities),
+            "short_term_liabilities" => Some(Self::ShortTermLiabilities),
+            "revenue" => Some(Self::Revenue),
+            "other_operating_income" => Some(Self::OtherOperatingIncome),
+            "materials_and_services" => Some(Self::MaterialsAndServices),
+            "personnel_expenses" => Some(Self::PersonnelExpenses),
+            "depreciation" => Some(Self::Depreciation),
+            "other_operating_expenses" => Some(Self::OtherOperatingExpenses),
+            "financial_income_and_expenses" => Some(Self::FinancialIncomeAndExpenses),
+            "income_taxes" => Some(Self::IncomeTaxes),
+            _ => None,
+        }
+    }
+
+    pub fn default_for(account_type: AccountType) -> Self {
+        match account_type {
+            AccountType::Asset => Self::CashAndBank,
+            AccountType::Liability => Self::ShortTermLiabilities,
+            AccountType::Equity => Self::Equity,
+            AccountType::Revenue => Self::Revenue,
+            AccountType::Expense => Self::OtherOperatingExpenses,
+        }
+    }
+}
+
+/// Account entry in the chart of accounts (*tilikartta*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub code: String,
+    pub name: String,
+    pub account_type: AccountType,
+    pub parent_code: Option<String>,
+    /// Structural heading used only for report hierarchy; cannot receive postings.
+    pub is_heading: bool,
+    pub default_vat_code: Option<String>,
+    pub report_group: ReportGroup,
+    pub is_active: bool,
+}
+
+/// Direction of a VAT treatment (*ALV-käsittely*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VatDirection {
+    /// Domestic sales VAT (*Kotimaan myynnin ALV*).
+    Sales,
+    /// Deductible domestic purchase VAT (*Vähennettävä ostojen ALV*).
+    Purchase,
+    /// EU / construction reverse charge (*Käännetty verovelvollisuus*).
+    ReverseCharge,
+    /// Zero-rated or tax-exempt (*Veroton / 0 %*).
+    Exempt,
+}
+
+impl VatDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sales => "sales",
+            Self::Purchase => "purchase",
+            Self::ReverseCharge => "reverse_charge",
+            Self::Exempt => "exempt",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "sales" => Some(Self::Sales),
+            "purchase" => Some(Self::Purchase),
+            "reverse_charge" => Some(Self::ReverseCharge),
+            "exempt" => Some(Self::Exempt),
+            _ => None,
+        }
+    }
+}
+
+/// Finnish VAT rate & reporting classification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VatCode {
+    pub code: String,
+    pub description: String,
+    /// Tax rate in percentage points (e.g., `25.5`, `14`, `10`, `0`).
+    #[serde(with = "rust_decimal::serde::str")]
+    pub rate: Decimal,
+    pub direction: VatDirection,
+    /// Optional VAT payable/receivable ledger account (e.g., `2939` or `1763`).
+    pub vat_account_code: Option<String>,
+    pub is_active: bool,
+}
+
+/// Lock state of a financial year or VAT period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeriodStatus {
+    Open,
+    Locked,
+}
+
+impl PeriodStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Locked => "locked",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "open" => Some(Self::Open),
+            "locked" | "closed" => Some(Self::Locked),
+            _ => None,
+        }
+    }
+}
+
+/// Financial period (*Tilikausi*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalYear {
+    pub id: String,
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub status: PeriodStatus,
+    pub locked_at: Option<DateTime<Utc>>,
+}
+
+/// Period lock for a VAT reporting period (*ALV-verokausi*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodLock {
+    pub id: String,
+    pub fiscal_year_id: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub status: PeriodStatus,
+    pub locked_at: Option<DateTime<Utc>>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub net_vat_payable: Option<Decimal>,
+}
+
+/// Voucher series (*Tositelaji*), e.g., `MU` (Muistiotosite), `MY` (Myynti), `OS` (Osto), `PA` (Pankki).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoucherSeries {
+    pub code: String,
+    pub name: String,
+}
+
+/// Double-entry posting side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Debit,
+    Credit,
+}
+
+impl Side {
+    pub fn opposite(&self) -> Self {
+        match self {
+            Self::Debit => Self::Credit,
+            Self::Credit => Self::Debit,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Debit => "debit",
+            Self::Credit => "credit",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "d" | "dr" | "debit" | "debet" => Some(Self::Debit),
+            "c" | "cr" | "credit" | "kredit" => Some(Self::Credit),
+            _ => None,
+        }
+    }
+}
+
+/// Unvalidated posting line input before committing a voucher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoucherLineDraft {
+    pub account_code: String,
+    pub side: Side,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub description: Option<String>,
+    pub vat_code: Option<String>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub vat_rate: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub vat_amount: Option<Decimal>,
+}
+
+impl VoucherLineDraft {
+    pub fn debit(account_code: impl Into<String>, amount: Decimal) -> Self {
+        Self {
+            account_code: account_code.into(),
+            side: Side::Debit,
+            amount,
+            description: None,
+            vat_code: None,
+            vat_rate: None,
+            vat_amount: None,
+        }
+    }
+
+    pub fn credit(account_code: impl Into<String>, amount: Decimal) -> Self {
+        Self {
+            account_code: account_code.into(),
+            side: Side::Credit,
+            amount,
+            description: None,
+            vat_code: None,
+            vat_rate: None,
+            vat_amount: None,
+        }
+    }
+
+    pub fn with_description(mut self, desc: impl Into<String>) -> Self {
+        self.description = Some(desc.into());
+        self
+    }
+
+    pub fn with_vat(
+        mut self,
+        vat_code: impl Into<String>,
+        vat_rate: Decimal,
+        vat_amount: Decimal,
+    ) -> Self {
+        self.vat_code = Some(vat_code.into());
+        self.vat_rate = Some(vat_rate);
+        self.vat_amount = Some(vat_amount);
+        self
+    }
+}
+
+/// Unvalidated voucher draft (*tositeluonnos*) prior to invariant enforcement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoucherDraft {
+    pub fiscal_year_id: String,
+    pub series_code: String,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub reference: Option<String>,
+    /// Set when this voucher reverses or corrects a previously committed voucher (*korjaustosite*).
+    pub corrects_voucher_id: Option<String>,
+    pub lines: Vec<VoucherLineDraft>,
+}
+
+/// Committed, immutable posting line (*vientirivi*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoucherLine {
+    pub id: String,
+    pub line_no: u32,
+    pub account_code: String,
+    pub side: Side,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub description: Option<String>,
+    pub vat_code: Option<String>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub vat_rate: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub vat_amount: Option<Decimal>,
+}
+
+/// Committed, immutable voucher (*tosite*) satisfying all Kirjanpitolaki invariants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voucher {
+    pub id: String,
+    pub fiscal_year_id: String,
+    pub series_code: String,
+    /// Gapless, strictly monotonic number within `(fiscal_year_id, series_code)`.
+    pub voucher_number: u64,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub reference: Option<String>,
+    pub corrects_voucher_id: Option<String>,
+    pub committed_at: DateTime<Utc>,
+    pub lines: Vec<VoucherLine>,
+}
+
+impl Voucher {
+    /// Human-readable display code, e.g. `MU-0001`.
+    pub fn display_number(&self) -> String {
+        format!("{}-{:04}", self.series_code, self.voucher_number)
+    }
+
+    pub fn total_debit(&self) -> Decimal {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Debit)
+            .map(|l| l.amount)
+            .fold(Decimal::ZERO, |acc, x| acc + x)
+    }
+
+    pub fn total_credit(&self) -> Decimal {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Credit)
+            .map(|l| l.amount)
+            .fold(Decimal::ZERO, |acc, x| acc + x)
+    }
+
+    /// Build a reversing *korjaustosite* draft that exactly negates every posting line of this voucher
+    /// while referencing `corrects_voucher_id = Some(self.id)`.
+    pub fn build_reversal_draft(
+        &self,
+        reversal_date: NaiveDate,
+        series_code: impl Into<String>,
+        custom_description: Option<String>,
+    ) -> VoucherDraft {
+        let description = custom_description.unwrap_or_else(|| {
+            format!(
+                "Korjaustosite (peruutus): {} — {}",
+                self.display_number(),
+                self.description
+            )
+        });
+        let lines = self
+            .lines
+            .iter()
+            .map(|line| VoucherLineDraft {
+                account_code: line.account_code.clone(),
+                side: line.side.opposite(),
+                amount: line.amount,
+                description: line.description.clone(),
+                vat_code: line.vat_code.clone(),
+                vat_rate: line.vat_rate,
+                vat_amount: line.vat_amount.map(|v| -v),
+            })
+            .collect();
+
+        VoucherDraft {
+            fiscal_year_id: self.fiscal_year_id.clone(),
+            series_code: series_code.into(),
+            entry_date: reversal_date,
+            description,
+            reference: self.reference.clone(),
+            corrects_voucher_id: Some(self.id.clone()),
+            lines,
+        }
+    }
+}
+
+/// Allowed MIME types for source receipts stored in the `.kirja` receipt vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReceiptMimeType {
+    Pdf,
+    Jpeg,
+    Png,
+}
+
+impl ReceiptMimeType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
+    }
+
+    pub fn from_mime(mime: &str) -> Result<Self, DomainError> {
+        match mime.trim().to_ascii_lowercase().as_str() {
+            "application/pdf" => Ok(Self::Pdf),
+            "image/jpeg" | "image/jpg" => Ok(Self::Jpeg),
+            "image/png" => Ok(Self::Png),
+            other => Err(DomainError::UnsupportedReceiptMimeType(other.to_string())),
+        }
+    }
+
+    pub fn from_filename(filename: &str) -> Result<Self, DomainError> {
+        let lower = filename.to_ascii_lowercase();
+        if lower.ends_with(".pdf") {
+            Ok(Self::Pdf)
+        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            Ok(Self::Jpeg)
+        } else if lower.ends_with(".png") {
+            Ok(Self::Png)
+        } else {
+            Err(DomainError::UnsupportedReceiptMimeType(filename.to_string()))
+        }
+    }
+}
+
+/// Receipt metadata stored inside `.kirja` (without loading full binary content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptMeta {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub sha256_hex: String,
+    pub byte_size: u64,
+    pub uploaded_at: DateTime<Utc>,
+}
+
+/// Full receipt attachment including raw bytes verified by SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Receipt {
+    pub meta: ReceiptMeta,
+    pub content: Vec<u8>,
+}
+
+/// Result of running a full integrity audit (`kirja check`) on a `.kirja` ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrityCheckReport {
+    pub ok: bool,
+    pub vouchers_checked: usize,
+    pub receipts_checked: usize,
+    pub triggers_verified: usize,
+    pub issues: Vec<IntegrityIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrityIssue {
+    pub check: String,
+    pub message: String,
+}

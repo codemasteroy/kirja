@@ -1,0 +1,744 @@
+/* kirja — Keyboard-first Finnish Double-Entry Bookkeeping UI */
+const invoke = (cmd, args = {}) => {
+  if (!window.__TAURI__ || !window.__TAURI__.core) {
+    return Promise.reject(new Error("Tauri runtime ei ole saatavilla (aja sovellus Tauri-ikkunassa)."));
+  }
+  return window.__TAURI__.core.invoke(cmd, args);
+};
+
+let snapshot = null;
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(message, isError = false) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.remove("hidden", "error");
+  if (isError) el.classList.add("error");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), 5500);
+}
+
+function parseCents(raw) {
+  if (!raw) return 0;
+  const cleaned = raw.trim().replace(/\s+/g, "").replace(",", ".");
+  if (!/^-?\d+(\.\d{0,2})?$/.test(cleaned)) return NaN;
+  const [whole, frac = ""] = cleaned.split(".");
+  const sign = cleaned.startsWith("-") ? -1 : 1;
+  const absWhole = Math.abs(parseInt(whole || "0", 10));
+  const paddedFrac = parseInt((frac + "00").slice(0, 2), 10);
+  return sign * (absWhole * 100 + paddedFrac);
+}
+
+function formatCentsFi(cents) {
+  const neg = cents < 0;
+  const abs = Math.abs(cents);
+  const euros = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const rem = String(abs % 100).padStart(2, "0");
+  return `${neg ? "-" : ""}${euros},${rem}`;
+}
+
+function centsToDecimalString(cents) {
+  const abs = Math.abs(cents);
+  return `${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
+}
+
+function switchView(name) {
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === name);
+  });
+  document.querySelectorAll(".view").forEach((s) => {
+    s.classList.toggle("active", s.id === `view-${name}`);
+  });
+  if (name === "entry") {
+    $("v-desc").focus();
+  }
+}
+
+function activeFiscalYear() {
+  if (!snapshot || !snapshot.fiscal_years.length) return null;
+  if (snapshot.active_fiscal_year_id) {
+    const found = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id);
+    if (found) return found;
+  }
+  return snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
+}
+
+function applySnapshot(data) {
+  snapshot = data;
+  const fy = activeFiscalYear();
+  $("org-subtitle").textContent = `${data.organization.name} — ${data.file_path}`;
+
+  // Populate fiscal year selector in top bar
+  const fySelect = $("fy-select");
+  fySelect.innerHTML = "";
+  fySelect.disabled = !data.fiscal_years.length;
+  $("btn-new-fy").disabled = false;
+  for (const f of data.fiscal_years) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = `${f.name} (${f.status === "open" ? "Avoin" : "Lukittu"})`;
+    if (fy && f.id === fy.id) opt.selected = true;
+    fySelect.appendChild(opt);
+  }
+
+  // Disable Lock button if current period is already locked
+  $("btn-lock-fy").disabled = !fy || fy.status !== "open";
+
+  // Populate voucher series
+  const seriesEl = $("v-series");
+  seriesEl.innerHTML = "";
+  for (const s of data.voucher_series) {
+    const opt = document.createElement("option");
+    opt.value = s.code;
+    opt.textContent = `${s.code} — ${s.name}`;
+    seriesEl.appendChild(opt);
+  }
+
+  // Keep voucher date within active fiscal year range
+  if (fy) {
+    const curDate = $("v-date").value;
+    if (!curDate || curDate < fy.start_date || curDate > fy.end_date) {
+      $("v-date").value = fy.start_date;
+    }
+  }
+
+  // Account datalist for fast keyboard autocomplete
+  const dl = $("account-datalist");
+  dl.innerHTML = "";
+  for (const acc of data.accounts) {
+    if (acc.is_heading || !acc.is_active) continue;
+    const opt = document.createElement("option");
+    opt.value = acc.code;
+    opt.label = `${acc.code} ${acc.name}`;
+    dl.appendChild(opt);
+  }
+
+  renderAccounts();
+  renderJournal();
+  resetEntryLines();
+}
+
+function buildVatOptions() {
+  const opts = ['<option value="">—</option>'];
+  if (snapshot) {
+    for (const vc of snapshot.vat_codes) {
+      opts.push(`<option value="${vc.code}">${vc.code} (${vc.rate}%)</option>`);
+    }
+  }
+  return opts.join("");
+}
+
+function addEntryLine(prefill = {}) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${prefill.account || ""}" /></td>
+    <td><input type="text" class="line-debit num" placeholder="0,00" value="${prefill.debit || ""}" /></td>
+    <td><input type="text" class="line-credit num" placeholder="0,00" value="${prefill.credit || ""}" /></td>
+    <td><select class="line-vat">${buildVatOptions()}</select></td>
+    <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${prefill.desc || ""}" /></td>
+    <td><button type="button" class="btn-icon" title="Poista rivi">&times;</button></td>
+  `;
+  const debInput = tr.querySelector(".line-debit");
+  const credInput = tr.querySelector(".line-credit");
+  debInput.addEventListener("input", () => {
+    if (debInput.value.trim()) credInput.value = "";
+    recalcBalance();
+  });
+  credInput.addEventListener("input", () => {
+    if (credInput.value.trim()) debInput.value = "";
+    recalcBalance();
+  });
+  tr.querySelector(".btn-icon").addEventListener("click", () => {
+    if ($("v-lines-body").children.length > 2) {
+      tr.remove();
+      recalcBalance();
+    }
+  });
+  $("v-lines-body").appendChild(tr);
+  recalcBalance();
+  return tr;
+}
+
+function resetEntryLines() {
+  $("v-lines-body").innerHTML = "";
+  addEntryLine();
+  addEntryLine();
+}
+
+function computeTotalsCents() {
+  let debit = 0;
+  let credit = 0;
+  let valid = true;
+  for (const tr of $("v-lines-body").children) {
+    const dRaw = tr.querySelector(".line-debit").value.trim();
+    const cRaw = tr.querySelector(".line-credit").value.trim();
+    if (dRaw) {
+      const c = parseCents(dRaw);
+      if (Number.isNaN(c) || c <= 0) valid = false;
+      else debit += c;
+    }
+    if (cRaw) {
+      const c = parseCents(cRaw);
+      if (Number.isNaN(c) || c <= 0) valid = false;
+      else credit += c;
+    }
+  }
+  return { debit, credit, diff: debit - credit, valid };
+}
+
+function recalcBalance() {
+  const { debit, credit, diff, valid } = computeTotalsCents();
+  const pill = $("balance-pill");
+  pill.textContent = `Debet ${formatCentsFi(debit)} € · Kredit ${formatCentsFi(credit)} € · Erotus ${formatCentsFi(diff)} €`;
+  pill.classList.remove("balanced", "unbalanced");
+  if (valid && debit > 0 && diff === 0) {
+    pill.classList.add("balanced");
+  } else if (debit > 0 || credit > 0 || !valid) {
+    pill.classList.add("unbalanced");
+  }
+}
+
+function balanceRemainingLine() {
+  const { diff } = computeTotalsCents();
+  if (diff === 0) return;
+  const rows = Array.from($("v-lines-body").children);
+  let target = rows.find(
+    (r) => !r.querySelector(".line-debit").value.trim() && !r.querySelector(".line-credit").value.trim()
+  );
+  if (!target) target = addEntryLine();
+  if (diff > 0) {
+    target.querySelector(".line-credit").value = formatCentsFi(diff).replace(/\s/g, "");
+  } else {
+    target.querySelector(".line-debit").value = formatCentsFi(-diff).replace(/\s/g, "");
+  }
+  recalcBalance();
+  target.querySelector(".line-account").focus();
+}
+
+async function submitVoucher(e) {
+  if (e) e.preventDefault();
+  const fy = activeFiscalYear();
+  if (!fy) {
+    showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+    return;
+  }
+  const lines = [];
+  for (const tr of $("v-lines-body").children) {
+    const account_code = tr.querySelector(".line-account").value.trim();
+    const dRaw = tr.querySelector(".line-debit").value.trim();
+    const cRaw = tr.querySelector(".line-credit").value.trim();
+    const vatCode = tr.querySelector(".line-vat").value || null;
+    const desc = tr.querySelector(".line-desc").value.trim() || null;
+    if (!account_code && !dRaw && !cRaw) continue;
+    const side = dRaw ? "debit" : "credit";
+    const cents = parseCents(dRaw || cRaw);
+    if (Number.isNaN(cents) || cents <= 0) {
+      showToast("Virheellinen rahasumma vientirivillä.", true);
+      return;
+    }
+    let vat_rate = null;
+    let vat_amount = null;
+    if (vatCode && snapshot) {
+      const vc = snapshot.vat_codes.find((v) => v.code === vatCode);
+      if (vc) {
+        vat_rate = vc.rate;
+        // Exact integer cent VAT calculation (rate * 10 in permille-like integer scaling)
+        const rateFloatSafe = Math.round(Number(vc.rate) * 100);
+        const vatCents = Math.round((cents * rateFloatSafe) / 10000);
+        vat_amount = centsToDecimalString(vatCents);
+      }
+    }
+    lines.push({
+      account_code,
+      side,
+      amount: centsToDecimalString(cents),
+      description: desc,
+      vat_code: vatCode,
+      vat_rate,
+      vat_amount,
+    });
+  }
+
+  const draft = {
+    fiscal_year_id: fy.id,
+    series_code: $("v-series").value,
+    entry_date: $("v-date").value,
+    description: $("v-desc").value.trim(),
+    reference: $("v-ref").value.trim() || null,
+    corrects_voucher_id: null,
+    lines,
+  };
+
+  try {
+    const committed = await invoke("commit_voucher", { draft });
+    showToast(`Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi.`);
+    $("v-desc").value = "";
+    $("v-ref").value = "";
+    const fresh = await invoke("get_ledger_snapshot");
+    applySnapshot(fresh);
+    $("v-desc").focus();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function renderAccounts() {
+  if (!snapshot) return;
+  const q = $("account-filter").value.trim().toLowerCase();
+  const tbody = $("accounts-tbody");
+  tbody.innerHTML = "";
+  for (const acc of snapshot.accounts) {
+    if (q && !acc.code.toLowerCase().includes(q) && !acc.name.toLowerCase().includes(q)) continue;
+    const tr = document.createElement("tr");
+    if (acc.is_heading) tr.className = "heading-row";
+    tr.innerHTML = `
+      <td><code>${acc.code}</code></td>
+      <td>${acc.name}</td>
+      <td>${acc.is_heading ? "Otsikko" : acc.account_type}</td>
+      <td>${acc.default_vat_code || "—"}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderJournal() {
+  if (!snapshot) return;
+  const q = $("journal-filter").value.trim().toLowerCase();
+  const list = $("journal-list");
+  list.innerHTML = "";
+  const accMap = new Map(snapshot.accounts.map((a) => [a.code, a.name]));
+
+  const filtered = snapshot.vouchers.filter((v) => {
+    if (!q) return true;
+    const code = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`.toLowerCase();
+    return code.includes(q) || v.description.toLowerCase().includes(q);
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = '<div class="card muted">Ei kirjattuja tositteita.</div>';
+    return;
+  }
+
+  for (const v of filtered.slice().reverse()) {
+    const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
+    const card = document.createElement("div");
+    card.className = "card";
+    const rowsHtml = v.lines
+      .map(
+        (l) => `<tr>
+          <td><code>${l.account_code}</code> ${accMap.get(l.account_code) || ""}</td>
+          <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
+          <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
+          <td>${l.vat_code || ""}</td>
+        </tr>`
+      )
+      .join("");
+    card.innerHTML = `
+      <div class="voucher-card-head">
+        <div>
+          <span class="voucher-num">${num}</span>
+          <strong>${v.description}</strong>
+          <span class="muted"> · ${v.entry_date}${v.reference ? ` · Viite: ${v.reference}` : ""}</span>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-secondary btn-attach-receipt" data-id="${v.id}">Liitä kuitti</button>
+          <button class="btn btn-secondary btn-reverse" data-id="${v.id}" data-date="${v.entry_date}">Luo korjaustosite</button>
+        </div>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>Tili</th><th class="num">Debet €</th><th class="num">Kredit €</th><th>ALV</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+    card.querySelector(".btn-attach-receipt").addEventListener("click", async (ev) => {
+      const id = ev.currentTarget.dataset.id;
+      try {
+        const picked = await invoke("pick_open_file", {
+          title: "Valitse liitettävä kuitti (PDF / JPEG / PNG)",
+          filterName: "Kuitit",
+          extensions: ["pdf", "jpg", "jpeg", "png"],
+        });
+        if (!picked) return;
+        const meta = await invoke("attach_receipt_file", { voucherId: id, filePath: picked });
+        showToast(`Kuitti '${meta.filename}' liitetty (SHA-256: ${meta.sha256_hex.slice(0, 12)}…).`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+    card.querySelector(".btn-reverse").addEventListener("click", async (ev) => {
+      const id = ev.currentTarget.dataset.id;
+      const date = ev.currentTarget.dataset.date;
+      try {
+        const rev = await invoke("reverse_voucher", {
+          voucherId: id,
+          reversalDate: date,
+          customDescription: null,
+        });
+        showToast(`Korjaustosite ${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")} luotu.`);
+        applySnapshot(await invoke("get_ledger_snapshot"));
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+    list.appendChild(card);
+  }
+}
+
+// Event bindings
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => switchView(btn.dataset.view));
+});
+
+$("btn-add-line").addEventListener("click", () => addEntryLine());
+$("btn-balance-line").addEventListener("click", balanceRemainingLine);
+$("voucher-form").addEventListener("submit", submitVoucher);
+$("account-filter").addEventListener("input", renderAccounts);
+$("journal-filter").addEventListener("input", renderJournal);
+
+$("fy-select").addEventListener("change", async (e) => {
+  const fyId = e.target.value;
+  if (!fyId) return;
+  try {
+    const snap = await invoke("select_fiscal_year", { fiscalYearId: fyId });
+    applySnapshot(snap);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+function addDaysIso(isoDate, days) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function openNewFiscalYearDialog() {
+  if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  const lastFy = snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
+  if (lastFy) {
+    const nextStart = addDaysIso(lastFy.end_date, 1);
+    const nextYear = Number(nextStart.slice(0, 4));
+    const nextEnd = `${nextYear}-12-31`;
+    $("nfy-name").value = `Tilikausi ${nextYear}`;
+    $("nfy-start").value = nextStart;
+    $("nfy-end").value = nextEnd;
+  } else {
+    $("nfy-name").value = "Tilikausi 2026";
+    $("nfy-start").value = "2026-01-01";
+    $("nfy-end").value = "2026-12-31";
+  }
+
+  const srcSel = $("nfy-source-fy");
+  srcSel.innerHTML = "";
+  for (const f of snapshot.fiscal_years) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = `${f.name} (${f.start_date} – ${f.end_date})`;
+    if (lastFy && f.id === lastFy.id) opt.selected = true;
+    srcSel.appendChild(opt);
+  }
+
+  const reSel = $("nfy-re-account");
+  reSel.innerHTML = '<option value="">Automaattinen (2280 / 2250 / 2010)</option>';
+  const equityAccounts = snapshot.accounts.filter(
+    (a) => !a.is_heading && a.is_active && a.account_type === "equity"
+  );
+  for (const a of equityAccounts) {
+    const opt = document.createElement("option");
+    opt.value = a.code;
+    opt.textContent = `${a.code} ${a.name}`;
+    if (a.code === "2280" || a.code === "2250") opt.selected = true;
+    reSel.appendChild(opt);
+  }
+
+  $("nfy-carry").checked = snapshot.fiscal_years.length > 0;
+  $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
+  $("new-fy-dialog").showModal();
+}
+
+$("btn-new-fy").addEventListener("click", openNewFiscalYearDialog);
+$("btn-audit-new-fy").addEventListener("click", openNewFiscalYearDialog);
+$("nfy-cancel").addEventListener("click", () => $("new-fy-dialog").close());
+$("nfy-carry").addEventListener("change", () => {
+  $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
+});
+$("new-fy-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const carry = $("nfy-carry").checked;
+    const req = {
+      name: $("nfy-name").value.trim(),
+      start_date: $("nfy-start").value,
+      end_date: $("nfy-end").value,
+      carry_forward_from_fy_id: carry ? $("nfy-source-fy").value || null : null,
+      retained_earnings_account: carry ? $("nfy-re-account").value || null : null,
+    };
+    const res = await invoke("start_new_fiscal_year", { req });
+    $("new-fy-dialog").close();
+    applySnapshot(res.snapshot);
+    if (res.opening_voucher) {
+      const ov = res.opening_voucher;
+      const num = `${ov.series_code}-${String(ov.voucher_number).padStart(4, "0")}`;
+      showToast(`Uusi tilikausi '${req.name}' aloitettu — tilinavaustosite ${num} kirjattu automaattisesti.`);
+    } else {
+      showToast(`Uusi tilikausi '${req.name}' aloitettu.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-new-ledger").addEventListener("click", () => $("new-ledger-dialog").showModal());
+$("nl-cancel").addEventListener("click", () => $("new-ledger-dialog").close());
+$("nl-browse").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_save_file", {
+      title: "Valitse uuden .kirja-tiedoston sijainti",
+      defaultName: "kirjanpito.kirja",
+      filterName: "Kirja-kirjanpito",
+      extensions: ["kirja"],
+    });
+    if (picked) {
+      $("nl-path").value = picked.endsWith(".kirja") ? picked : `${picked}.kirja`;
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("new-ledger-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    let targetPath = $("nl-path").value.trim();
+    if (targetPath && !targetPath.endsWith(".kirja")) {
+      targetPath = `${targetPath}.kirja`;
+    }
+    const req = {
+      path: targetPath,
+      org_name: $("nl-org").value.trim(),
+      business_id: $("nl-bid").value.trim() || null,
+      domicile: $("nl-domicile").value.trim() || null,
+      template: $("nl-template").value,
+      fy_name: $("nl-fy-name").value.trim(),
+      fy_start: $("nl-fy-start").value,
+      fy_end: $("nl-fy-end").value,
+    };
+    const snap = await invoke("create_ledger", { req });
+    $("new-ledger-dialog").close();
+    applySnapshot(snap);
+    showToast(`Kirjanpitotiedosto '${req.path}' luotu.`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-open-ledger").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_open_file", {
+      title: "Avaa .kirja-kirjanpitotiedosto",
+      filterName: "Kirja-kirjanpito",
+      extensions: ["kirja"],
+    });
+    if (!picked) return;
+    const snap = await invoke("open_ledger", { path: picked });
+    applySnapshot(snap);
+    showToast(`Avattiin '${picked}'.`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-preview-report").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const res = await invoke("preview_report", {
+      fiscalYearId: fy.id,
+      reportType: $("rep-type").value,
+      startDate: $("rep-start").value || null,
+      endDate: $("rep-end").value || null,
+    });
+    $("report-preview").textContent = res.text;
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-pdf").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const out = await invoke("pick_save_file", {
+      title: "Tallenna lakisääteinen raportti (PDF)",
+      defaultName: `${$("rep-type").value}.pdf`,
+      filterName: "PDF-tiedosto",
+      extensions: ["pdf"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".pdf") ? out : `${out}.pdf`;
+    const res = await invoke("export_report_pdf", {
+      fiscalYearId: fy.id,
+      reportType: $("rep-type").value,
+      startDate: $("rep-start").value || null,
+      endDate: $("rep-end").value || null,
+      outputPath,
+    });
+    showToast(`Typst PDF tallennettu: ${res.output_path} (${res.byte_size} tavua).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-browse-tlk").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_open_file", {
+      title: "Valitse Tappio .tlk -tiedosto",
+      filterName: "Tappio-tilikausi",
+      extensions: ["tlk"],
+    });
+    if (picked) $("imp-tlk-path").value = picked;
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-browse-tlk-target").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_save_file", {
+      title: "Valitse kohde .kirja-tiedosto",
+      defaultName: "tuotu.kirja",
+      filterName: "Kirja-kirjanpito",
+      extensions: ["kirja"],
+    });
+    if (picked) {
+      $("imp-tlk-target").value = picked.endsWith(".kirja") ? picked : `${picked}.kirja`;
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-browse-camt").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_open_file", {
+      title: "Valitse ISO 20022 CAMT.053 XML -tiliote",
+      filterName: "CAMT.053 XML",
+      extensions: ["xml"],
+    });
+    if (picked) $("imp-camt-path").value = picked;
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-import-tlk").addEventListener("click", async () => {
+  const tlkPath = $("imp-tlk-path").value.trim();
+  const target = $("imp-tlk-target").value.trim() || null;
+  if (!tlkPath) return showToast("Syötä .tlk-tiedoston polku.", true);
+  try {
+    const res = await invoke("import_tlk_file", { tlkPath, targetKirjaPath: target });
+    $("import-output").classList.remove("hidden");
+    $("import-output").textContent = JSON.stringify(res, null, 2);
+    applySnapshot(await invoke("get_ledger_snapshot"));
+    showToast(`Tuotiin ${res.vouchers_committed} tositetta Tappio-tiedostosta.`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+async function runCamtImport(commit) {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const xmlPath = $("imp-camt-path").value.trim();
+  if (!xmlPath) return showToast("Syötä CAMT.053 XML -polku.", true);
+  try {
+    const res = await invoke("import_camt_file", {
+      xmlPath,
+      fiscalYearId: fy.id,
+      bankAccount: $("imp-camt-bank").value.trim() || "1910",
+      defaultContra: $("imp-camt-contra").value.trim() || "2990",
+      rules: [],
+      commit,
+    });
+    $("import-output").classList.remove("hidden");
+    $("import-output").textContent = JSON.stringify(res, null, 2);
+    if (commit) {
+      applySnapshot(await invoke("get_ledger_snapshot"));
+      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+$("btn-camt-preview").addEventListener("click", () => runCamtImport(false));
+$("btn-camt-commit").addEventListener("click", () => runCamtImport(true));
+
+$("btn-run-check").addEventListener("click", async () => {
+  try {
+    const rep = await invoke("check_integrity");
+    $("audit-result").innerHTML = rep.ok
+      ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${rep.vouchers_checked} tositetta, ${rep.receipts_checked} kuittia, ${rep.triggers_verified} SQLite-muuttumattomuustriggeriä varmennettu.`
+      : `<strong style="color:var(--err)">Virheitä havaittu (${rep.issues.length})</strong><pre class="report-pre">${JSON.stringify(rep.issues, null, 2)}</pre>`;
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-lock-vat").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const lock = await invoke("lock_vat_period", {
+      fiscalYearId: fy.id,
+      startDate: $("lock-vat-start").value,
+      endDate: $("lock-vat-end").value,
+    });
+    showToast(`ALV-kausi ${lock.start_date}–${lock.end_date} lukittu pysyvästi.`);
+    applySnapshot(await invoke("get_ledger_snapshot"));
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-lock-fy").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const ok = await invoke("ask_confirm", {
+      title: "Lukitse tilikausi",
+      message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
+    });
+    if (!ok) return;
+    await invoke("lock_fiscal_year", { fiscalYearId: fy.id });
+    showToast(`Tilikausi '${fy.name}' lukittu pysyvästi.`);
+    applySnapshot(await invoke("get_ledger_snapshot"));
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+// Global keyboard shortcuts (Tappio-style rapid bookkeeping)
+window.addEventListener("keydown", (e) => {
+  if (e.key === "F2") { e.preventDefault(); switchView("entry"); }
+  else if (e.key === "F3") { e.preventDefault(); switchView("journal"); }
+  else if (e.key === "F4") { e.preventDefault(); switchView("accounts"); }
+  else if (e.key === "F5") { e.preventDefault(); switchView("reports"); }
+  else if (e.key === "F6") { e.preventDefault(); switchView("import"); }
+  else if (e.key === "F7") { e.preventDefault(); switchView("audit"); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    if ($("view-entry").classList.contains("active")) {
+      e.preventDefault();
+      submitVoucher();
+    }
+  } else if (e.altKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    addEntryLine();
+  } else if (e.altKey && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    balanceRemainingLine();
+  }
+});
+
+// Initialize blank entry rows on load
+resetEntryLines();

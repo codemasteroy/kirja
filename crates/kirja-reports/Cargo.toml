@@ -1,0 +1,22 @@
+[package]
+name = "kirja-reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Finnish statutory financial statements and embedded offline Typst PDF engine"
+
+[dependencies]
+kirja-core.workspace = true
+kirja-storage.workspace = true
+rust_decimal.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+typst.workspace = true
+typst-pdf.workspace = true
+typst-assets.workspace = true
+
+[dev-dependencies]
+kirja-templates.workspace = true
+tempfile.workspace = true

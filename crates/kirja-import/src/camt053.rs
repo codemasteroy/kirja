@@ -1,0 +1,410 @@
+use std::str::FromStr;
+
+use chrono::NaiveDate;
+use kirja_core::{VoucherDraft, VoucherLineDraft};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::ImportError;
+
+/// Credit (`CRDT`, incoming money) or Debit (`DBIT`, outgoing money) indicator in ISO 20022 CAMT.053.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CamtDirection {
+    Crdt,
+    Dbit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtBalance {
+    pub code: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub direction: CamtDirection,
+    pub date: Option<NaiveDate>,
+}
+
+/// A single booked bank transaction (`<Ntry>`) parsed from an ISO 20022 CAMT.053 statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtEntry {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub currency: String,
+    pub direction: CamtDirection,
+    pub status: Option<String>,
+    pub booking_date: Option<NaiveDate>,
+    pub value_date: Option<NaiveDate>,
+    pub entry_reference: Option<String>,
+    pub counterparty_name: Option<String>,
+    pub counterparty_iban: Option<String>,
+    /// Structured Finnish reference number (*viitenumero* or ISO `RF` creditor reference).
+    pub reference_number: Option<String>,
+    /// Unstructured remittance message (`<Ustrd>`).
+    pub remittance_info: Option<String>,
+}
+
+/// Parsed ISO 20022 `CAMT.053` bank statement (`camt.053.001.02` through `camt.053.001.08`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtStatement {
+    pub message_id: Option<String>,
+    pub statement_id: Option<String>,
+    pub account_iban: Option<String>,
+    pub account_owner: Option<String>,
+    pub currency: Option<String>,
+    pub opening_balance: Option<CamtBalance>,
+    pub closing_balance: Option<CamtBalance>,
+    pub entries: Vec<CamtEntry>,
+}
+
+/// Optional rule to auto-classify CAMT.053 entries into specific contra accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtMappingRule {
+    /// Case-insensitive substring matched against counterparty name, reference, or remittance info.
+    pub keyword: String,
+    pub contra_account: String,
+}
+
+impl CamtStatement {
+    /// Convert booked `CAMT.053` entries into balanced double-entry `VoucherDraft`s against `bank_account`.
+    pub fn to_voucher_drafts(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        bank_account: &str,
+        default_contra_account: &str,
+        rules: &[CamtMappingRule],
+    ) -> Vec<VoucherDraft> {
+        let mut drafts = Vec::new();
+        for entry in &self.entries {
+            // Skip pending/info-only entries if status is explicitly non-BOOK
+            if let Some(ref st) = entry.status {
+                if !st.eq_ignore_ascii_case("BOOK") {
+                    continue;
+                }
+            }
+            if entry.amount <= Decimal::ZERO {
+                continue;
+            }
+            let Some(entry_date) = entry.booking_date.or(entry.value_date) else {
+                continue;
+            };
+
+            let counterparty = entry
+                .counterparty_name
+                .as_deref()
+                .unwrap_or("Pankkitapahtuma");
+            let msg = entry.remittance_info.as_deref().unwrap_or("");
+            let desc = if msg.is_empty() {
+                counterparty.to_string()
+            } else {
+                format!("{counterparty} — {msg}")
+            };
+
+            let haystack = format!(
+                "{} {} {}",
+                counterparty,
+                entry.reference_number.as_deref().unwrap_or(""),
+                msg
+            )
+            .to_ascii_lowercase();
+
+            let contra = rules
+                .iter()
+                .find(|r| haystack.contains(&r.keyword.to_ascii_lowercase()))
+                .map(|r| r.contra_account.as_str())
+                .unwrap_or(default_contra_account);
+
+            let lines = match entry.direction {
+                // Incoming money: Debit bank, Credit contra
+                CamtDirection::Crdt => vec![
+                    VoucherLineDraft::debit(bank_account, entry.amount),
+                    VoucherLineDraft::credit(contra, entry.amount),
+                ],
+                // Outgoing money: Debit contra, Credit bank
+                CamtDirection::Dbit => vec![
+                    VoucherLineDraft::debit(contra, entry.amount),
+                    VoucherLineDraft::credit(bank_account, entry.amount),
+                ],
+            };
+
+            drafts.push(VoucherDraft {
+                fiscal_year_id: fiscal_year_id.to_string(),
+                series_code: series_code.to_string(),
+                entry_date,
+                description: desc,
+                reference: entry
+                    .reference_number
+                    .clone()
+                    .or_else(|| entry.entry_reference.clone()),
+                corrects_voucher_id: None,
+                lines,
+            });
+        }
+        drafts
+    }
+}
+
+/// Parse an ISO 20022 `CAMT.053` XML bank statement from UTF-8 bytes or string.
+pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut path: Vec<String> = Vec::new();
+    let mut stmt = CamtStatement {
+        message_id: None,
+        statement_id: None,
+        account_iban: None,
+        account_owner: None,
+        currency: None,
+        opening_balance: None,
+        closing_balance: None,
+        entries: Vec::new(),
+    };
+
+    let mut cur_bal: Option<TempBalance> = None;
+    let mut cur_entry: Option<TempEntry> = None;
+
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = local_name(e.name().as_ref());
+                path.push(name.clone());
+
+                if name == "Bal" && has_ancestor(&path, "Stmt") && !has_ancestor(&path, "Ntry") {
+                    cur_bal = Some(TempBalance::default());
+                } else if name == "Ntry" && has_ancestor(&path, "Stmt") {
+                    cur_entry = Some(TempEntry::default());
+                } else if name == "Amt" {
+                    // Extract optional Ccy="EUR" attribute
+                    for attr in e.attributes().flatten() {
+                        if local_name(attr.key.as_ref()) == "Ccy" {
+                            if let Ok(val) = attr.unescape_value() {
+                                if let Some(ref mut entry) = cur_entry {
+                                    if entry.currency.is_none() {
+                                        entry.currency = Some(val.into_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::Text(e)) => {
+                let text = e
+                    .unescape()
+                    .map_err(|err| ImportError::CamtXml(err.to_string()))?
+                    .trim()
+                    .to_string();
+                if text.is_empty() {
+                    continue;
+                }
+
+                // Header & statement metadata
+                if ends_with(&path, &["GrpHdr", "MsgId"]) && stmt.message_id.is_none() {
+                    stmt.message_id = Some(text);
+                } else if ends_with(&path, &["Stmt", "Id"]) && stmt.statement_id.is_none() {
+                    stmt.statement_id = Some(text);
+                } else if ends_with(&path, &["Stmt", "Acct", "Id", "IBAN"]) {
+                    stmt.account_iban = Some(text);
+                } else if ends_with(&path, &["Stmt", "Acct", "Ccy"]) {
+                    stmt.currency = Some(text);
+                } else if ends_with(&path, &["Stmt", "Acct", "Ownr", "Nm"]) {
+                    stmt.account_owner = Some(text);
+                } else if let Some(ref mut bal) = cur_bal {
+                    if ends_with(&path, &["Tp", "CdOrPrtry", "Cd"]) {
+                        bal.code = Some(text);
+                    } else if ends_with(&path, &["Bal", "Amt"]) {
+                        bal.amount = Some(parse_decimal(&text)?);
+                    } else if ends_with(&path, &["Bal", "CdtDbtInd"]) {
+                        bal.direction = parse_direction(&text);
+                    } else if ends_with(&path, &["Bal", "Dt", "Dt"])
+                        || ends_with(&path, &["Bal", "Dt", "DtTm"])
+                    {
+                        bal.date = Some(parse_iso_date(&text)?);
+                    }
+                } else if let Some(ref mut entry) = cur_entry {
+                    if ends_with(&path, &["Ntry", "Amt"]) {
+                        entry.amount = Some(parse_decimal(&text)?);
+                    } else if ends_with(&path, &["Ntry", "CdtDbtInd"]) {
+                        entry.direction = parse_direction(&text);
+                    } else if ends_with(&path, &["Ntry", "Sts"])
+                        || ends_with(&path, &["Ntry", "Sts", "Cd"])
+                    {
+                        entry.status = Some(text);
+                    } else if ends_with(&path, &["BookgDt", "Dt"])
+                        || ends_with(&path, &["BookgDt", "DtTm"])
+                    {
+                        entry.booking_date = Some(parse_iso_date(&text)?);
+                    } else if ends_with(&path, &["ValDt", "Dt"])
+                        || ends_with(&path, &["ValDt", "DtTm"])
+                    {
+                        entry.value_date = Some(parse_iso_date(&text)?);
+                    } else if ends_with(&path, &["Ntry", "AcctSvcrRef"])
+                        || ends_with(&path, &["Ntry", "NtryRef"])
+                    {
+                        if entry.entry_reference.is_none() {
+                            entry.entry_reference = Some(text);
+                        }
+                    } else if ends_with(&path, &["RltdPties", "Dbtr", "Nm"])
+                        || ends_with(&path, &["RltdPties", "Dbtr", "Pty", "Nm"])
+                    {
+                        entry.debtor_name = Some(text);
+                    } else if ends_with(&path, &["RltdPties", "Cdtr", "Nm"])
+                        || ends_with(&path, &["RltdPties", "Cdtr", "Pty", "Nm"])
+                    {
+                        entry.creditor_name = Some(text);
+                    } else if ends_with(&path, &["RltdPties", "DbtrAcct", "Id", "IBAN"]) {
+                        entry.debtor_iban = Some(text);
+                    } else if ends_with(&path, &["RltdPties", "CdtrAcct", "Id", "IBAN"]) {
+                        entry.creditor_iban = Some(text);
+                    } else if ends_with(&path, &["CdtrRefInf", "Ref"]) {
+                        entry.reference_number = Some(text);
+                    } else if ends_with(&path, &["RmtInf", "Ustrd"]) {
+                        entry.remittance_parts.push(text);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = local_name(e.name().as_ref());
+                if name == "Bal" {
+                    if let Some(b) = cur_bal.take() {
+                        if let (Some(code), Some(amount), Some(direction)) =
+                            (b.code, b.amount, b.direction)
+                        {
+                            let balance = CamtBalance {
+                                code: code.clone(),
+                                amount,
+                                direction,
+                                date: b.date,
+                            };
+                            if code == "OPBD" || code == "PRCD" {
+                                stmt.opening_balance = Some(balance);
+                            } else if code == "CLBD" {
+                                stmt.closing_balance = Some(balance);
+                            }
+                        }
+                    }
+                } else if name == "Ntry" {
+                    if let Some(en) = cur_entry.take() {
+                        if let (Some(amount), Some(direction)) = (en.amount, en.direction) {
+                            let (cp_name, cp_iban) = match direction {
+                                // Incoming money: counterparty is the Debtor (payer)
+                                CamtDirection::Crdt => (
+                                    en.debtor_name.or(en.creditor_name),
+                                    en.debtor_iban.or(en.creditor_iban),
+                                ),
+                                // Outgoing money: counterparty is the Creditor (payee)
+                                CamtDirection::Dbit => (
+                                    en.creditor_name.or(en.debtor_name),
+                                    en.creditor_iban.or(en.debtor_iban),
+                                ),
+                            };
+                            let remittance_info = if en.remittance_parts.is_empty() {
+                                None
+                            } else {
+                                Some(en.remittance_parts.join(" "))
+                            };
+                            stmt.entries.push(CamtEntry {
+                                amount,
+                                currency: en
+                                    .currency
+                                    .or_else(|| stmt.currency.clone())
+                                    .unwrap_or_else(|| "EUR".into()),
+                                direction,
+                                status: en.status,
+                                booking_date: en.booking_date,
+                                value_date: en.value_date,
+                                entry_reference: en.entry_reference,
+                                counterparty_name: cp_name,
+                                counterparty_iban: cp_iban,
+                                reference_number: en.reference_number,
+                                remittance_info,
+                            });
+                        }
+                    }
+                }
+                path.pop();
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => return Err(ImportError::CamtXml(err.to_string())),
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    if stmt.statement_id.is_none() && stmt.entries.is_empty() {
+        return Err(ImportError::CamtXml(
+            "XML document does not contain a valid CAMT.053 <Stmt> block".into(),
+        ));
+    }
+
+    Ok(stmt)
+}
+
+#[derive(Default)]
+struct TempBalance {
+    code: Option<String>,
+    amount: Option<Decimal>,
+    direction: Option<CamtDirection>,
+    date: Option<NaiveDate>,
+}
+
+#[derive(Default)]
+struct TempEntry {
+    amount: Option<Decimal>,
+    currency: Option<String>,
+    direction: Option<CamtDirection>,
+    status: Option<String>,
+    booking_date: Option<NaiveDate>,
+    value_date: Option<NaiveDate>,
+    entry_reference: Option<String>,
+    debtor_name: Option<String>,
+    creditor_name: Option<String>,
+    debtor_iban: Option<String>,
+    creditor_iban: Option<String>,
+    reference_number: Option<String>,
+    remittance_parts: Vec<String>,
+}
+
+fn local_name(raw: &[u8]) -> String {
+    let s = String::from_utf8_lossy(raw);
+    match s.rsplit_once(':') {
+        Some((_, local)) => local.to_string(),
+        None => s.into_owned(),
+    }
+}
+
+fn has_ancestor(path: &[String], tag: &str) -> bool {
+    path.iter().any(|p| p == tag)
+}
+
+fn ends_with(path: &[String], suffix: &[&str]) -> bool {
+    if path.len() < suffix.len() {
+        return false;
+    }
+    path[path.len() - suffix.len()..]
+        .iter()
+        .zip(suffix.iter())
+        .all(|(a, b)| a == b)
+}
+
+fn parse_direction(s: &str) -> Option<CamtDirection> {
+    match s.trim().to_ascii_uppercase().as_str() {
+        "CRDT" => Some(CamtDirection::Crdt),
+        "DBIT" => Some(CamtDirection::Dbit),
+        _ => None,
+    }
+}
+
+fn parse_decimal(s: &str) -> Result<Decimal, ImportError> {
+    Decimal::from_str(s.trim()).map_err(|_| ImportError::InvalidDecimal(s.to_string()))
+}
+
+fn parse_iso_date(s: &str) -> Result<NaiveDate, ImportError> {
+    let date_part = s.trim().get(0..10).unwrap_or(s.trim());
+    NaiveDate::parse_from_str(date_part, "%Y-%m-%d")
+        .map_err(|_| ImportError::InvalidDate(s.to_string()))
+}

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kirja-core",
+    "crates/kirja-templates",
+    "crates/kirja-storage",
+    "crates/kirja-import",
+    "crates/kirja-reports",
+    "crates/kirja-cli",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["kirja contributors"]
+repository = "https://github.com/codemasteroy/tappio-rs"
+rust-version = "1.82"
+
+[workspace.dependencies]
+# Internal crates
+kirja-core = { path = "crates/kirja-core" }
+kirja-templates = { path = "crates/kirja-templates" }
+kirja-storage = { path = "crates/kirja-storage" }
+kirja-import = { path = "crates/kirja-import" }
+kirja-reports = { path = "crates/kirja-reports" }
+
+# Core / domain
+rust_decimal = { version = "1.43", features = ["serde-with-str"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.20", features = ["v4", "serde"] }
+
+# Storage & crypto
+rusqlite = { version = "0.35", features = ["bundled"] }
+sha2 = "0.10"
+hex = "0.4"
+
+# Import parsers
+encoding_rs = "0.8"
+quick-xml = "0.37"
+
+# Reporting / Typst
+typst = "0.14"
+typst-pdf = "0.14"
+typst-assets = { version = "0.14", features = ["fonts"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+
+# Desktop (Tauri v2)
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+# Testing
+tempfile = "3.20"
