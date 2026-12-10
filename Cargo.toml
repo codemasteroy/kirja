@@ -41,7 +41,7 @@ hex = "0.4"
 
 # Import parsers
 encoding_rs = "0.8"
-quick-xml = "0.37"
+quick-xml = "0.42"
 
 # Reporting / Typst
 typst = "0.14"
