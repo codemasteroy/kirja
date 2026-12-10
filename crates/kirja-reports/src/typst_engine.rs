@@ -4,8 +4,7 @@ use std::sync::OnceLock;
 use chrono::{Datelike, Utc};
 use kirja_core::format_fi_eur;
 use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime};
-use typst::layout::PagedDocument;
+use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -75,19 +74,19 @@ impl World for KirjaTypstWorld {
         if id == self.source.id() {
             Ok(self.source.clone())
         } else {
-            Err(FileError::NotFound(id.vpath().as_rootless_path().into()))
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
         }
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        Err(FileError::NotFound(id.vpath().as_rootless_path().into()))
+        Err(FileError::NotFound(id.vpath().get_without_slash().into()))
     }
 
     fn font(&self, index: usize) -> Option<Font> {
         embedded_assets().fonts.get(index).cloned()
     }
 
-    fn today(&self, _offset: Option<i64>) -> Option<Datetime> {
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
         let now = Utc::now().date_naive();
         Datetime::from_ymd(now.year(), now.month() as u8, now.day() as u8)
     }
@@ -96,7 +95,7 @@ impl World for KirjaTypstWorld {
 /// Compile raw Typst markup completely offline into PDF bytes.
 pub fn compile_typst_to_pdf(markup: String) -> Result<Vec<u8>, ReportError> {
     let world = KirjaTypstWorld::new(markup);
-    let warned = typst::compile::<PagedDocument>(&world);
+    let warned = typst::compile(&world);
     let document = warned.output.map_err(|errs| {
         let msg = errs
             .into_iter()
