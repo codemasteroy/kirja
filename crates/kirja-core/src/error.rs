@@ -46,7 +46,9 @@ pub enum DomainError {
         end_date: NaiveDate,
     },
 
-    #[error("entry date {entry_date} falls inside locked VAT period {period_start}..={period_end}")]
+    #[error(
+        "entry date {entry_date} falls inside locked VAT period {period_start}..={period_end}"
+    )]
     DateInLockedVatPeriod {
         entry_date: NaiveDate,
         period_start: NaiveDate,
@@ -65,6 +67,8 @@ pub enum DomainError {
     #[error("monetary amount {0} has more than 2 decimal places")]
     ExcessivePrecision(Decimal),
 
-    #[error("unsupported receipt MIME type '{0}'; allowed: application/pdf, image/jpeg, image/png")]
+    #[error(
+        "unsupported receipt MIME type '{0}'; allowed: application/pdf, image/jpeg, image/png"
+    )]
     UnsupportedReceiptMimeType(String),
 }

@@ -8,7 +8,10 @@ use crate::calc::{
 };
 
 fn write_header(buf: &mut String, h: &ReportHeader) {
-    let _ = writeln!(buf, "================================================================================");
+    let _ = writeln!(
+        buf,
+        "================================================================================"
+    );
     let _ = writeln!(buf, "{} — {}", h.title, h.organization_name);
     if let Some(ref bid) = h.business_id {
         let _ = writeln!(buf, "Y-tunnus: {bid}");
@@ -21,7 +24,10 @@ fn write_header(buf: &mut String, h: &ReportHeader) {
         h.period_end.format("%d.%m.%Y"),
         h.currency
     );
-    let _ = writeln!(buf, "================================================================================\n");
+    let _ = writeln!(
+        buf,
+        "================================================================================\n"
+    );
 }
 
 pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
@@ -32,7 +38,10 @@ pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
         "{:<10} {:<10} {:<30} {:>12} {:>12}",
         "Tosite", "Pvm", "Tili / Selite", "Debet €", "Kredit €"
     );
-    let _ = writeln!(out, "--------------------------------------------------------------------------------");
+    let _ = writeln!(
+        out,
+        "--------------------------------------------------------------------------------"
+    );
     for v in &r.vouchers {
         let _ = writeln!(
             out,
@@ -56,7 +65,10 @@ pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
             let _ = writeln!(out, "  {:<50} {:>12} {:>12}", label, deb, cred);
         }
     }
-    let _ = writeln!(out, "--------------------------------------------------------------------------------");
+    let _ = writeln!(
+        out,
+        "--------------------------------------------------------------------------------"
+    );
     let _ = writeln!(
         out,
         "{:<52} {:>12} {:>12}",
@@ -126,7 +138,12 @@ pub fn render_tuloslaskelma_text(r: &TuloslaskelmaReport) -> String {
                 format_fi_eur(l.amount)
             );
         }
-        let _ = writeln!(out, "  {:<61} {:>16}\n", "Yhteensä", format_fi_eur(sec.subtotal));
+        let _ = writeln!(
+            out,
+            "  {:<61} {:>16}\n",
+            "Yhteensä",
+            format_fi_eur(sec.subtotal)
+        );
     }
     let _ = writeln!(
         out,
@@ -164,7 +181,10 @@ pub fn render_tuloslaskelma_text(r: &TuloslaskelmaReport) -> String {
             );
         }
     }
-    let _ = writeln!(out, "================================================================================");
+    let _ = writeln!(
+        out,
+        "================================================================================"
+    );
     let _ = writeln!(
         out,
         "{:<63} {:>16}",
@@ -192,7 +212,12 @@ pub fn render_tase_text(r: &TaseReport) -> String {
                 format_fi_eur(l.amount)
             );
         }
-        let _ = writeln!(out, "    {:<59} {:>16}", "Ryhmä yhteensä", format_fi_eur(sec.subtotal));
+        let _ = writeln!(
+            out,
+            "    {:<59} {:>16}",
+            "Ryhmä yhteensä",
+            format_fi_eur(sec.subtotal)
+        );
     }
     let _ = writeln!(
         out,
@@ -216,7 +241,12 @@ pub fn render_tase_text(r: &TaseReport) -> String {
                 format_fi_eur(l.amount)
             );
         }
-        let _ = writeln!(out, "    {:<59} {:>16}", "Ryhmä yhteensä", format_fi_eur(sec.subtotal));
+        let _ = writeln!(
+            out,
+            "    {:<59} {:>16}",
+            "Ryhmä yhteensä",
+            format_fi_eur(sec.subtotal)
+        );
     }
     let _ = writeln!(
         out,
@@ -227,7 +257,11 @@ pub fn render_tase_text(r: &TaseReport) -> String {
     let _ = writeln!(
         out,
         "Tase täsmää: {}",
-        if r.is_balanced { "KYLLÄ" } else { "EI (VIRHE)" }
+        if r.is_balanced {
+            "KYLLÄ"
+        } else {
+            "EI (VIRHE)"
+        }
     );
     out
 }
@@ -240,7 +274,10 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
         "{:<12} {:<34} {:>6} {:>12} {:>12}",
         "Koodi", "Selite", "Kanta", "Peruste €", "ALV €"
     );
-    let _ = writeln!(out, "--------------------------------------------------------------------------------");
+    let _ = writeln!(
+        out,
+        "--------------------------------------------------------------------------------"
+    );
     for row in &r.rows {
         let _ = writeln!(
             out,
@@ -252,7 +289,10 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
             format_fi_eur(row.vat_amount)
         );
     }
-    let _ = writeln!(out, "--------------------------------------------------------------------------------");
+    let _ = writeln!(
+        out,
+        "--------------------------------------------------------------------------------"
+    );
     let _ = writeln!(
         out,
         "{:<64} {:>14}",
@@ -271,7 +311,10 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
         "Kohdekauden vähennettävä vero",
         format_fi_eur(r.total_deductible_vat)
     );
-    let _ = writeln!(out, "================================================================================");
+    let _ = writeln!(
+        out,
+        "================================================================================"
+    );
     let _ = writeln!(
         out,
         "{:<64} {:>14}",

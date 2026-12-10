@@ -33,7 +33,11 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "init failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // 2. Attach a PDF receipt while committing a balanced VAT sales voucher
     let receipt_path = dir.path().join("lasku-001.pdf");

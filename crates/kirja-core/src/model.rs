@@ -564,7 +564,9 @@ impl ReceiptMimeType {
         } else if lower.ends_with(".png") {
             Ok(Self::Png)
         } else {
-            Err(DomainError::UnsupportedReceiptMimeType(filename.to_string()))
+            Err(DomainError::UnsupportedReceiptMimeType(
+                filename.to_string(),
+            ))
         }
     }
 }

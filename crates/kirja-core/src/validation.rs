@@ -156,7 +156,10 @@ impl VoucherDraft {
             series_code: series.to_ascii_uppercase(),
             entry_date: self.entry_date,
             description: self.description.trim().to_string(),
-            reference: self.reference.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+            reference: self
+                .reference
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty()),
             corrects_voucher_id: self.corrects_voucher_id,
             lines: normalized_lines,
         };

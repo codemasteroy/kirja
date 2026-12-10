@@ -223,19 +223,31 @@ mod tests {
 
         let stmt = parse_camt053(xml).expect("parse camt.053");
         assert_eq!(stmt.account_iban.as_deref(), Some("FI2112345600000785"));
-        assert_eq!(stmt.opening_balance.as_ref().unwrap().amount, dec("10000.00"));
-        assert_eq!(stmt.closing_balance.as_ref().unwrap().amount, dec("11155.50"));
+        assert_eq!(
+            stmt.opening_balance.as_ref().unwrap().amount,
+            dec("10000.00")
+        );
+        assert_eq!(
+            stmt.closing_balance.as_ref().unwrap().amount,
+            dec("11155.50")
+        );
         assert_eq!(stmt.entries.len(), 2);
 
         assert_eq!(stmt.entries[0].direction, CamtDirection::Crdt);
-        assert_eq!(stmt.entries[0].counterparty_name.as_deref(), Some("Asiakas Ab"));
+        assert_eq!(
+            stmt.entries[0].counterparty_name.as_deref(),
+            Some("Asiakas Ab")
+        );
         assert_eq!(
             stmt.entries[0].reference_number.as_deref(),
             Some("RF18539007547034")
         );
 
         assert_eq!(stmt.entries[1].direction, CamtDirection::Dbit);
-        assert_eq!(stmt.entries[1].counterparty_name.as_deref(), Some("Elisa Oyj"));
+        assert_eq!(
+            stmt.entries[1].counterparty_name.as_deref(),
+            Some("Elisa Oyj")
+        );
 
         let rules = vec![CamtMappingRule {
             keyword: "elisa".into(),

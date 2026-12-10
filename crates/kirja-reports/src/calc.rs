@@ -355,7 +355,10 @@ pub fn build_paakirja(
     let mut grouped: BTreeMap<String, Vec<(&Voucher, &kirja_core::VoucherLine)>> = BTreeMap::new();
     for v in &vouchers {
         for l in &v.lines {
-            grouped.entry(l.account_code.clone()).or_default().push((v, l));
+            grouped
+                .entry(l.account_code.clone())
+                .or_default()
+                .push((v, l));
         }
     }
 
@@ -594,8 +597,10 @@ pub fn build_tase(
                 continue;
             }
             if let Some(acc) = accounts.get(code) {
-                if matches!(acc.account_type, AccountType::Equity | AccountType::Liability)
-                    && acc.report_group == group
+                if matches!(
+                    acc.account_type,
+                    AccountType::Equity | AccountType::Liability
+                ) && acc.report_group == group
                 {
                     lines.push(StatementAccountLine {
                         account_code: acc.code.clone(),
@@ -681,9 +686,9 @@ pub fn build_alv_laskelma(
                 (VatDirection::Purchase | VatDirection::ReverseCharge, Side::Debit) => l.amount,
                 (VatDirection::Purchase | VatDirection::ReverseCharge, Side::Credit) => -l.amount,
             };
-            let signed_vat = l.vat_amount.unwrap_or_else(|| {
-                kirja_core::compute_vat_from_net(signed_base, vc.rate)
-            });
+            let signed_vat = l
+                .vat_amount
+                .unwrap_or_else(|| kirja_core::compute_vat_from_net(signed_base, vc.rate));
 
             entry.0 += signed_base;
             entry.1 += signed_vat;

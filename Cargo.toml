@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
-repository = "https://github.com/codemasteroy/tappio-rs"
+repository = "https://github.com/codemasteroy/kirja"
 rust-version = "1.82"
 
 [workspace.dependencies]

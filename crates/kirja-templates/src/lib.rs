@@ -156,10 +156,7 @@ mod tests {
 
     #[test]
     fn all_templates_have_unique_codes_and_valid_parents_and_vat_codes() {
-        let vat_codes: HashSet<String> = default_vat_codes()
-            .into_iter()
-            .map(|v| v.code)
-            .collect();
+        let vat_codes: HashSet<String> = default_vat_codes().into_iter().map(|v| v.code).collect();
 
         for kind in [
             TemplateKind::Liikekirjuri,
