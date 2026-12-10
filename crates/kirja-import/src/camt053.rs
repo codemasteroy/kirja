@@ -3,7 +3,7 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use kirja_core::{VoucherDraft, VoucherLineDraft};
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -149,7 +149,7 @@ impl CamtStatement {
 /// Parse an ISO 20022 `CAMT.053` XML bank statement from UTF-8 bytes or string.
 pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut xml_version = XmlVersion::Implicit1_0;
 
     let mut path: Vec<String> = Vec::new();
     let mut stmt = CamtStatement {
@@ -165,11 +165,17 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
 
     let mut cur_bal: Option<TempBalance> = None;
     let mut cur_entry: Option<TempEntry> = None;
+    let mut text_buf = String::new();
 
-    let mut buf = Vec::new();
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
+            Ok(Event::Decl(decl)) => {
+                if let Ok(version) = decl.xml_version() {
+                    xml_version = version;
+                }
+            }
             Ok(Event::Start(e)) => {
+                text_buf.clear();
                 let name = local_name(e.name().as_ref());
                 path.push(name.clone());
 
@@ -181,7 +187,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                     // Extract optional Ccy="EUR" attribute
                     for attr in e.attributes().flatten() {
                         if local_name(attr.key.as_ref()) == "Ccy" {
-                            if let Ok(val) = attr.unescape_value() {
+                            if let Ok(val) = attr.normalized_value(xml_version) {
                                 if let Some(ref mut entry) = cur_entry {
                                     if entry.currency.is_none() {
                                         entry.currency = Some(val.into_owned());
@@ -193,81 +199,102 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 }
             }
             Ok(Event::Text(e)) => {
-                let text = e
-                    .unescape()
+                text_buf.push_str(&e.xml_content(xml_version));
+            }
+            Ok(Event::CData(e)) => {
+                text_buf.push_str(&e.xml_content(xml_version));
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some(ch) = e
+                    .resolve_char_ref()
                     .map_err(|err| ImportError::CamtXml(err.to_string()))?
-                    .trim()
-                    .to_string();
-                if text.is_empty() {
-                    continue;
-                }
-
-                // Header & statement metadata
-                if ends_with(&path, &["GrpHdr", "MsgId"]) && stmt.message_id.is_none() {
-                    stmt.message_id = Some(text);
-                } else if ends_with(&path, &["Stmt", "Id"]) && stmt.statement_id.is_none() {
-                    stmt.statement_id = Some(text);
-                } else if ends_with(&path, &["Stmt", "Acct", "Id", "IBAN"]) {
-                    stmt.account_iban = Some(text);
-                } else if ends_with(&path, &["Stmt", "Acct", "Ccy"]) {
-                    stmt.currency = Some(text);
-                } else if ends_with(&path, &["Stmt", "Acct", "Ownr", "Nm"]) {
-                    stmt.account_owner = Some(text);
-                } else if let Some(ref mut bal) = cur_bal {
-                    if ends_with(&path, &["Tp", "CdOrPrtry", "Cd"]) {
-                        bal.code = Some(text);
-                    } else if ends_with(&path, &["Bal", "Amt"]) {
-                        bal.amount = Some(parse_decimal(&text)?);
-                    } else if ends_with(&path, &["Bal", "CdtDbtInd"]) {
-                        bal.direction = parse_direction(&text);
-                    } else if ends_with(&path, &["Bal", "Dt", "Dt"])
-                        || ends_with(&path, &["Bal", "Dt", "DtTm"])
-                    {
-                        bal.date = Some(parse_iso_date(&text)?);
-                    }
-                } else if let Some(ref mut entry) = cur_entry {
-                    if ends_with(&path, &["Ntry", "Amt"]) {
-                        entry.amount = Some(parse_decimal(&text)?);
-                    } else if ends_with(&path, &["Ntry", "CdtDbtInd"]) {
-                        entry.direction = parse_direction(&text);
-                    } else if ends_with(&path, &["Ntry", "Sts"])
-                        || ends_with(&path, &["Ntry", "Sts", "Cd"])
-                    {
-                        entry.status = Some(text);
-                    } else if ends_with(&path, &["BookgDt", "Dt"])
-                        || ends_with(&path, &["BookgDt", "DtTm"])
-                    {
-                        entry.booking_date = Some(parse_iso_date(&text)?);
-                    } else if ends_with(&path, &["ValDt", "Dt"])
-                        || ends_with(&path, &["ValDt", "DtTm"])
-                    {
-                        entry.value_date = Some(parse_iso_date(&text)?);
-                    } else if ends_with(&path, &["Ntry", "AcctSvcrRef"])
-                        || ends_with(&path, &["Ntry", "NtryRef"])
-                    {
-                        if entry.entry_reference.is_none() {
-                            entry.entry_reference = Some(text);
+                {
+                    text_buf.push(ch);
+                } else {
+                    match e.xml_content(xml_version).as_ref() {
+                        "amp" => text_buf.push('&'),
+                        "lt" => text_buf.push('<'),
+                        "gt" => text_buf.push('>'),
+                        "quot" => text_buf.push('"'),
+                        "apos" => text_buf.push('\''),
+                        other => {
+                            return Err(ImportError::CamtXml(format!(
+                                "unknown XML entity reference: &{other};"
+                            )));
                         }
-                    } else if ends_with(&path, &["RltdPties", "Dbtr", "Nm"])
-                        || ends_with(&path, &["RltdPties", "Dbtr", "Pty", "Nm"])
-                    {
-                        entry.debtor_name = Some(text);
-                    } else if ends_with(&path, &["RltdPties", "Cdtr", "Nm"])
-                        || ends_with(&path, &["RltdPties", "Cdtr", "Pty", "Nm"])
-                    {
-                        entry.creditor_name = Some(text);
-                    } else if ends_with(&path, &["RltdPties", "DbtrAcct", "Id", "IBAN"]) {
-                        entry.debtor_iban = Some(text);
-                    } else if ends_with(&path, &["RltdPties", "CdtrAcct", "Id", "IBAN"]) {
-                        entry.creditor_iban = Some(text);
-                    } else if ends_with(&path, &["CdtrRefInf", "Ref"]) {
-                        entry.reference_number = Some(text);
-                    } else if ends_with(&path, &["RmtInf", "Ustrd"]) {
-                        entry.remittance_parts.push(text);
                     }
                 }
             }
             Ok(Event::End(e)) => {
+                let text = text_buf.trim().to_string();
+                text_buf.clear();
+                if !text.is_empty() {
+                    // Header & statement metadata
+                    if ends_with(&path, &["GrpHdr", "MsgId"]) && stmt.message_id.is_none() {
+                        stmt.message_id = Some(text);
+                    } else if ends_with(&path, &["Stmt", "Id"]) && stmt.statement_id.is_none() {
+                        stmt.statement_id = Some(text);
+                    } else if ends_with(&path, &["Stmt", "Acct", "Id", "IBAN"]) {
+                        stmt.account_iban = Some(text);
+                    } else if ends_with(&path, &["Stmt", "Acct", "Ccy"]) {
+                        stmt.currency = Some(text);
+                    } else if ends_with(&path, &["Stmt", "Acct", "Ownr", "Nm"]) {
+                        stmt.account_owner = Some(text);
+                    } else if let Some(ref mut bal) = cur_bal {
+                        if ends_with(&path, &["Tp", "CdOrPrtry", "Cd"]) {
+                            bal.code = Some(text);
+                        } else if ends_with(&path, &["Bal", "Amt"]) {
+                            bal.amount = Some(parse_decimal(&text)?);
+                        } else if ends_with(&path, &["Bal", "CdtDbtInd"]) {
+                            bal.direction = parse_direction(&text);
+                        } else if ends_with(&path, &["Bal", "Dt", "Dt"])
+                            || ends_with(&path, &["Bal", "Dt", "DtTm"])
+                        {
+                            bal.date = Some(parse_iso_date(&text)?);
+                        }
+                    } else if let Some(ref mut entry) = cur_entry {
+                        if ends_with(&path, &["Ntry", "Amt"]) {
+                            entry.amount = Some(parse_decimal(&text)?);
+                        } else if ends_with(&path, &["Ntry", "CdtDbtInd"]) {
+                            entry.direction = parse_direction(&text);
+                        } else if ends_with(&path, &["Ntry", "Sts"])
+                            || ends_with(&path, &["Ntry", "Sts", "Cd"])
+                        {
+                            entry.status = Some(text);
+                        } else if ends_with(&path, &["BookgDt", "Dt"])
+                            || ends_with(&path, &["BookgDt", "DtTm"])
+                        {
+                            entry.booking_date = Some(parse_iso_date(&text)?);
+                        } else if ends_with(&path, &["ValDt", "Dt"])
+                            || ends_with(&path, &["ValDt", "DtTm"])
+                        {
+                            entry.value_date = Some(parse_iso_date(&text)?);
+                        } else if ends_with(&path, &["Ntry", "AcctSvcrRef"])
+                            || ends_with(&path, &["Ntry", "NtryRef"])
+                        {
+                            if entry.entry_reference.is_none() {
+                                entry.entry_reference = Some(text);
+                            }
+                        } else if ends_with(&path, &["RltdPties", "Dbtr", "Nm"])
+                            || ends_with(&path, &["RltdPties", "Dbtr", "Pty", "Nm"])
+                        {
+                            entry.debtor_name = Some(text);
+                        } else if ends_with(&path, &["RltdPties", "Cdtr", "Nm"])
+                            || ends_with(&path, &["RltdPties", "Cdtr", "Pty", "Nm"])
+                        {
+                            entry.creditor_name = Some(text);
+                        } else if ends_with(&path, &["RltdPties", "DbtrAcct", "Id", "IBAN"]) {
+                            entry.debtor_iban = Some(text);
+                        } else if ends_with(&path, &["RltdPties", "CdtrAcct", "Id", "IBAN"]) {
+                            entry.creditor_iban = Some(text);
+                        } else if ends_with(&path, &["CdtrRefInf", "Ref"]) {
+                            entry.reference_number = Some(text);
+                        } else if ends_with(&path, &["RmtInf", "Ustrd"]) {
+                            entry.remittance_parts.push(text);
+                        }
+                    }
+                }
+
                 let name = local_name(e.name().as_ref());
                 if name == "Bal" {
                     if let Some(b) = cur_bal.take() {
@@ -332,7 +359,6 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
             Err(err) => return Err(ImportError::CamtXml(err.to_string())),
             _ => {}
         }
-        buf.clear();
     }
 
     if stmt.statement_id.is_none() && stmt.entries.is_empty() {
@@ -369,11 +395,10 @@ struct TempEntry {
     remittance_parts: Vec<String>,
 }
 
-fn local_name(raw: &[u8]) -> String {
-    let s = String::from_utf8_lossy(raw);
-    match s.rsplit_once(':') {
+fn local_name(raw: &str) -> String {
+    match raw.rsplit_once(':') {
         Some((_, local)) => local.to_string(),
-        None => s.into_owned(),
+        None => raw.to_string(),
     }
 }
 

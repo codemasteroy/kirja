@@ -8,6 +8,10 @@ updates:
     labels:
       - "dependencies"
       - "rust"
+    groups:
+      typst:
+        patterns:
+          - "typst*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
