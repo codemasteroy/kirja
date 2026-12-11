@@ -1,0 +1,1298 @@
+use std::str::FromStr;
+
+use chrono::NaiveDate;
+use encoding_rs::WINDOWS_1252;
+use kirja_core::{
+    normalize_eur, split_gross_to_net_and_vat, VatCode, VatDirection, VoucherDraft,
+    VoucherLineDraft,
+};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::{CamtDirection, CamtMappingRule, ImportError};
+
+/// Summary returned when inspecting a bank statement CSV file before mapping/importing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvInspection {
+    /// Auto-detected (or explicitly chosen) column delimiter (`';'`, `','`, or `'\t'`).
+    pub delimiter: char,
+    /// Detected character encoding (`"UTF-8"` or `"Windows-1252"`).
+    pub encoding: String,
+    /// Whether the first non-empty row was treated as column headers.
+    pub has_header: bool,
+    /// Column headers (or synthetic `"Sarake 1"`, `"Sarake 2"`, ... when `has_header == false`).
+    pub headers: Vec<String>,
+    /// Up to 5 sample data rows for visual confirmation of column mapping.
+    pub sample_rows: Vec<Vec<String>>,
+    /// Total number of data rows (excluding the header row when `has_header == true`).
+    pub total_rows: usize,
+    /// Best-effort auto-detected column mapping for Finnish and international bank CSVs.
+    pub suggested_mapping: CsvColumnMapping,
+}
+
+/// User-configurable column mapping for importing any bank's CSV statement format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvColumnMapping {
+    /// Column index (0-based) containing the booking/entry date (required).
+    pub date_column: usize,
+    /// Column index containing a signed monetary amount (positive = incoming, negative = outgoing).
+    pub amount_column: Option<usize>,
+    /// Optional column index containing outgoing (debit) amounts when split into two columns.
+    pub debit_column: Option<usize>,
+    /// Optional column index containing incoming (credit) amounts when split into two columns.
+    pub credit_column: Option<usize>,
+    /// Optional column index containing direction indicator (`CRDT`/`DBIT`, `Pano`/`Otto`, `+`/`-`).
+    pub direction_column: Option<usize>,
+    /// Optional column index containing counterparty name (*Saaja/Maksaja*).
+    pub counterparty_column: Option<usize>,
+    /// Optional column index containing message / description (*Viesti* / *Selite*).
+    pub description_column: Option<usize>,
+    /// Optional column index containing transaction type (*Tapahtumalaji* / *Selitys*).
+    pub transaction_type_column: Option<usize>,
+    /// Optional column index containing payment reference (*Viite* / *Viitenumero*).
+    pub reference_column: Option<usize>,
+    /// Whether the first non-empty row is a header row.
+    pub has_header: bool,
+    /// Explicit delimiter override; `None` auto-detects `';'`, `','`, or `'\t'`.
+    pub delimiter: Option<char>,
+}
+
+impl Default for CsvColumnMapping {
+    fn default() -> Self {
+        Self {
+            date_column: 0,
+            amount_column: Some(1),
+            debit_column: None,
+            credit_column: None,
+            direction_column: None,
+            counterparty_column: None,
+            description_column: None,
+            transaction_type_column: None,
+            reference_column: None,
+            has_header: true,
+            delimiter: None,
+        }
+    }
+}
+
+/// A single transaction parsed from a bank statement CSV row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvEntry {
+    /// 1-based row number in the CSV file (counting the header row as row 1 when present).
+    pub row_number: usize,
+    pub entry_date: NaiveDate,
+    /// Strictly positive absolute monetary amount in EUR.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    /// `Crdt` = incoming money (positive), `Dbit` = outgoing money (negative).
+    pub direction: CamtDirection,
+    pub counterparty_name: Option<String>,
+    pub description: Option<String>,
+    pub transaction_type: Option<String>,
+    pub reference_number: Option<String>,
+}
+
+/// Information about a CSV data row that could not be converted into a transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvSkippedRow {
+    pub row_number: usize,
+    pub reason: String,
+    pub raw_preview: String,
+}
+
+/// Parsed CSV bank statement with valid entries and transparently reported skipped rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvStatement {
+    pub delimiter: char,
+    pub encoding: String,
+    pub headers: Vec<String>,
+    pub entries: Vec<CsvEntry>,
+    pub skipped_rows: Vec<CsvSkippedRow>,
+}
+
+/// Default account and VAT settings used to stage CSV transactions for review
+/// (inspired by Tappio's `import-statement` workflow).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvImportDefaults {
+    /// Bank account code in the chart of accounts (e.g. `"1910"`).
+    pub bank_account: String,
+    /// Default contra account for incoming (positive / credit) transactions (e.g. `"3000"` or `"2990"`).
+    pub credit_account: String,
+    /// Default contra account for outgoing (negative / debit) transactions (e.g. `"4000"` or `"2990"`).
+    pub debit_account: String,
+    /// Purchase VAT receivable account code (e.g. `"1763"`).
+    pub vat_debit_account: String,
+    /// Sales VAT payable account code (e.g. `"2939"`).
+    pub vat_credit_account: String,
+    /// Default VAT percentage applied to staged transactions (e.g. `"0"` or `"25.5"`).
+    #[serde(with = "rust_decimal::serde::str")]
+    pub default_vat_rate: Decimal,
+    /// Optional keyword-to-contra-account auto-classification rules.
+    #[serde(default)]
+    pub rules: Vec<CamtMappingRule>,
+}
+
+impl Default for CsvImportDefaults {
+    fn default() -> Self {
+        Self {
+            bank_account: "1910".into(),
+            credit_account: "2990".into(),
+            debit_account: "2990".into(),
+            vat_debit_account: "1763".into(),
+            vat_credit_account: "2939".into(),
+            default_vat_rate: Decimal::ZERO,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// An editable staged bank transaction ready for user review before committing as an immutable voucher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvStagingEvent {
+    pub row_number: usize,
+    /// Display summary of the original bank transaction (e.g. `"TILISIIRTO · Elisa Oyj"`).
+    pub transaction_label: String,
+    /// `Crdt` = incoming money, `Dbit` = outgoing money.
+    pub direction: CamtDirection,
+    pub entry_date: NaiveDate,
+    /// Gross (VAT-inclusive) EUR amount (> 0).
+    #[serde(with = "rust_decimal::serde::str")]
+    pub gross_amount: Decimal,
+    /// VAT percentage (e.g. `0`, `10`, `14`, `24`, `25.5`).
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    /// Optional explicit VAT code (e.g. `"ALV255"`, `"OSTO255"`); inferred from `(direction, vat_rate)` when `None`.
+    pub vat_code: Option<String>,
+    /// Credit account (*Lähdetili*): bank account for outgoing payments, revenue/contra for incoming payments.
+    pub source_account: String,
+    /// Debit account (*Kohdetili*): expense/contra for outgoing payments, bank account for incoming payments.
+    pub target_account: String,
+    /// Optional VAT ledger account (*ALV-tili*, e.g. `"1763"` or `"2939"`), required when `vat_rate > 0`.
+    pub vat_account: Option<String>,
+    /// Voucher description (*Selite*).
+    pub description: String,
+    /// Optional payment reference (*Viite*).
+    pub reference: Option<String>,
+}
+
+impl CsvStatement {
+    /// Convert parsed CSV entries into editable `CsvStagingEvent` rows using `defaults`.
+    pub fn to_staging_events(&self, defaults: &CsvImportDefaults) -> Vec<CsvStagingEvent> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let counterparty = entry
+                    .counterparty_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let tx_type = entry
+                    .transaction_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let msg = entry
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let transaction_label = match (tx_type, counterparty) {
+                    (Some(t), Some(c)) if !t.eq_ignore_ascii_case(c) => format!("{t} · {c}"),
+                    (Some(t), _) => t.to_string(),
+                    (None, Some(c)) => c.to_string(),
+                    (None, None) => match entry.direction {
+                        CamtDirection::Crdt => "Saapuva maksu".into(),
+                        CamtDirection::Dbit => "Lähtevä maksu".into(),
+                    },
+                };
+
+                let description = match (counterparty, msg) {
+                    (Some(c), Some(m)) if !c.eq_ignore_ascii_case(m) => format!("{c} — {m}"),
+                    (Some(c), _) => c.to_string(),
+                    (None, Some(m)) => m.to_string(),
+                    (None, None) => tx_type.unwrap_or("Pankkitapahtuma").to_string(),
+                };
+
+                let haystack = format!(
+                    "{} {} {} {}",
+                    counterparty.unwrap_or(""),
+                    msg.unwrap_or(""),
+                    tx_type.unwrap_or(""),
+                    entry.reference_number.as_deref().unwrap_or("")
+                )
+                .to_ascii_lowercase();
+
+                let rule_contra = defaults
+                    .rules
+                    .iter()
+                    .find(|r| {
+                        let kw = r.keyword.trim().to_ascii_lowercase();
+                        !kw.is_empty() && haystack.contains(&kw)
+                    })
+                    .map(|r| r.contra_account.clone());
+
+                let has_vat = defaults.default_vat_rate > Decimal::ZERO;
+                let (source_account, target_account, vat_account) = match entry.direction {
+                    // Incoming money: Credit revenue/contra (source), Debit bank (target)
+                    CamtDirection::Crdt => (
+                        rule_contra.unwrap_or_else(|| defaults.credit_account.clone()),
+                        defaults.bank_account.clone(),
+                        if has_vat {
+                            Some(defaults.vat_credit_account.clone())
+                        } else {
+                            None
+                        },
+                    ),
+                    // Outgoing money: Credit bank (source), Debit expense/contra (target)
+                    CamtDirection::Dbit => (
+                        defaults.bank_account.clone(),
+                        rule_contra.unwrap_or_else(|| defaults.debit_account.clone()),
+                        if has_vat {
+                            Some(defaults.vat_debit_account.clone())
+                        } else {
+                            None
+                        },
+                    ),
+                };
+
+                CsvStagingEvent {
+                    row_number: entry.row_number,
+                    transaction_label,
+                    direction: entry.direction,
+                    entry_date: entry.entry_date,
+                    gross_amount: entry.amount,
+                    vat_rate: defaults.default_vat_rate,
+                    vat_code: None,
+                    source_account,
+                    target_account,
+                    vat_account,
+                    description,
+                    reference: entry.reference_number.clone(),
+                }
+            })
+            .collect()
+    }
+}
+
+impl CsvStagingEvent {
+    /// Convert this reviewed staging event into a balanced double-entry `VoucherDraft`.
+    ///
+    /// When `vat_rate > 0`, splits `gross_amount` into exact `(net, vat)` using
+    /// `kirja_core::split_gross_to_net_and_vat` (`MidpointAwayFromZero`) so `net + vat == gross_amount`,
+    /// tags the net line with a matching `VatCode` from `vat_codes` (when available), and posts
+    /// the VAT portion to `vat_account`.
+    pub fn to_voucher_draft(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        vat_codes: &[VatCode],
+    ) -> Result<VoucherDraft, ImportError> {
+        let gross = normalize_eur(self.gross_amount)
+            .map_err(|_| ImportError::InvalidDecimal(self.gross_amount.to_string()))?;
+        if gross <= Decimal::ZERO {
+            return Err(ImportError::Csv(format!(
+                "row {}: amount must be positive, got {gross}",
+                self.row_number
+            )));
+        }
+        if self.vat_rate < Decimal::ZERO {
+            return Err(ImportError::Csv(format!(
+                "row {}: VAT rate cannot be negative, got {}",
+                self.row_number, self.vat_rate
+            )));
+        }
+
+        let source = self.source_account.trim();
+        let target = self.target_account.trim();
+        if source.is_empty() || target.is_empty() {
+            return Err(ImportError::Csv(format!(
+                "row {}: both source (Lähdetili) and target (Kohdetili) accounts are required",
+                self.row_number
+            )));
+        }
+
+        let desc = self.description.trim();
+        if desc.is_empty() {
+            return Err(ImportError::Csv(format!(
+                "row {}: description (Selite) cannot be empty",
+                self.row_number
+            )));
+        }
+
+        let lines = if self.vat_rate.is_zero() {
+            vec![
+                VoucherLineDraft::debit(target, gross),
+                VoucherLineDraft::credit(source, gross),
+            ]
+        } else {
+            let (net, vat) = split_gross_to_net_and_vat(gross, self.vat_rate);
+            if vat <= Decimal::ZERO || net <= Decimal::ZERO {
+                vec![
+                    VoucherLineDraft::debit(target, gross),
+                    VoucherLineDraft::credit(source, gross),
+                ]
+            } else {
+                let matched_vat = resolve_vat_code(
+                    self.vat_code.as_deref(),
+                    self.direction,
+                    self.vat_rate,
+                    vat_codes,
+                );
+                let vat_acct = self
+                    .vat_account
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        matched_vat
+                            .as_ref()
+                            .and_then(|vc| vc.vat_account_code.as_deref())
+                    })
+                    .ok_or_else(|| {
+                        ImportError::Csv(format!(
+                            "row {}: VAT account (ALV-tili) is required when VAT rate is {}%",
+                            self.row_number, self.vat_rate
+                        ))
+                    })?;
+
+                let apply_vat_meta = |mut line: VoucherLineDraft| -> VoucherLineDraft {
+                    if let Some(ref vc) = matched_vat {
+                        line = line.with_vat(vc.code.clone(), vc.rate, vat);
+                    } else {
+                        line.vat_rate = Some(self.vat_rate);
+                        line.vat_amount = Some(vat);
+                    }
+                    line
+                };
+
+                match self.direction {
+                    // Incoming payment (Sale): Debit bank (target) gross, Credit revenue (source) net + Credit VAT payable
+                    CamtDirection::Crdt => vec![
+                        VoucherLineDraft::debit(target, gross),
+                        apply_vat_meta(VoucherLineDraft::credit(source, net)),
+                        VoucherLineDraft::credit(vat_acct, vat),
+                    ],
+                    // Outgoing payment (Purchase): Debit expense (target) net + Debit VAT receivable, Credit bank (source) gross
+                    CamtDirection::Dbit => vec![
+                        apply_vat_meta(VoucherLineDraft::debit(target, net)),
+                        VoucherLineDraft::debit(vat_acct, vat),
+                        VoucherLineDraft::credit(source, gross),
+                    ],
+                }
+            }
+        };
+
+        Ok(VoucherDraft {
+            fiscal_year_id: fiscal_year_id.to_string(),
+            series_code: series_code.to_string(),
+            entry_date: self.entry_date,
+            description: desc.to_string(),
+            reference: self
+                .reference
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            corrects_voucher_id: None,
+            lines,
+        })
+    }
+}
+
+/// Decode raw CSV bytes as UTF-8 (stripping BOM if present) or fall back to Windows-1252.
+pub fn decode_csv_bytes(bytes: &[u8]) -> (String, &'static str) {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(utf8) = std::str::from_utf8(stripped) {
+        (utf8.to_string(), "UTF-8")
+    } else {
+        let (decoded, _, _) = WINDOWS_1252.decode(bytes);
+        (decoded.into_owned(), "Windows-1252")
+    }
+}
+
+/// Inspect a raw CSV byte buffer to detect encoding, delimiter, headers, sample rows, and suggested column mapping.
+pub fn inspect_csv_bytes(
+    bytes: &[u8],
+    delimiter_override: Option<char>,
+    has_header: bool,
+) -> Result<CsvInspection, ImportError> {
+    let (text, encoding) = decode_csv_bytes(bytes);
+    inspect_csv_str(&text, encoding, delimiter_override, has_header)
+}
+
+/// Inspect a decoded CSV string.
+pub fn inspect_csv_str(
+    text: &str,
+    encoding: &str,
+    delimiter_override: Option<char>,
+    has_header: bool,
+) -> Result<CsvInspection, ImportError> {
+    let delimiter = delimiter_override.unwrap_or_else(|| detect_delimiter(text));
+    let records = parse_csv_records(text, delimiter)?;
+    if records.is_empty() {
+        return Err(ImportError::Csv(
+            "CSV file is empty or contains no data rows".into(),
+        ));
+    }
+
+    let (headers, data_rows): (Vec<String>, &[Vec<String>]) = if has_header {
+        let hdrs = records[0]
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let t = h.trim();
+                if t.is_empty() {
+                    format!("Sarake {}", i + 1)
+                } else {
+                    t.to_string()
+                }
+            })
+            .collect();
+        (hdrs, &records[1..])
+    } else {
+        let max_cols = records.iter().map(Vec::len).max().unwrap_or(0);
+        let hdrs = (0..max_cols).map(|i| format!("Sarake {}", i + 1)).collect();
+        (hdrs, &records[..])
+    };
+
+    let sample_rows: Vec<Vec<String>> = data_rows.iter().take(5).cloned().collect();
+    let suggested_mapping = suggest_column_mapping(&headers, &sample_rows, has_header, delimiter);
+
+    Ok(CsvInspection {
+        delimiter,
+        encoding: encoding.to_string(),
+        has_header,
+        headers,
+        sample_rows,
+        total_rows: data_rows.len(),
+        suggested_mapping,
+    })
+}
+
+/// Parse a CSV bank statement from raw bytes using the provided column mapping.
+pub fn parse_csv_statement_bytes(
+    bytes: &[u8],
+    mapping: &CsvColumnMapping,
+) -> Result<CsvStatement, ImportError> {
+    let (text, encoding) = decode_csv_bytes(bytes);
+    parse_csv_statement_str(&text, encoding, mapping)
+}
+
+/// Parse a CSV bank statement from decoded text using the provided column mapping.
+pub fn parse_csv_statement_str(
+    text: &str,
+    encoding: &str,
+    mapping: &CsvColumnMapping,
+) -> Result<CsvStatement, ImportError> {
+    if mapping.amount_column.is_none()
+        && mapping.debit_column.is_none()
+        && mapping.credit_column.is_none()
+    {
+        return Err(ImportError::Csv(
+            "column mapping must specify either amount_column or debit/credit columns".into(),
+        ));
+    }
+
+    let delimiter = mapping.delimiter.unwrap_or_else(|| detect_delimiter(text));
+    let records = parse_csv_records(text, delimiter)?;
+    if records.is_empty() {
+        return Err(ImportError::Csv(
+            "CSV file is empty or contains no data rows".into(),
+        ));
+    }
+
+    let (headers, data_start_idx): (Vec<String>, usize) = if mapping.has_header {
+        let hdrs = records[0]
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let t = h.trim();
+                if t.is_empty() {
+                    format!("Sarake {}", i + 1)
+                } else {
+                    t.to_string()
+                }
+            })
+            .collect();
+        (hdrs, 1)
+    } else {
+        let max_cols = records.iter().map(Vec::len).max().unwrap_or(0);
+        let hdrs = (0..max_cols).map(|i| format!("Sarake {}", i + 1)).collect();
+        (hdrs, 0)
+    };
+
+    let mut entries = Vec::new();
+    let mut skipped_rows = Vec::new();
+
+    for (idx, row) in records[data_start_idx..].iter().enumerate() {
+        let row_number = data_start_idx + idx + 1;
+        let raw_preview = row
+            .iter()
+            .take(5)
+            .map(|s| s.trim())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+        let date_raw = get_cell(row, mapping.date_column);
+        if date_raw.is_empty() {
+            skipped_rows.push(CsvSkippedRow {
+                row_number,
+                reason: "empty date cell".into(),
+                raw_preview,
+            });
+            continue;
+        }
+        let entry_date = match parse_csv_date(date_raw) {
+            Ok(d) => d,
+            Err(err) => {
+                skipped_rows.push(CsvSkippedRow {
+                    row_number,
+                    reason: err.to_string(),
+                    raw_preview,
+                });
+                continue;
+            }
+        };
+
+        let parsed_amt = extract_amount_and_direction(row, mapping);
+        let (amount, direction) = match parsed_amt {
+            Ok(Some(pair)) => pair,
+            Ok(None) => {
+                skipped_rows.push(CsvSkippedRow {
+                    row_number,
+                    reason: "zero or empty amount".into(),
+                    raw_preview,
+                });
+                continue;
+            }
+            Err(err) => {
+                skipped_rows.push(CsvSkippedRow {
+                    row_number,
+                    reason: err.to_string(),
+                    raw_preview,
+                });
+                continue;
+            }
+        };
+
+        let counterparty_name = mapping
+            .counterparty_column
+            .and_then(|c| non_empty_cell(row, c));
+        let description = mapping
+            .description_column
+            .and_then(|c| non_empty_cell(row, c));
+        let transaction_type = mapping
+            .transaction_type_column
+            .and_then(|c| non_empty_cell(row, c));
+        let reference_number = mapping
+            .reference_column
+            .and_then(|c| non_empty_cell(row, c));
+
+        entries.push(CsvEntry {
+            row_number,
+            entry_date,
+            amount,
+            direction,
+            counterparty_name,
+            description,
+            transaction_type,
+            reference_number,
+        });
+    }
+
+    Ok(CsvStatement {
+        delimiter,
+        encoding: encoding.to_string(),
+        headers,
+        entries,
+        skipped_rows,
+    })
+}
+
+/// Resolve a user-supplied column specification (either exact header name, 0-based index,
+/// or unambiguous case-insensitive substring) into a 0-based column index.
+pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, ImportError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(ImportError::Csv("empty column specification".into()));
+    }
+
+    // 1. Exact case-insensitive header match
+    if let Some((idx, _)) = headers
+        .iter()
+        .enumerate()
+        .find(|(_, h)| h.trim().eq_ignore_ascii_case(trimmed))
+    {
+        return Ok(idx);
+    }
+
+    // 2. 0-based numeric column index
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        if idx < headers.len() {
+            return Ok(idx);
+        }
+        return Err(ImportError::Csv(format!(
+            "column index {idx} out of range (CSV has {} columns)",
+            headers.len()
+        )));
+    }
+
+    // 3. Unambiguous case-insensitive substring match
+    let needle = trimmed.to_lowercase();
+    let matches: Vec<usize> = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.to_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect();
+
+    if matches.len() == 1 {
+        return Ok(matches[0]);
+    }
+
+    let available = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| format!("{i}:'{h}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if matches.len() > 1 {
+        return Err(ImportError::Csv(format!(
+            "ambiguous column '{trimmed}' matches multiple headers; available: [{available}]"
+        )));
+    }
+    Err(ImportError::Csv(format!(
+        "unknown CSV column '{trimmed}'; available headers: [{available}]"
+    )))
+}
+
+/// Parse a flexible CSV delimiter specification (`";"`, `","`, `"tab"`, `"\t"`).
+pub fn parse_delimiter_spec(raw: &str) -> Result<char, ImportError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        ";" | "semicolon" => Ok(';'),
+        "," | "comma" => Ok(','),
+        "\t" | "\\t" | "tab" => Ok('\t'),
+        other => Err(ImportError::Csv(format!(
+            "unsupported CSV delimiter '{other}'; expected ';', ',', or 'tab'"
+        ))),
+    }
+}
+
+/// Parse a Finnish or international date string into `NaiveDate`.
+///
+/// Supports `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, `DD.MM.YYYY`, `D.M.YYYY`,
+/// `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYYMMDD`, and ISO timestamps (`YYYY-MM-DDTHH:MM:SS`).
+pub fn parse_csv_date(raw: &str) -> Result<NaiveDate, ImportError> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return Err(ImportError::InvalidDate(raw.to_string()));
+    }
+
+    // Strip optional timestamp suffix (`2026-01-15T10:00:00` or `2026-01-15 10:00:00`)
+    let token = trimmed.split(['T', ' ']).next().unwrap_or(trimmed).trim();
+
+    // Compact YYYYMMDD
+    if token.len() == 8 && token.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(d) = NaiveDate::parse_from_str(token, "%Y%m%d") {
+            return Ok(d);
+        }
+    }
+
+    // Delimited dates ('.', '-', '/')
+    for sep in ['.', '-', '/'] {
+        let parts: Vec<&str> = token.split(sep).collect();
+        if parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            if parts[0].len() == 4 {
+                // YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
+                if let (Ok(y), Ok(m), Ok(d)) = (
+                    parts[0].parse::<i32>(),
+                    parts[1].parse::<u32>(),
+                    parts[2].parse::<u32>(),
+                ) {
+                    if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
+                        return Ok(date);
+                    }
+                }
+            } else if parts[2].len() == 4 {
+                // DD.MM.YYYY / D.M.YYYY / DD/MM/YYYY / DD-MM-YYYY
+                if let (Ok(d), Ok(m), Ok(y)) = (
+                    parts[0].parse::<u32>(),
+                    parts[1].parse::<u32>(),
+                    parts[2].parse::<i32>(),
+                ) {
+                    if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
+                        return Ok(date);
+                    }
+                }
+            }
+        }
+    }
+
+    Err(ImportError::InvalidDate(raw.to_string()))
+}
+
+/// Parse a monetary amount string from a bank CSV into an exact signed `Decimal` (2 decimal places).
+///
+/// Accepts Finnish decimal comma (`-1 234,56`, `+49,90`, `1.234,56`), dot decimal (`-123.45`,
+/// `1,234.56`), currency suffixes (`€`, `EUR`), Unicode minus (`−`), and accounting parentheses `(45.00)`.
+pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
+    let mut s = raw.trim().trim_matches('"').trim().to_string();
+    if s.is_empty() {
+        return Err(ImportError::InvalidDecimal(raw.to_string()));
+    }
+
+    // Strip currency markers
+    for suffix in ["EUR", "eur", "€"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+        if let Some(stripped) = s.strip_prefix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+
+    // Accounting parentheses `(123.45)` -> negative
+    let mut negative = false;
+    if s.starts_with('(') && s.ends_with(')') && s.len() > 2 {
+        negative = true;
+        s = s[1..s.len() - 1].trim().to_string();
+    }
+
+    // Strip spaces & non-breaking spaces used as thousands separators
+    s = s.replace([' ', '\t', '\u{00A0}', '\u{202F}'], "");
+
+    // Normalize Unicode minus / en-dash
+    s = s.replace(['\u{2212}', '\u{2013}'], "-");
+
+    if let Some(rest) = s.strip_prefix('+') {
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_prefix('-') {
+        negative = !negative;
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_suffix('-') {
+        // Some legacy exports put trailing minus: `123,45-`
+        negative = !negative;
+        s = rest.to_string();
+    }
+
+    if s.is_empty() {
+        return Err(ImportError::InvalidDecimal(raw.to_string()));
+    }
+
+    let comma_count = s.matches(',').count();
+    let dot_count = s.matches('.').count();
+
+    let canonical = match (comma_count, dot_count) {
+        (0, 0) => s,
+        (1, 0) => s.replace(',', "."),
+        (c, 0) if c > 1 => s.replace(',', ""),
+        (0, 1) => s,
+        (0, d) if d > 1 => s.replace('.', ""),
+        _ => {
+            // Both ',' and '.' present: whichever occurs last is the decimal separator
+            let last_comma = s.rfind(',').unwrap_or(0);
+            let last_dot = s.rfind('.').unwrap_or(0);
+            if last_comma > last_dot {
+                s.replace('.', "").replace(',', ".")
+            } else {
+                s.replace(',', "")
+            }
+        }
+    };
+
+    let signed_str = if negative {
+        format!("-{canonical}")
+    } else {
+        canonical
+    };
+
+    let parsed =
+        Decimal::from_str(&signed_str).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))?;
+    normalize_eur(parsed).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))
+}
+
+fn extract_amount_and_direction(
+    row: &[String],
+    mapping: &CsvColumnMapping,
+) -> Result<Option<(Decimal, CamtDirection)>, ImportError> {
+    if let Some(amt_col) = mapping.amount_column {
+        let raw = get_cell(row, amt_col);
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let val = parse_csv_amount(raw)?;
+        if val.is_zero() {
+            return Ok(None);
+        }
+        let dir = if let Some(dir_col) = mapping.direction_column {
+            let dir_raw = get_cell(row, dir_col);
+            parse_csv_direction(dir_raw).unwrap_or(if val.is_sign_negative() {
+                CamtDirection::Dbit
+            } else {
+                CamtDirection::Crdt
+            })
+        } else if val.is_sign_negative() {
+            CamtDirection::Dbit
+        } else {
+            CamtDirection::Crdt
+        };
+        return Ok(Some((val.abs(), dir)));
+    }
+
+    let debit_val = match mapping.debit_column.and_then(|c| non_empty_cell(row, c)) {
+        Some(raw) => Some(parse_csv_amount(&raw)?),
+        None => None,
+    };
+    let credit_val = match mapping.credit_column.and_then(|c| non_empty_cell(row, c)) {
+        Some(raw) => Some(parse_csv_amount(&raw)?),
+        None => None,
+    };
+
+    match (debit_val, credit_val) {
+        (Some(d), None) if !d.is_zero() => Ok(Some((d.abs(), CamtDirection::Dbit))),
+        (None, Some(c)) if !c.is_zero() => Ok(Some((c.abs(), CamtDirection::Crdt))),
+        (Some(d), Some(c)) => {
+            if !d.is_zero() && c.is_zero() {
+                Ok(Some((d.abs(), CamtDirection::Dbit)))
+            } else if !c.is_zero() && d.is_zero() {
+                Ok(Some((c.abs(), CamtDirection::Crdt)))
+            } else if d.is_zero() && c.is_zero() {
+                Ok(None)
+            } else {
+                let net = c.abs() - d.abs();
+                if net.is_zero() {
+                    Ok(None)
+                } else if net.is_sign_negative() {
+                    Ok(Some((net.abs(), CamtDirection::Dbit)))
+                } else {
+                    Ok(Some((net, CamtDirection::Crdt)))
+                }
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_csv_direction(raw: &str) -> Option<CamtDirection> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "crdt" | "credit" | "kredit" | "pano" | "in" | "incoming" | "+" | "c" => {
+            Some(CamtDirection::Crdt)
+        }
+        "dbit" | "debit" | "debet" | "otto" | "out" | "outgoing" | "-" | "d" => {
+            Some(CamtDirection::Dbit)
+        }
+        _ => None,
+    }
+}
+
+fn resolve_vat_code(
+    explicit_code: Option<&str>,
+    direction: CamtDirection,
+    vat_rate: Decimal,
+    vat_codes: &[VatCode],
+) -> Option<VatCode> {
+    if let Some(code) = explicit_code.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = vat_codes.iter().find(|v| v.code.eq_ignore_ascii_case(code)) {
+            return Some(found.clone());
+        }
+    }
+
+    let expected_dir = match direction {
+        CamtDirection::Crdt => VatDirection::Sales,
+        CamtDirection::Dbit => VatDirection::Purchase,
+    };
+
+    vat_codes
+        .iter()
+        .find(|v| v.is_active && v.direction == expected_dir && v.rate == vat_rate)
+        .cloned()
+}
+
+fn get_cell(row: &[String], col: usize) -> &str {
+    row.get(col).map(|s| s.trim()).unwrap_or("")
+}
+
+fn non_empty_cell(row: &[String], col: usize) -> Option<String> {
+    let v = get_cell(row, col);
+    if v.is_empty() {
+        None
+    } else {
+        Some(v.to_string())
+    }
+}
+
+/// Detect the most likely CSV delimiter (`';'`, `','`, or `'\t'`) across the first few lines.
+pub fn detect_delimiter(text: &str) -> char {
+    let sample_lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(10)
+        .collect();
+    if sample_lines.is_empty() {
+        return ';';
+    }
+
+    let candidates = [';', ',', '\t'];
+    let mut best_delim = ';';
+    let mut best_score: i64 = -1;
+
+    for &delim in &candidates {
+        let counts: Vec<usize> = sample_lines
+            .iter()
+            .map(|line| count_unquoted_occurrences(line, delim))
+            .collect();
+        let first = counts[0];
+        if first == 0 {
+            continue;
+        }
+        let consistent = counts.iter().filter(|&&c| c == first).count();
+        // Strongly prefer delimiters that give identical non-zero column counts across lines
+        let score = (consistent as i64) * 1000 + (first as i64);
+        if score > best_score {
+            best_score = score;
+            best_delim = delim;
+        }
+    }
+
+    best_delim
+}
+
+fn count_unquoted_occurrences(line: &str, delim: char) -> usize {
+    let mut in_quotes = false;
+    let mut count = 0usize;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            if in_quotes && chars.peek() == Some(&'"') {
+                chars.next();
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if ch == delim && !in_quotes {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Parse RFC 4180 CSV text into rows of string cells.
+pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, ImportError> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut field_started = false;
+
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else if ch == '"' && !field_started {
+            in_quotes = true;
+            field_started = true;
+        } else if ch == delimiter {
+            current_row.push(std::mem::take(&mut field));
+            field_started = false;
+        } else if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if field_started || !current_row.is_empty() {
+                current_row.push(std::mem::take(&mut field));
+                if current_row.iter().any(|c| !c.trim().is_empty()) {
+                    rows.push(std::mem::take(&mut current_row));
+                } else {
+                    current_row.clear();
+                }
+                field_started = false;
+            }
+        } else {
+            if !ch.is_whitespace() || field_started {
+                field_started = true;
+            }
+            field.push(ch);
+        }
+    }
+
+    if in_quotes {
+        return Err(ImportError::Csv(
+            "unterminated quoted field in CSV file".into(),
+        ));
+    }
+
+    if field_started || !current_row.is_empty() {
+        current_row.push(field);
+        if current_row.iter().any(|c| !c.trim().is_empty()) {
+            rows.push(current_row);
+        }
+    }
+
+    Ok(rows)
+}
+
+fn suggest_column_mapping(
+    headers: &[String],
+    sample_rows: &[Vec<String>],
+    has_header: bool,
+    delimiter: char,
+) -> CsvColumnMapping {
+    let lower_headers: Vec<String> = headers.iter().map(|h| h.trim().to_lowercase()).collect();
+
+    let mut used: Vec<usize> = Vec::new();
+
+    let find_by_keywords = |keywords: &[&str], excluded: &[usize]| -> Option<usize> {
+        // Pass 1: exact match
+        for &kw in keywords {
+            if let Some((idx, _)) = lower_headers
+                .iter()
+                .enumerate()
+                .find(|(i, h)| !excluded.contains(i) && h.as_str() == kw)
+            {
+                return Some(idx);
+            }
+        }
+        // Pass 2: substring match
+        for &kw in keywords {
+            if let Some((idx, _)) = lower_headers
+                .iter()
+                .enumerate()
+                .find(|(i, h)| !excluded.contains(i) && h.contains(kw))
+            {
+                return Some(idx);
+            }
+        }
+        None
+    };
+
+    // 1. Date column
+    let date_col = find_by_keywords(
+        &[
+            "kirjauspäivä",
+            "kirjauspvm",
+            "kirjauspäivämäärä",
+            "booking date",
+            "booking_date",
+            "tapahtumapäivä",
+            "maksupäivä",
+            "arvopäivä",
+            "päivämäärä",
+            "päiväys",
+            "pvm",
+            "completed date",
+            "transaction date",
+            "value date",
+            "date",
+        ],
+        &used,
+    )
+    .or_else(|| {
+        // Fallback: inspect sample rows for a column that parses cleanly as a date
+        (0..headers.len()).find(|&col| {
+            !sample_rows.is_empty()
+                && sample_rows.iter().all(|r| {
+                    !get_cell(r, col).is_empty() && parse_csv_date(get_cell(r, col)).is_ok()
+                })
+        })
+    })
+    .unwrap_or(0);
+    used.push(date_col);
+
+    // 2. Amount column (single signed column preferred; else separate Debit/Credit)
+    let amount_col = find_by_keywords(
+        &[
+            "määrä euroa",
+            "määrä eur",
+            "summa eur",
+            "määrä",
+            "summa",
+            "amount eur",
+            "amount",
+            "rahamäärä",
+            "tapahtuman määrä",
+        ],
+        &used,
+    );
+    if let Some(c) = amount_col {
+        used.push(c);
+    }
+
+    let (debit_col, credit_col) = if amount_col.is_none() {
+        let d = find_by_keywords(
+            &[
+                "debet",
+                "debit",
+                "otto",
+                "veloitettu",
+                "paid out",
+                "withdrawal",
+                "outgoing",
+            ],
+            &used,
+        );
+        if let Some(c) = d {
+            used.push(c);
+        }
+        let cr = find_by_keywords(
+            &[
+                "kredit",
+                "credit",
+                "pano",
+                "hyvitetty",
+                "paid in",
+                "deposit",
+                "incoming",
+            ],
+            &used,
+        );
+        if let Some(c) = cr {
+            used.push(c);
+        }
+        (d, cr)
+    } else {
+        (None, None)
+    };
+
+    // Fallback numeric column detection if neither single amount nor debit/credit matched by header
+    let final_amount_col = if amount_col.is_none() && debit_col.is_none() && credit_col.is_none() {
+        let detected = (0..headers.len()).find(|&col| {
+            if used.contains(&col) {
+                return false;
+            }
+            let h = &lower_headers[col];
+            if h.contains("saldo")
+                || h.contains("balance")
+                || h.contains("viite")
+                || h.contains("ref")
+            {
+                return false;
+            }
+            !sample_rows.is_empty()
+                && sample_rows.iter().any(|r| {
+                    !get_cell(r, col).is_empty() && parse_csv_amount(get_cell(r, col)).is_ok()
+                })
+                && sample_rows.iter().all(|r| {
+                    get_cell(r, col).is_empty() || parse_csv_amount(get_cell(r, col)).is_ok()
+                })
+        });
+        if let Some(c) = detected {
+            used.push(c);
+        }
+        detected
+    } else {
+        amount_col
+    };
+
+    // 3. Optional direction column
+    let direction_col = find_by_keywords(
+        &["suunta", "direction", "cdtdbtind", "crdt/dbit", "otto/pano"],
+        &used,
+    );
+    if let Some(c) = direction_col {
+        used.push(c);
+    }
+
+    // 4. Counterparty column
+    let counterparty_col = find_by_keywords(
+        &[
+            "saaja/maksaja",
+            "saaja / maksaja",
+            "saajan nimi",
+            "maksajan nimi",
+            "maksunsaaja",
+            "vastapuoli",
+            "saaja",
+            "maksaja",
+            "nimi",
+            "counterparty",
+            "payee",
+            "payer",
+            "merchant",
+            "beneficiary",
+            "name",
+        ],
+        &used,
+    );
+    if let Some(c) = counterparty_col {
+        used.push(c);
+    }
+
+    // 5. Description / message column
+    let description_col = find_by_keywords(
+        &[
+            "viesti",
+            "selite",
+            "otsikko",
+            "kuvaus",
+            "lisätiedot",
+            "description",
+            "message",
+            "remittance",
+            "details",
+            "memo",
+            "narrative",
+        ],
+        &used,
+    );
+    if let Some(c) = description_col {
+        used.push(c);
+    }
+
+    // 6. Transaction type column (OP's "Selitys", S-Pankki's "Tapahtumalaji", Nordea's "Tapahtuma")
+    let tx_type_col = find_by_keywords(
+        &[
+            "tapahtumalaji",
+            "selitys",
+            "tapahtuma",
+            "laji",
+            "transaction type",
+            "type",
+            "category",
+        ],
+        &used,
+    );
+    if let Some(c) = tx_type_col {
+        used.push(c);
+    }
+
+    // 7. Reference column
+    let reference_col = find_by_keywords(
+        &[
+            "viitenumero",
+            "viite",
+            "maksajan viite",
+            "reference",
+            "ref",
+            "arkistointitunnus",
+        ],
+        &used,
+    );
+
+    CsvColumnMapping {
+        date_column: date_col,
+        amount_column: final_amount_col,
+        debit_column: debit_col,
+        credit_column: credit_col,
+        direction_column: direction_col,
+        counterparty_column: counterparty_col,
+        description_column: description_col,
+        transaction_type_column: tx_type_col,
+        reference_column: reference_col,
+        has_header,
+        delimiter: Some(delimiter),
+    }
+}

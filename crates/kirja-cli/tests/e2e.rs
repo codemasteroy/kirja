@@ -228,3 +228,139 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
         .unwrap();
     assert!(out.status.success());
 }
+
+#[test]
+fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("csv-test.kirja");
+
+    // 1. Initialize ledger
+    let out = kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "CSV Testi Oy",
+            "--template",
+            "liikekirjuri",
+            "--fy-name",
+            "Tilikausi 2026",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Write a non-standard bank CSV with custom Finnish headers
+    let csv_path = dir.path().join("tiliote.csv");
+    let csv_src = concat!(
+        "Päiväys;Summa EUR;Osapuoli;Lisätieto;Viitenro\n",
+        "10.02.2026;+1 255,00;Asiakas Oy;Konsultointi helmikuu;RF18539007547034\n",
+        "14.02.2026;-251,00;Pilvipalvelu Oy;Palvelinmaksu;998877\n",
+    );
+    std::fs::write(&csv_path, csv_src).unwrap();
+
+    // 3. Inspect headers
+    let out = kirja_bin()
+        .args([
+            "import-csv",
+            db.to_str().unwrap(),
+            "--input",
+            csv_path.to_str().unwrap(),
+            "--inspect",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inspect failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inspect_out = String::from_utf8_lossy(&out.stdout);
+    assert!(inspect_out.contains("Päiväys"));
+    assert!(inspect_out.contains("Osapuoli"));
+
+    // 4. Commit with explicit header selection and 25.5% VAT split
+    let out = kirja_bin()
+        .args([
+            "import-csv",
+            db.to_str().unwrap(),
+            "--input",
+            csv_path.to_str().unwrap(),
+            "--date-col",
+            "Päiväys",
+            "--amount-col",
+            "Summa EUR",
+            "--counterparty-col",
+            "Osapuoli",
+            "--desc-col",
+            "Lisätieto",
+            "--ref-col",
+            "Viitenro",
+            "--credit-account",
+            "3000",
+            "--debit-account",
+            "7750",
+            "--vat-rate",
+            "25.5",
+            "--commit",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "import-csv commit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let commit_out = String::from_utf8_lossy(&out.stdout);
+    assert!(commit_out.contains("Committed PA-0001"));
+    assert!(commit_out.contains("Committed PA-0002"));
+
+    // 5. Verify Kirjanpitolaki integrity and ALV-laskelma report
+    let out = kirja_bin()
+        .args(["check", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = kirja_bin()
+        .args([
+            "report",
+            db.to_str().unwrap(),
+            "--type",
+            "alv",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "alv report failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let alv_json = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        alv_json.contains("\"total_sales_vat\": \"255.00\""),
+        "unexpected alv json: {alv_json}"
+    );
+    assert!(
+        alv_json.contains("\"total_deductible_vat\": \"51.00\""),
+        "unexpected alv json: {alv_json}"
+    );
+    assert!(
+        alv_json.contains("\"net_vat_payable\": \"204.00\""),
+        "unexpected alv json: {alv_json}"
+    );
+}

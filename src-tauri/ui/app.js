@@ -88,12 +88,32 @@ function applySnapshot(data) {
   // Populate voucher series
   const seriesEl = $("v-series");
   seriesEl.innerHTML = "";
+  const csvSeriesEl = $("csv-series");
+  csvSeriesEl.innerHTML = "";
   for (const s of data.voucher_series) {
     const opt = document.createElement("option");
     opt.value = s.code;
     opt.textContent = `${s.code} — ${s.name}`;
     seriesEl.appendChild(opt);
+
+    const csvOpt = document.createElement("option");
+    csvOpt.value = s.code;
+    csvOpt.textContent = `${s.code} — ${s.name}`;
+    if (s.code === "PA") csvOpt.selected = true;
+    csvSeriesEl.appendChild(csvOpt);
   }
+
+  // Smart-pick existing account codes for CSV import defaults
+  const postableCodes = new Set(
+    data.accounts.filter((a) => !a.is_heading && a.is_active).map((a) => a.code)
+  );
+  const pickFirst = (candidates, fallback) =>
+    candidates.find((c) => postableCodes.has(c)) || fallback;
+  $("csv-bank-acct").value = pickFirst(["1910", "1901"], $("csv-bank-acct").value || "1910");
+  $("csv-credit-acct").value = pickFirst(["3000", "3500", "2990"], "2990");
+  $("csv-debit-acct").value = pickFirst(["4000", "7000", "2990"], "2990");
+  $("csv-vat-debit-acct").value = pickFirst(["1763"], "1763");
+  $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
 
   // Keep voucher date within active fiscal year range
   if (fy) {
@@ -673,6 +693,318 @@ async function runCamtImport(commit) {
 
 $("btn-camt-preview").addEventListener("click", () => runCamtImport(false));
 $("btn-camt-commit").addEventListener("click", () => runCamtImport(true));
+
+// =========================================================================
+// Configurable CSV Bank Statement Importer (Tappio-inspired review table)
+// =========================================================================
+
+let csvInspection = null;
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function populateCsvColumnSelect(selectId, headers, sampleRow, selectedIndex, required = false) {
+  const sel = $(selectId);
+  sel.innerHTML = "";
+  if (!required) {
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = "— (ei käytössä)";
+    sel.appendChild(empty);
+  }
+  headers.forEach((h, idx) => {
+    const sample = (sampleRow && sampleRow[idx] ? sampleRow[idx].trim() : "").slice(0, 26);
+    const opt = document.createElement("option");
+    opt.value = String(idx);
+    opt.textContent = sample ? `${h} (esim. ${sample})` : h;
+    if (selectedIndex === idx) opt.selected = true;
+    sel.appendChild(opt);
+  });
+}
+
+function parseOptionalIndex(selectId) {
+  const val = $(selectId).value;
+  return val === "" ? null : parseInt(val, 10);
+}
+
+function renderCsvSampleTable(inspection) {
+  const thead = $("csv-sample-thead");
+  const tbody = $("csv-sample-tbody");
+  thead.innerHTML = `<tr>${inspection.headers
+    .map((h, i) => `<th><span class="muted">[${i}]</span> ${escapeHtml(h)}</th>`)
+    .join("")}</tr>`;
+  tbody.innerHTML = inspection.sample_rows
+    .slice(0, 3)
+    .map(
+      (row) =>
+        `<tr>${inspection.headers
+          .map((_, i) => `<td>${escapeHtml((row[i] || "").trim())}</td>`)
+          .join("")}</tr>`
+    )
+    .join("");
+}
+
+function updateCsvStagingSummary() {
+  const count = $("csv-events-tbody").children.length;
+  $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
+  $("btn-csv-commit").textContent = `Kirjaa tapahtumat kirjanpitoon (${count} kpl)`;
+  $("btn-csv-commit").disabled = count === 0;
+}
+
+async function inspectCsvStatement() {
+  const csvPath = $("imp-csv-path").value.trim();
+  if (!csvPath) return showToast("Valitse ensin CSV-tiedosto.", true);
+  const delim = $("csv-delimiter").value || null;
+  const hasHeader = $("csv-has-header").checked;
+  try {
+    const info = await invoke("inspect_csv_statement", {
+      csvPath,
+      delimiter: delim,
+      hasHeader,
+    });
+    csvInspection = info;
+    const delimLabel = info.delimiter === "\t" ? "Tab" : `'${info.delimiter}'`;
+    const badge = $("csv-meta-badge");
+    badge.textContent = `${info.encoding} · Erotin: ${delimLabel} · ${info.total_rows} riviä`;
+    badge.classList.remove("hidden");
+
+    const sampleRow = info.sample_rows[0] || [];
+    const m = info.suggested_mapping;
+    populateCsvColumnSelect("csv-col-date", info.headers, sampleRow, m.date_column, true);
+    populateCsvColumnSelect("csv-col-amount", info.headers, sampleRow, m.amount_column);
+    populateCsvColumnSelect("csv-col-debit", info.headers, sampleRow, m.debit_column);
+    populateCsvColumnSelect("csv-col-credit", info.headers, sampleRow, m.credit_column);
+    populateCsvColumnSelect("csv-col-direction", info.headers, sampleRow, m.direction_column);
+    populateCsvColumnSelect("csv-col-counterparty", info.headers, sampleRow, m.counterparty_column);
+    populateCsvColumnSelect("csv-col-description", info.headers, sampleRow, m.description_column);
+    populateCsvColumnSelect("csv-col-type", info.headers, sampleRow, m.transaction_type_column);
+    populateCsvColumnSelect("csv-col-reference", info.headers, sampleRow, m.reference_column);
+
+    renderCsvSampleTable(info);
+    $("csv-mapping-section").classList.remove("hidden");
+    $("csv-staging-section").classList.add("hidden");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function appendCsvEventRow(ev) {
+  const tr = document.createElement("tr");
+  tr.dataset.rowNumber = String(ev.row_number);
+  tr.dataset.direction = ev.direction;
+  tr.dataset.txLabel = ev.transaction_label;
+
+  const isIncoming = ev.direction === "CRDT";
+  const dirPill = isIncoming
+    ? '<span class="dir-pill crdt">+ Saapuva</span>'
+    : '<span class="dir-pill dbit">− Lähtevä</span>';
+  const amountFi = String(ev.gross_amount).replace(".", ",");
+  const vatFi = String(ev.vat_rate).replace(".", ",");
+
+  tr.innerHTML = `
+    <td>
+      <div class="csv-tx-cell">
+        ${dirPill}
+        <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
+      </div>
+    </td>
+    <td><input type="date" class="csv-ev-date" value="${escapeHtml(ev.entry_date)}" /></td>
+    <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
+    <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
+    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(ev.source_account)}" /></td>
+    <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(ev.target_account)}" /></td>
+    <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
+    <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
+    <td><input type="text" class="csv-ev-ref" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
+    <td><button type="button" class="btn-icon csv-ev-remove" title="Poista rivi tuonnista">&times;</button></td>
+  `;
+
+  const vatInput = tr.querySelector(".csv-ev-vat");
+  const vatAcctInput = tr.querySelector(".csv-ev-vat-acct");
+  vatInput.addEventListener("change", () => {
+    const raw = vatInput.value.trim().replace(",", ".");
+    const num = Number(raw);
+    if (!raw || Number.isNaN(num) || num <= 0) {
+      vatAcctInput.value = "";
+    } else if (!vatAcctInput.value.trim()) {
+      vatAcctInput.value = isIncoming
+        ? $("csv-vat-credit-acct").value.trim() || "2939"
+        : $("csv-vat-debit-acct").value.trim() || "1763";
+    }
+  });
+
+  tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
+    tr.remove();
+    updateCsvStagingSummary();
+  });
+
+  $("csv-events-tbody").appendChild(tr);
+}
+
+$("btn-browse-csv").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_open_file", {
+      title: "Valitse pankin CSV-tiliote",
+      filterName: "CSV-tiliote",
+      extensions: ["csv", "tsv", "txt"],
+    });
+    if (picked) {
+      $("imp-csv-path").value = picked;
+      await inspectCsvStatement();
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-inspect-csv").addEventListener("click", inspectCsvStatement);
+$("csv-delimiter").addEventListener("change", () => {
+  if ($("imp-csv-path").value.trim()) inspectCsvStatement();
+});
+$("csv-has-header").addEventListener("change", () => {
+  if ($("imp-csv-path").value.trim()) inspectCsvStatement();
+});
+
+// Keep single signed amount vs split debit/credit mutually exclusive
+$("csv-col-amount").addEventListener("change", () => {
+  if ($("csv-col-amount").value !== "") {
+    $("csv-col-debit").value = "";
+    $("csv-col-credit").value = "";
+  }
+});
+$("csv-col-debit").addEventListener("change", () => {
+  if ($("csv-col-debit").value !== "") $("csv-col-amount").value = "";
+});
+$("csv-col-credit").addEventListener("change", () => {
+  if ($("csv-col-credit").value !== "") $("csv-col-amount").value = "";
+});
+
+$("btn-csv-preview").addEventListener("click", async () => {
+  const csvPath = $("imp-csv-path").value.trim();
+  if (!csvPath || !csvInspection) {
+    return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
+  }
+  const amountCol = parseOptionalIndex("csv-col-amount");
+  const debitCol = parseOptionalIndex("csv-col-debit");
+  const creditCol = parseOptionalIndex("csv-col-credit");
+  if (amountCol === null && debitCol === null && creditCol === null) {
+    return showToast("Valitse joko Summa-sarake tai Debet/Kredit-sarakkeet.", true);
+  }
+
+  const delimVal = $("csv-delimiter").value;
+  const mapping = {
+    date_column: parseInt($("csv-col-date").value, 10),
+    amount_column: amountCol,
+    debit_column: debitCol,
+    credit_column: creditCol,
+    direction_column: parseOptionalIndex("csv-col-direction"),
+    counterparty_column: parseOptionalIndex("csv-col-counterparty"),
+    description_column: parseOptionalIndex("csv-col-description"),
+    transaction_type_column: parseOptionalIndex("csv-col-type"),
+    reference_column: parseOptionalIndex("csv-col-reference"),
+    has_header: $("csv-has-header").checked,
+    delimiter: delimVal === "tab" ? "\t" : delimVal || csvInspection.delimiter,
+  };
+
+  try {
+    const res = await invoke("preview_csv_statement", {
+      req: {
+        csv_path: csvPath,
+        mapping,
+        bank_account: $("csv-bank-acct").value.trim() || "1910",
+        credit_account: $("csv-credit-acct").value.trim() || "2990",
+        debit_account: $("csv-debit-acct").value.trim() || "2990",
+        vat_debit_account: $("csv-vat-debit-acct").value.trim() || "1763",
+        vat_credit_account: $("csv-vat-credit-acct").value.trim() || "2939",
+        default_vat_rate: $("csv-default-vat").value.trim() || "0",
+        rules: [],
+      },
+    });
+
+    const tbody = $("csv-events-tbody");
+    tbody.innerHTML = "";
+    for (const ev of res.events) {
+      appendCsvEventRow(ev);
+    }
+
+    const notice = $("csv-skipped-notice");
+    if (res.skipped_rows && res.skipped_rows.length > 0) {
+      const details = res.skipped_rows
+        .slice(0, 5)
+        .map((s) => `rivi ${s.row_number}: ${s.reason}`)
+        .join(" · ");
+      notice.textContent = `Ohitettiin ${res.skipped_rows.length} riviä (${details}${res.skipped_rows.length > 5 ? " …" : ""}).`;
+      notice.classList.remove("hidden");
+    } else {
+      notice.classList.add("hidden");
+    }
+
+    updateCsvStagingSummary();
+    $("csv-staging-section").classList.remove("hidden");
+    $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-csv-reset").addEventListener("click", () => {
+  $("csv-events-tbody").innerHTML = "";
+  $("csv-staging-section").classList.add("hidden");
+  $("csv-skipped-notice").classList.add("hidden");
+});
+
+$("btn-csv-commit").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+
+  const rows = Array.from($("csv-events-tbody").children);
+  if (!rows.length) return showToast("Ei kirjattavia tapahtumia.", true);
+
+  const events = rows.map((tr) => ({
+    row_number: parseInt(tr.dataset.rowNumber, 10),
+    transaction_label: tr.dataset.txLabel || "",
+    direction: tr.dataset.direction,
+    entry_date: tr.querySelector(".csv-ev-date").value,
+    gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
+    vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
+    vat_code: null,
+    source_account: tr.querySelector(".csv-ev-source").value.trim(),
+    target_account: tr.querySelector(".csv-ev-target").value.trim(),
+    vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
+    description: tr.querySelector(".csv-ev-desc").value.trim(),
+    reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
+  }));
+
+  try {
+    const res = await invoke("commit_csv_events", {
+      req: {
+        fiscal_year_id: fy.id,
+        series_code: $("csv-series").value || "PA",
+        events,
+      },
+    });
+    $("csv-events-tbody").innerHTML = "";
+    $("csv-staging-section").classList.add("hidden");
+    $("import-output").classList.remove("hidden");
+    $("import-output").textContent = JSON.stringify(res, null, 2);
+    applySnapshot(await invoke("get_ledger_snapshot"));
+    const range =
+      res.first_voucher && res.last_voucher && res.first_voucher !== res.last_voucher
+        ? ` (${res.first_voucher} – ${res.last_voucher})`
+        : res.first_voucher
+          ? ` (${res.first_voucher})`
+          : "";
+    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}.`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 
 $("btn-run-check").addEventListener("click", async () => {
   try {

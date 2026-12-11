@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Errors returned by legacy Tappio `.tlk` and ISO 20022 `CAMT.053` importers.
+/// Errors returned by legacy Tappio `.tlk`, ISO 20022 `CAMT.053`, and CSV bank statement importers.
 #[derive(Debug, Error)]
 pub enum ImportError {
     #[error("TLK syntax error at offset {offset}: {message}")]
@@ -11,6 +11,9 @@ pub enum ImportError {
 
     #[error("CAMT.053 XML error: {0}")]
     CamtXml(String),
+
+    #[error("CSV error: {0}")]
+    Csv(String),
 
     #[error("invalid decimal value '{0}'")]
     InvalidDecimal(String),

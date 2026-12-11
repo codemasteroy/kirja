@@ -34,7 +34,7 @@
         <button class="nav-item" data-view="journal"><kbd>F3</kbd> Päiväkirja</button>
         <button class="nav-item" data-view="accounts"><kbd>F4</kbd> Tilikartta</button>
         <button class="nav-item" data-view="reports"><kbd>F5</kbd> Raportit &amp; PDF</button>
-        <button class="nav-item" data-view="import"><kbd>F6</kbd> Tuonti (.tlk / CAMT)</button>
+        <button class="nav-item" data-view="import"><kbd>F6</kbd> Tuonti (.tlk / CAMT / CSV)</button>
         <button class="nav-item" data-view="audit"><kbd>F7</kbd> Tarkistus &amp; Lukitus</button>
 
         <div class="sidebar-footer">
@@ -164,11 +164,177 @@
           </div>
         </section>
 
-        <!-- VIEW 5: Importers (.tlk & CAMT.053) -->
+        <!-- VIEW 5: Importers (CSV, .tlk & CAMT.053) -->
         <section id="view-import" class="view">
           <div class="view-header">
-            <h1>Tuonti — Tappio .tlk &amp; ISO 20022 CAMT.053</h1>
+            <h1>Tuonti — CSV-tiliote, CAMT.053 &amp; Tappio .tlk</h1>
           </div>
+
+          <!-- Configurable CSV Bank Statement Importer (inspired by Tappio import-statement) -->
+          <div class="card csv-import-card" style="margin-bottom: 16px;">
+            <div class="csv-card-head">
+              <div>
+                <h2>Tuo pankin CSV-tiliote</h2>
+                <p class="muted">Tukee kaikkien pankkien CSV-muotoja (OP, Nordea, S-Pankki, Danske, Holvi, Wise ym.). Valitse sarakkeet vapaasti, tarkista tapahtumat ja muokkaa tilit sekä ALV ennen kirjausta.</p>
+              </div>
+              <span id="csv-meta-badge" class="badge-light hidden"></span>
+            </div>
+
+            <div class="form-row">
+              <label class="grow">
+                Tiliotetiedosto (.csv)
+                <div class="input-with-btn">
+                  <input type="text" id="imp-csv-path" placeholder="/polku/tiliote.csv" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-csv">Selaa…</button>
+                  <button type="button" class="btn btn-secondary" id="btn-inspect-csv">Lue otsikot</button>
+                </div>
+              </label>
+              <label>
+                Erotin
+                <select id="csv-delimiter">
+                  <option value="">Automaattinen</option>
+                  <option value=";">Puolipiste (;)</option>
+                  <option value=",">Pilkku (,)</option>
+                  <option value="tab">Sarkain (Tab)</option>
+                </select>
+              </label>
+              <label class="checkbox-row align-end" style="margin-bottom: 12px;">
+                <input type="checkbox" id="csv-has-header" checked />
+                <span>Otsikkorivi</span>
+              </label>
+            </div>
+
+            <div id="csv-mapping-section" class="csv-subsection hidden">
+              <h3>1. Sarakkeiden valinta (otsikot)</h3>
+              <div class="csv-mapping-grid">
+                <label>
+                  Päivämäärä *
+                  <select id="csv-col-date"></select>
+                </label>
+                <label>
+                  Summa (etumerkillinen)
+                  <select id="csv-col-amount"></select>
+                </label>
+                <label>
+                  Debet / Otto (jos eri sarake)
+                  <select id="csv-col-debit"></select>
+                </label>
+                <label>
+                  Kredit / Pano (jos eri sarake)
+                  <select id="csv-col-credit"></select>
+                </label>
+                <label>
+                  Suunta (valinnainen)
+                  <select id="csv-col-direction"></select>
+                </label>
+                <label>
+                  Saaja / Maksaja
+                  <select id="csv-col-counterparty"></select>
+                </label>
+                <label>
+                  Selite / Viesti
+                  <select id="csv-col-description"></select>
+                </label>
+                <label>
+                  Tapahtumalaji
+                  <select id="csv-col-type"></select>
+                </label>
+                <label>
+                  Viitenumero
+                  <select id="csv-col-reference"></select>
+                </label>
+              </div>
+
+              <details class="csv-sample-details">
+                <summary>Näytä esimerkkirivit CSV-tiedostosta</summary>
+                <div class="table-scroll">
+                  <table class="data-table csv-sample-table">
+                    <thead id="csv-sample-thead"></thead>
+                    <tbody id="csv-sample-tbody"></tbody>
+                  </table>
+                </div>
+              </details>
+
+              <h3>2. Tilien numerointi &amp; ALV-oletukset</h3>
+              <div class="csv-defaults-grid">
+                <label>
+                  Pankkitili
+                  <input type="text" id="csv-bank-acct" list="account-datalist" value="1910" />
+                </label>
+                <label>
+                  Kredit (tulotili)
+                  <input type="text" id="csv-credit-acct" list="account-datalist" value="3000" />
+                </label>
+                <label>
+                  Debet (menotili)
+                  <input type="text" id="csv-debit-acct" list="account-datalist" value="4000" />
+                </label>
+                <label>
+                  ALV-saamiset (osto)
+                  <input type="text" id="csv-vat-debit-acct" list="account-datalist" value="1763" />
+                </label>
+                <label>
+                  ALV-velka (myynti)
+                  <input type="text" id="csv-vat-credit-acct" list="account-datalist" value="2939" />
+                </label>
+                <label>
+                  Oletus ALV-%
+                  <input type="text" id="csv-default-vat" list="csv-vat-rates" value="0" placeholder="0 tai 25,5" />
+                </label>
+                <label>
+                  Tositelaji
+                  <select id="csv-series"></select>
+                </label>
+              </div>
+
+              <datalist id="csv-vat-rates">
+                <option value="0">0 % (Veroton)</option>
+                <option value="10">10 %</option>
+                <option value="14">14 %</option>
+                <option value="24">24 % (historiallinen)</option>
+                <option value="25,5">25,5 % (yleinen)</option>
+              </datalist>
+
+              <div class="btn-group">
+                <button type="button" class="btn btn-primary" id="btn-csv-preview">Esikatsele tapahtumat</button>
+              </div>
+            </div>
+
+            <!-- Step 3: Tappio-style editable event review table -->
+            <div id="csv-staging-section" class="csv-subsection hidden">
+              <div class="csv-card-head">
+                <h3>3. Tarkista ja muokkaa tapahtumat ennen kirjausta</h3>
+                <div class="btn-group">
+                  <span id="csv-staging-summary" class="badge-light"></span>
+                </div>
+              </div>
+              <div id="csv-skipped-notice" class="csv-warning hidden"></div>
+              <div class="table-scroll">
+                <table class="entry-table csv-events-table">
+                  <thead>
+                    <tr>
+                      <th style="min-width: 150px">Tapahtuma</th>
+                      <th style="width: 130px">Päivämäärä</th>
+                      <th style="width: 100px">Summa €</th>
+                      <th style="width: 78px">ALV-%</th>
+                      <th style="width: 96px">Lähdetili (K)</th>
+                      <th style="width: 96px">Kohdetili (D)</th>
+                      <th style="width: 92px">ALV-tili</th>
+                      <th style="min-width: 180px">Selite</th>
+                      <th style="width: 120px">Viite</th>
+                      <th style="width: 34px"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="csv-events-tbody"></tbody>
+                </table>
+              </div>
+              <div class="form-footer" style="margin-top: 10px;">
+                <button type="button" class="btn btn-secondary" id="btn-csv-reset">Aloita alusta</button>
+                <button type="button" class="btn btn-primary" id="btn-csv-commit">Kirjaa tapahtumat kirjanpitoon</button>
+              </div>
+            </div>
+          </div>
+
           <div class="grid-2">
             <div class="card">
               <h2>Tuo vanha Tappio .tlk -tiedosto</h2>

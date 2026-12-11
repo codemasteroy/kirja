@@ -3,10 +3,15 @@ use std::sync::Mutex;
 
 use chrono::NaiveDate;
 use kirja_core::{
-    Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus, ReceiptMeta,
-    ReceiptMimeType, TemplateKind, VatCode, Voucher, VoucherDraft, VoucherSeries,
+    parse_eur, Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus,
+    ReceiptMeta, ReceiptMimeType, TemplateKind, ValidationContext, VatCode, Voucher, VoucherDraft,
+    VoucherSeries,
 };
-use kirja_import::{parse_camt053, parse_tlk_bytes, CamtMappingRule, CamtStatement};
+use kirja_import::{
+    inspect_csv_bytes, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
+    parse_delimiter_spec, parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtStatement,
+    CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
+};
 use kirja_reports::{
     build_alv_laskelma, generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
@@ -72,6 +77,58 @@ pub struct ImportTlkSummary {
 pub struct CamtPreviewSummary {
     pub statement: CamtStatement,
     pub vouchers_committed: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvPreviewRequest {
+    pub csv_path: String,
+    pub mapping: CsvColumnMapping,
+    pub bank_account: String,
+    pub credit_account: String,
+    pub debit_account: String,
+    pub vat_debit_account: String,
+    pub vat_credit_account: String,
+    pub default_vat_rate: String,
+    #[serde(default)]
+    pub rules: Vec<CamtMappingRule>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CsvPreviewResponse {
+    pub encoding: String,
+    pub delimiter: char,
+    pub events: Vec<CsvStagingEvent>,
+    pub skipped_rows: Vec<CsvSkippedRow>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvCommitEventInput {
+    pub row_number: usize,
+    pub transaction_label: String,
+    pub direction: CamtDirection,
+    pub entry_date: NaiveDate,
+    pub gross_amount: String,
+    pub vat_rate: String,
+    pub vat_code: Option<String>,
+    pub source_account: String,
+    pub target_account: String,
+    pub vat_account: Option<String>,
+    pub description: String,
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitCsvEventsRequest {
+    pub fiscal_year_id: String,
+    pub series_code: String,
+    pub events: Vec<CsvCommitEventInput>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommitCsvEventsResponse {
+    pub vouchers_committed: usize,
+    pub first_voucher: Option<String>,
+    pub last_voucher: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -410,6 +467,151 @@ fn import_camt_file(
 }
 
 #[tauri::command]
+fn inspect_csv_statement(
+    csv_path: String,
+    delimiter: Option<String>,
+    has_header: Option<bool>,
+) -> Result<CsvInspection, String> {
+    let bytes =
+        std::fs::read(&csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+    let delim = delimiter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_delimiter_spec)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    inspect_csv_bytes(&bytes, delim, has_header.unwrap_or(true)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn preview_csv_statement(req: CsvPreviewRequest) -> Result<CsvPreviewResponse, String> {
+    let bytes =
+        std::fs::read(&req.csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+    let default_vat_rate = if req.default_vat_rate.trim().is_empty() {
+        rust_decimal::Decimal::ZERO
+    } else {
+        parse_eur(&req.default_vat_rate)
+            .map_err(|e| format!("Virheellinen ALV-prosentti '{}': {e}", req.default_vat_rate))?
+    };
+    let stmt = parse_csv_statement_bytes(&bytes, &req.mapping).map_err(|e| e.to_string())?;
+    let defaults = CsvImportDefaults {
+        bank_account: req.bank_account,
+        credit_account: req.credit_account,
+        debit_account: req.debit_account,
+        vat_debit_account: req.vat_debit_account,
+        vat_credit_account: req.vat_credit_account,
+        default_vat_rate,
+        rules: req.rules,
+    };
+    let events = stmt.to_staging_events(&defaults);
+    Ok(CsvPreviewResponse {
+        encoding: stmt.encoding,
+        delimiter: stmt.delimiter,
+        events,
+        skipped_rows: stmt.skipped_rows,
+    })
+}
+
+#[tauri::command]
+fn commit_csv_events(
+    state: State<'_, AppState>,
+    req: CommitCsvEventsRequest,
+) -> Result<CommitCsvEventsResponse, String> {
+    if req.events.is_empty() {
+        return Err("Ei kirjattavia tapahtumia.".into());
+    }
+    let (_path, mut store) = open_active(&state)?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+
+    let mut drafts = Vec::with_capacity(req.events.len());
+    for ev in &req.events {
+        let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
+            format!(
+                "Rivi {}: virheellinen summa '{}'",
+                ev.row_number, ev.gross_amount
+            )
+        })?;
+        let vat_rate = if ev.vat_rate.trim().is_empty() {
+            rust_decimal::Decimal::ZERO
+        } else {
+            parse_eur(&ev.vat_rate).map_err(|_| {
+                format!(
+                    "Rivi {}: virheellinen ALV-% '{}'",
+                    ev.row_number, ev.vat_rate
+                )
+            })?
+        };
+        let staging = CsvStagingEvent {
+            row_number: ev.row_number,
+            transaction_label: ev.transaction_label.clone(),
+            direction: ev.direction,
+            entry_date: ev.entry_date,
+            gross_amount,
+            vat_rate,
+            vat_code: ev.vat_code.clone(),
+            source_account: ev.source_account.clone(),
+            target_account: ev.target_account.clone(),
+            vat_account: ev.vat_account.clone(),
+            description: ev.description.clone(),
+            reference: ev.reference.clone(),
+        };
+        let draft = staging
+            .to_voucher_draft(&req.fiscal_year_id, &req.series_code, &vat_codes)
+            .map_err(|e| e.to_string())?;
+        drafts.push((ev.row_number, draft));
+    }
+
+    // Validate every voucher before committing any so no partial batch is written
+    let fy = store
+        .get_fiscal_year(&req.fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+    let accounts: std::collections::HashMap<_, _> = store
+        .list_accounts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|a| (a.code.clone(), a))
+        .collect();
+    let vat_map: std::collections::HashMap<_, _> =
+        vat_codes.into_iter().map(|v| (v.code.clone(), v)).collect();
+    let vat_periods = store
+        .list_vat_periods(&req.fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+    let ctx = ValidationContext {
+        fiscal_year: &fy,
+        accounts: &accounts,
+        vat_codes: &vat_map,
+        vat_periods: &vat_periods,
+    };
+
+    for (row_no, draft) in &drafts {
+        draft
+            .clone()
+            .validate(&ctx)
+            .map_err(|e| format!("Rivi {row_no}: {e}"))?;
+    }
+
+    let mut first_voucher = None;
+    let mut last_voucher = None;
+    let mut committed = 0usize;
+    for (_row_no, draft) in drafts {
+        let v = store.commit_voucher(draft).map_err(|e| e.to_string())?;
+        let num = v.display_number();
+        if first_voucher.is_none() {
+            first_voucher = Some(num.clone());
+        }
+        last_voucher = Some(num);
+        committed += 1;
+    }
+
+    Ok(CommitCsvEventsResponse {
+        vouchers_committed: committed,
+        first_voucher,
+        last_voucher,
+    })
+}
+
+#[tauri::command]
 fn check_integrity(state: State<'_, AppState>) -> Result<IntegrityCheckReport, String> {
     let (_path, store) = open_active(&state)?;
     store.verify_integrity().map_err(|e| e.to_string())
@@ -585,6 +787,9 @@ pub fn run() {
             list_voucher_receipts,
             import_tlk_file,
             import_camt_file,
+            inspect_csv_statement,
+            preview_csv_statement,
+            commit_csv_events,
             check_integrity,
             lock_fiscal_year,
             lock_vat_period,

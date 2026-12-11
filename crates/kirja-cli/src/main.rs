@@ -2,12 +2,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_core::{
     compute_vat_from_net, format_fi_eur, parse_eur, PeriodStatus, ReceiptMimeType, Side,
-    TemplateKind, VoucherDraft, VoucherLineDraft,
+    TemplateKind, ValidationContext, VoucherDraft, VoucherLineDraft,
 };
-use kirja_import::{parse_camt053, parse_tlk_bytes, CamtMappingRule};
+use kirja_import::{
+    inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
+    parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults,
+};
 use kirja_reports::{
     build_alv_laskelma, generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
@@ -119,6 +122,9 @@ enum Commands {
         commit: bool,
     },
 
+    /// Inspect, preview, or commit a configurable CSV bank statement
+    ImportCsv(Box<ImportCsvArgs>),
+
     /// Create, reverse, or list immutable vouchers (tositteet)
     Voucher {
         #[command(subcommand)]
@@ -210,6 +216,81 @@ enum Commands {
         #[arg(long)]
         end: Option<NaiveDate>,
     },
+}
+
+#[derive(Debug, Args)]
+struct ImportCsvArgs {
+    /// Target .kirja file path
+    file: PathBuf,
+    /// Source CSV bank statement file path
+    #[arg(long)]
+    input: PathBuf,
+    /// Inspect detected delimiter, encoding, headers, and sample rows without importing
+    #[arg(long)]
+    inspect: bool,
+    /// Column delimiter override (';', ',', or 'tab'; auto-detected when omitted)
+    #[arg(long)]
+    delimiter: Option<String>,
+    /// Treat the first row as data instead of column headers
+    #[arg(long)]
+    no_header: bool,
+    /// Date column (header name or 0-based index; auto-detected when omitted)
+    #[arg(long)]
+    date_col: Option<String>,
+    /// Signed amount column (header name or 0-based index; positive=incoming, negative=outgoing)
+    #[arg(long)]
+    amount_col: Option<String>,
+    /// Separate outgoing/debit amount column (header name or 0-based index)
+    #[arg(long)]
+    debit_col: Option<String>,
+    /// Separate incoming/credit amount column (header name or 0-based index)
+    #[arg(long)]
+    credit_col: Option<String>,
+    /// Direction column (header name or 0-based index, e.g. CRDT/DBIT or Pano/Otto)
+    #[arg(long)]
+    direction_col: Option<String>,
+    /// Counterparty column (header name or 0-based index, e.g. Saaja/Maksaja)
+    #[arg(long)]
+    counterparty_col: Option<String>,
+    /// Description / message column (header name or 0-based index, e.g. Viesti)
+    #[arg(long)]
+    desc_col: Option<String>,
+    /// Transaction type column (header name or 0-based index, e.g. Selitys / Tapahtumalaji)
+    #[arg(long)]
+    type_col: Option<String>,
+    /// Reference number column (header name or 0-based index, e.g. Viite)
+    #[arg(long)]
+    ref_col: Option<String>,
+    /// Target fiscal year ID (defaults to latest open fiscal year)
+    #[arg(long)]
+    fy: Option<String>,
+    /// Voucher series code
+    #[arg(long, default_value = "PA")]
+    series: String,
+    /// Bank account code in the chart of accounts
+    #[arg(long, default_value = "1910")]
+    bank_account: String,
+    /// Default contra account for incoming (positive) transactions (Kredit)
+    #[arg(long, default_value = "2990")]
+    credit_account: String,
+    /// Default contra account for outgoing (negative) transactions (Debet)
+    #[arg(long, default_value = "2990")]
+    debit_account: String,
+    /// Purchase VAT receivable account code (ALV-saamiset)
+    #[arg(long, default_value = "1763")]
+    vat_debit_account: String,
+    /// Sales VAT payable account code (ALV-velka)
+    #[arg(long, default_value = "2939")]
+    vat_credit_account: String,
+    /// Default VAT percentage applied to transactions (e.g. 0, 10, 14, 24, 25.5)
+    #[arg(long, default_value = "0")]
+    vat_rate: String,
+    /// Mapping rule in `keyword=account_code` format (repeatable)
+    #[arg(long = "rule")]
+    rules: Vec<String>,
+    /// Commit parsed vouchers to the ledger (omit for dry-run preview)
+    #[arg(long)]
+    commit: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -443,6 +524,223 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(sum),
                         d.lines[0].account_code,
                         d.lines[1].account_code
+                    );
+                }
+                println!(
+                    "Re-run with --commit to write these vouchers to '{}'.",
+                    file.display()
+                );
+            }
+        }
+
+        Commands::ImportCsv(args) => {
+            let ImportCsvArgs {
+                file,
+                input,
+                inspect,
+                delimiter,
+                no_header,
+                date_col,
+                amount_col,
+                debit_col,
+                credit_col,
+                direction_col,
+                counterparty_col,
+                desc_col,
+                type_col,
+                ref_col,
+                fy,
+                series,
+                bank_account,
+                credit_account,
+                debit_account,
+                vat_debit_account,
+                vat_credit_account,
+                vat_rate,
+                rules,
+                commit,
+            } = *args;
+            let bytes = std::fs::read(&input)
+                .with_context(|| format!("failed to read CSV file '{}'", input.display()))?;
+            let delim_override = delimiter.as_deref().map(parse_delimiter_spec).transpose()?;
+            let has_header = !no_header;
+            let info = inspect_csv_bytes(&bytes, delim_override, has_header)?;
+
+            if inspect {
+                let delim_label = match info.delimiter {
+                    '\t' => "TAB (\\t)".to_string(),
+                    c => format!("'{c}'"),
+                };
+                println!(
+                    "CSV Inspection: '{}' | encoding={} | delimiter={} | rows={}",
+                    input.display(),
+                    info.encoding,
+                    delim_label,
+                    info.total_rows
+                );
+                println!("Headers:");
+                for (i, h) in info.headers.iter().enumerate() {
+                    let sample = info
+                        .sample_rows
+                        .first()
+                        .and_then(|r| r.get(i))
+                        .map(|s| s.trim())
+                        .unwrap_or("");
+                    println!("  [{i}] {h:<28} (sample: {sample})");
+                }
+                println!("Suggested mapping: {:?}", info.suggested_mapping);
+                return Ok(());
+            }
+
+            let mut mapping = info.suggested_mapping.clone();
+            if let Some(ref s) = date_col {
+                mapping.date_column = resolve_column_spec(&info.headers, s)?;
+            }
+            if let Some(ref s) = amount_col {
+                mapping.amount_column = Some(resolve_column_spec(&info.headers, s)?);
+                mapping.debit_column = None;
+                mapping.credit_column = None;
+            }
+            if debit_col.is_some() || credit_col.is_some() {
+                if amount_col.is_none() {
+                    mapping.amount_column = None;
+                }
+                if let Some(ref s) = debit_col {
+                    mapping.debit_column = Some(resolve_column_spec(&info.headers, s)?);
+                }
+                if let Some(ref s) = credit_col {
+                    mapping.credit_column = Some(resolve_column_spec(&info.headers, s)?);
+                }
+            }
+            if let Some(ref s) = direction_col {
+                mapping.direction_column = Some(resolve_column_spec(&info.headers, s)?);
+            }
+            if let Some(ref s) = counterparty_col {
+                mapping.counterparty_column = Some(resolve_column_spec(&info.headers, s)?);
+            }
+            if let Some(ref s) = desc_col {
+                mapping.description_column = Some(resolve_column_spec(&info.headers, s)?);
+            }
+            if let Some(ref s) = type_col {
+                mapping.transaction_type_column = Some(resolve_column_spec(&info.headers, s)?);
+            }
+            if let Some(ref s) = ref_col {
+                mapping.reference_column = Some(resolve_column_spec(&info.headers, s)?);
+            }
+
+            let default_vat_rate =
+                parse_eur(&vat_rate).with_context(|| format!("invalid --vat-rate '{vat_rate}'"))?;
+            let parsed_rules: Vec<CamtMappingRule> = rules
+                .iter()
+                .map(|r| {
+                    let (kw, acc) = r
+                        .split_once('=')
+                        .ok_or_else(|| anyhow!("invalid rule '{r}', expected keyword=account"))?;
+                    Ok(CamtMappingRule {
+                        keyword: kw.trim().to_string(),
+                        contra_account: acc.trim().to_string(),
+                    })
+                })
+                .collect::<Result<_>>()?;
+
+            let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
+            let defaults = CsvImportDefaults {
+                bank_account,
+                credit_account,
+                debit_account,
+                vat_debit_account,
+                vat_credit_account,
+                default_vat_rate,
+                rules: parsed_rules,
+            };
+            let events = stmt.to_staging_events(&defaults);
+
+            let mut store = LedgerStore::open(&file)?;
+            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let vat_codes = store.list_vat_codes()?;
+
+            let mut drafts = Vec::with_capacity(events.len());
+            for ev in &events {
+                drafts.push(ev.to_voucher_draft(&fy_id, &series, &vat_codes)?);
+            }
+
+            println!(
+                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers",
+                input.display(),
+                stmt.encoding,
+                if stmt.delimiter == '\t' {
+                    "\\t".to_string()
+                } else {
+                    stmt.delimiter.to_string()
+                },
+                stmt.entries.len(),
+                stmt.skipped_rows.len(),
+                drafts.len()
+            );
+
+            for sk in &stmt.skipped_rows {
+                println!(
+                    "  [SKIPPED row {}] {} ({})",
+                    sk.row_number, sk.reason, sk.raw_preview
+                );
+            }
+
+            if commit {
+                // Pre-validate every voucher before committing any so no partial batch is written
+                let fy_obj = store.get_fiscal_year(&fy_id)?;
+                let accounts: std::collections::HashMap<_, _> = store
+                    .list_accounts()?
+                    .into_iter()
+                    .map(|a| (a.code.clone(), a))
+                    .collect();
+                let vat_map: std::collections::HashMap<_, _> = vat_codes
+                    .iter()
+                    .cloned()
+                    .map(|v| (v.code.clone(), v))
+                    .collect();
+                let vat_periods = store.list_vat_periods(&fy_id)?;
+                let ctx = ValidationContext {
+                    fiscal_year: &fy_obj,
+                    accounts: &accounts,
+                    vat_codes: &vat_map,
+                    vat_periods: &vat_periods,
+                };
+                for (i, d) in drafts.iter().enumerate() {
+                    d.clone().validate(&ctx).with_context(|| {
+                        format!("validation failed for CSV row {}", events[i].row_number)
+                    })?;
+                }
+
+                for draft in drafts {
+                    let v = store.commit_voucher(draft)?;
+                    println!(
+                        "  Committed {} ({}) {} — {} €",
+                        v.display_number(),
+                        v.entry_date,
+                        v.description,
+                        format_fi_eur(v.total_debit())
+                    );
+                }
+            } else {
+                for (ev, d) in events.iter().zip(drafts.iter()) {
+                    let sum: rust_decimal::Decimal = d
+                        .lines
+                        .iter()
+                        .filter(|l| l.side == Side::Debit)
+                        .map(|l| l.amount)
+                        .sum();
+                    println!(
+                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}",
+                        ev.entry_date,
+                        ev.description,
+                        format_fi_eur(sum),
+                        ev.vat_rate,
+                        ev.source_account,
+                        ev.target_account,
+                        ev.vat_account
+                            .as_deref()
+                            .map(|a| format!(" (ALV-tili:{a})"))
+                            .unwrap_or_default()
                     );
                 }
                 println!(
