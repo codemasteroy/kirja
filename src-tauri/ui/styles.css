@@ -195,3 +195,58 @@ input:focus, select:focus { outline: 2px solid #2e86de; border-color: #2e86de; }
   background: #fffaeb; color: #9a3412; border: 1px solid #fedf89; border-radius: 6px;
   padding: 8px 12px; margin-bottom: 10px; font-size: 12.5px;
 }
+
+/* Receipts (F2 pending attachments, F3 list, & preview modal) */
+.btn-sm { padding: 5px 10px; font-size: 12px; }
+.receipt-draft-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 0 0 12px; padding: 8px 10px; background: #f8fafc;
+  border: 1px dashed #c4ccd6; border-radius: 6px;
+}
+.receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.receipt-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  background: #eef2f6; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 12px; color: var(--text);
+}
+.receipt-chip button {
+  background: transparent; border: 0; color: var(--muted); cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 0 2px;
+}
+.receipt-chip button:hover { color: var(--err); }
+
+.voucher-receipts {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid #edf0f4;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.voucher-receipts-title {
+  font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.receipt-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 6px;
+  font-size: 12.5px;
+}
+.receipt-row-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.receipt-kind {
+  font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 2px 6px;
+  border-radius: 4px; background: #e8f0fa; color: var(--accent);
+}
+.receipt-hash { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+.modal-wide { width: 860px; max-width: 94vw; }
+.receipt-preview-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border);
+}
+.receipt-preview-body {
+  display: flex; justify-content: center; align-items: center;
+  background: #0f1722; border-radius: 6px; overflow: hidden; min-height: 360px; max-height: 74vh;
+}
+.receipt-preview-body img {
+  max-width: 100%; max-height: 74vh; object-fit: contain; display: block;
+}
+.receipt-preview-body iframe {
+  width: 100%; height: 72vh; border: 0; background: #fff;
+}

@@ -3,6 +3,7 @@
 
 pub mod calc;
 pub mod error;
+pub mod export;
 pub mod text;
 pub mod typst_engine;
 
@@ -16,13 +17,16 @@ pub use calc::{
     StatementSection, TaseReport, TuloslaskelmaReport, VatSummaryRow,
 };
 pub use error::ReportError;
+pub use export::{
+    generate_audit_package_zip, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
+};
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,
 };
 pub use typst_engine::{
     compile_typst_to_pdf, render_alv_pdf, render_paakirja_pdf, render_paivakirja_pdf,
-    render_tase_pdf, render_tuloslaskelma_pdf,
+    render_tase_pdf, render_tuloslaskelma_pdf, render_voucher_pdf, SingleVoucherPdfInput,
 };
 
 /// Generate PDF bytes offline for any of the 5 statutory Finnish reports.
@@ -255,6 +259,62 @@ mod tests {
                 "{kind:?} output did not start with %PDF-"
             );
             assert!(pdf.len() > 2000, "{kind:?} PDF unexpectedly tiny");
+        }
+    }
+
+    #[test]
+    fn exports_single_voucher_pdf_csv_and_audit_package_zip() {
+        let (mut store, fy_id) = seeded_ledger();
+        let vouchers = store.list_vouchers(&fy_id, None, None).unwrap();
+        let first = &vouchers[0];
+
+        let fake_pdf = b"%PDF-1.4\n% test receipt\n%%EOF\n";
+        store
+            .store_and_attach_receipt(
+                &first.id,
+                "kuitti-osake.pdf",
+                kirja_core::ReceiptMimeType::Pdf,
+                fake_pdf,
+            )
+            .unwrap();
+
+        // 1. Single voucher PDF
+        let v_pdf = generate_voucher_pdf(&store, &first.id).unwrap();
+        assert!(v_pdf.starts_with(b"%PDF-"));
+        assert!(v_pdf.len() > 2000);
+
+        // 2. Vouchers CSV (UTF-8 BOM + semicolon delimited)
+        let csv = generate_vouchers_csv(&store, &fy_id, None, None).unwrap();
+        assert!(csv.starts_with('\u{FEFF}'));
+        assert!(csv.contains("Tosite;Päivämäärä;Tositelaji;Selite;"));
+        assert!(csv.contains("1255,00"));
+        assert!(csv.contains("ALV255"));
+
+        // 3. Complete audit package ZIP
+        let (zip_bytes, summary) = generate_audit_package_zip(&store, &fy_id).unwrap();
+        assert!(zip_bytes.starts_with(b"PK\x03\x04"));
+        assert_eq!(summary.report_count, 5);
+        assert_eq!(summary.voucher_count, vouchers.len());
+        assert_eq!(summary.receipt_count, 1);
+        assert!(summary.integrity_ok);
+        assert_eq!(summary.byte_size, zip_bytes.len());
+
+        // Verify central directory contains expected files
+        let zip_str = String::from_utf8_lossy(&zip_bytes);
+        for expected in [
+            "README.txt",
+            "tarkistusraportti.json",
+            "raportit/01-paivakirja.pdf",
+            "raportit/05-alv-laskelma.pdf",
+            "data/paivakirja.csv",
+            "data/04-tase.json",
+            "kuitit/SHA256SUMS.txt",
+            "kuitti-osake.pdf",
+        ] {
+            assert!(
+                zip_str.contains(expected),
+                "audit ZIP missing expected entry '{expected}'"
+            );
         }
     }
 }

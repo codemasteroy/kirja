@@ -1132,6 +1132,46 @@ impl LedgerStore {
         Ok(out)
     }
 
+    /// List all receipts attached to vouchers in a fiscal year, grouped by `voucher_id`.
+    pub fn list_fiscal_year_receipts(
+        &self,
+        fiscal_year_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, Vec<ReceiptMeta>>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vr.voucher_id, r.id, r.filename, r.mime_type, r.sha256_hex, r.byte_size, r.uploaded_at
+             FROM receipts r
+             INNER JOIN voucher_receipts vr ON vr.receipt_id = r.id
+             INNER JOIN vouchers v ON v.id = vr.voucher_id
+             WHERE v.fiscal_year_id = ?1
+             ORDER BY vr.attached_at ASC",
+        )?;
+        let rows = stmt.query_map([fiscal_year_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out: std::collections::BTreeMap<String, Vec<ReceiptMeta>> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (voucher_id, id, filename, mime_type, sha256_hex, byte_size, uploaded_s) = row?;
+            out.entry(voucher_id).or_default().push(ReceiptMeta {
+                id,
+                filename,
+                mime_type,
+                sha256_hex,
+                byte_size: byte_size as u64,
+                uploaded_at: parse_dt(&uploaded_s)?,
+            });
+        }
+        Ok(out)
+    }
+
     /// Load a receipt and verify its SHA-256 digest before returning its bytes.
     pub fn get_receipt(&self, receipt_id: &str) -> Result<Receipt, StorageError> {
         let row = self

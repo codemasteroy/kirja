@@ -106,17 +106,17 @@ cargo run -p kirja-desktop
 ### Screenshots
 
 #### Voucher Entry (*Tositesyöttö* — `F2`)
-Keyboard-first double-entry voucher entry with live zero-sum balance verification and Finnish VAT codes:
+Keyboard-first double-entry voucher entry with live zero-sum balance verification, Finnish VAT codes, and direct PDF/JPEG/PNG receipt attachment:
 
 ![Voucher Entry (Tositesyöttö)](docs/screenshots/01-voucher-entry.png)
 
 #### Journal (*Päiväkirja* — `F3`)
-Immutable committed vouchers with one-click SHA-256 receipt attachment and correcting voucher (*korjaustosite*) creation:
+Immutable committed vouchers with attached SHA-256 receipt preview & export, single-voucher Typst PDF export, correcting voucher (*korjaustosite*) creation, CSV/JSON export, and full audit package (`.zip`) export:
 
 ![Journal (Päiväkirja)](docs/screenshots/02-journal.png)
 
 #### Statutory Reports & Offline Typst PDF (*Raportit & PDF* — `F5`)
-Instant text preview and 100% offline Typst PDF export for *Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, and *ALV-laskelma*:
+Instant text preview and 100% offline Typst PDF, JSON, TXT, and audit package (`.zip`) export for *Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, and *ALV-laskelma*:
 
 ![Statutory Reports (Tuloslaskelma)](docs/screenshots/03-reports.png)
 

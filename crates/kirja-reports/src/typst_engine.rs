@@ -504,3 +504,139 @@ pub fn render_alv_pdf(r: &AlvLaskelmaReport) -> Result<Vec<u8>, ReportError> {
 
     compile_typst_to_pdf(doc)
 }
+
+/// Input bundle for rendering a single Finnish accounting voucher (*tosite*) to PDF.
+pub struct SingleVoucherPdfInput<'a> {
+    pub header: &'a ReportHeader,
+    pub voucher: &'a kirja_core::Voucher,
+    pub account_names: &'a std::collections::HashMap<String, String>,
+    pub receipts: &'a [kirja_core::ReceiptMeta],
+}
+
+pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, ReportError> {
+    let v = input.voucher;
+    let mut doc = typst_preamble(input.header);
+
+    let ref_line = v
+        .reference
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|r| format!("*Viite:* {} \\ ", esc(r)))
+        .unwrap_or_default();
+    let corr_line = v
+        .corrects_voucher_id
+        .as_deref()
+        .map(|c| format!("*Korjaa tositetta:* `{}` \\ ", esc(c)))
+        .unwrap_or_default();
+
+    let _ = writeln!(
+        doc,
+        r#"#rect(width: 100%, inset: 8pt, radius: 3pt, fill: luma(248), stroke: 0.5pt + luma(200))[
+  #grid(
+    columns: (1fr, 1fr),
+    gutter: 8pt,
+    [
+      *Tositenumero:* {num} \
+      *Päivämäärä:* {date} \
+      *Selite:* {desc}
+    ],
+    [
+      {ref_line}{corr_line}*Kirjattu:* {created} \
+      *Tosite-ID:* #raw("{vid}")
+    ],
+  )
+]
+#v(8pt)
+#table(
+  columns: (12%, 44%, 14%, 15%, 15%),
+  align: (left, left, left, right, right),
+  stroke: (x: none, y: 0.4pt + luma(210)),
+  inset: 5pt,
+  table.header(
+    [*Tili*], [*Tilin nimi / Riviselite*], [*ALV*], [*Debet €*], [*Kredit €*]
+  ),
+"#,
+        num = esc(&v.display_number()),
+        date = v.entry_date.format("%d.%m.%Y"),
+        desc = esc(&v.description),
+        ref_line = ref_line,
+        corr_line = corr_line,
+        created = v.committed_at.format("%d.%m.%Y %H:%M UTC"),
+        vid = v.id.replace('"', ""),
+    );
+
+    for line in &v.lines {
+        let acc_name = input
+            .account_names
+            .get(&line.account_code)
+            .map(String::as_str)
+            .unwrap_or("");
+        let mut label = esc(acc_name);
+        if let Some(ref line_desc) = line.description {
+            if !line_desc.trim().is_empty() {
+                if !label.is_empty() {
+                    label.push_str(" \\ #text(size: 8.5pt, fill: luma(90))[");
+                    label.push_str(&esc(line_desc));
+                    label.push(']');
+                } else {
+                    label = esc(line_desc);
+                }
+            }
+        }
+        let vat_cell = match (&line.vat_code, line.vat_amount) {
+            (Some(code), Some(amt)) if !amt.is_zero() => {
+                format!("{} ({} €)", esc(code), esc(&format_fi_eur(amt)))
+            }
+            (Some(code), _) => esc(code),
+            _ => String::new(),
+        };
+        let (deb, cred) = match line.side {
+            kirja_core::Side::Debit => (format_fi_eur(line.amount), String::new()),
+            kirja_core::Side::Credit => (String::new(), format_fi_eur(line.amount)),
+        };
+        let _ = writeln!(
+            doc,
+            "  [{}], [{}], [{}], [{}], [{}],",
+            esc(&line.account_code),
+            label,
+            vat_cell,
+            esc(&deb),
+            esc(&cred),
+        );
+    }
+
+    let _ = writeln!(
+        doc,
+        "  table.cell(colspan: 3, fill: luma(235))[*YHTEENSÄ*], table.cell(fill: luma(235))[*{}*], table.cell(fill: luma(235))[*{}*],\n)",
+        esc(&format_fi_eur(v.total_debit())),
+        esc(&format_fi_eur(v.total_credit())),
+    );
+
+    doc.push_str("#v(12pt)\n#text(size: 10.5pt, weight: \"bold\")[Liitetyt kuitit / alkuperäistositteet]\n#v(4pt)\n");
+    if input.receipts.is_empty() {
+        doc.push_str("#text(size: 9pt, fill: luma(100))[Tositteeseen ei ole liitetty kuitteja.]\n");
+    } else {
+        doc.push_str(
+            r#"#table(
+  columns: (32%, 14%, 14%, 40%),
+  align: (left, left, right, left),
+  stroke: (x: none, y: 0.4pt + luma(215)),
+  inset: 4pt,
+  table.header([*Tiedosto*], [*Tyyppi*], [*Koko*], [*SHA-256*]),
+"#,
+        );
+        for r in input.receipts {
+            let _ = writeln!(
+                doc,
+                "  [{}], [{}], [{} t], [#text(size: 7.5pt)[#raw(\"{}\")]],",
+                esc(&r.filename),
+                esc(&r.mime_type),
+                r.byte_size,
+                r.sha256_hex.replace('"', ""),
+            );
+        }
+        doc.push_str(")\n");
+    }
+
+    compile_typst_to_pdf(doc)
+}
