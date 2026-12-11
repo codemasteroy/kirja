@@ -103,6 +103,28 @@ Run the Tauri v2 desktop application locally:
 cargo run -p kirja-desktop
 ```
 
+### Screenshots
+
+#### Voucher Entry (*Tositesyöttö* — `F2`)
+Keyboard-first double-entry voucher entry with live zero-sum balance verification and Finnish VAT codes:
+
+![Voucher Entry (Tositesyöttö)](docs/screenshots/01-voucher-entry.png)
+
+#### Journal (*Päiväkirja* — `F3`)
+Immutable committed vouchers with one-click SHA-256 receipt attachment and correcting voucher (*korjaustosite*) creation:
+
+![Journal (Päiväkirja)](docs/screenshots/02-journal.png)
+
+#### Statutory Reports & Offline Typst PDF (*Raportit & PDF* — `F5`)
+Instant text preview and 100% offline Typst PDF export for *Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, and *ALV-laskelma*:
+
+![Statutory Reports (Tuloslaskelma)](docs/screenshots/03-reports.png)
+
+#### Configurable CSV Bank Statement Import (*Tuonti* — `F6`)
+Dynamic CSV column header selection, default accounts & VAT setup, and an interactive Tappio-inspired staging table to edit or drop rows before committing:
+
+![CSV Bank Statement Import](docs/screenshots/04-csv-import.png)
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
