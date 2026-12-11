@@ -160,7 +160,9 @@
       );
 
       document.querySelectorAll("[data-asset]").forEach((anchor) => {
-        const directUrl = assetsByName.get(anchor.dataset.asset);
+        const directUrl =
+          assetsByName.get(anchor.dataset.asset) ||
+          (anchor.dataset.fallbackAsset && assetsByName.get(anchor.dataset.fallbackAsset));
         if (directUrl) {
           anchor.href = directUrl;
         } else if (release.html_url) {

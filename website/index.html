@@ -354,33 +354,70 @@
           <article class="download-card" data-os="macos">
             <span class="os-rec-tag">Sinun alustasi</span>
             <h3>macOS</h3>
-            <span class="download-arch">Apple Silicon (arm64) · .tar.gz</span>
-            <p>Sisältää <code>kirja-desktop</code>- ja <code>kirja</code>-binäärit. Pura arkisto ja käynnistä suoraan.</p>
-            <a class="btn btn-primary" data-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
-              Lataa macOS:lle
-            </a>
+            <span class="download-arch">Apple Silicon (arm64) · .dmg &amp; .tar.gz</span>
+            <p>Asenna <code>kirja.app</code> vetämällä Ohjelmat-kansioon, tai lataa erillinen komentorivipaketti (<code>kirja</code> CLI).</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-macos-arm64.dmg" data-fallback-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa macOS (.dmg)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.tar.gz)</a>
+              </div>
+            </div>
           </article>
 
           <article class="download-card" data-os="windows">
             <span class="os-rec-tag">Sinun alustasi</span>
             <h3>Windows</h3>
-            <span class="download-arch">Windows x86_64 · .zip</span>
-            <p>Sisältää <code>kirja-desktop.exe</code>- ja <code>kirja.exe</code>-binäärit. Pura arkisto ja käynnistä suoraan.</p>
-            <a class="btn btn-primary" data-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
-              Lataa Windowsille
-            </a>
+            <span class="download-arch">Windows x86_64 · .exe, .msi &amp; .zip</span>
+            <p>Helppo Windows-asennusohjelma työpöytäsovellukselle, yrityskäyttöön sopiva MSI tai siirrettävä CLI-paketti.</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-windows-x86_64-setup.exe" data-fallback-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa Windows (.exe)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-windows-x86_64.msi" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">MSI-paketti (.msi)</a>
+                <span aria-hidden="true">·</span>
+                <a data-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.zip)</a>
+              </div>
+            </div>
           </article>
 
           <article class="download-card" data-os="linux">
             <span class="os-rec-tag">Sinun alustasi</span>
             <h3>Linux</h3>
-            <span class="download-arch">Linux x86_64 · .tar.gz</span>
-            <p>Sisältää <code>kirja-desktop</code>- ja <code>kirja</code>-binäärit (Ubuntu 24.04 / GTK3 &amp; WebKit2GTK 4.1).</p>
-            <a class="btn btn-primary" data-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
-              Lataa Linuxille
-            </a>
+            <span class="download-arch">Linux x86_64 · .deb &amp; .tar.gz</span>
+            <p>Debian/Ubuntu-paketti (<code>.deb</code>) työpöytäsovellukselle tai siirrettävä <code>.tar.gz</code>-paketti (GTK3 &amp; WebKit2GTK 4.1).</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-linux-x86_64.deb" data-fallback-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa Linux (.deb)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.tar.gz)</a>
+              </div>
+            </div>
           </article>
         </div>
+
+        <details class="signing-note">
+          <summary>Koodin allekirjoitus, tarkistussummat &amp; ensikäynnistys (macOS / Windows)</summary>
+          <div class="signing-note-body">
+            <p>
+              Viralliset julkaisut rakennetaan julkisesti GitHub Actionsilla ja varmennetaan <code>SHA256SUMS.txt</code>-tiivisteillä.
+              Allekirjoituskäytäntö (Apple Developer ID macOS:lle ja Microsoft Artifact Signing / Osuuskunta Vinde Windowsille) on kuvattu dokumentissa
+              <a href="https://github.com/codemasteroy/kirja/blob/main/docs/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener">CODE_SIGNING_POLICY.md</a>.
+            </p>
+            <ul>
+              <li>
+                <strong>macOS (esijulkaisut / allekirjoittamattomat koontiversiot):</strong> Jos Gatekeeper estää avaamisen, poista karanteeni komennolla
+                <code>xattr -dr com.apple.quarantine /Applications/kirja.app</code> (tai puretun kansion kohdalla <code>xattr -dr com.apple.quarantine kirja-macos-arm64/</code>) tai valitse <em>Järjestelmäasetukset → Tietosuoja ja suojaus → Avaa silti</em>.
+              </li>
+              <li>
+                <strong>Windows (SmartScreen):</strong> Jos SmartScreen näyttää varoituksen uudesta julkaisusta, valitse <em>Lisätietoja → Suorita silti</em> (tai PowerShellissä <code>Unblock-File .\kirja-windows-x86_64-setup.exe</code>).
+              </li>
+            </ul>
+          </div>
+        </details>
 
         <!-- CLI Quickstart -->
         <div class="cli-box" aria-label="Komentorivin pikaopas">

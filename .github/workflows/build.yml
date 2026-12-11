@@ -1,4 +1,4 @@
-name: Build Cross-Platform Binaries (Linux, Windows, macOS)
+name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS)
 
 on:
   workflow_dispatch:
@@ -18,6 +18,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Node.js (for Tauri CLI bundler)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install Tauri v2 Linux system dependencies (GTK3 + WebKit2GTK 4.1)
         run: |
           sudo apt-get update
@@ -31,6 +36,8 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            patchelf \
+            xdg-utils \
             pkg-config
 
       - name: Run workspace tests
@@ -39,44 +46,214 @@ jobs:
       - name: Build Linux release binaries (CLI + Desktop)
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
-      - name: Package Linux tar.gz archive
+      - name: Build Linux .deb installer (Tauri v2)
+        run: |
+          npm install -g @tauri-apps/cli@2
+          tauri bundle --bundles deb
+
+      - name: Package Linux release assets (.deb + portable CLI/desktop .tar.gz)
         run: |
           mkdir -p dist/kirja-linux-x86_64
           cp target/release/kirja target/release/kirja-desktop dist/kirja-linux-x86_64/
           tar -C dist -czf dist/kirja-linux-x86_64.tar.gz kirja-linux-x86_64
+          deb_file=$(find target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
+          test -n "$deb_file"
+          cp "$deb_file" dist/kirja-linux-x86_64.deb
+          ls -lh dist/kirja-linux-x86_64.tar.gz dist/kirja-linux-x86_64.deb
 
-      - name: Upload Linux artifacts
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: kirja-linux-x86_64
-          path: dist/kirja-linux-x86_64.tar.gz
+          path: |
+            dist/kirja-linux-x86_64.tar.gz
+            dist/kirja-linux-x86_64.deb
 
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Node.js (for Tauri CLI bundler)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Microsoft Artifact Signing configuration
+        id: azure_signing
+        shell: pwsh
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          $hasProfile = (-not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ENDPOINT)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ACCOUNT)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CERTIFICATE_PROFILE)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID))
+
+          $authMode = "none"
+          if ($hasProfile) {
+            if (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET)) {
+              $authMode = "secret"
+            } elseif (-not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID)) {
+              $authMode = "oidc"
+            }
+          }
+
+          $enabled = ($authMode -ne "none")
+          "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "auth_mode=$authMode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          if ($enabled) {
+            Write-Host "Microsoft Artifact Signing enabled (auth=$authMode, endpoint=$($env:AZURE_SIGNING_ENDPOINT), account=$($env:AZURE_SIGNING_ACCOUNT))."
+          } else {
+            Write-Host "::notice::Microsoft Artifact Signing secrets/vars not configured. Building unsigned Windows artifacts."
+          }
+
+      - name: Authenticate to Azure via OIDC
+        if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
       - name: Build Windows release binaries (CLI + Desktop)
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
-      - name: Package Windows zip archive
+      - name: Sign Windows executables (Microsoft Artifact Signing via OIDC)
+        if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\release\kirja.exe
+            ${{ github.workspace }}\target\release\kirja-desktop.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign Windows executables (Microsoft Artifact Signing via Client Secret)
+        if: steps.azure_signing.outputs.auth_mode == 'secret'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\release\kirja.exe
+            ${{ github.workspace }}\target\release\kirja-desktop.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify signed Windows executables
+        if: steps.azure_signing.outputs.enabled == 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/kirja-windows-x86_64
+          foreach ($bin in @("target/release/kirja.exe", "target/release/kirja-desktop.exe")) {
+            $sig = Get-AuthenticodeSignature -FilePath $bin
+            Write-Host "$bin -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              throw "Expected Valid Authenticode signature for $bin, got $($sig.Status)"
+            }
+          }
+
+      - name: Package Windows portable zip archive (CLI + Desktop)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/kirja-windows-x86_64 | Out-Null
           Copy-Item target/release/kirja.exe, target/release/kirja-desktop.exe dist/kirja-windows-x86_64/
           if (Test-Path target/release/WebView2Loader.dll) {
             Copy-Item target/release/WebView2Loader.dll dist/kirja-windows-x86_64/
           }
-          Compress-Archive -Path dist/kirja-windows-x86_64/* -DestinationPath dist/kirja-windows-x86_64.zip
+          Compress-Archive -Path dist/kirja-windows-x86_64/* -DestinationPath dist/kirja-windows-x86_64.zip -Force
 
-      - name: Upload Windows artifacts
+      - name: Build Windows NSIS & MSI installers (Tauri v2)
+        shell: pwsh
+        run: |
+          npm install -g @tauri-apps/cli@2
+          tauri bundle --bundles nsis,msi
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $nsis = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+          $msi = Get-ChildItem target/release/bundle/msi -Filter "*.msi" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS setup.exe installer was not produced" }
+          if (-not $msi) { throw "MSI installer was not produced" }
+          Copy-Item $nsis.FullName dist/kirja-windows-x86_64-setup.exe -Force
+          Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
+
+      - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via OIDC)
+        if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\kirja-windows-x86_64-setup.exe
+            ${{ github.workspace }}\dist\kirja-windows-x86_64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via Client Secret)
+        if: steps.azure_signing.outputs.auth_mode == 'secret'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\kirja-windows-x86_64-setup.exe
+            ${{ github.workspace }}\dist\kirja-windows-x86_64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify signed Windows installers
+        shell: pwsh
+        env:
+          SIGNING_ENABLED: ${{ steps.azure_signing.outputs.enabled }}
+        run: |
+          if ($env:SIGNING_ENABLED -eq "true") {
+            foreach ($inst in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {
+              $sig = Get-AuthenticodeSignature -FilePath $inst
+              Write-Host "$inst -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+              if ($sig.Status -ne "Valid") {
+                throw "Expected Valid Authenticode signature for $inst, got $($sig.Status)"
+              }
+            }
+          }
+          Get-ChildItem dist/kirja-windows-x86_64* | Format-Table Name, Length
+
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: kirja-windows-x86_64
-          path: dist/kirja-windows-x86_64.zip
+          path: |
+            dist/kirja-windows-x86_64.zip
+            dist/kirja-windows-x86_64-setup.exe
+            dist/kirja-windows-x86_64.msi
 
   build-macos:
     runs-on: macos-latest
@@ -86,20 +263,202 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Node.js (for Tauri CLI bundler)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Apple Developer ID signing & notarization secrets
+        id: apple_signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          signing_enabled=false
+          notarization_mode=none
+
+          if [[ -n "$APPLE_CERTIFICATE" && -n "$APPLE_CERTIFICATE_PASSWORD" && -n "$APPLE_SIGNING_IDENTITY" ]]; then
+            signing_enabled=true
+          fi
+
+          if [[ "$signing_enabled" == "true" ]]; then
+            if [[ -n "$APPLE_API_KEY" && -n "$APPLE_API_ISSUER" && -n "$APPLE_API_KEY_P8" ]]; then
+              notarization_mode=api_key
+            elif [[ -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+              notarization_mode=apple_id
+            fi
+          fi
+
+          echo "signing_enabled=$signing_enabled" >> "$GITHUB_OUTPUT"
+          echo "notarization_mode=$notarization_mode" >> "$GITHUB_OUTPUT"
+
+          if [[ "$signing_enabled" == "true" ]]; then
+            echo "macOS Developer ID signing enabled (notarization=$notarization_mode)."
+          else
+            echo "::notice::Apple Developer ID secrets not configured (APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD + APPLE_SIGNING_IDENTITY). Building unsigned macOS artifacts."
+          fi
+
+      - name: Import Apple Developer ID certificate & notarization key
+        if: steps.apple_signing.outputs.signing_enabled == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/kirja-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+          echo "KIRJA_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          if [[ -n "$APPLE_API_KEY_P8" ]]; then
+            API_KEY_FILE="$RUNNER_TEMP/AuthKey.p8"
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$API_KEY_FILE"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$API_KEY_FILE"
+            fi
+            chmod 600 "$API_KEY_FILE"
+            echo "KIRJA_APPLE_API_KEY_PATH=$API_KEY_FILE" >> "$GITHUB_ENV"
+          fi
+
       - name: Build macOS release binaries (CLI + Desktop)
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
-      - name: Package macOS tar.gz archive
+      - name: Build & sign macOS .app and .dmg bundle (Tauri v2)
+        env:
+          SIGNING_ENABLED: ${{ steps.apple_signing.outputs.signing_enabled }}
+          NOTARIZATION_MODE: ${{ steps.apple_signing.outputs.notarization_mode }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          mkdir -p dist/kirja-macos-arm64
-          cp target/release/kirja target/release/kirja-desktop dist/kirja-macos-arm64/
-          tar -C dist -czf dist/kirja-macos-arm64.tar.gz kirja-macos-arm64
+          set -euo pipefail
+          npm install -g @tauri-apps/cli@2
 
-      - name: Upload macOS artifacts
+          if [[ "$SIGNING_ENABLED" == "true" ]]; then
+            export APPLE_SIGNING_IDENTITY="$SECRET_APPLE_SIGNING_IDENTITY"
+            if [[ "$NOTARIZATION_MODE" == "api_key" ]]; then
+              export APPLE_API_KEY="$SECRET_APPLE_API_KEY"
+              export APPLE_API_ISSUER="$SECRET_APPLE_API_ISSUER"
+              export APPLE_API_KEY_PATH="$KIRJA_APPLE_API_KEY_PATH"
+            elif [[ "$NOTARIZATION_MODE" == "apple_id" ]]; then
+              export APPLE_ID="$SECRET_APPLE_ID"
+              export APPLE_PASSWORD="$SECRET_APPLE_PASSWORD"
+              export APPLE_TEAM_ID="$SECRET_APPLE_TEAM_ID"
+            fi
+          fi
+
+          tauri bundle --bundles app,dmg
+
+      - name: Sign, notarize & package macOS release assets (.dmg + CLI/desktop .tar.gz)
+        env:
+          SIGNING_ENABLED: ${{ steps.apple_signing.outputs.signing_enabled }}
+          NOTARIZATION_MODE: ${{ steps.apple_signing.outputs.notarization_mode }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/kirja-macos-arm64
+
+          dmg_file=$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
+          test -n "$dmg_file"
+          cp "$dmg_file" dist/kirja-macos-arm64.dmg
+
+          cp target/release/kirja target/release/kirja-desktop dist/kirja-macos-arm64/
+
+          submit_notary() {
+            local target="$1"
+            if [[ "$NOTARIZATION_MODE" == "api_key" ]]; then
+              xcrun notarytool submit "$target" \
+                --key "$KIRJA_APPLE_API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+            elif [[ "$NOTARIZATION_MODE" == "apple_id" ]]; then
+              xcrun notarytool submit "$target" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+            fi
+          }
+
+          if [[ "$SIGNING_ENABLED" == "true" ]]; then
+            # Sign standalone CLI & desktop binaries with Hardened Runtime + secure timestamp
+            codesign --force --options runtime --timestamp \
+              --sign "$APPLE_SIGNING_IDENTITY" \
+              dist/kirja-macos-arm64/kirja \
+              dist/kirja-macos-arm64/kirja-desktop
+            codesign --verify --strict --verbose=2 \
+              dist/kirja-macos-arm64/kirja \
+              dist/kirja-macos-arm64/kirja-desktop
+
+            # Ensure the outer DMG itself is signed with Developer ID
+            codesign --force --timestamp \
+              --sign "$APPLE_SIGNING_IDENTITY" \
+              dist/kirja-macos-arm64.dmg
+
+            if [[ "$NOTARIZATION_MODE" != "none" ]]; then
+              # Notarize & staple the DMG
+              submit_notary dist/kirja-macos-arm64.dmg
+              xcrun stapler staple dist/kirja-macos-arm64.dmg
+              xcrun stapler validate dist/kirja-macos-arm64.dmg
+
+              # Notarize standalone CLI + desktop binaries so Apple's servers record their CDHashes
+              notary_zip="$RUNNER_TEMP/kirja-macos-arm64-cli.zip"
+              ditto -c -k --keepParent dist/kirja-macos-arm64 "$notary_zip"
+              submit_notary "$notary_zip"
+              rm -f "$notary_zip"
+            fi
+          fi
+
+          tar -C dist -czf dist/kirja-macos-arm64.tar.gz kirja-macos-arm64
+          ls -lh dist/kirja-macos-arm64.dmg dist/kirja-macos-arm64.tar.gz
+
+      - name: Clean up temporary Apple signing credentials
+        if: always()
+        run: |
+          if [[ -n "${KIRJA_KEYCHAIN_PATH:-}" && -f "${KIRJA_KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KIRJA_KEYCHAIN_PATH" || true
+          fi
+          if [[ -n "${KIRJA_APPLE_API_KEY_PATH:-}" && -f "${KIRJA_APPLE_API_KEY_PATH:-}" ]]; then
+            rm -f "$KIRJA_APPLE_API_KEY_PATH"
+          fi
+
+      - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: kirja-macos-arm64
-          path: dist/kirja-macos-arm64.tar.gz
+          path: |
+            dist/kirja-macos-arm64.dmg
+            dist/kirja-macos-arm64.tar.gz
 
   release:
     name: Publish GitHub Release
