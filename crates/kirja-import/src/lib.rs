@@ -1,12 +1,19 @@
-//! Legacy Finnish Tappio `.tlk` (Windows-1252 S-expression) and ISO 20022 `CAMT.053` XML
-//! bank statement parsers for `kirja`.
+//! Legacy Finnish Tappio `.tlk` (Windows-1252 S-expression), ISO 20022 `CAMT.053` XML,
+//! and configurable CSV bank statement parsers for `kirja`.
 
 pub mod camt053;
+pub mod csv_stmt;
 pub mod error;
 pub mod tlk;
 
 pub use camt053::{
     parse_camt053, CamtBalance, CamtDirection, CamtEntry, CamtMappingRule, CamtStatement,
+};
+pub use csv_stmt::{
+    decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str, parse_csv_amount,
+    parse_csv_date, parse_csv_records, parse_csv_statement_bytes, parse_csv_statement_str,
+    parse_delimiter_spec, resolve_column_spec, CsvColumnMapping, CsvEntry, CsvImportDefaults,
+    CsvInspection, CsvSkippedRow, CsvStagingEvent, CsvStatement,
 };
 pub use error::ImportError;
 pub use tlk::{
@@ -264,5 +271,189 @@ mod tests {
         assert_eq!(drafts[1].lines[0].side, Side::Debit);
         assert_eq!(drafts[1].lines[1].account_code, "1910");
         assert_eq!(drafts[1].lines[1].side, Side::Credit);
+    }
+
+    #[test]
+    fn inspects_and_parses_op_windows1252_csv_with_vat_staging() {
+        let op_csv = concat!(
+            "Kirjauspäivä;Arvopäivä;Määrä EUROA;Laji;Selitys;Saaja/Maksaja;Saajan tilinumero;Viite;Viesti;Arkistointitunnus\r\n",
+            "15.01.2026;15.01.2026;+1 255,00;710;TILISIIRTO;Asiakas Åbo Oy;FI4950009420028730;RF18539007547034;Konsultointilasku #10;202601150001\r\n",
+            "20.01.2026;20.01.2026;-251,00;721;KORTTIOSTO;Pilvipalvelu Häme Oy;;123456;Tammikuun pilvipalvelut;202601200002\r\n",
+            "31.01.2026;31.01.2026;0,00;999;ILMOITUS;Osuuspankki;;;Saldotieto;\r\n",
+        );
+
+        let (win1252, _, had_unmappable) = WINDOWS_1252.encode(op_csv);
+        assert!(!had_unmappable);
+        assert!(std::str::from_utf8(&win1252).is_err());
+
+        let inspection = inspect_csv_bytes(&win1252, None, true).expect("inspect OP CSV");
+        assert_eq!(inspection.delimiter, ';');
+        assert_eq!(inspection.encoding, "Windows-1252");
+        assert_eq!(inspection.total_rows, 3);
+        assert_eq!(inspection.suggested_mapping.date_column, 0);
+        assert_eq!(inspection.suggested_mapping.amount_column, Some(2));
+        assert_eq!(inspection.suggested_mapping.transaction_type_column, Some(4));
+        assert_eq!(inspection.suggested_mapping.counterparty_column, Some(5));
+        assert_eq!(inspection.suggested_mapping.reference_column, Some(7));
+        assert_eq!(inspection.suggested_mapping.description_column, Some(8));
+
+        let stmt = parse_csv_statement_bytes(&win1252, &inspection.suggested_mapping)
+            .expect("parse OP CSV");
+        assert_eq!(stmt.entries.len(), 2);
+        assert_eq!(stmt.skipped_rows.len(), 1); // zero-amount row transparently skipped
+
+        assert_eq!(stmt.entries[0].entry_date, NaiveDate::from_ymd_opt(2026, 1, 15).unwrap());
+        assert_eq!(stmt.entries[0].amount, dec("1255.00"));
+        assert_eq!(stmt.entries[0].direction, CamtDirection::Crdt);
+        assert_eq!(stmt.entries[0].counterparty_name.as_deref(), Some("Asiakas Åbo Oy"));
+        assert_eq!(stmt.entries[0].reference_number.as_deref(), Some("RF18539007547034"));
+
+        assert_eq!(stmt.entries[1].amount, dec("251.00"));
+        assert_eq!(stmt.entries[1].direction, CamtDirection::Dbit);
+        assert_eq!(stmt.entries[1].counterparty_name.as_deref(), Some("Pilvipalvelu Häme Oy"));
+
+        let defaults = CsvImportDefaults {
+            bank_account: "1910".into(),
+            credit_account: "3000".into(),
+            debit_account: "4000".into(),
+            vat_debit_account: "1763".into(),
+            vat_credit_account: "2939".into(),
+            default_vat_rate: dec("25.5"),
+            rules: vec![CamtMappingRule {
+                keyword: "pilvipalvelu".into(),
+                contra_account: "7750".into(),
+            }],
+        };
+
+        let events = stmt.to_staging_events(&defaults);
+        assert_eq!(events.len(), 2);
+
+        let vat_codes = vec![
+            kirja_core::VatCode {
+                code: "ALV255".into(),
+                description: "Myynti 25.5%".into(),
+                rate: dec("25.5"),
+                direction: kirja_core::VatDirection::Sales,
+                vat_account_code: Some("2939".into()),
+                is_active: true,
+            },
+            kirja_core::VatCode {
+                code: "OSTO255".into(),
+                description: "Osto 25.5%".into(),
+                rate: dec("25.5"),
+                direction: kirja_core::VatDirection::Purchase,
+                vat_account_code: Some("1763".into()),
+                is_active: true,
+            },
+        ];
+
+        // Incoming 1255.00 @ 25.5% => Debit 1910 1255.00, Credit 3000 1000.00 (ALV255), Credit 2939 255.00
+        let d0 = events[0].to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+        assert_eq!(d0.lines.len(), 3);
+        assert_eq!(d0.lines[0].account_code, "1910");
+        assert_eq!(d0.lines[0].side, Side::Debit);
+        assert_eq!(d0.lines[0].amount, dec("1255.00"));
+        assert_eq!(d0.lines[1].account_code, "3000");
+        assert_eq!(d0.lines[1].side, Side::Credit);
+        assert_eq!(d0.lines[1].amount, dec("1000.00"));
+        assert_eq!(d0.lines[1].vat_code.as_deref(), Some("ALV255"));
+        assert_eq!(d0.lines[1].vat_amount, Some(dec("255.00")));
+        assert_eq!(d0.lines[2].account_code, "2939");
+        assert_eq!(d0.lines[2].side, Side::Credit);
+        assert_eq!(d0.lines[2].amount, dec("255.00"));
+
+        // Outgoing 251.00 @ 25.5% matched by rule to 7750 => Debit 7750 200.00 (OSTO255), Debit 1763 51.00, Credit 1910 251.00
+        let d1 = events[1].to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+        assert_eq!(d1.lines.len(), 3);
+        assert_eq!(d1.lines[0].account_code, "7750");
+        assert_eq!(d1.lines[0].side, Side::Debit);
+        assert_eq!(d1.lines[0].amount, dec("200.00"));
+        assert_eq!(d1.lines[0].vat_code.as_deref(), Some("OSTO255"));
+        assert_eq!(d1.lines[0].vat_amount, Some(dec("51.00")));
+        assert_eq!(d1.lines[1].account_code, "1763");
+        assert_eq!(d1.lines[1].side, Side::Debit);
+        assert_eq!(d1.lines[1].amount, dec("51.00"));
+        assert_eq!(d1.lines[2].account_code, "1910");
+        assert_eq!(d1.lines[2].side, Side::Credit);
+        assert_eq!(d1.lines[2].amount, dec("251.00"));
+    }
+
+    #[test]
+    fn parses_comma_delimited_csv_with_separate_debit_credit_and_custom_headers() {
+        let csv = concat!(
+            "\u{FEFF}BookingDate,Merchant,Note,Paid Out,Paid In,Ref\n",
+            "2026-02-03,\"Acme, \"\"Cloud\"\" Inc.\",\"Server, hosting\",120.50,,INV-99\n",
+            "2026-02-05,Client Ltd,Retainer,,\"1,500.00\",RF11\n",
+        );
+
+        let inspection = inspect_csv_bytes(csv.as_bytes(), None, true).expect("inspect comma CSV");
+        assert_eq!(inspection.delimiter, ',');
+        assert_eq!(inspection.encoding, "UTF-8");
+        assert_eq!(inspection.headers[0], "BookingDate");
+
+        // User explicitly selects headers by name
+        let mapping = CsvColumnMapping {
+            date_column: resolve_column_spec(&inspection.headers, "BookingDate").unwrap(),
+            amount_column: None,
+            debit_column: Some(resolve_column_spec(&inspection.headers, "Paid Out").unwrap()),
+            credit_column: Some(resolve_column_spec(&inspection.headers, "Paid In").unwrap()),
+            direction_column: None,
+            counterparty_column: Some(resolve_column_spec(&inspection.headers, "Merchant").unwrap()),
+            description_column: Some(resolve_column_spec(&inspection.headers, "Note").unwrap()),
+            transaction_type_column: None,
+            reference_column: Some(resolve_column_spec(&inspection.headers, "Ref").unwrap()),
+            has_header: true,
+            delimiter: Some(','),
+        };
+
+        let stmt = parse_csv_statement_bytes(csv.as_bytes(), &mapping).expect("parse custom CSV");
+        assert_eq!(stmt.entries.len(), 2);
+        assert_eq!(stmt.entries[0].direction, CamtDirection::Dbit);
+        assert_eq!(stmt.entries[0].amount, dec("120.50"));
+        assert_eq!(
+            stmt.entries[0].counterparty_name.as_deref(),
+            Some("Acme, \"Cloud\" Inc.")
+        );
+        assert_eq!(
+            stmt.entries[0].description.as_deref(),
+            Some("Server, hosting")
+        );
+        assert_eq!(stmt.entries[1].direction, CamtDirection::Crdt);
+        assert_eq!(stmt.entries[1].amount, dec("1500.00"));
+        assert_eq!(stmt.entries[1].reference_number.as_deref(), Some("RF11"));
+
+        // Zero VAT -> clean 2-line vouchers
+        let defaults = CsvImportDefaults::default();
+        let events = stmt.to_staging_events(&defaults);
+        let d0 = events[0].to_voucher_draft("fy-1", "PA", &[]).unwrap();
+        assert_eq!(d0.lines.len(), 2);
+        assert_eq!(d0.lines[0].side, Side::Debit);
+        assert_eq!(d0.lines[0].account_code, "2990");
+        assert_eq!(d0.lines[0].amount, dec("120.50"));
+        assert_eq!(d0.lines[1].side, Side::Credit);
+        assert_eq!(d0.lines[1].account_code, "1910");
+        assert_eq!(d0.lines[1].amount, dec("120.50"));
+    }
+
+    #[test]
+    fn parses_headerless_tab_delimited_csv_with_unicode_minus() {
+        let tsv = "5.3.2026\t−42,90 €\tK-Market\tKahvit\n6.3.2026\t100.00 EUR\tAsiakas\tMaksu\n";
+        let inspection = inspect_csv_bytes(tsv.as_bytes(), None, false).unwrap();
+        assert_eq!(inspection.delimiter, '\t');
+        assert_eq!(inspection.headers, vec!["Sarake 1", "Sarake 2", "Sarake 3", "Sarake 4"]);
+        assert_eq!(inspection.suggested_mapping.date_column, 0);
+        assert_eq!(inspection.suggested_mapping.amount_column, Some(1));
+
+        let mut mapping = inspection.suggested_mapping;
+        mapping.counterparty_column = Some(2);
+        mapping.description_column = Some(3);
+
+        let stmt = parse_csv_statement_bytes(tsv.as_bytes(), &mapping).unwrap();
+        assert_eq!(stmt.entries.len(), 2);
+        assert_eq!(stmt.entries[0].entry_date, NaiveDate::from_ymd_opt(2026, 3, 5).unwrap());
+        assert_eq!(stmt.entries[0].amount, dec("42.90"));
+        assert_eq!(stmt.entries[0].direction, CamtDirection::Dbit);
+        assert_eq!(stmt.entries[1].amount, dec("100.00"));
+        assert_eq!(stmt.entries[1].direction, CamtDirection::Crdt);
     }
 }
