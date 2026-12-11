@@ -252,7 +252,11 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "init failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // 2. Write a non-standard bank CSV with custom Finnish headers
     let csv_path = dir.path().join("tiliote.csv");
@@ -274,7 +278,11 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "inspect failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "inspect failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let inspect_out = String::from_utf8_lossy(&out.stdout);
     assert!(inspect_out.contains("Päiväys"));
     assert!(inspect_out.contains("Osapuoli"));
@@ -320,7 +328,11 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         .args(["check", db.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let out = kirja_bin()
         .args([
@@ -333,9 +345,22 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "alv report failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "alv report failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let alv_json = String::from_utf8_lossy(&out.stdout);
-    assert!(alv_json.contains("\"total_sales_vat\": \"255.00\""), "unexpected alv json: {alv_json}");
-    assert!(alv_json.contains("\"total_deductible_vat\": \"51.00\""), "unexpected alv json: {alv_json}");
-    assert!(alv_json.contains("\"net_vat_payable\": \"204.00\""), "unexpected alv json: {alv_json}");
+    assert!(
+        alv_json.contains("\"total_sales_vat\": \"255.00\""),
+        "unexpected alv json: {alv_json}"
+    );
+    assert!(
+        alv_json.contains("\"total_deductible_vat\": \"51.00\""),
+        "unexpected alv json: {alv_json}"
+    );
+    assert!(
+        alv_json.contains("\"net_vat_payable\": \"204.00\""),
+        "unexpected alv json: {alv_json}"
+    );
 }

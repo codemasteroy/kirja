@@ -690,11 +690,7 @@ pub fn parse_csv_date(raw: &str) -> Result<NaiveDate, ImportError> {
     }
 
     // Strip optional timestamp suffix (`2026-01-15T10:00:00` or `2026-01-15 10:00:00`)
-    let token = trimmed
-        .split(['T', ' '])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let token = trimmed.split(['T', ' ']).next().unwrap_or(trimmed).trim();
 
     // Compact YYYYMMDD
     if token.len() == 8 && token.chars().all(|c| c.is_ascii_digit()) {
@@ -706,7 +702,10 @@ pub fn parse_csv_date(raw: &str) -> Result<NaiveDate, ImportError> {
     // Delimited dates ('.', '-', '/')
     for sep in ['.', '-', '/'] {
         let parts: Vec<&str> = token.split(sep).collect();
-        if parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        if parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         {
             if parts[0].len() == 4 {
                 // YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
@@ -812,8 +811,8 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
         canonical
     };
 
-    let parsed = Decimal::from_str(&signed_str)
-        .map_err(|_| ImportError::InvalidDecimal(raw.to_string()))?;
+    let parsed =
+        Decimal::from_str(&signed_str).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))?;
     normalize_eur(parsed).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))
 }
 
@@ -898,10 +897,7 @@ fn resolve_vat_code(
     vat_codes: &[VatCode],
 ) -> Option<VatCode> {
     if let Some(code) = explicit_code.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = vat_codes
-            .iter()
-            .find(|v| v.code.eq_ignore_ascii_case(code))
-        {
+        if let Some(found) = vat_codes.iter().find(|v| v.code.eq_ignore_ascii_case(code)) {
             return Some(found.clone());
         }
     }
@@ -1055,10 +1051,7 @@ fn suggest_column_mapping(
     has_header: bool,
     delimiter: char,
 ) -> CsvColumnMapping {
-    let lower_headers: Vec<String> = headers
-        .iter()
-        .map(|h| h.trim().to_lowercase())
-        .collect();
+    let lower_headers: Vec<String> = headers.iter().map(|h| h.trim().to_lowercase()).collect();
 
     let mut used: Vec<usize> = Vec::new();
 
@@ -1111,9 +1104,9 @@ fn suggest_column_mapping(
         // Fallback: inspect sample rows for a column that parses cleanly as a date
         (0..headers.len()).find(|&col| {
             !sample_rows.is_empty()
-                && sample_rows
-                    .iter()
-                    .all(|r| !get_cell(r, col).is_empty() && parse_csv_date(get_cell(r, col)).is_ok())
+                && sample_rows.iter().all(|r| {
+                    !get_cell(r, col).is_empty() && parse_csv_date(get_cell(r, col)).is_ok()
+                })
         })
     })
     .unwrap_or(0);
@@ -1140,14 +1133,30 @@ fn suggest_column_mapping(
 
     let (debit_col, credit_col) = if amount_col.is_none() {
         let d = find_by_keywords(
-            &["debet", "debit", "otto", "veloitettu", "paid out", "withdrawal", "outgoing"],
+            &[
+                "debet",
+                "debit",
+                "otto",
+                "veloitettu",
+                "paid out",
+                "withdrawal",
+                "outgoing",
+            ],
             &used,
         );
         if let Some(c) = d {
             used.push(c);
         }
         let cr = find_by_keywords(
-            &["kredit", "credit", "pano", "hyvitetty", "paid in", "deposit", "incoming"],
+            &[
+                "kredit",
+                "credit",
+                "pano",
+                "hyvitetty",
+                "paid in",
+                "deposit",
+                "incoming",
+            ],
             &used,
         );
         if let Some(c) = cr {
@@ -1165,17 +1174,20 @@ fn suggest_column_mapping(
                 return false;
             }
             let h = &lower_headers[col];
-            if h.contains("saldo") || h.contains("balance") || h.contains("viite") || h.contains("ref")
+            if h.contains("saldo")
+                || h.contains("balance")
+                || h.contains("viite")
+                || h.contains("ref")
             {
                 return false;
             }
             !sample_rows.is_empty()
-                && sample_rows
-                    .iter()
-                    .any(|r| !get_cell(r, col).is_empty() && parse_csv_amount(get_cell(r, col)).is_ok())
-                && sample_rows
-                    .iter()
-                    .all(|r| get_cell(r, col).is_empty() || parse_csv_amount(get_cell(r, col)).is_ok())
+                && sample_rows.iter().any(|r| {
+                    !get_cell(r, col).is_empty() && parse_csv_amount(get_cell(r, col)).is_ok()
+                })
+                && sample_rows.iter().all(|r| {
+                    get_cell(r, col).is_empty() || parse_csv_amount(get_cell(r, col)).is_ok()
+                })
         });
         if let Some(c) = detected {
             used.push(c);

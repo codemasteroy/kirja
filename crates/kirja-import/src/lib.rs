@@ -292,7 +292,10 @@ mod tests {
         assert_eq!(inspection.total_rows, 3);
         assert_eq!(inspection.suggested_mapping.date_column, 0);
         assert_eq!(inspection.suggested_mapping.amount_column, Some(2));
-        assert_eq!(inspection.suggested_mapping.transaction_type_column, Some(4));
+        assert_eq!(
+            inspection.suggested_mapping.transaction_type_column,
+            Some(4)
+        );
         assert_eq!(inspection.suggested_mapping.counterparty_column, Some(5));
         assert_eq!(inspection.suggested_mapping.reference_column, Some(7));
         assert_eq!(inspection.suggested_mapping.description_column, Some(8));
@@ -302,15 +305,27 @@ mod tests {
         assert_eq!(stmt.entries.len(), 2);
         assert_eq!(stmt.skipped_rows.len(), 1); // zero-amount row transparently skipped
 
-        assert_eq!(stmt.entries[0].entry_date, NaiveDate::from_ymd_opt(2026, 1, 15).unwrap());
+        assert_eq!(
+            stmt.entries[0].entry_date,
+            NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()
+        );
         assert_eq!(stmt.entries[0].amount, dec("1255.00"));
         assert_eq!(stmt.entries[0].direction, CamtDirection::Crdt);
-        assert_eq!(stmt.entries[0].counterparty_name.as_deref(), Some("Asiakas Åbo Oy"));
-        assert_eq!(stmt.entries[0].reference_number.as_deref(), Some("RF18539007547034"));
+        assert_eq!(
+            stmt.entries[0].counterparty_name.as_deref(),
+            Some("Asiakas Åbo Oy")
+        );
+        assert_eq!(
+            stmt.entries[0].reference_number.as_deref(),
+            Some("RF18539007547034")
+        );
 
         assert_eq!(stmt.entries[1].amount, dec("251.00"));
         assert_eq!(stmt.entries[1].direction, CamtDirection::Dbit);
-        assert_eq!(stmt.entries[1].counterparty_name.as_deref(), Some("Pilvipalvelu Häme Oy"));
+        assert_eq!(
+            stmt.entries[1].counterparty_name.as_deref(),
+            Some("Pilvipalvelu Häme Oy")
+        );
 
         let defaults = CsvImportDefaults {
             bank_account: "1910".into(),
@@ -348,7 +363,9 @@ mod tests {
         ];
 
         // Incoming 1255.00 @ 25.5% => Debit 1910 1255.00, Credit 3000 1000.00 (ALV255), Credit 2939 255.00
-        let d0 = events[0].to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+        let d0 = events[0]
+            .to_voucher_draft("fy-1", "PA", &vat_codes)
+            .unwrap();
         assert_eq!(d0.lines.len(), 3);
         assert_eq!(d0.lines[0].account_code, "1910");
         assert_eq!(d0.lines[0].side, Side::Debit);
@@ -363,7 +380,9 @@ mod tests {
         assert_eq!(d0.lines[2].amount, dec("255.00"));
 
         // Outgoing 251.00 @ 25.5% matched by rule to 7750 => Debit 7750 200.00 (OSTO255), Debit 1763 51.00, Credit 1910 251.00
-        let d1 = events[1].to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+        let d1 = events[1]
+            .to_voucher_draft("fy-1", "PA", &vat_codes)
+            .unwrap();
         assert_eq!(d1.lines.len(), 3);
         assert_eq!(d1.lines[0].account_code, "7750");
         assert_eq!(d1.lines[0].side, Side::Debit);
@@ -398,7 +417,9 @@ mod tests {
             debit_column: Some(resolve_column_spec(&inspection.headers, "Paid Out").unwrap()),
             credit_column: Some(resolve_column_spec(&inspection.headers, "Paid In").unwrap()),
             direction_column: None,
-            counterparty_column: Some(resolve_column_spec(&inspection.headers, "Merchant").unwrap()),
+            counterparty_column: Some(
+                resolve_column_spec(&inspection.headers, "Merchant").unwrap(),
+            ),
             description_column: Some(resolve_column_spec(&inspection.headers, "Note").unwrap()),
             transaction_type_column: None,
             reference_column: Some(resolve_column_spec(&inspection.headers, "Ref").unwrap()),
@@ -440,7 +461,10 @@ mod tests {
         let tsv = "5.3.2026\t−42,90 €\tK-Market\tKahvit\n6.3.2026\t100.00 EUR\tAsiakas\tMaksu\n";
         let inspection = inspect_csv_bytes(tsv.as_bytes(), None, false).unwrap();
         assert_eq!(inspection.delimiter, '\t');
-        assert_eq!(inspection.headers, vec!["Sarake 1", "Sarake 2", "Sarake 3", "Sarake 4"]);
+        assert_eq!(
+            inspection.headers,
+            vec!["Sarake 1", "Sarake 2", "Sarake 3", "Sarake 4"]
+        );
         assert_eq!(inspection.suggested_mapping.date_column, 0);
         assert_eq!(inspection.suggested_mapping.amount_column, Some(1));
 
@@ -450,7 +474,10 @@ mod tests {
 
         let stmt = parse_csv_statement_bytes(tsv.as_bytes(), &mapping).unwrap();
         assert_eq!(stmt.entries.len(), 2);
-        assert_eq!(stmt.entries[0].entry_date, NaiveDate::from_ymd_opt(2026, 3, 5).unwrap());
+        assert_eq!(
+            stmt.entries[0].entry_date,
+            NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()
+        );
         assert_eq!(stmt.entries[0].amount, dec("42.90"));
         assert_eq!(stmt.entries[0].direction, CamtDirection::Dbit);
         assert_eq!(stmt.entries[1].amount, dec("100.00"));

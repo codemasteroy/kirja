@@ -562,10 +562,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } = *args;
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read CSV file '{}'", input.display()))?;
-            let delim_override = delimiter
-                .as_deref()
-                .map(parse_delimiter_spec)
-                .transpose()?;
+            let delim_override = delimiter.as_deref().map(parse_delimiter_spec).transpose()?;
             let has_header = !no_header;
             let info = inspect_csv_bytes(&bytes, delim_override, has_header)?;
 
@@ -631,8 +628,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 mapping.reference_column = Some(resolve_column_spec(&info.headers, s)?);
             }
 
-            let default_vat_rate = parse_eur(&vat_rate)
-                .with_context(|| format!("invalid --vat-rate '{vat_rate}'"))?;
+            let default_vat_rate =
+                parse_eur(&vat_rate).with_context(|| format!("invalid --vat-rate '{vat_rate}'"))?;
             let parsed_rules: Vec<CamtMappingRule> = rules
                 .iter()
                 .map(|r| {
@@ -709,9 +706,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     vat_periods: &vat_periods,
                 };
                 for (i, d) in drafts.iter().enumerate() {
-                    d.clone()
-                        .validate(&ctx)
-                        .with_context(|| format!("validation failed for CSV row {}", events[i].row_number))?;
+                    d.clone().validate(&ctx).with_context(|| {
+                        format!("validation failed for CSV row {}", events[i].row_number)
+                    })?;
                 }
 
                 for draft in drafts {

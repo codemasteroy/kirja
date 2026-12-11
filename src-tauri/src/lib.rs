@@ -472,8 +472,8 @@ fn inspect_csv_statement(
     delimiter: Option<String>,
     has_header: Option<bool>,
 ) -> Result<CsvInspection, String> {
-    let bytes = std::fs::read(&csv_path)
-        .map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+    let bytes =
+        std::fs::read(&csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
     let delim = delimiter
         .as_deref()
         .map(str::trim)
@@ -486,8 +486,8 @@ fn inspect_csv_statement(
 
 #[tauri::command]
 fn preview_csv_statement(req: CsvPreviewRequest) -> Result<CsvPreviewResponse, String> {
-    let bytes = std::fs::read(&req.csv_path)
-        .map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+    let bytes =
+        std::fs::read(&req.csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
     let default_vat_rate = if req.default_vat_rate.trim().is_empty() {
         rust_decimal::Decimal::ZERO
     } else {
@@ -526,13 +526,21 @@ fn commit_csv_events(
 
     let mut drafts = Vec::with_capacity(req.events.len());
     for ev in &req.events {
-        let gross_amount = parse_csv_amount(&ev.gross_amount)
-            .map_err(|_| format!("Rivi {}: virheellinen summa '{}'", ev.row_number, ev.gross_amount))?;
+        let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
+            format!(
+                "Rivi {}: virheellinen summa '{}'",
+                ev.row_number, ev.gross_amount
+            )
+        })?;
         let vat_rate = if ev.vat_rate.trim().is_empty() {
             rust_decimal::Decimal::ZERO
         } else {
-            parse_eur(&ev.vat_rate)
-                .map_err(|_| format!("Rivi {}: virheellinen ALV-% '{}'", ev.row_number, ev.vat_rate))?
+            parse_eur(&ev.vat_rate).map_err(|_| {
+                format!(
+                    "Rivi {}: virheellinen ALV-% '{}'",
+                    ev.row_number, ev.vat_rate
+                )
+            })?
         };
         let staging = CsvStagingEvent {
             row_number: ev.row_number,
@@ -564,10 +572,8 @@ fn commit_csv_events(
         .into_iter()
         .map(|a| (a.code.clone(), a))
         .collect();
-    let vat_map: std::collections::HashMap<_, _> = vat_codes
-        .into_iter()
-        .map(|v| (v.code.clone(), v))
-        .collect();
+    let vat_map: std::collections::HashMap<_, _> =
+        vat_codes.into_iter().map(|v| (v.code.clone(), v)).collect();
     let vat_periods = store
         .list_vat_periods(&req.fiscal_year_id)
         .map_err(|e| e.to_string())?;
