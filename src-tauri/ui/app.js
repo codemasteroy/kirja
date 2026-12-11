@@ -7,8 +7,140 @@ const invoke = (cmd, args = {}) => {
 };
 
 let snapshot = null;
+let pendingReceiptPaths = [];
+let activePreviewReceipt = null;
+let activePreviewBlobUrl = null;
 
 const $ = (id) => document.getElementById(id);
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatByteSize(bytes) {
+  if (bytes < 1024) return `${bytes} t`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(".", ",")} Kt`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace(".", ",")} Mt`;
+}
+
+function fileBasename(path) {
+  return String(path).split(/[/\\]/).pop() || path;
+}
+
+function receiptKindLabel(mimeType) {
+  if (mimeType === "application/pdf") return "PDF";
+  if (mimeType === "image/jpeg") return "JPEG";
+  if (mimeType === "image/png") return "PNG";
+  return mimeType || "LIITE";
+}
+
+function receiptExtensionsForMime(mimeType) {
+  if (mimeType === "application/pdf") return ["pdf"];
+  if (mimeType === "image/jpeg") return ["jpg", "jpeg"];
+  if (mimeType === "image/png") return ["png"];
+  return ["pdf", "jpg", "jpeg", "png"];
+}
+
+function renderPendingReceipts() {
+  const box = $("v-receipt-chips");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!pendingReceiptPaths.length) {
+    box.innerHTML = '<span class="muted" style="margin:0;font-size:12px;">Ei liitettyjä kuitteja (voit lisätä myös jälkikäteen Päiväkirjasta).</span>';
+    return;
+  }
+  pendingReceiptPaths.forEach((p, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "receipt-chip";
+    chip.innerHTML = `<span>${escapeHtml(fileBasename(p))}</span><button type="button" title="Poista liite" aria-label="Poista liite">&times;</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      pendingReceiptPaths.splice(idx, 1);
+      renderPendingReceipts();
+    });
+    box.appendChild(chip);
+  });
+}
+
+function base64ToBlobUrl(b64, mimeType) {
+  const binStr = atob(b64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType });
+  return URL.createObjectURL(blob);
+}
+
+function closeReceiptPreview() {
+  const dlg = $("receipt-preview-dialog");
+  if (dlg && dlg.open) dlg.close();
+  if (activePreviewBlobUrl) {
+    URL.revokeObjectURL(activePreviewBlobUrl);
+    activePreviewBlobUrl = null;
+  }
+  activePreviewReceipt = null;
+  const body = $("rp-body");
+  if (body) body.innerHTML = "";
+}
+
+async function openReceiptPreview(receiptId) {
+  try {
+    const res = await invoke("get_receipt_preview", { receiptId });
+    if (activePreviewBlobUrl) {
+      URL.revokeObjectURL(activePreviewBlobUrl);
+      activePreviewBlobUrl = null;
+    }
+    activePreviewReceipt = res.meta;
+    activePreviewBlobUrl = base64ToBlobUrl(res.data_base64, res.meta.mime_type);
+
+    $("rp-title").textContent = res.meta.filename;
+    $("rp-meta").textContent = `${receiptKindLabel(res.meta.mime_type)} · ${formatByteSize(res.meta.byte_size)} · SHA-256: ${res.meta.sha256_hex}`;
+
+    const body = $("rp-body");
+    body.innerHTML = "";
+    if (res.meta.mime_type === "application/pdf") {
+      const iframe = document.createElement("iframe");
+      iframe.src = activePreviewBlobUrl;
+      iframe.title = res.meta.filename;
+      body.appendChild(iframe);
+    } else {
+      const img = document.createElement("img");
+      img.src = activePreviewBlobUrl;
+      img.alt = res.meta.filename;
+      body.appendChild(img);
+    }
+
+    $("receipt-preview-dialog").showModal();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+async function exportReceipt(meta) {
+  try {
+    const dest = await invoke("pick_save_file", {
+      title: `Tallenna kuitti — ${meta.filename}`,
+      defaultName: meta.filename,
+      filterName: receiptKindLabel(meta.mime_type),
+      extensions: receiptExtensionsForMime(meta.mime_type),
+    });
+    if (!dest) return;
+    const res = await invoke("export_receipt_file", {
+      receiptId: meta.id,
+      outputPath: dest,
+    });
+    showToast(
+      `Kuitti '${res.filename}' tallennettu (${formatByteSize(res.byte_size)}, SHA-256 varmennettu).`
+    );
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
 
 function showToast(message, isError = false) {
   const el = $("toast");
@@ -65,7 +197,12 @@ function activeFiscalYear() {
 }
 
 function applySnapshot(data) {
+  const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
   snapshot = data;
+  if (ledgerChanged) {
+    pendingReceiptPaths = [];
+    renderPendingReceipts();
+  }
   const fy = activeFiscalYear();
   $("org-subtitle").textContent = `${data.organization.name} — ${data.file_path}`;
 
@@ -291,10 +428,21 @@ async function submitVoucher(e) {
   };
 
   try {
-    const committed = await invoke("commit_voucher", { draft });
-    showToast(`Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi.`);
+    const receiptPaths = pendingReceiptPaths.slice();
+    const committed = await invoke("commit_voucher", { draft, receiptPaths });
+    const receiptNote =
+      receiptPaths.length === 1
+        ? " + 1 kuitti liitetty"
+        : receiptPaths.length > 1
+        ? ` + ${receiptPaths.length} kuittia liitetty`
+        : "";
+    showToast(
+      `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.`
+    );
     $("v-desc").value = "";
     $("v-ref").value = "";
+    pendingReceiptPaths = [];
+    renderPendingReceipts();
     const fresh = await invoke("get_ledger_snapshot");
     applySnapshot(fresh);
     $("v-desc").focus();
@@ -347,30 +495,84 @@ function renderJournal() {
     const rowsHtml = v.lines
       .map(
         (l) => `<tr>
-          <td><code>${l.account_code}</code> ${accMap.get(l.account_code) || ""}</td>
+          <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
           <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
           <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
-          <td>${l.vat_code || ""}</td>
+          <td>${escapeHtml(l.vat_code || "")}</td>
         </tr>`
       )
       .join("");
+    const receipts = (snapshot.voucher_receipts && snapshot.voucher_receipts[v.id]) || [];
+    const receiptsHtml = receipts.length
+      ? `<div class="voucher-receipts">
+          <div class="voucher-receipts-title">Liitetyt kuitit (${receipts.length})</div>
+          ${receipts
+            .map(
+              (r, idx) => `<div class="receipt-row">
+                <div class="receipt-row-info">
+                  <span class="receipt-kind">${escapeHtml(receiptKindLabel(r.mime_type))}</span>
+                  <strong>${escapeHtml(r.filename)}</strong>
+                  <span class="muted" style="margin:0;">${formatByteSize(r.byte_size)}</span>
+                  <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-secondary btn-sm btn-preview-receipt" data-ridx="${idx}">Esikatsele</button>
+                  <button type="button" class="btn btn-secondary btn-sm btn-export-receipt" data-ridx="${idx}">Tallenna…</button>
+                </div>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : "";
     card.innerHTML = `
       <div class="voucher-card-head">
         <div>
-          <span class="voucher-num">${num}</span>
-          <strong>${v.description}</strong>
-          <span class="muted"> · ${v.entry_date}${v.reference ? ` · Viite: ${v.reference}` : ""}</span>
+          <span class="voucher-num">${escapeHtml(num)}</span>
+          <strong>${escapeHtml(v.description)}</strong>
+          <span class="muted"> · ${escapeHtml(v.entry_date)}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
         </div>
         <div class="btn-group">
-          <button class="btn btn-secondary btn-attach-receipt" data-id="${v.id}">Liitä kuitti</button>
-          <button class="btn btn-secondary btn-reverse" data-id="${v.id}" data-date="${v.entry_date}">Luo korjaustosite</button>
+          <button class="btn btn-secondary btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
+          <button class="btn btn-secondary btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
+          <button class="btn btn-secondary btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}">Luo korjaustosite</button>
         </div>
       </div>
       <table class="data-table">
         <thead><tr><th>Tili</th><th class="num">Debet €</th><th class="num">Kredit €</th><th>ALV</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
+      ${receiptsHtml}
     `;
+    card.querySelectorAll(".btn-preview-receipt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const meta = receipts[Number(btn.dataset.ridx)];
+        if (meta) openReceiptPreview(meta.id);
+      });
+    });
+    card.querySelectorAll(".btn-export-receipt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const meta = receipts[Number(btn.dataset.ridx)];
+        if (meta) exportReceipt(meta);
+      });
+    });
+    card.querySelector(".btn-export-voucher-pdf").addEventListener("click", async (ev) => {
+      const id = ev.currentTarget.dataset.id;
+      const vnum = ev.currentTarget.dataset.num;
+      try {
+        const out = await invoke("pick_save_file", {
+          title: `Vie tosite ${vnum} PDF-tiedostoksi`,
+          defaultName: `tosite-${vnum}.pdf`,
+          filterName: "PDF-tiedosto",
+          extensions: ["pdf"],
+        });
+        if (!out) return;
+        const outputPath = out.endsWith(".pdf") ? out : `${out}.pdf`;
+        const res = await invoke("export_voucher_pdf", { voucherId: id, outputPath });
+        showToast(`Tosite ${vnum} tallennettu PDF:nä (${formatByteSize(res.byte_size)}).`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
     card.querySelector(".btn-attach-receipt").addEventListener("click", async (ev) => {
       const id = ev.currentTarget.dataset.id;
       try {
@@ -382,6 +584,7 @@ function renderJournal() {
         if (!picked) return;
         const meta = await invoke("attach_receipt_file", { voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty (SHA-256: ${meta.sha256_hex.slice(0, 12)}…).`);
+        applySnapshot(await invoke("get_ledger_snapshot"));
       } catch (err) {
         showToast(String(err), true);
       }
@@ -412,9 +615,38 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 $("btn-add-line").addEventListener("click", () => addEntryLine());
 $("btn-balance-line").addEventListener("click", balanceRemainingLine);
+$("btn-pick-draft-receipt").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_open_file", {
+      title: "Valitse liitettävä kuitti (PDF / JPEG / PNG)",
+      filterName: "Kuitit",
+      extensions: ["pdf", "jpg", "jpeg", "png"],
+    });
+    if (!picked) return;
+    if (!pendingReceiptPaths.includes(picked)) {
+      pendingReceiptPaths.push(picked);
+      renderPendingReceipts();
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("rp-close").addEventListener("click", closeReceiptPreview);
+$("rp-export").addEventListener("click", () => {
+  if (activePreviewReceipt) exportReceipt(activePreviewReceipt);
+});
+$("receipt-preview-dialog").addEventListener("close", () => {
+  if (activePreviewBlobUrl) {
+    URL.revokeObjectURL(activePreviewBlobUrl);
+    activePreviewBlobUrl = null;
+  }
+  activePreviewReceipt = null;
+  $("rp-body").innerHTML = "";
+});
 $("voucher-form").addEventListener("submit", submitVoucher);
 $("account-filter").addEventListener("input", renderAccounts);
 $("journal-filter").addEventListener("input", renderJournal);
+renderPendingReceipts();
 
 $("fy-select").addEventListener("change", async (e) => {
   const fyId = e.target.value;
@@ -608,6 +840,139 @@ $("btn-export-pdf").addEventListener("click", async () => {
     showToast(String(err), true);
   }
 });
+
+async function runAuditPackageExport() {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const safeFy = fy.name.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "tilikausi";
+    const out = await invoke("pick_save_file", {
+      title: "Tallenna tilintarkastuspaketti (.zip)",
+      defaultName: `tilintarkastuspaketti-${safeFy}.zip`,
+      filterName: "ZIP-arkisto",
+      extensions: ["zip"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".zip") ? out : `${out}.zip`;
+    const res = await invoke("export_audit_package_zip", {
+      fiscalYearId: fy.id,
+      outputPath,
+    });
+    const s = res.summary;
+    showToast(
+      `Tilintarkastuspaketti tallennettu (${formatByteSize(s.byte_size)}): ${s.report_count} PDF-raporttia, ${s.voucher_count} tositetta, ${s.receipt_count} kuittia, eheys ${s.integrity_ok ? "OK" : "HUOM"}.`
+    );
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+$("btn-export-report-json").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const repType = $("rep-type").value;
+    const out = await invoke("pick_save_file", {
+      title: "Tallenna raportti JSON-muodossa",
+      defaultName: `${repType}.json`,
+      filterName: "JSON-tiedosto",
+      extensions: ["json"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".json") ? out : `${out}.json`;
+    const res = await invoke("export_report_file", {
+      fiscalYearId: fy.id,
+      reportType: repType,
+      format: "json",
+      startDate: $("rep-start").value || null,
+      endDate: $("rep-end").value || null,
+      outputPath,
+    });
+    showToast(`JSON-raportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-report-txt").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const repType = $("rep-type").value;
+    const out = await invoke("pick_save_file", {
+      title: "Tallenna raportti tekstitiedostona",
+      defaultName: `${repType}.txt`,
+      filterName: "Tekstitiedosto",
+      extensions: ["txt"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".txt") ? out : `${out}.txt`;
+    const res = await invoke("export_report_file", {
+      fiscalYearId: fy.id,
+      reportType: repType,
+      format: "txt",
+      startDate: $("rep-start").value || null,
+      endDate: $("rep-end").value || null,
+      outputPath,
+    });
+    showToast(`Tekstiraportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-journal-csv").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const out = await invoke("pick_save_file", {
+      title: "Vie Päiväkirja CSV-tiedostoksi (Excel)",
+      defaultName: "paivakirja.csv",
+      filterName: "CSV-tiedosto",
+      extensions: ["csv"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".csv") ? out : `${out}.csv`;
+    const res = await invoke("export_vouchers_csv", {
+      fiscalYearId: fy.id,
+      startDate: null,
+      endDate: null,
+      outputPath,
+    });
+    showToast(`Päiväkirja viety CSV-muotoon: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-journal-json").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    const out = await invoke("pick_save_file", {
+      title: "Vie Päiväkirja JSON-tiedostoksi",
+      defaultName: "paivakirja.json",
+      filterName: "JSON-tiedosto",
+      extensions: ["json"],
+    });
+    if (!out) return;
+    const outputPath = out.endsWith(".json") ? out : `${out}.json`;
+    const res = await invoke("export_report_file", {
+      fiscalYearId: fy.id,
+      reportType: "paivakirja",
+      format: "json",
+      startDate: null,
+      endDate: null,
+      outputPath,
+    });
+    showToast(`Päiväkirja viety JSON-muotoon: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-audit-zip").addEventListener("click", runAuditPackageExport);
+$("btn-export-audit-zip-journal").addEventListener("click", runAuditPackageExport);
 
 $("btn-browse-tlk").addEventListener("click", async () => {
   try {

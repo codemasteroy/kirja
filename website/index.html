@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>kirja — Paikallinen suomalainen kahdenkertainen kirjanpito</title>
+  <meta name="description" content="Avoin, paikallinen ja Kirjanpitolain (1336/1997) mukainen kahdenkertainen kirjanpito-ohjelma Rustilla. Yksi .kirja-tiedosto, tarkka desimaalilaskenta, muuttumaton kirjausketju ja offline Typst-PDF-raportit.">
+  <meta name="theme-color" content="#10243a">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fi_FI">
+  <meta property="og:title" content="kirja — Paikallinen suomalainen kahdenkertainen kirjanpito">
+  <meta property="og:description" content="Avoimen lähdekoodin työpöytäsovellus ja komentorivityökalu suomalaiseen kirjanpitoon — ilman pilveä ja kuukausimaksuja.">
+  <meta property="og:image" content="assets/screenshots/01-voucher-entry.png">
+
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span class="brand-text">
+          <span class="brand-name">kirja</span>
+          <span class="brand-tag">Suomalainen kirjanpito</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" id="paa-navigaatio" aria-label="Päänavigaatio">
+        <a href="#kuvakaappaukset">Kuvakaappaukset</a>
+        <a href="#takeet">Kirjanpitolaki</a>
+        <a href="#ominaisuudet">Ominaisuudet</a>
+        <a href="#lataa">Lataa &amp; CLI</a>
+        <a href="#ukk">UKK</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-sm btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-sm btn-bright" href="#lataa">Lataa</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">
+          Valikko
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="sisalto">
+    <!-- HERO + INTERACTIVE SCREENSHOTS -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-header">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>Avoin lähdekoodi · Rust &amp; SQLite · Kirjanpitolaki 1336/1997</span>
+          </div>
+          <h1>Paikallinen suomalainen kahdenkertainen kirjanpito — ilman pilveä</h1>
+          <p class="hero-lead">
+            <strong>kirja</strong> on klassisen Tappion inspiroima, Rustilla toteutettu työpöytäsovellus ja komentorivityökalu
+            osakeyhtiöille, toiminimille, yhdistyksille ja asunto-osakeyhtiöille. Koko kirjanpito kuitteineen kulkee yhdessä
+            <code>.kirja</code>-tiedostossa — 100&nbsp;% offline ja ilman kuukausimaksuja.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-bright" id="hero-download-btn" href="#lataa">Lataa kirja (macOS, Windows, Linux)</a>
+            <a class="btn btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi GitHubissa</a>
+          </div>
+          <div class="hero-facts" aria-label="Keskeiset ominaisuudet">
+            <span><span class="check-mark" aria-hidden="true">✓</span> Ei liukulukuja — tarkka Decimal-laskenta</span>
+            <span><span class="check-mark" aria-hidden="true">✓</span> Muuttumaton kirjausketju SQLite-triggereillä</span>
+            <span><span class="check-mark" aria-hidden="true">✓</span> Offline Typst-PDF-raportit</span>
+            <span><span class="check-mark" aria-hidden="true">✓</span> MIT / Apache-2.0 -lisenssi</span>
+          </div>
+        </div>
+
+        <div class="showcase" id="kuvakaappaukset" aria-label="Sovelluksen kuvakaappaukset">
+          <div class="showcase-bar">
+            <div class="showcase-tabs" role="tablist" aria-label="Näkymät">
+              <button class="showcase-tab" role="tab" type="button" id="tab-voucher" aria-selected="true" aria-controls="panel-voucher" data-panel="voucher">
+                <kbd>F2</kbd> Tositesyöttö
+              </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-journal" aria-selected="false" aria-controls="panel-journal" data-panel="journal">
+                <kbd>F3</kbd> Päiväkirja
+              </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-panel="reports">
+                <kbd>F5</kbd> Raportit &amp; PDF
+              </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-import" aria-selected="false" aria-controls="panel-import" data-panel="import">
+                <kbd>F6</kbd> CSV-tuonti
+              </button>
+            </div>
+          </div>
+
+          <div class="showcase-stage">
+            <figure class="showcase-panel" id="panel-voucher" role="tabpanel" aria-labelledby="tab-voucher">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/01-voucher-entry.png" data-zoom-title="Tositesyöttö (F2)">
+                <img src="assets/screenshots/01-voucher-entry.png" alt="kirja-sovelluksen Tositesyöttö-näkymä, jossa kahdenkertainen vienti täsmää sentilleen" width="2560" height="1520">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Tositesyöttö (F2):</strong> Nopea näppäimistölähtöinen kirjaus reaaliaikaisella nollasummatarkistuksella, ALV-koodeilla ja suoralla PDF/JPEG/PNG-kuittiliitteellä.</span>
+                <span class="mono">Ctrl+Enter · Alt+N · Alt+B</span>
+              </figcaption>
+            </figure>
+
+            <figure class="showcase-panel" id="panel-journal" role="tabpanel" aria-labelledby="tab-journal" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/02-journal.png" data-zoom-title="Päiväkirja (F3)">
+                <img src="assets/screenshots/02-journal.png" alt="kirja-sovelluksen Päiväkirja-näkymä muuttumattomine tositteineen ja korjaustositteen luontipainikkeineen" width="2560" height="1840" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Päiväkirja (F3):</strong> Liitettyjen SHA-256-kuittien esikatselu ja vienti, yksittäisen tositteen PDF, korjaustosite, CSV/JSON-vienti ja tilintarkastuspaketti (<code>.zip</code>).</span>
+                <span class="mono">PDF · CSV · JSON · ZIP</span>
+              </figcaption>
+            </figure>
+
+            <figure class="showcase-panel" id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/03-reports.png" data-zoom-title="Lakisääteiset raportit ja Offline Typst PDF (F5)">
+                <img src="assets/screenshots/03-reports.png" alt="kirja-sovelluksen Raportit ja PDF -näkymä, jossa näkyy Tuloslaskelman esikatselu ja PDF-vienti" width="2560" height="1520" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Raportit &amp; PDF (F5):</strong> Päiväkirja, Pääkirja, Tuloslaskelma, Tase ja ALV-laskelma — offline Typst-PDF, JSON, TXT sekä koko tilikauden tilintarkastuspaketti (<code>.zip</code>).</span>
+                <span class="mono">Vastaavaa == Vastattavaa</span>
+              </figcaption>
+            </figure>
+
+            <figure class="showcase-panel" id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/04-csv-import.png" data-zoom-title="Pankin CSV-tiliotteen tuonti (F6)">
+                <img src="assets/screenshots/04-csv-import.png" alt="kirja-sovelluksen CSV-tuontinäkymä sarakkeiden valinnalla, ALV-oletuksilla ja muokattavalla esikatselutaulukolla" width="2760" height="2280" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Tuonti (F6):</strong> Kaikkien pankkien CSV-tiliotteet dynaamisella sarakevalinnalla ja muokattavalla tarkistustaulukolla — sekä CAMT.053 XML ja Tappio <code>.tlk</code>.</span>
+                <span class="mono">CSV · CAMT.053 · .tlk</span>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CORE GUARANTEES -->
+    <section class="section" id="takeet">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Kirjanpitolaki (1336/1997)</span>
+          <h2>Rakennettu ehdottomien kirjanpitotakeiden varaan</h2>
+          <p>
+            Oikeellisuus ei ole pelkkä käyttöliittymätarkistus — jokainen invariantti varmistetaan sekä
+            <code>kirja-core</code>-ydinkirjastossa että suoraan SQLite-tietokantatasolla.
+          </p>
+        </div>
+
+        <div class="invariants-grid">
+          <article class="invariant-card">
+            <span class="invariant-code">01 · DECIMAL</span>
+            <h3>Tarkka desimaaliaritmetiikka</h3>
+            <p>
+              Kaikki rahamäärät, ALV-perusteet, verokannat ja saldot lasketaan <code>rust_decimal::Decimal</code>-tyypillä.
+              Liukulukuja (<code>f32</code>/<code>f64</code>) ei käytetä koskaan, ja eurot tallennetaan kanonisena tekstinä
+              kahden desimaalin tarkkuudella (<code>MidpointAwayFromZero</code>).
+            </p>
+            <div class="invariant-formula tabular">100,00 € × 25,5 % = 25,50 €</div>
+          </article>
+
+          <article class="invariant-card">
+            <span class="invariant-code">02 · NOLLASUMMA</span>
+            <h3>Kahdenkertaisen kirjanpidon takuu</h3>
+            <p>
+              Jokaisella kirjatulla tositteella on vähintään kaksi vientiriviä, aidosti positiiviset rivisummat,
+              aktiiviset kirjattavat tilit ja päiväys avoimella tilikaudella sekä avoimella ALV-kaudella.
+            </p>
+            <div class="invariant-formula tabular">Σ Debet = Σ Kredit &gt; 0,00 €</div>
+          </article>
+
+          <article class="invariant-card">
+            <span class="invariant-code">03 · MUUTTUMATTOMUUS</span>
+            <h3>Kirjausketjun muuttumattomuusvaatimus</h3>
+            <p>
+              14 SQLite-triggeriä (<code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code>) estävät kirjattujen tositteiden,
+              vientirivien, kuittien ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
+              <em>korjaustositteella</em>, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
+            </p>
+            <div class="invariant-formula">RAISE(ABORT, 'immutable')</div>
+          </article>
+
+          <article class="invariant-card wide">
+            <span class="invariant-code">04 · YKSI TIEDOSTO</span>
+            <h3>Koko kirjanpito yhdessä <code>.kirja</code>-tiedostossa</h3>
+            <p>
+              Yrityksen tiedot, tilikartta, useat tilikaudet, tositteet, ALV-lukot ja SHA-256-tarkistetut PDF-, JPEG- ja
+              PNG-kuitit säilyvät yhdessä siirrettävässä SQLite-tiedostossa (<code>WAL</code>, <code>foreign_keys = ON</code>,
+              <code>synchronous = FULL</code>). Varmuuskopiointi onnistuu kopioimalla yksi tiedosto — ja <code>kirja check</code>
+              tarkistaa koko ketjun, triggerit ja kuittien tiivisteet milloin tahansa.
+            </p>
+            <div class="invariant-formula">yritys.kirja → tilikartta + tilikaudet + tositteet + SHA-256-kuitit</div>
+          </article>
+
+          <article class="invariant-card">
+            <span class="invariant-code">05 · OFFLINE PDF</span>
+            <h3>100&nbsp;% offline Typst-raportit</h3>
+            <p>
+              Sisäänrakennettu <code>typst</code>-ladontamoottori ja upotetut fontit tuottavat siistit, arkistointikelpoiset
+              PDF-raportit ilman verkkoyhteyttä, selainta tai ulkoisia apuohjelmia.
+            </p>
+            <div class="invariant-formula">kirja report --format pdf</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section section-alt" id="ominaisuudet">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Ominaisuudet</span>
+          <h2>Kaikki tarpeellinen suomalaisen kirjanpidon arkeen</h2>
+          <p>
+            Suunniteltu suoraan Suomen kirjanpitokäytäntöihin, ALV-kantoihin ja pankkiformaatteihin —
+            nopeasta näppäimistötyöskentelystä tilinpäätöksen raportteihin.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </div>
+              <h3>Valmiit suomalaiset tilikartat &amp; ALV-koodit</h3>
+            </div>
+            <p>
+              Aloita sekunneissa upotetuilla suomalaisilla tilikartoilla ja ajantasaisilla arvonlisäverokannoilla.
+              Uudet tilikaudet avautuvat samaan tiedostoon automaattisella tilinavauksella (<code>TP-0001</code>)
+              sekä edellisen tilikauden tuloksen siirrolla.
+            </p>
+            <ul class="pill-list">
+              <li>Liikekirjuri (Oy / Tmi)</li>
+              <li>Yhdistys ry</li>
+              <li>Asunto-osakeyhtiö</li>
+              <li>ALV 25,5 % / 14 % / 10 % / 24 % / 0 %</li>
+              <li>EU-käännetty verovelvollisuus</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </div>
+              <h3>Pankkitiliotteet &amp; Tappio-siirtymä</h3>
+            </div>
+            <p>
+              Tuo minkä tahansa suomalaisen pankin CSV-tiliote (UTF-8 / Windows-1252 ja erottimen automaattitunnistus),
+              muokkaa tilit ja ALV esikatselutaulukossa ennen kirjausta — tai tuo suoraan ISO&nbsp;20022 <code>CAMT.053</code> XML
+              ja vanhat Tappio <code>.tlk</code> -kirjanpidot.
+            </p>
+            <ul class="pill-list">
+              <li>OP, Nordea, S-Pankki, Danske, Holvi, Wise</li>
+              <li>ISO 20022 CAMT.053 XML</li>
+              <li>Viitenumerot &amp; RF-viitteet</li>
+              <li>Tappio .tlk (Windows-1252)</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              </div>
+              <h3>Lakisääteiset raportit &amp; tilintarkastuspaketti</h3>
+            </div>
+            <p>
+              Tuota viralliset tulosteet yhdellä klikkauksella tai komennolla: offline Typst-PDF, Excel-yhteensopiva CSV,
+              JSON/TXT, yksittäisen tositteen PDF sekä valmis <code>.zip</code>-tilintarkastuspaketti kuitteineen ja tarkistussummineen.
+            </p>
+            <ul class="pill-list">
+              <li>Päiväkirja &amp; Pääkirja</li>
+              <li>Tuloslaskelma &amp; Tase</li>
+              <li>ALV-laskelma (OmaVero)</li>
+              <li>Yksittäinen tosite-PDF</li>
+              <li>CSV / JSON / TXT</li>
+              <li>Tilintarkastuspaketti (.zip)</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <h3>SHA-256-kuittiholvi &amp; kausilukot</h3>
+            </div>
+            <p>
+              Liitä alkuperäiset PDF-, JPEG- ja PNG-kuitit jo tositetta syöttäessä tai jälkikäteen Päiväkirjasta,
+              esikatsele niitä suoraan sovelluksessa ja pura levylle SHA-256-varmennettuna. Lukitse ALV-kaudet ja tilikaudet peruuttamattomasti.
+            </p>
+            <ul class="pill-list">
+              <li>Upotetut PDF/JPEG/PNG-kuitit</li>
+              <li>Esikatselu &amp; SHA-256-vienti</li>
+              <li>ALV-kausilukitus</li>
+              <li>Tilikauden sulkeminen</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="shortcuts-band" aria-label="Työpöytäsovelluksen pikanäppäimet">
+          <div>
+            <h3>Näppäimistölähtöinen Tappio-työnkulku</h3>
+            <p>
+              Tauri v2 -työpöytäsovellus on suunniteltu nopeaan tositteiden kirjaamiseen ilman turhaa hiirellä klikkailua.
+            </p>
+          </div>
+          <div class="shortcuts-grid">
+            <div class="shortcut-item"><kbd>F2</kbd><span>Tositesyöttö</span></div>
+            <div class="shortcut-item"><kbd>F3</kbd><span>Päiväkirja</span></div>
+            <div class="shortcut-item"><kbd>F4</kbd><span>Tilikartta</span></div>
+            <div class="shortcut-item"><kbd>F5</kbd><span>Raportit &amp; PDF</span></div>
+            <div class="shortcut-item"><kbd>F6</kbd><span>CSV / CAMT / .tlk</span></div>
+            <div class="shortcut-item"><kbd>F7</kbd><span>Tarkistus &amp; Lukitus</span></div>
+            <div class="shortcut-item"><kbd>Ctrl+Enter</kbd><span>Tallenna tosite</span></div>
+            <div class="shortcut-item"><kbd>Alt+N</kbd><span>Lisää vientirivi</span></div>
+            <div class="shortcut-item"><kbd>Alt+B</kbd><span>Täsmäytä erotus</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOWNLOADS & CLI QUICKSTART -->
+    <section class="section" id="lataa">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Lataa &amp; pika-aloitus</span>
+          <h2>Työpöytäsovellus ja CLI kolmelle alustalle</h2>
+          <p>
+            Jokainen julkaisupaketti sisältää sekä graafisen <code>kirja-desktop</code>-sovelluksen että
+            <code>kirja</code>-komentorivityökalun. Ei asennusvelhoa, ei taustapalveluita, ei telemetriaa.
+          </p>
+        </div>
+
+        <div class="release-bar">
+          <div class="release-meta">
+            <span class="version-badge" id="release-tag">GitHub Releases</span>
+            <span id="release-summary">Valmiit binäärit rakennetaan automaattisesti GitHub Actionsilla ja tarkistetaan SHA-256-tiivisteillä.</span>
+          </div>
+          <a class="btn btn-sm btn-secondary" id="checksums-link" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+            Julkaisut &amp; SHA256SUMS.txt
+          </a>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card" data-os="macos">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>macOS</h3>
+            <span class="download-arch">Apple Silicon (arm64) · .tar.gz</span>
+            <p>Sisältää <code>kirja-desktop</code>- ja <code>kirja</code>-binäärit. Pura arkisto ja käynnistä suoraan.</p>
+            <a class="btn btn-primary" data-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+              Lataa macOS:lle
+            </a>
+          </article>
+
+          <article class="download-card" data-os="windows">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>Windows</h3>
+            <span class="download-arch">Windows x86_64 · .zip</span>
+            <p>Sisältää <code>kirja-desktop.exe</code>- ja <code>kirja.exe</code>-binäärit. Pura arkisto ja käynnistä suoraan.</p>
+            <a class="btn btn-primary" data-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+              Lataa Windowsille
+            </a>
+          </article>
+
+          <article class="download-card" data-os="linux">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>Linux</h3>
+            <span class="download-arch">Linux x86_64 · .tar.gz</span>
+            <p>Sisältää <code>kirja-desktop</code>- ja <code>kirja</code>-binäärit (Ubuntu 24.04 / GTK3 &amp; WebKit2GTK 4.1).</p>
+            <a class="btn btn-primary" data-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+              Lataa Linuxille
+            </a>
+          </article>
+        </div>
+
+        <!-- CLI Quickstart -->
+        <div class="cli-box" aria-label="Komentorivin pikaopas">
+          <div class="cli-header">
+            <div class="cli-tabs" role="tablist" aria-label="CLI-esimerkit">
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-init" aria-selected="true" aria-controls="cli-panel-init" data-cli="init">
+                1. Aloita kirjanpito
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-voucher" aria-selected="false" aria-controls="cli-panel-voucher" data-cli="voucher">
+                2. Kirjaa tosite &amp; ALV
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-import" aria-selected="false" aria-controls="cli-panel-import" data-cli="import">
+                3. Tuo CSV / Tappio
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-reports" aria-selected="false" aria-controls="cli-panel-reports" data-cli="reports">
+                4. Tarkista &amp; PDF
+              </button>
+            </div>
+            <button class="copy-btn" id="cli-copy-btn" type="button">Kopioi</button>
+          </div>
+
+          <pre class="cli-panel" id="cli-panel-init" role="tabpanel" aria-labelledby="cli-tab-init"><code><span class="cli-comment"># Luo uusi suomalaisen yrityksen kirjanpitotiedosto Liikekirjuri-tilikartalla</span>
+kirja init yritys.kirja \
+  --org "Koodipaja Oy" \
+  --business-id "1234567-8" \
+  --domicile "Helsinki" \
+  --template liikekirjuri \
+  --fy-name "Tilikausi 2026" \
+  --fy-start 2026-01-01 \
+  --fy-end 2026-12-31</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-voucher" role="tabpanel" aria-labelledby="cli-tab-voucher" hidden><code><span class="cli-comment"># Kirjaa tasapainoinen myyntitosite 25,5 % arvonlisäverolla</span>
+kirja voucher add yritys.kirja \
+  --date 2026-01-15 --series MY --desc "Konsultointilasku #1" \
+  --line 1910:D:125.50 \
+  --line 3000:C:100.00:ALV255:25.50 \
+  --line 2939:C:25.50</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-import" role="tabpanel" aria-labelledby="cli-tab-import" hidden><code><span class="cli-comment"># Tarkasta pankin CSV-sarakkeet ja tuo tapahtumat kirjanpitoon</span>
+kirja import-csv yritys.kirja --input tiliote.csv --inspect
+kirja import-csv yritys.kirja \
+  --input tiliote.csv \
+  --date-col "Kirjauspäivä" \
+  --amount-col "Määrä EUROA" \
+  --counterparty-col "Saaja/Maksaja" \
+  --desc-col "Viesti" \
+  --credit-account 3000 --debit-account 4000 --vat-rate 25.5 --commit
+
+<span class="cli-comment"># Tai tuo ISO 20022 CAMT.053 XML / vanha Tappio .tlk -tiedosto</span>
+kirja import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
+kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-reports" role="tabpanel" aria-labelledby="cli-tab-reports" hidden><code><span class="cli-comment"># Lukitse ALV-kausi ja tarkista kaikki Kirjanpitolain invariantit + SHA-256-kuitit</span>
+kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
+kirja check yritys.kirja
+
+<span class="cli-comment"># Luo offline Typst-PDF-raportit, CSV tai koko tilintarkastuspaketti (.zip)</span>
+kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
+kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
+kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
+        </div>
+
+        <div class="source-note">
+          <span>
+            Haluatko kääntää lähdekoodista (Rust 1.82+)?
+            <code>git clone https://github.com/codemasteroy/kirja &amp;&amp; cargo run -p kirja-desktop</code>
+          </span>
+          <a href="https://github.com/codemasteroy/kirja#quickstart-cli" target="_blank" rel="noopener">Kaikki CLI-komennot →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ & DOCS -->
+    <section class="section section-alt" id="ukk">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Usein kysytyt kysymykset</span>
+          <h2>Selkeät vastaukset kirjanpitoon ja siirtymään</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Miten kirja täyttää Kirjanpitolain (1336/1997) vaatimukset?</summary>
+            <div class="faq-body">
+              <p>
+                <strong>kirja</strong> varmistaa kahdenkertaisen kirjanpidon nollasumman, aukottoman tositenumeroinnin
+                tositelajeittain sekä muuttumattoman kirjausketjun (<em>muuttumattomuusvaatimus</em>) tietokantatason
+                SQLite-triggereillä. Virheelliset kirjaukset oikaistaan aina uudella korjaustositteella, ja jokainen
+                liitetty kuitti suojataan SHA-256-tarkistussummalla.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Voinko siirtää vanhan Tappio-kirjanpitoni kirjaan?</summary>
+            <div class="faq-body">
+              <p>
+                Kyllä. Sisäänrakennettu <code>.tlk</code>-tuonti lukee vanhat Windows-1252-koodatut Tappio-tiedostot
+                (mukaan lukien Tappio 0.22 <code>account-map</code> -rakenteet), säilyttää <code>ä/ö/å/€</code>-merkit ja muuntaa
+                sentit tarkasti <code>Decimal</code>-lukuina uuteen <code>.kirja</code>-tiedostoon.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Toimiiko CSV-tuonti oman pankkini tiliotteiden kanssa?</summary>
+            <div class="faq-body">
+              <p>
+                Kyllä. CSV-tuonti tunnistaa automaattisesti merkistön (UTF-8 / Windows-1252) ja erottimen
+                (<code>;</code>, <code>,</code>, sarkain) sekä antaa valita sarakkeet vapaasti otsikoiden mukaan
+                (esim. OP, Nordea, S-Pankki, Danske Bank, Holvi, Wise). Ennen kirjausta voit tarkistaa, muokata tai
+                poistaa yksittäisiä rivejä Tappio-tyylisessä taulukossa. Lisäksi tuettuna on standardi ISO&nbsp;20022
+                <code>CAMT.053</code> XML.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Miksi kirja on 100 % paikallinen eikä pilvipalvelu?</summary>
+            <div class="faq-body">
+              <p>
+                Kirjanpitoaineistoa on lain mukaan säilytettävä vähintään 6–10 vuotta. Kun koko aineisto kuitteineen
+                on avoimessa SQLite-pohjaisessa <code>.kirja</code>-tiedostossa omalla koneellasi, et ole riippuvainen
+                yhdenkään SaaS-toimittajan hinnoittelusta, käyttökatkoista tai tiedon vientirajoituksista.
+                Varmuuskopiointi onnistuu tavallisella tiedostokopiolla tai synkronoinnilla (esim. salattu varmuuskopio tai Git/NAS).
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Mikä lisenssi kirjalla on ja maksaako sen käyttö?</summary>
+            <div class="faq-body">
+              <p>
+                <strong>kirja</strong> on täysin ilmainen ja avoimen lähdekoodin ohjelmisto, kaksoislisensoitu
+                <strong>MIT</strong>- ja <strong>Apache-2.0</strong>-lisensseillä. Voit käyttää sitä vapaasti
+                sekä henkilökohtaisessa että kaupallisessa kirjanpidossa.
+              </p>
+            </div>
+          </details>
+        </div>
+
+        <div class="docs-strip" aria-label="Dokumentaatio ja linkit">
+          <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/blob/main/README.md" target="_blank" rel="noopener">
+            <strong>README &amp; pikaopas →</strong>
+            <span>Asennus, CLI-komennot, työpöytäsovelluksen pikanäppäimet ja kuvakaappaukset.</span>
+          </a>
+          <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">
+            <strong>Arkkitehtuuri (ARCHITECTURE.md) →</strong>
+            <span>Tietokantakaavio, 14 SQLite-triggeriä, tuontiputket ja raporttien laskentalogiikka.</span>
+          </a>
+          <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/issues" target="_blank" rel="noopener">
+            <strong>Kysymykset &amp; kehitysideat →</strong>
+            <span>Ilmoita virheestä, ehdota pankkipohjaa tai osallistu kehitykseen GitHubissa.</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span class="brand-text">
+            <span class="brand-name">kirja</span>
+            <span class="brand-tag">Paikallinen suomalainen kirjanpito</span>
+          </span>
+        </a>
+        <p>
+          Avoin, paikallinen kahdenkertainen kirjanpito Rustilla. Kaksoislisensoitu MIT- ja Apache-2.0-lisensseillä.
+          Ei evästeitä, ei analytiikkaa, ei ulkoisia seurantaskriptejä.
+        </p>
+      </div>
+
+      <nav class="footer-links" aria-label="Alatunnisteen linkit">
+        <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Full-size Screenshot Lightbox -->
+  <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <span id="lightbox-title">Kuvakaappaus</span>
+        <button class="lightbox-close" id="lightbox-close" type="button">Sulje (Esc)</button>
+      </div>
+      <img id="lightbox-img" src="" alt="">
+    </div>
+  </dialog>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

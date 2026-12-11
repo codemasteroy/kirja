@@ -12,7 +12,8 @@ use kirja_import::{
     parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults,
 };
 use kirja_reports::{
-    build_alv_laskelma, generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
+    build_alv_laskelma, generate_audit_package_zip, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
 
@@ -49,6 +50,7 @@ enum ReportFormat {
     Text,
     Json,
     Pdf,
+    Csv,
 }
 
 #[derive(Debug, Subcommand)]
@@ -216,6 +218,17 @@ enum Commands {
         #[arg(long)]
         end: Option<NaiveDate>,
     },
+
+    /// Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
+    ExportAudit {
+        file: PathBuf,
+        /// Output ZIP archive path
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Fiscal year ID (defaults to latest open fiscal year)
+        #[arg(long)]
+        fy: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -335,6 +348,15 @@ enum VoucherCommands {
         #[arg(long)]
         fy: Option<String>,
     },
+
+    /// Export a single committed voucher (*tosite*) as an offline Typst PDF
+    Pdf {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long, short)]
+        output: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -352,6 +374,14 @@ enum ReceiptCommands {
         file: PathBuf,
         #[arg(long)]
         voucher: String,
+    },
+    /// Export a SHA-256 verified receipt from .kirja back to disk
+    Export {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -834,6 +864,18 @@ fn run_cli(cli: Cli) -> Result<()> {
                     );
                 }
             }
+
+            VoucherCommands::Pdf { file, id, output } => {
+                let store = LedgerStore::open(&file)?;
+                let pdf = generate_voucher_pdf(&store, &id)?;
+                std::fs::write(&output, &pdf)?;
+                println!(
+                    "Wrote single-voucher PDF ({} bytes) for {} to '{}'",
+                    pdf.len(),
+                    id,
+                    output.display()
+                );
+            }
         },
 
         Commands::Accounts { file, all } => {
@@ -878,6 +920,21 @@ fn run_cli(cli: Cli) -> Result<()> {
                         r.id, r.filename, r.mime_type, r.byte_size, r.sha256_hex
                     );
                 }
+            }
+            ReceiptCommands::Export { file, id, output } => {
+                let store = LedgerStore::open(&file)?;
+                let receipt = store.get_receipt(&id)?;
+                std::fs::write(&output, &receipt.content).with_context(|| {
+                    format!("failed to write receipt to '{}'", output.display())
+                })?;
+                println!(
+                    "Exported receipt '{}' ({}, {} bytes, sha256:{}) to {}",
+                    receipt.meta.filename,
+                    receipt.meta.mime_type,
+                    receipt.content.len(),
+                    receipt.meta.sha256_hex,
+                    output.display()
+                );
             }
         },
 
@@ -1037,7 +1094,36 @@ fn run_cli(cli: Cli) -> Result<()> {
                         println!("{js}");
                     }
                 }
+                ReportFormat::Csv => {
+                    if kind != ReportKind::Paivakirja {
+                        bail!("--format csv is supported for --type paivakirja");
+                    }
+                    let csv = generate_vouchers_csv(&store, &fy_id, start, end)?;
+                    if let Some(out_path) = output {
+                        std::fs::write(&out_path, &csv)?;
+                        println!("Wrote {} CSV to '{}'", kind.fi_title(), out_path.display());
+                    } else {
+                        print!("{csv}");
+                    }
+                }
             }
+        }
+
+        Commands::ExportAudit { file, output, fy } => {
+            let store = LedgerStore::open(&file)?;
+            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let (zip_bytes, summary) = generate_audit_package_zip(&store, &fy_id)?;
+            std::fs::write(&output, &zip_bytes)?;
+            println!(
+                "Wrote audit package '{}' ({} bytes: {} reports, {} vouchers, {} receipts, integrity={}) to '{}'",
+                summary.fiscal_year_name,
+                summary.byte_size,
+                summary.report_count,
+                summary.voucher_count,
+                summary.receipt_count,
+                if summary.integrity_ok { "OK" } else { "FAILED" },
+                output.display()
+            );
         }
     }
     Ok(())

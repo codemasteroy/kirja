@@ -90,6 +90,11 @@
 
             <datalist id="account-datalist"></datalist>
 
+            <div class="receipt-draft-bar">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-pick-draft-receipt">+ Liitä kuitti (PDF / JPEG / PNG)</button>
+              <div id="v-receipt-chips" class="receipt-chips"></div>
+            </div>
+
             <div class="form-footer">
               <div class="btn-group">
                 <button type="button" class="btn btn-secondary" id="btn-add-line">+ Lisää rivi (Alt+N)</button>
@@ -102,9 +107,14 @@
 
         <!-- VIEW 2: Journal (Päiväkirja) -->
         <section id="view-journal" class="view">
-          <div class="view-header">
+          <div class="view-header" style="flex-wrap: wrap;">
             <h1>Päiväkirja (Tositteet)</h1>
-            <input type="search" id="journal-filter" class="search-input" placeholder="Suodata selitteellä tai tositenumerolla…" />
+            <div class="btn-group" style="flex-wrap: wrap; align-items: center;">
+              <input type="search" id="journal-filter" class="search-input" placeholder="Suodata selitteellä tai tositenumerolla…" />
+              <button type="button" class="btn btn-secondary" id="btn-export-journal-csv">Vie CSV</button>
+              <button type="button" class="btn btn-secondary" id="btn-export-journal-json">Vie JSON</button>
+              <button type="button" class="btn btn-primary" id="btn-export-audit-zip-journal">Tilintarkastuspaketti (.zip)</button>
+            </div>
           </div>
           <div id="journal-list" class="stack"></div>
         </section>
@@ -155,9 +165,12 @@
                 Loppupvm (valinnainen)
                 <input type="date" id="rep-end" />
               </label>
-              <div class="btn-group align-end">
+              <div class="btn-group align-end" style="flex-wrap: wrap;">
                 <button class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
                 <button class="btn btn-primary" id="btn-export-pdf">Vie PDF (Typst)</button>
+                <button class="btn btn-secondary" id="btn-export-report-json">Vie JSON</button>
+                <button class="btn btn-secondary" id="btn-export-report-txt">Vie TXT</button>
+                <button class="btn btn-secondary" id="btn-export-audit-zip">Tilintarkastuspaketti (.zip)</button>
               </div>
             </div>
             <pre id="report-preview" class="report-pre">Valitse raportti ja paina Esikatsele.</pre>
@@ -484,6 +497,21 @@
         <button type="submit" class="btn btn-primary">Aloita tilikausi</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Modal: Receipt Preview (Kuitin esikatselu) -->
+  <dialog id="receipt-preview-dialog" class="modal modal-wide">
+    <div class="receipt-preview-head">
+      <div>
+        <h2 id="rp-title" style="margin: 0;">Kuitti</h2>
+        <div id="rp-meta" class="muted" style="margin: 2px 0 0; font-size: 12px;"></div>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-primary btn-sm" id="rp-export">Tallenna levylle…</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="rp-close">Sulje</button>
+      </div>
+    </div>
+    <div id="rp-body" class="receipt-preview-body"></div>
   </dialog>
 
   <script src="app.js"></script>

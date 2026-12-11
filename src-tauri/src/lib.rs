@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -13,7 +14,9 @@ use kirja_import::{
     CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
 };
 use kirja_reports::{
-    build_alv_laskelma, generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
+    build_alv_laskelma, generate_audit_package_zip, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
+    ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
 use serde::{Deserialize, Serialize};
@@ -35,6 +38,7 @@ pub struct LedgerSnapshot {
     pub vat_codes: Vec<VatCode>,
     pub voucher_series: Vec<VoucherSeries>,
     pub vouchers: Vec<Voucher>,
+    pub voucher_receipts: BTreeMap<String, Vec<ReceiptMeta>>,
     pub vat_periods: Vec<PeriodLock>,
 }
 
@@ -144,6 +148,26 @@ pub struct PdfExportResponse {
     pub byte_size: usize,
 }
 
+#[derive(Debug, Serialize)]
+pub struct AuditPackageExportResponse {
+    pub output_path: String,
+    pub summary: AuditPackageSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptPreviewResponse {
+    pub meta: ReceiptMeta,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptExportResponse {
+    pub output_path: String,
+    pub filename: String,
+    pub byte_size: usize,
+    pub sha256_hex: String,
+}
+
 fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), String> {
     let guard = state
         .active_path
@@ -179,17 +203,21 @@ fn build_snapshot(
         })
         .or_else(|| fiscal_years.last());
 
-    let (active_fiscal_year_id, vouchers, vat_periods) = if let Some(fy) = selected_fy {
-        (
-            Some(fy.id.clone()),
-            store
-                .list_vouchers(&fy.id, None, None)
-                .map_err(|e| e.to_string())?,
-            store.list_vat_periods(&fy.id).map_err(|e| e.to_string())?,
-        )
-    } else {
-        (None, vec![], vec![])
-    };
+    let (active_fiscal_year_id, vouchers, voucher_receipts, vat_periods) =
+        if let Some(fy) = selected_fy {
+            (
+                Some(fy.id.clone()),
+                store
+                    .list_vouchers(&fy.id, None, None)
+                    .map_err(|e| e.to_string())?,
+                store
+                    .list_fiscal_year_receipts(&fy.id)
+                    .map_err(|e| e.to_string())?,
+                store.list_vat_periods(&fy.id).map_err(|e| e.to_string())?,
+            )
+        } else {
+            (None, vec![], BTreeMap::new(), vec![])
+        };
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -200,6 +228,7 @@ fn build_snapshot(
         vat_codes,
         voucher_series,
         vouchers,
+        voucher_receipts,
         vat_periods,
     })
 }
@@ -311,10 +340,66 @@ fn start_new_fiscal_year(
     })
 }
 
+fn read_receipt_input(file_path: &str) -> Result<(String, ReceiptMimeType, Vec<u8>), String> {
+    let pb = PathBuf::from(file_path);
+    let filename = pb
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("Virheellinen tiedostonimi: {file_path}"))?
+        .to_string();
+    let mime = ReceiptMimeType::from_filename(&filename).map_err(|e| e.to_string())?;
+    let bytes =
+        std::fs::read(&pb).map_err(|e| format!("Kuitin '{filename}' luku epäonnistui: {e}"))?;
+    Ok((filename, mime, bytes))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[tauri::command]
-fn commit_voucher(state: State<'_, AppState>, draft: VoucherDraft) -> Result<Voucher, String> {
+fn commit_voucher(
+    state: State<'_, AppState>,
+    draft: VoucherDraft,
+    receipt_paths: Option<Vec<String>>,
+) -> Result<Voucher, String> {
+    // Validate & read any attached receipts before committing the voucher
+    let mut prepared_receipts = Vec::new();
+    for path in receipt_paths.unwrap_or_default() {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            prepared_receipts.push(read_receipt_input(trimmed)?);
+        }
+    }
+
     let (_path, mut store) = open_active(&state)?;
-    store.commit_voucher(draft).map_err(|e| e.to_string())
+    let voucher = store.commit_voucher(draft).map_err(|e| e.to_string())?;
+    for (filename, mime, bytes) in prepared_receipts {
+        store
+            .store_and_attach_receipt(&voucher.id, &filename, mime, &bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(voucher)
 }
 
 #[tauri::command]
@@ -337,15 +422,9 @@ fn attach_receipt_file(
     file_path: String,
 ) -> Result<ReceiptMeta, String> {
     let (_path, mut store) = open_active(&state)?;
-    let pb = PathBuf::from(&file_path);
-    let filename = pb
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| "Virheellinen tiedostonimi".to_string())?;
-    let mime = ReceiptMimeType::from_filename(filename).map_err(|e| e.to_string())?;
-    let bytes = std::fs::read(&pb).map_err(|e| format!("Kuitin luku epäonnistui: {e}"))?;
+    let (filename, mime, bytes) = read_receipt_input(&file_path)?;
     store
-        .store_and_attach_receipt(&voucher_id, filename, mime, &bytes)
+        .store_and_attach_receipt(&voucher_id, &filename, mime, &bytes)
         .map_err(|e| e.to_string())
 }
 
@@ -358,6 +437,37 @@ fn list_voucher_receipts(
     store
         .list_voucher_receipts(&voucher_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_receipt_preview(
+    state: State<'_, AppState>,
+    receipt_id: String,
+) -> Result<ReceiptPreviewResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let receipt = store.get_receipt(&receipt_id).map_err(|e| e.to_string())?;
+    Ok(ReceiptPreviewResponse {
+        data_base64: encode_base64(&receipt.content),
+        meta: receipt.meta,
+    })
+}
+
+#[tauri::command]
+fn export_receipt_file(
+    state: State<'_, AppState>,
+    receipt_id: String,
+    output_path: String,
+) -> Result<ReceiptExportResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let receipt = store.get_receipt(&receipt_id).map_err(|e| e.to_string())?;
+    std::fs::write(&output_path, &receipt.content)
+        .map_err(|e| format!("Kuitin tallennus polkuun '{output_path}' epäonnistui: {e}"))?;
+    Ok(ReceiptExportResponse {
+        output_path,
+        filename: receipt.meta.filename,
+        byte_size: receipt.content.len(),
+        sha256_hex: receipt.meta.sha256_hex,
+    })
 }
 
 #[tauri::command]
@@ -689,6 +799,99 @@ fn export_report_pdf(
 }
 
 #[tauri::command]
+fn export_report_file(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    report_type: String,
+    format: String,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let kind = ReportKind::parse(&report_type)
+        .ok_or_else(|| format!("Tuntematon raporttityyppi: {report_type}"))?;
+    let (_path, store) = open_active(&state)?;
+    let bytes: Vec<u8> = match format.to_ascii_lowercase().as_str() {
+        "pdf" => generate_report_pdf(&store, &fiscal_year_id, kind, start_date, end_date)
+            .map_err(|e| e.to_string())?,
+        "json" => generate_report_json(&store, &fiscal_year_id, kind, start_date, end_date)
+            .map_err(|e| e.to_string())?
+            .into_bytes(),
+        "txt" | "text" => generate_report_text(&store, &fiscal_year_id, kind, start_date, end_date)
+            .map_err(|e| e.to_string())?
+            .into_bytes(),
+        "csv" => {
+            if kind != ReportKind::Paivakirja {
+                return Err("CSV-vienti on tuettu Päiväkirja-tositteille.".into());
+            }
+            generate_vouchers_csv(&store, &fiscal_year_id, start_date, end_date)
+                .map_err(|e| e.to_string())?
+                .into_bytes()
+        }
+        other => return Err(format!("Tuntematon vientimuoto: {other}")),
+    };
+    std::fs::write(&output_path, &bytes)
+        .map_err(|e| format!("Tiedoston tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path,
+        byte_size: bytes.len(),
+    })
+}
+
+#[tauri::command]
+fn export_voucher_pdf(
+    state: State<'_, AppState>,
+    voucher_id: String,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let pdf = generate_voucher_pdf(&store, &voucher_id).map_err(|e| e.to_string())?;
+    std::fs::write(&output_path, &pdf)
+        .map_err(|e| format!("Tosite-PDF:n tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path,
+        byte_size: pdf.len(),
+    })
+}
+
+#[tauri::command]
+fn export_vouchers_csv(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let csv = generate_vouchers_csv(&store, &fiscal_year_id, start_date, end_date)
+        .map_err(|e| e.to_string())?;
+    let bytes = csv.into_bytes();
+    std::fs::write(&output_path, &bytes)
+        .map_err(|e| format!("CSV-tiedoston tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path,
+        byte_size: bytes.len(),
+    })
+}
+
+#[tauri::command]
+fn export_audit_package_zip(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    output_path: String,
+) -> Result<AuditPackageExportResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let (zip_bytes, summary) =
+        generate_audit_package_zip(&store, &fiscal_year_id).map_err(|e| e.to_string())?;
+    std::fs::write(&output_path, &zip_bytes)
+        .map_err(|e| format!("Tilintarkastuspaketin tallennus epäonnistui: {e}"))?;
+    Ok(AuditPackageExportResponse {
+        output_path,
+        summary,
+    })
+}
+
+#[tauri::command]
 async fn pick_open_file(
     app: AppHandle,
     title: String,
@@ -785,6 +988,8 @@ pub fn run() {
             reverse_voucher,
             attach_receipt_file,
             list_voucher_receipts,
+            get_receipt_preview,
+            export_receipt_file,
             import_tlk_file,
             import_camt_file,
             inspect_csv_statement,
@@ -795,7 +1000,27 @@ pub fn run() {
             lock_vat_period,
             preview_report,
             export_report_pdf,
+            export_report_file,
+            export_voucher_pdf,
+            export_vouchers_csv,
+            export_audit_package_zip,
         ])
         .run(tauri::generate_context!())
         .expect("error while running kirja desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_base64;
+
+    #[test]
+    fn encodes_rfc4648_base64_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
 }

@@ -136,7 +136,7 @@ mod tests {
         let (mut store, fy_id) = test_ledger();
         let v = store
             .commit_voucher(VoucherDraft {
-                fiscal_year_id: fy_id,
+                fiscal_year_id: fy_id.clone(),
                 series_code: "OS".into(),
                 entry_date: NaiveDate::from_ymd_opt(2026, 2, 10).unwrap(),
                 description: "Toimistotarvikkeet".into(),
@@ -154,6 +154,10 @@ mod tests {
             .store_and_attach_receipt(&v.id, "kuitti-001.pdf", ReceiptMimeType::Pdf, fake_pdf)
             .expect("attach receipt");
         assert_eq!(meta.sha256_hex, compute_sha256_hex(fake_pdf));
+
+        let fy_receipts = store.list_fiscal_year_receipts(&fy_id).unwrap();
+        assert_eq!(fy_receipts.get(&v.id).map(Vec::len), Some(1));
+        assert_eq!(fy_receipts[&v.id][0].id, meta.id);
 
         // Direct SQL tamper on receipts must be blocked by trigger
         let err = store

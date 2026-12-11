@@ -41,7 +41,8 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
 
     // 2. Attach a PDF receipt while committing a balanced VAT sales voucher
     let receipt_path = dir.path().join("lasku-001.pdf");
-    std::fs::write(&receipt_path, b"%PDF-1.4\n% E2E receipt\n%%EOF\n").unwrap();
+    let receipt_bytes = b"%PDF-1.4\n% E2E receipt\n%%EOF\n";
+    std::fs::write(&receipt_path, receipt_bytes).unwrap();
 
     let out = kirja_bin()
         .args([
@@ -71,6 +72,61 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
         out.status.success(),
         "voucher add failed: {}",
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2b. List and export the attached receipt back to disk with SHA-256 verification
+    let add_stdout = String::from_utf8_lossy(&out.stdout);
+    let voucher_id = add_stdout
+        .lines()
+        .find_map(|line| {
+            let start = line.find("id=")? + 3;
+            let rest = &line[start..];
+            let end = rest.find(')')?;
+            Some(rest[..end].to_string())
+        })
+        .expect("expected voucher id in voucher add output");
+
+    let list_receipts_out = kirja_bin()
+        .args([
+            "receipt",
+            "list",
+            db.to_str().unwrap(),
+            "--voucher",
+            &voucher_id,
+        ])
+        .output()
+        .unwrap();
+    assert!(list_receipts_out.status.success());
+    let receipts_stdout = String::from_utf8_lossy(&list_receipts_out.stdout);
+    let receipt_id = receipts_stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split('|').next())
+        .map(str::trim)
+        .expect("expected receipt id in receipt list output");
+    assert!(receipts_stdout.contains("lasku-001.pdf"));
+
+    let exported_receipt_path = dir.path().join("exported-lasku-001.pdf");
+    let export_out = kirja_bin()
+        .args([
+            "receipt",
+            "export",
+            db.to_str().unwrap(),
+            "--id",
+            receipt_id,
+            "--output",
+            exported_receipt_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        export_out.status.success(),
+        "receipt export failed: {}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&exported_receipt_path).unwrap(),
+        receipt_bytes
     );
 
     // 3. Reject unbalanced voucher
@@ -193,6 +249,71 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
         let bytes = std::fs::read(&pdf_path).unwrap();
         assert!(bytes.starts_with(b"%PDF-"), "{rep} not valid PDF");
     }
+
+    // 7b. Export single-voucher PDF, journal CSV, and complete audit package ZIP
+    let voucher_pdf_path = dir.path().join("tosite-MY-0001.pdf");
+    let out = kirja_bin()
+        .args([
+            "voucher",
+            "pdf",
+            db.to_str().unwrap(),
+            "--id",
+            &voucher_id,
+            "--output",
+            voucher_pdf_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "voucher pdf failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::read(&voucher_pdf_path)
+        .unwrap()
+        .starts_with(b"%PDF-"));
+
+    let journal_csv_path = dir.path().join("paivakirja.csv");
+    let out = kirja_bin()
+        .args([
+            "report",
+            db.to_str().unwrap(),
+            "--type",
+            "paivakirja",
+            "--format",
+            "csv",
+            "--output",
+            journal_csv_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "report paivakirja csv failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let csv_text = std::fs::read_to_string(&journal_csv_path).unwrap();
+    assert!(csv_text.contains("MY-0001"));
+    assert!(csv_text.contains("125,50"));
+
+    let audit_zip_path = dir.path().join("tilintarkastus-2026.zip");
+    let out = kirja_bin()
+        .args([
+            "export-audit",
+            db.to_str().unwrap(),
+            "--output",
+            audit_zip_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "export-audit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let zip_bytes = std::fs::read(&audit_zip_path).unwrap();
+    assert!(zip_bytes.starts_with(b"PK\x03\x04"));
+    assert!(String::from_utf8_lossy(&zip_bytes).contains("lasku-001.pdf"));
 
     // 8. Import legacy Windows-1252 Tappio .tlk into a new .kirja file via --create
     let tlk_path = dir.path().join("legacy.tlk");
