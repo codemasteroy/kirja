@@ -2,26 +2,46 @@
 
 **`kirja`** is an open-source, cross-platform, local-first double-entry bookkeeping desktop application and CLI written in **Rust**, inspired by classic Finnish **Tappio** and compliant with the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**.
 
+> For a deep dive into crate boundaries, SQLite immutability triggers, import pipelines, and report calculations, see [ARCHITECTURE.md](ARCHITECTURE.md) and [AGENTS.md](AGENTS.md).
+
 ## Core Principles
 
-- **Exact Decimal Arithmetic Only:** Uses `rust_decimal::Decimal` everywhere (`f32`/`f64` are never used for money).
-- **Double-Entry Zero-Sum Guarantee:** Every committed voucher satisfies $\sum \text{Debit} = \sum \text{Credit} > 0$, references active postable accounts, and falls within an open fiscal year & open VAT period.
-- **Immutable Audit Trail (*Muuttumattomuusvaatimus*):** Enforced both in `kirja-core` and via SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers in `kirja-storage`. Corrections use explicit reversing vouchers (*korjaustosite*) referencing `corrects_voucher_id`, with gapless monotonic numbering per `(fiscal_year_id, series_code)`.
-- **Single-File Portability:** Chart of accounts, vouchers, VAT locks, and SHA-256 verified PDF/JPEG/PNG receipts live inside a single `.kirja` SQLite file (WAL mode).
-- **100% Local-First & Offline:** Bundled `libsqlite3` and embedded `typst` + `typst-pdf` + `typst-assets` fonts generate statutory Finnish PDFs completely offline.
+- **Exact Decimal Arithmetic Only:** Uses `rust_decimal::Decimal` everywhere (`f32`/`f64` are never used for money, VAT, or balances).
+- **Double-Entry Zero-Sum Guarantee:** Every committed voucher (*tosite*) satisfies $\sum \text{Debit} = \sum \text{Credit} > 0$, references active postable accounts, and falls within an open fiscal year & open VAT period.
+- **Immutable Audit Trail (*Muuttumattomuusvaatimus*):** Enforced both in `kirja-core` and via 14 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers in `kirja-storage`. Corrections use explicit reversing vouchers (*korjaustosite*) referencing `corrects_voucher_id`, with gapless monotonic numbering per `(fiscal_year_id, series_code)`.
+- **Single-File Portability:** Organization metadata, chart of accounts, multiple fiscal years, vouchers, VAT period locks, and SHA-256 verified PDF/JPEG/PNG receipts live inside a single `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`).
+- **100% Local-First & Offline:** Bundled `libsqlite3` and embedded `typst` + `typst-pdf` + `typst-assets` fonts generate statutory Finnish PDFs completely offline with zero external services.
+
+## Key Features
+
+- **Finnish Chart-of-Accounts Templates:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), and housing companies (*Asunto-osakeyhtiö*), plus standard Finnish VAT codes (`25.5%`, `14%`, `10%`, legacy `24%`, `0%`, EU reverse charge).
+- **Multi-Period Accounting:** Create new fiscal years (*tilikausi*) in the same `.kirja` file with automatic closing balance and profit/loss carry-forward (*tilinavaus* `TP-0001`), plus irreversible fiscal year and VAT period locks.
+- **Bank Statement & Legacy Importers:**
+  - **Configurable CSV Bank Statements:** Works with any bank's CSV format (OP, Nordea, S-Pankki, Danske, Holvi, Wise, etc.) with UTF-8 / Windows-1252 detection, delimiter auto-detection (`;`, `,`, `\t`), dynamic column header selection, optional VAT splitting, and a Tappio-inspired interactive review/edit table before committing.
+  - **ISO 20022 `CAMT.053` XML:** Parses Finnish bank statements (`IBAN`, `CRDT`/`DBIT`, *viitenumero* / RF creditor references) with keyword-to-account mapping rules.
+  - **Legacy Tappio `.tlk`:** Imports Windows-1252 S-expression `.tlk` ledgers (including authentic Tappio 0.22 `account-map` trees) with exact cent-to-`Decimal` conversion.
+- **SHA-256 Receipt Vault:** Embeds source PDF/JPEG/PNG receipts directly into the `.kirja` file with content-addressed SHA-256 tamper verification.
+- **Statutory Finnish Reports (Text, JSON & Offline Typst PDF):**
+  - *Päiväkirja* (General Journal)
+  - *Pääkirja* (General Ledger)
+  - *Tuloslaskelma* (Income Statement)
+  - *Tase* (Balance Sheet, with verified *Vastaavaa == Vastattavaa* check)
+  - *ALV-laskelma* (OmaVero VAT Summary)
+- **Keyboard-First Desktop UI (Tauri v2):** Rapid Tappio-style bookkeeping with function keys (`F2`–`F7`), `Ctrl+Enter` voucher commit, `Alt+N` add posting line, and `Alt+B` auto-balance difference.
 
 ## Workspace Layout
 
 ```text
 ├── Cargo.toml
+├── ARCHITECTURE.md           # System architecture, schema, pipelines, & design decisions
 ├── AGENTS.md                 # Architecture rules, invariants, & verification commands
 ├── crates/
 │   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
 │   ├── kirja-templates/      # Embedded Finnish charts (Liikekirjuri, Yhdistys, Asunto-Oy) & VAT codes
 │   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
-│   ├── kirja-import/         # Legacy Tappio .tlk (Windows-1252) & ISO 20022 CAMT.053 XML parsers
+│   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML, & configurable CSV parsers
 │   ├── kirja-reports/        # Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma + Typst PDF
-│   └── kirja-cli/            # `kirja` CLI (`init`, `voucher`, `import-tlk`, `import-camt`, `check`, `report`)
+│   └── kirja-cli/            # `kirja` CLI (`init`, `voucher`, `import-csv`, `import-camt`, `import-tlk`, `new-period`, `lock-*`, `check`, `report`)
 └── src-tauri/                # Tauri v2 desktop application + keyboard-first UI
 ```
 
@@ -45,21 +65,66 @@ cargo run -p kirja-cli -- voucher add yritys.kirja \
   --line 3000:C:100.00:ALV255:25.50 \
   --line 2939:C:25.50
 
-# 3. Verify all Kirjanpitolaki invariants, triggers, and SHA-256 receipts
+# 3. Inspect and import any bank's CSV statement (select headers by name or index)
+cargo run -p kirja-cli -- import-csv yritys.kirja --input tiliote.csv --inspect
+cargo run -p kirja-cli -- import-csv yritys.kirja \
+  --input tiliote.csv \
+  --date-col "Kirjauspäivä" \
+  --amount-col "Määrä EUROA" \
+  --counterparty-col "Saaja/Maksaja" \
+  --desc-col "Viesti" \
+  --credit-account 3000 \
+  --debit-account 4000 \
+  --vat-rate 25.5 \
+  --commit
+
+# 4. Import ISO 20022 CAMT.053 XML or legacy Tappio .tlk
+cargo run -p kirja-cli -- import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
+cargo run -p kirja-cli -- import-tlk tuotu.kirja --input tilikausi2025.tlk --create
+
+# 5. Lock a VAT period or fiscal year, or open a new fiscal year with balance carry-forward
+cargo run -p kirja-cli -- lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
+cargo run -p kirja-cli -- new-period yritys.kirja --name "Tilikausi 2027" --start 2027-01-01 --end 2027-12-31
+
+# 6. Verify all Kirjanpitolaki invariants, SQLite triggers, and SHA-256 receipts
 cargo run -p kirja-cli -- check yritys.kirja
 
-# 4. Generate offline Typst PDF reports (paivakirja, paakirja, tuloslaskelma, tase, alv)
+# 7. Generate offline Typst PDF reports (paivakirja, paakirja, tuloslaskelma, tase, alv)
 cargo run -p kirja-cli -- report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
 cargo run -p kirja-cli -- report yritys.kirja --type tase --format pdf --output tase.pdf
 cargo run -p kirja-cli -- report yritys.kirja --type alv --format pdf --output alv.pdf
 ```
 
+## Desktop Application
+
+Run the Tauri v2 desktop application locally:
+
+```bash
+cargo run -p kirja-desktop
+```
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `F2` | Voucher entry (*Tositesyöttö*) |
+| `F3` | Journal (*Päiväkirja*) |
+| `F4` | Chart of accounts (*Tilikartta*) |
+| `F5` | Statutory reports & offline Typst PDF (*Raportit & PDF*) |
+| `F6` | Importers — CSV, CAMT.053, & Tappio `.tlk` (*Tuonti*) |
+| `F7` | Integrity audit & period locking (*Tarkistus & Lukitus*) |
+| `Ctrl+Enter` | Commit voucher |
+| `Alt+N` | Add posting line |
+| `Alt+B` | Auto-balance remaining debit/credit difference |
+
 ## Verification
 
 ```bash
+cargo fmt --all -- --check
 cargo check --workspace --all-targets
-cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p kirja-cli -- --help
 ```
 
 ## License
