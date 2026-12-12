@@ -273,6 +273,14 @@ fn make_header(
     }
 }
 
+fn checked_add(a: Decimal, b: Decimal) -> Result<Decimal, ReportError> {
+    a.checked_add(b).ok_or(ReportError::ArithmeticOverflow)
+}
+
+fn checked_sub(a: Decimal, b: Decimal) -> Result<Decimal, ReportError> {
+    a.checked_sub(b).ok_or(ReportError::ArithmeticOverflow)
+}
+
 pub fn build_paivakirja(
     store: &LedgerStore,
     fiscal_year_id: &str,
@@ -301,11 +309,11 @@ pub fn build_paivakirja(
                 .unwrap_or_else(|| "Tuntematon tili".into());
             let (debit, credit) = match l.side {
                 Side::Debit => {
-                    total_debit += l.amount;
+                    total_debit = checked_add(total_debit, l.amount)?;
                     (l.amount, Decimal::ZERO)
                 }
                 Side::Credit => {
-                    total_credit += l.amount;
+                    total_credit = checked_add(total_credit, l.amount)?;
                     (Decimal::ZERO, l.amount)
                 }
             };
@@ -380,16 +388,16 @@ pub fn build_paakirja(
                 Side::Debit => (l.amount, Decimal::ZERO),
                 Side::Credit => (Decimal::ZERO, l.amount),
             };
-            total_debit += debit;
-            total_credit += credit;
+            total_debit = checked_add(total_debit, debit)?;
+            total_credit = checked_add(total_credit, credit)?;
             // Signed running balance in account's normal direction:
             // Debit-normal (Asset, Expense): +Debit -Credit
             // Credit-normal (Liability, Equity, Revenue): +Credit -Debit
             let delta = match acc_type.normal_side() {
-                Side::Debit => debit - credit,
-                Side::Credit => credit - debit,
+                Side::Debit => checked_sub(debit, credit)?,
+                Side::Credit => checked_sub(credit, debit)?,
             };
-            running += delta;
+            running = checked_add(running, delta)?;
 
             entries.push(LedgerEntryRow {
                 entry_date: v.entry_date,
@@ -422,18 +430,20 @@ pub fn build_paakirja(
 }
 
 /// Compute net credit-minus-debit per account for the given vouchers.
-fn compute_account_credit_minus_debit(vouchers: &[Voucher]) -> BTreeMap<String, Decimal> {
+fn compute_account_credit_minus_debit(
+    vouchers: &[Voucher],
+) -> Result<BTreeMap<String, Decimal>, ReportError> {
     let mut map: BTreeMap<String, Decimal> = BTreeMap::new();
     for v in vouchers {
         for l in &v.lines {
             let entry = map.entry(l.account_code.clone()).or_insert(Decimal::ZERO);
-            match l.side {
-                Side::Credit => *entry += l.amount,
-                Side::Debit => *entry -= l.amount,
-            }
+            *entry = match l.side {
+                Side::Credit => checked_add(*entry, l.amount)?,
+                Side::Debit => checked_sub(*entry, l.amount)?,
+            };
         }
     }
-    map
+    Ok(map)
 }
 
 pub fn build_tuloslaskelma(
@@ -452,9 +462,9 @@ pub fn build_tuloslaskelma(
     } = load_context(store, fiscal_year_id, start_date, end_date)?;
 
     // On an Income Statement, credit > debit is income (+), debit > credit is expense (-).
-    let net_c_minus_d = compute_account_credit_minus_debit(&vouchers);
+    let net_c_minus_d = compute_account_credit_minus_debit(&vouchers)?;
 
-    let build_section = |group: ReportGroup| -> StatementSection {
+    let build_section = |group: ReportGroup| -> Result<StatementSection, ReportError> {
         let mut lines = Vec::new();
         let mut subtotal = Decimal::ZERO;
         for (code, amount) in &net_c_minus_d {
@@ -468,15 +478,15 @@ pub fn build_tuloslaskelma(
                         account_name: acc.name.clone(),
                         amount: *amount,
                     });
-                    subtotal += *amount;
+                    subtotal = checked_add(subtotal, *amount)?;
                 }
             }
         }
-        StatementSection {
+        Ok(StatementSection {
             label: group.fi_label().to_string(),
             lines,
             subtotal,
-        }
+        })
     };
 
     let operating_groups = [
@@ -488,18 +498,20 @@ pub fn build_tuloslaskelma(
         ReportGroup::OtherOperatingExpenses,
     ];
 
-    let operating_sections: Vec<StatementSection> =
-        operating_groups.into_iter().map(&build_section).collect();
-    let operating_profit: Decimal = operating_sections
-        .iter()
-        .map(|s| s.subtotal)
-        .fold(Decimal::ZERO, |a, b| a + b);
+    let operating_sections: Vec<StatementSection> = operating_groups
+        .into_iter()
+        .map(&build_section)
+        .collect::<Result<_, _>>()?;
+    let mut operating_profit = Decimal::ZERO;
+    for s in &operating_sections {
+        operating_profit = checked_add(operating_profit, s.subtotal)?;
+    }
 
-    let financial_section = build_section(ReportGroup::FinancialIncomeAndExpenses);
-    let profit_before_taxes = operating_profit + financial_section.subtotal;
+    let financial_section = build_section(ReportGroup::FinancialIncomeAndExpenses)?;
+    let profit_before_taxes = checked_add(operating_profit, financial_section.subtotal)?;
 
-    let tax_section = build_section(ReportGroup::IncomeTaxes);
-    let net_profit = profit_before_taxes + tax_section.subtotal;
+    let tax_section = build_section(ReportGroup::IncomeTaxes)?;
+    let net_profit = checked_add(profit_before_taxes, tax_section.subtotal)?;
 
     Ok(TuloslaskelmaReport {
         header: make_header(
@@ -532,14 +544,14 @@ pub fn build_tase(
         vouchers,
     } = load_context(store, fiscal_year_id, None, as_of_date)?;
 
-    let net_c_minus_d = compute_account_credit_minus_debit(&vouchers);
+    let net_c_minus_d = compute_account_credit_minus_debit(&vouchers)?;
 
     // Current period profit/loss = sum of (credit - debit) across all Revenue & Expense accounts
     let mut current_period_profit = Decimal::ZERO;
     for (code, amount) in &net_c_minus_d {
         if let Some(acc) = accounts.get(code) {
             if acc.account_type.is_income_statement() {
-                current_period_profit += *amount;
+                current_period_profit = checked_add(current_period_profit, *amount)?;
             }
         }
     }
@@ -568,11 +580,11 @@ pub fn build_tase(
                         account_name: acc.name.clone(),
                         amount: asset_bal,
                     });
-                    subtotal += asset_bal;
+                    subtotal = checked_add(subtotal, asset_bal)?;
                 }
             }
         }
-        total_assets += subtotal;
+        total_assets = checked_add(total_assets, subtotal)?;
         asset_sections.push(StatementSection {
             label: group.fi_label().to_string(),
             lines,
@@ -607,7 +619,7 @@ pub fn build_tase(
                         account_name: acc.name.clone(),
                         amount: *c_minus_d,
                     });
-                    subtotal += *c_minus_d;
+                    subtotal = checked_add(subtotal, *c_minus_d)?;
                 }
             }
         }
@@ -618,9 +630,9 @@ pub fn build_tase(
                 account_name: "Tilikauden voitto (tappio)".into(),
                 amount: current_period_profit,
             });
-            subtotal += current_period_profit;
+            subtotal = checked_add(subtotal, current_period_profit)?;
         }
-        total_equity_and_liabilities += subtotal;
+        total_equity_and_liabilities = checked_add(total_equity_and_liabilities, subtotal)?;
         equity_and_liability_sections.push(StatementSection {
             label: group.fi_label().to_string(),
             lines,
@@ -690,8 +702,8 @@ pub fn build_alv_laskelma(
                 .vat_amount
                 .unwrap_or_else(|| kirja_core::compute_vat_from_net(signed_base, vc.rate));
 
-            entry.0 += signed_base;
-            entry.1 += signed_vat;
+            entry.0 = checked_add(entry.0, signed_base)?;
+            entry.1 = checked_add(entry.1, signed_vat)?;
         }
     }
 
@@ -703,12 +715,14 @@ pub fn build_alv_laskelma(
     for (code, (base, vat)) in agg {
         if let Some(vc) = vat_codes.get(&code) {
             match vc.direction {
-                VatDirection::Sales => total_sales_vat += vat,
-                VatDirection::Purchase => total_deductible_vat += vat,
+                VatDirection::Sales => total_sales_vat = checked_add(total_sales_vat, vat)?,
+                VatDirection::Purchase => {
+                    total_deductible_vat = checked_add(total_deductible_vat, vat)?
+                }
                 VatDirection::ReverseCharge => {
                     // Reverse charge adds both output VAT and (normally) deductible input VAT
-                    total_reverse_charge_vat += vat;
-                    total_deductible_vat += vat;
+                    total_reverse_charge_vat = checked_add(total_reverse_charge_vat, vat)?;
+                    total_deductible_vat = checked_add(total_deductible_vat, vat)?;
                 }
                 VatDirection::Exempt => {}
             }
@@ -723,7 +737,10 @@ pub fn build_alv_laskelma(
         }
     }
 
-    let net_vat_payable = total_sales_vat + total_reverse_charge_vat - total_deductible_vat;
+    let net_vat_payable = checked_sub(
+        checked_add(total_sales_vat, total_reverse_charge_vat)?,
+        total_deductible_vat,
+    )?;
 
     Ok(AlvLaskelmaReport {
         header: make_header(

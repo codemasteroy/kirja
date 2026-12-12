@@ -317,4 +317,41 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn escapes_typst_comments_and_neutralizes_csv_formulas() {
+        let (mut store, fy_id) = seeded_ledger();
+
+        let v = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MY".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 3, 20).unwrap(),
+                description:
+                    "=HYPERLINK(\"https://example.com\") // comment /* block */ #read(\"/etc/passwd\") \\"
+                        .into(),
+                reference: Some("+CMD|' /C calc'!A0".into()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("50.00"))
+                        .with_description("-1+1\n// second line /* unclosed"),
+                    VoucherLineDraft::credit("3000", dec("50.00")),
+                ],
+            })
+            .unwrap();
+
+        // All Typst PDFs (including single-voucher PDF) must compile cleanly without comment/code injection
+        let journal_pdf =
+            generate_report_pdf(&store, &fy_id, ReportKind::Paivakirja, None, None).unwrap();
+        assert!(journal_pdf.starts_with(b"%PDF-"));
+        let voucher_pdf = generate_voucher_pdf(&store, &v.id).unwrap();
+        assert!(voucher_pdf.starts_with(b"%PDF-"));
+
+        // CSV export must neutralize spreadsheet formula triggers in text fields while preserving numeric amounts
+        let csv = generate_vouchers_csv(&store, &fy_id, None, None).unwrap();
+        assert!(csv.contains("'=HYPERLINK"));
+        assert!(csv.contains("'+CMD|"));
+        assert!(csv.contains("'-1+1"));
+        assert!(csv.contains(";50,00;"));
+    }
 }

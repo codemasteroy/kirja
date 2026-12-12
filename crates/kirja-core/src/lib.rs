@@ -12,7 +12,7 @@ pub use model::{
     PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReportGroup, Side,
     StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
     TemplateKind, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
-    VoucherSeries,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 pub use money::{
     compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
@@ -292,5 +292,78 @@ mod tests {
         assert_eq!(format_fi_eur(dec("12345.67")), "12 345,67");
         assert_eq!(format_fi_eur(dec("-42.50")), "-42,50");
         assert_eq!(parse_eur("1 234,56 €").unwrap(), dec("1234.56"));
+    }
+
+    #[test]
+    fn rejects_inactive_vat_code_and_decimal_overflow() {
+        let (fy, accounts, mut vat_codes, locks) = sample_context();
+        vat_codes.get_mut("ALV255").unwrap().is_active = false;
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+
+        let inactive_draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MY".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Inactive VAT".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("100.00")),
+                VoucherLineDraft::credit("3000", dec("100.00")).with_vat(
+                    "ALV255",
+                    dec("25.5"),
+                    dec("25.50"),
+                ),
+            ],
+        };
+        assert_eq!(
+            inactive_draft.validate(&ctx).unwrap_err(),
+            DomainError::InactiveVatCode("ALV255".into())
+        );
+
+        let huge = dec("50000000000000000000000000000");
+        let overflow_draft = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MY".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Overflow test".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", huge),
+                VoucherLineDraft::debit("1910", huge),
+                VoucherLineDraft::credit("3000", huge),
+                VoucherLineDraft::credit("3000", huge),
+            ],
+        };
+        assert_eq!(
+            overflow_draft.validate(&ctx).unwrap_err(),
+            DomainError::ArithmeticOverflow
+        );
+    }
+
+    #[test]
+    fn validates_receipt_magic_bytes() {
+        assert!(ReceiptMimeType::Pdf
+            .validate_content("invoice.pdf", b"%PDF-1.7\n")
+            .is_ok());
+        assert!(ReceiptMimeType::Jpeg
+            .validate_content("photo.jpg", &[0xFF, 0xD8, 0xFF, 0xE0])
+            .is_ok());
+        assert!(ReceiptMimeType::Png
+            .validate_content(
+                "scan.png",
+                &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            )
+            .is_ok());
+        assert!(matches!(
+            ReceiptMimeType::Pdf.validate_content("spoof.pdf", b"<html><script>"),
+            Err(DomainError::InvalidReceiptContent { .. })
+        ));
     }
 }

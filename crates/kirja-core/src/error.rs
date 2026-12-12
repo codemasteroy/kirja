@@ -36,6 +36,12 @@ pub enum DomainError {
     #[error("unknown VAT code '{0}'")]
     UnknownVatCode(String),
 
+    #[error("VAT code '{0}' is inactive and cannot be used on new postings")]
+    InactiveVatCode(String),
+
+    #[error("monetary arithmetic overflow")]
+    ArithmeticOverflow,
+
     #[error("fiscal year '{fiscal_year_id}' is locked and cannot accept new vouchers")]
     ClosedFiscalYear { fiscal_year_id: String },
 
@@ -71,4 +77,19 @@ pub enum DomainError {
         "unsupported receipt MIME type '{0}'; allowed: application/pdf, image/jpeg, image/png"
     )]
     UnsupportedReceiptMimeType(String),
+
+    #[error(
+        "receipt '{filename}' content does not match expected type '{expected_mime}' (invalid magic bytes)"
+    )]
+    InvalidReceiptContent {
+        filename: String,
+        expected_mime: String,
+    },
+
+    #[error("receipt '{filename}' is too large ({byte_size} bytes; max {max_bytes} bytes)")]
+    ReceiptTooLarge {
+        filename: String,
+        byte_size: usize,
+        max_bytes: usize,
+    },
 }

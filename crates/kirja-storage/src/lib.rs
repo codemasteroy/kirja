@@ -482,7 +482,12 @@ mod tests {
             })
             .unwrap();
         store
-            .attach_staged_receipt(&disposable.id, "tmp.png", ReceiptMimeType::Png, b"\x89PNG")
+            .attach_staged_receipt(
+                &disposable.id,
+                "tmp.png",
+                ReceiptMimeType::Png,
+                b"\x89PNG\r\n\x1a\n",
+            )
             .unwrap();
         store.delete_staged_voucher(&disposable.id).unwrap();
         assert!(store.get_staged_voucher(&disposable.id).is_err());
@@ -492,7 +497,7 @@ mod tests {
         assert!(report.ok, "issues: {:?}", report.issues);
         assert_eq!(report.vouchers_checked, 1);
         assert_eq!(report.receipts_checked, 1);
-        assert_eq!(report.triggers_verified, 14);
+        assert_eq!(report.triggers_verified, REQUIRED_TRIGGERS.len());
     }
 
     #[test]
@@ -513,14 +518,20 @@ mod tests {
                 },
             )
             .unwrap();
-            // Simulate a v1 database by dropping v2 staging tables and version 2 record
+            // Simulate a v1 database by dropping v2 staging tables, v3 triggers, and version >= 2 records
             store
                 .connection()
                 .execute_batch(
                     "DROP TABLE staged_voucher_receipts;
                      DROP TABLE staged_voucher_lines;
                      DROP TABLE staged_vouchers;
-                     DELETE FROM schema_migrations WHERE version = 2;",
+                     DROP TRIGGER trg_voucher_lines_open_fiscal_year;
+                     DROP TRIGGER trg_voucher_lines_open_vat_period;
+                     DROP TRIGGER trg_voucher_receipts_open_fiscal_year;
+                     DROP TRIGGER trg_accounts_referenced_no_reclassify;
+                     DROP TRIGGER trg_accounts_referenced_no_delete;
+                     DROP TRIGGER trg_vat_codes_referenced_no_mutate;
+                     DELETE FROM schema_migrations WHERE version >= 2;",
                 )
                 .unwrap();
         }
@@ -545,5 +556,138 @@ mod tests {
             .expect("create draft after v1->v2 migration");
         assert_eq!(draft.status, kirja_core::StagedVoucherStatus::Pending);
         assert!(reopened.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn detects_tampered_trigger_bodies_and_blocks_locked_line_inserts_and_reclassification() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MY".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+                description: "Lukittava myynti".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("100.00")),
+                    VoucherLineDraft::credit("3000", dec("100.00")).with_vat(
+                        "ALV255",
+                        dec("25.5"),
+                        dec("25.50"),
+                    ),
+                ],
+            })
+            .unwrap();
+
+        // Reclassifying an account referenced by committed postings must fail
+        let reclass_err = store
+            .connection()
+            .execute(
+                "UPDATE accounts SET account_type = 'expense' WHERE code = '3000'",
+                [],
+            )
+            .unwrap_err();
+        assert!(reclass_err.to_string().contains("reclassified"));
+
+        // Mutating a VAT code referenced by committed postings must fail
+        let vat_mut_err = store
+            .connection()
+            .execute(
+                "UPDATE vat_codes SET rate = '10.0' WHERE code = 'ALV255'",
+                [],
+            )
+            .unwrap_err();
+        assert!(vat_mut_err.to_string().contains("rate or direction"));
+
+        // Lock fiscal year -> inserting new voucher_lines onto existing voucher must be blocked!
+        store.lock_fiscal_year(&fy_id).unwrap();
+        let insert_line_err = store
+            .connection()
+            .execute(
+                "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
+                 VALUES ('vl-tamper', ?1, 3, '1910', 'debit', '50.00')",
+                [&v.id],
+            )
+            .unwrap_err();
+        assert!(insert_line_err.to_string().contains("open fiscal year"));
+
+        // Attaching a receipt to a voucher in a locked fiscal year must also be blocked
+        let rcpt_err = store
+            .store_and_attach_receipt(
+                &v.id,
+                "late.pdf",
+                ReceiptMimeType::Pdf,
+                b"%PDF-1.4\n%%EOF\n",
+            )
+            .unwrap_err();
+        assert!(rcpt_err.to_string().contains("locked fiscal year"));
+
+        // Replacing a required trigger with a no-op stub of the same name must be detected
+        store
+            .connection()
+            .execute_batch(
+                "DROP TRIGGER trg_vouchers_no_update;
+                 CREATE TRIGGER trg_vouchers_no_update BEFORE UPDATE ON vouchers BEGIN SELECT 1; END;",
+            )
+            .unwrap();
+        let rep = store.verify_integrity().unwrap();
+        assert!(!rep.ok);
+        assert!(rep
+            .issues
+            .iter()
+            .any(|i| i.check == "immutability_triggers" && i.message.contains("modified")));
+    }
+
+    #[test]
+    fn open_read_only_enforces_sqlite_read_only_and_rejects_spoofed_receipt_magic() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ro_test.kirja");
+        let (fy_id, v_id) = {
+            let mut store = LedgerStore::create(
+                &db_path,
+                InitLedgerParams {
+                    org_name: "RO Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+            let v = store
+                .commit_voucher(VoucherDraft {
+                    fiscal_year_id: fy_id.clone(),
+                    series_code: "MU".into(),
+                    entry_date: NaiveDate::from_ymd_opt(2026, 1, 10).unwrap(),
+                    description: "Test".into(),
+                    reference: None,
+                    corrects_voucher_id: None,
+                    lines: vec![
+                        VoucherLineDraft::debit("1910", dec("10.00")),
+                        VoucherLineDraft::credit("3000", dec("10.00")),
+                    ],
+                })
+                .unwrap();
+
+            // Spoofed PDF bytes must be rejected
+            let spoof_err = store
+                .store_and_attach_receipt(&v.id, "evil.pdf", ReceiptMimeType::Pdf, b"<html>bad")
+                .unwrap_err();
+            assert!(matches!(
+                spoof_err,
+                StorageError::Domain(kirja_core::DomainError::InvalidReceiptContent { .. })
+            ));
+            (fy_id, v.id)
+        };
+
+        let ro = LedgerStore::open_read_only(&db_path).unwrap();
+        assert_eq!(ro.get_voucher(&v_id).unwrap().fiscal_year_id, fy_id);
+        assert!(ro.verify_integrity().unwrap().ok);
+        // Any write attempt on read-only connection must fail at SQLite level
+        assert!(ro.lock_fiscal_year(&fy_id).is_err());
     }
 }

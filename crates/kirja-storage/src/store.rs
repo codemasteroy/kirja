@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -10,13 +10,16 @@ use kirja_core::{
     StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
     VoucherDraft, VoucherLine, VoucherSeries,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::migrations::{
-    apply_migrations, configure_connection, ensure_latest_schema, REQUIRED_TRIGGERS,
+    apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
+    normalize_trigger_sql, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::StorageError;
 
@@ -104,6 +107,34 @@ impl LedgerStore {
             ));
         }
         ensure_latest_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Open an existing `.kirja` file in strict SQLite read-only mode (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`).
+    /// Never creates WAL sidecars or runs schema migrations.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(StorageError::NotFound(format!(
+                "ledger file not found: {}",
+                path.display()
+            )));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        configure_read_only_connection(&conn)?;
+        let has_org: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_org {
+            return Err(StorageError::CorruptedData(
+                "file is not a valid .kirja database".into(),
+            ));
+        }
         Ok(Self { conn })
     }
 
@@ -751,13 +782,32 @@ impl LedgerStore {
 
     /// Atomically validate and commit a voucher (*tosite*) with gapless monotonic numbering.
     pub fn commit_voucher(&mut self, draft: VoucherDraft) -> Result<Voucher, StorageError> {
+        let (voucher, _) = self.commit_voucher_with_receipts(draft, &[])?;
+        Ok(voucher)
+    }
+
+    /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
+    /// inside a single `BEGIN IMMEDIATE` SQLite transaction.
+    pub fn commit_voucher_with_receipts(
+        &mut self,
+        draft: VoucherDraft,
+        receipts: &[(String, ReceiptMimeType, Vec<u8>)],
+    ) -> Result<(Voucher, Vec<ReceiptMeta>), StorageError> {
         let v = self.validate_voucher_draft_internal(&draft)?;
+        for (filename, mime, bytes) in receipts {
+            mime.validate_content(filename, bytes)?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let voucher = commit_validated_voucher_in_tx(&tx, v)?;
+        let mut metas = Vec::with_capacity(receipts.len());
+        for (filename, mime, bytes) in receipts {
+            let meta = store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+            metas.push(meta);
+        }
         tx.commit()?;
-        Ok(voucher)
+        Ok((voucher, metas))
     }
 
     /// Create and commit an explicit reversing/correcting voucher (*korjaustosite*) referencing `voucher_id`.
@@ -1488,18 +1538,38 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<StagedReceiptMeta, StorageError> {
-        let staged = self.get_staged_voucher(staged_voucher_id)?;
-        if staged.status == StagedVoucherStatus::Committed {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(
-                staged_voucher_id.to_string(),
-            ));
-        }
+        mime_type.validate_content(filename, bytes)?;
 
         let id = format!("srcpt-{}", Uuid::new_v4());
         let sha256_hex = compute_sha256_hex(bytes);
         let now = Utc::now();
 
-        self.conn.execute(
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM staged_vouchers WHERE id = ?1",
+                [staged_voucher_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match status.as_deref() {
+            None => {
+                return Err(StorageError::NotFound(format!(
+                    "staged voucher '{staged_voucher_id}'"
+                )));
+            }
+            Some("pending") => {}
+            Some(_) => {
+                return Err(StorageError::StagedVoucherAlreadyCommitted(
+                    staged_voucher_id.to_string(),
+                ));
+            }
+        }
+
+        tx.execute(
             "INSERT INTO staged_voucher_receipts
                 (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1514,6 +1584,7 @@ impl LedgerStore {
                 now.to_rfc3339(),
             ],
         )?;
+        tx.commit()?;
 
         Ok(StagedReceiptMeta {
             id,
@@ -1765,6 +1836,19 @@ impl LedgerStore {
             });
         }
 
+        // 1b. SQLite PRAGMA application_id check
+        let app_id: i32 = self
+            .conn
+            .query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if app_id != KIRJA_APPLICATION_ID {
+            issues.push(IntegrityIssue {
+                check: "application_id".into(),
+                message: format!(
+                    "unexpected SQLite application_id 0x{app_id:08X} (expected 0x{KIRJA_APPLICATION_ID:08X})"
+                ),
+            });
+        }
+
         // 2. Foreign key check
         {
             let mut stmt = self.conn.prepare("PRAGMA foreign_key_check")?;
@@ -1784,29 +1868,46 @@ impl LedgerStore {
             }
         }
 
-        // 3. Immutability & period-guard triggers
-        let existing_triggers: HashSet<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")?;
+        // 3. Immutability & period-guard triggers (verify both existence AND canonical SQL definition)
+        let existing_triggers: HashMap<String, String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger'",
+            )?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<HashSet<_>, _>>()?;
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<HashMap<_, _>, _>>()?;
             rows
         };
         let mut triggers_verified = 0usize;
-        for &req in REQUIRED_TRIGGERS {
-            if existing_triggers.contains(req) {
-                triggers_verified += 1;
-            } else {
-                issues.push(IntegrityIssue {
-                    check: "immutability_triggers".into(),
-                    message: format!("missing required SQLite trigger '{req}'"),
-                });
+        for &(req_name, expected_sql) in REQUIRED_TRIGGER_DEFS {
+            match existing_triggers.get(req_name) {
+                Some(actual_sql) => {
+                    if normalize_trigger_sql(actual_sql) == normalize_trigger_sql(expected_sql) {
+                        triggers_verified += 1;
+                    } else {
+                        issues.push(IntegrityIssue {
+                            check: "immutability_triggers".into(),
+                            message: format!(
+                                "SQLite trigger '{req_name}' definition has been modified from the canonical Kirjanpitolaki rule"
+                            ),
+                        });
+                    }
+                }
+                None => {
+                    issues.push(IntegrityIssue {
+                        check: "immutability_triggers".into(),
+                        message: format!("missing required SQLite trigger '{req_name}'"),
+                    });
+                }
             }
         }
 
         // 4. Fiscal years, double-entry zero-sum, gapless monotonic voucher numbering
+        let accounts_map: HashMap<String, Account> = self
+            .list_accounts()?
+            .into_iter()
+            .map(|a| (a.code.clone(), a))
+            .collect();
         let fiscal_years = self.list_fiscal_years()?;
         let fy_map: HashMap<String, FiscalYear> = fiscal_years
             .iter()
@@ -1836,7 +1937,18 @@ impl LedgerStore {
                     });
                 }
 
-                for line in &v.lines {
+                for (idx, line) in v.lines.iter().enumerate() {
+                    let expected_line_no = (idx + 1) as u32;
+                    if line.line_no != expected_line_no {
+                        issues.push(IntegrityIssue {
+                            check: "voucher_line_numbering".into(),
+                            message: format!(
+                                "voucher {} expected line_no {expected_line_no}, found {}",
+                                v.display_number(),
+                                line.line_no
+                            ),
+                        });
+                    }
                     if line.amount <= Decimal::ZERO {
                         issues.push(IntegrityIssue {
                             check: "line_positive".into(),
@@ -1848,18 +1960,65 @@ impl LedgerStore {
                             ),
                         });
                     }
+                    if normalize_eur(line.amount).is_err() {
+                        issues.push(IntegrityIssue {
+                            check: "line_precision".into(),
+                            message: format!(
+                                "voucher {} line {} amount {} exceeds 2 EUR decimal places",
+                                v.display_number(),
+                                line.line_no,
+                                line.amount
+                            ),
+                        });
+                    }
+                    match accounts_map.get(&line.account_code) {
+                        Some(acc) if acc.is_heading => {
+                            issues.push(IntegrityIssue {
+                                check: "line_account".into(),
+                                message: format!(
+                                    "voucher {} line {} posts to structural heading account '{}'",
+                                    v.display_number(),
+                                    line.line_no,
+                                    line.account_code
+                                ),
+                            });
+                        }
+                        None => {
+                            issues.push(IntegrityIssue {
+                                check: "line_account".into(),
+                                message: format!(
+                                    "voucher {} line {} references unknown account '{}'",
+                                    v.display_number(),
+                                    line.line_no,
+                                    line.account_code
+                                ),
+                            });
+                        }
+                        Some(_) => {}
+                    }
                 }
 
-                let debit = v.total_debit();
-                let credit = v.total_credit();
-                if debit != credit || debit <= Decimal::ZERO {
-                    issues.push(IntegrityIssue {
-                        check: "double_entry_zero_sum".into(),
-                        message: format!(
-                            "voucher {} is unbalanced: debit={debit}, credit={credit}",
-                            v.display_number()
-                        ),
-                    });
+                match (v.checked_total_debit(), v.checked_total_credit()) {
+                    (Some(debit), Some(credit)) => {
+                        if debit != credit || debit <= Decimal::ZERO {
+                            issues.push(IntegrityIssue {
+                                check: "double_entry_zero_sum".into(),
+                                message: format!(
+                                    "voucher {} is unbalanced: debit={debit}, credit={credit}",
+                                    v.display_number()
+                                ),
+                            });
+                        }
+                    }
+                    _ => {
+                        issues.push(IntegrityIssue {
+                            check: "double_entry_zero_sum".into(),
+                            message: format!(
+                                "voucher {} arithmetic overflow while summing debit/credit lines",
+                                v.display_number()
+                            ),
+                        });
+                    }
                 }
 
                 if let Some(target_fy) = fy_map.get(&v.fiscal_year_id) {
@@ -2058,6 +2217,7 @@ fn store_and_attach_receipt_in_tx(
     mime_type: ReceiptMimeType,
     bytes: &[u8],
 ) -> Result<ReceiptMeta, StorageError> {
+    mime_type.validate_content(filename, bytes)?;
     let sha256_hex = compute_sha256_hex(bytes);
     let now = Utc::now();
 

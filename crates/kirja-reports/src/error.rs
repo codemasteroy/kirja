@@ -11,4 +11,10 @@ pub enum ReportError {
 
     #[error("Typst PDF export failed: {0}")]
     TypstPdf(String),
+
+    #[error("report arithmetic overflow while aggregating ledger balances")]
+    ArithmeticOverflow,
+
+    #[error("audit archive limit exceeded: {0}")]
+    ArchiveLimit(String),
 }

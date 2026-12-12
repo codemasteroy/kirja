@@ -155,9 +155,16 @@
         summaryEl.textContent = `Julkaistu ${date}. Sisältää valmiit binäärit sekä SHA-256-tarkistussummat.`;
       }
 
+      const ALLOWED_REPO_PREFIX = `https://github.com/${REPO}/`;
+      const safeRepoUrl = (url) =>
+        typeof url === "string" && url.startsWith(ALLOWED_REPO_PREFIX) ? url : null;
+
       const assetsByName = new Map(
-        (release.assets || []).map((asset) => [asset.name, asset.browser_download_url])
+        (release.assets || [])
+          .filter((asset) => safeRepoUrl(asset.browser_download_url))
+          .map((asset) => [asset.name, asset.browser_download_url])
       );
+      const releaseHtmlUrl = safeRepoUrl(release.html_url);
 
       document.querySelectorAll("[data-asset]").forEach((anchor) => {
         const directUrl =
@@ -165,13 +172,13 @@
           (anchor.dataset.fallbackAsset && assetsByName.get(anchor.dataset.fallbackAsset));
         if (directUrl) {
           anchor.href = directUrl;
-        } else if (release.html_url) {
-          anchor.href = release.html_url;
+        } else if (releaseHtmlUrl) {
+          anchor.href = releaseHtmlUrl;
         }
       });
 
       if (checksumsLink) {
-        checksumsLink.href = assetsByName.get("SHA256SUMS.txt") || release.html_url || checksumsLink.href;
+        checksumsLink.href = assetsByName.get("SHA256SUMS.txt") || releaseHtmlUrl || checksumsLink.href;
       }
     } catch {
       // Static fallback links to /releases/latest remain active.

@@ -128,6 +128,7 @@ function showReceiptPreviewModal(meta, dataBase64, canExport) {
     const iframe = document.createElement("iframe");
     iframe.src = activePreviewBlobUrl;
     iframe.title = meta.filename;
+    iframe.setAttribute("referrerpolicy", "no-referrer");
     body.appendChild(iframe);
   } else {
     const img = document.createElement("img");
@@ -318,7 +319,9 @@ function buildVatOptions() {
   const opts = ['<option value="">—</option>'];
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
-      opts.push(`<option value="${vc.code}">${vc.code} (${vc.rate}%)</option>`);
+      opts.push(
+        `<option value="${escapeHtml(vc.code)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`
+      );
     }
   }
   return opts.join("");
@@ -414,6 +417,21 @@ function balanceRemainingLine() {
   target.querySelector(".line-account").focus();
 }
 
+function computeVatCentsExact(netCents, rateStr) {
+  const cleaned = String(rateStr ?? "0").trim().replace(",", ".");
+  const m = cleaned.match(/^(\d+)(?:\.(\d+))?$/);
+  if (!m) return 0;
+  const intPart = m[1];
+  const fracPart = m[2] || "";
+  const scale = 10n ** BigInt(fracPart.length);
+  const rateScaled = BigInt(intPart) * scale + BigInt(fracPart || "0");
+  const denom = 100n * scale;
+  const num = BigInt(netCents) * rateScaled;
+  // Exact MidpointAwayFromZero rounding matching kirja_core::compute_vat_from_net
+  const rounded = (num + denom / 2n) / denom;
+  return Number(rounded);
+}
+
 function collectEntryFormLines() {
   const lines = [];
   for (const tr of $("v-lines-body").children) {
@@ -435,8 +453,7 @@ function collectEntryFormLines() {
       const vc = snapshot.vat_codes.find((v) => v.code === vatCode);
       if (vc) {
         vat_rate = vc.rate;
-        const rateFloatSafe = Math.round(Number(vc.rate) * 100);
-        const vatCents = Math.round((cents * rateFloatSafe) / 10000);
+        const vatCents = computeVatCentsExact(cents, vc.rate);
         vat_amount = centsToDecimalString(vatCents);
       }
     }
@@ -575,10 +592,10 @@ function renderAccounts() {
     const tr = document.createElement("tr");
     if (acc.is_heading) tr.className = "heading-row";
     tr.innerHTML = `
-      <td><code>${acc.code}</code></td>
-      <td>${acc.name}</td>
-      <td>${acc.is_heading ? "Otsikko" : acc.account_type}</td>
-      <td>${acc.default_vat_code || "—"}</td>
+      <td><code>${escapeHtml(acc.code)}</code></td>
+      <td>${escapeHtml(acc.name)}</td>
+      <td>${acc.is_heading ? "Otsikko" : escapeHtml(acc.account_type)}</td>
+      <td>${escapeHtml(acc.default_vat_code || "—")}</td>
     `;
     tbody.appendChild(tr);
   }
@@ -1455,15 +1472,6 @@ $("btn-camt-commit").addEventListener("click", () => runCamtImport(true));
 
 let csvInspection = null;
 
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function populateCsvColumnSelect(selectId, headers, sampleRow, selectedIndex, required = false) {
   const sel = $(selectId);
   sel.innerHTML = "";
@@ -1765,8 +1773,8 @@ $("btn-run-check").addEventListener("click", async () => {
   try {
     const rep = await invoke("check_integrity");
     $("audit-result").innerHTML = rep.ok
-      ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${rep.vouchers_checked} tositetta, ${rep.receipts_checked} kuittia, ${rep.triggers_verified} SQLite-muuttumattomuustriggeriä varmennettu.`
-      : `<strong style="color:var(--err)">Virheitä havaittu (${rep.issues.length})</strong><pre class="report-pre">${JSON.stringify(rep.issues, null, 2)}</pre>`;
+      ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta, ${Number(rep.receipts_checked)} kuittia, ${Number(rep.triggers_verified)} SQLite-muuttumattomuustriggeriä varmennettu.`
+      : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
   } catch (err) {
     showToast(String(err), true);
   }

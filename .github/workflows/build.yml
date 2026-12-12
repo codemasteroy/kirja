@@ -12,6 +12,8 @@ permissions:
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -46,10 +48,11 @@ jobs:
       - name: Build Linux release binaries (CLI + Desktop)
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
+      - name: Install Tauri CLI bundler
+        run: npm install -g --ignore-scripts @tauri-apps/cli@2
+
       - name: Build Linux .deb installer (Tauri v2)
-        run: |
-          npm install -g @tauri-apps/cli@2
-          tauri bundle --bundles deb
+        run: tauri bundle --bundles deb
 
       - name: Package Linux release assets (.deb + portable CLI/desktop .tar.gz)
         run: |
@@ -84,6 +87,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Install Tauri CLI bundler (before signing auth)
+        shell: pwsh
+        run: npm install -g --ignore-scripts @tauri-apps/cli@2
 
       - name: Check Microsoft Artifact Signing configuration
         id: azure_signing
@@ -189,7 +196,6 @@ jobs:
       - name: Build Windows NSIS & MSI installers (Tauri v2)
         shell: pwsh
         run: |
-          npm install -g @tauri-apps/cli@2
           tauri bundle --bundles nsis,msi
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
@@ -257,6 +263,8 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -267,6 +275,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Install Tauri CLI bundler (before importing signing keys)
+        run: npm install -g --ignore-scripts @tauri-apps/cli@2
 
       - name: Check Apple Developer ID signing & notarization secrets
         id: apple_signing
@@ -317,7 +328,7 @@ jobs:
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
           CERT_PATH="$RUNNER_TEMP/developer-id.p12"
 
-          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          (umask 077 && printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH")
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
@@ -356,7 +367,6 @@ jobs:
           SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          npm install -g @tauri-apps/cli@2
 
           if [[ "$SIGNING_ENABLED" == "true" ]]; then
             export APPLE_SIGNING_IDENTITY="$SECRET_APPLE_SIGNING_IDENTITY"

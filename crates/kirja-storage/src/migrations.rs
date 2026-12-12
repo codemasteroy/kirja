@@ -11,6 +11,8 @@ pub const REQUIRED_TRIGGERS: &[&str] = &[
     "trg_vouchers_no_delete",
     "trg_voucher_lines_no_update",
     "trg_voucher_lines_no_delete",
+    "trg_voucher_lines_open_fiscal_year",
+    "trg_voucher_lines_open_vat_period",
     "trg_vouchers_open_fiscal_year",
     "trg_vouchers_open_vat_period",
     "trg_fiscal_years_locked_no_update",
@@ -21,7 +23,114 @@ pub const REQUIRED_TRIGGERS: &[&str] = &[
     "trg_receipts_no_delete",
     "trg_voucher_receipts_no_update",
     "trg_voucher_receipts_no_delete",
+    "trg_voucher_receipts_open_fiscal_year",
+    "trg_accounts_referenced_no_reclassify",
+    "trg_accounts_referenced_no_delete",
+    "trg_vat_codes_referenced_no_mutate",
 ];
+
+/// Canonical SQL definitions for every required immutability and period-guard trigger.
+/// Used both during migration creation and during `verify_integrity()` to detect tampered
+/// or hollowed-out trigger definitions.
+pub const REQUIRED_TRIGGER_DEFS: &[(&str, &str)] = &[
+    (
+        "trg_vouchers_no_update",
+        "CREATE TRIGGER trg_vouchers_no_update BEFORE UPDATE ON vouchers BEGIN SELECT RAISE(ABORT, 'Committed vouchers are immutable (Kirjanpitolaki); create a correcting voucher instead'); END",
+    ),
+    (
+        "trg_vouchers_no_delete",
+        "CREATE TRIGGER trg_vouchers_no_delete BEFORE DELETE ON vouchers BEGIN SELECT RAISE(ABORT, 'Committed vouchers cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_lines_no_update",
+        "CREATE TRIGGER trg_voucher_lines_no_update BEFORE UPDATE ON voucher_lines BEGIN SELECT RAISE(ABORT, 'Committed voucher lines are immutable (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_lines_no_delete",
+        "CREATE TRIGGER trg_voucher_lines_no_delete BEFORE DELETE ON voucher_lines BEGIN SELECT RAISE(ABORT, 'Committed voucher lines cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_lines_open_fiscal_year",
+        "CREATE TRIGGER trg_voucher_lines_open_fiscal_year BEFORE INSERT ON voucher_lines BEGIN SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM vouchers v INNER JOIN fiscal_years fy ON fy.id = v.fiscal_year_id WHERE v.id = NEW.voucher_id AND fy.status = 'open' AND v.entry_date >= fy.start_date AND v.entry_date <= fy.end_date) THEN RAISE(ABORT, 'Voucher lines can only be inserted into vouchers within an open fiscal year') END; END",
+    ),
+    (
+        "trg_voucher_lines_open_vat_period",
+        "CREATE TRIGGER trg_voucher_lines_open_vat_period BEFORE INSERT ON voucher_lines BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM vouchers v INNER JOIN vat_periods vp ON vp.fiscal_year_id = v.fiscal_year_id WHERE v.id = NEW.voucher_id AND vp.status = 'locked' AND v.entry_date >= vp.start_date AND v.entry_date <= vp.end_date) THEN RAISE(ABORT, 'Voucher lines cannot be inserted into a locked VAT period') END; END",
+    ),
+    (
+        "trg_vouchers_open_fiscal_year",
+        "CREATE TRIGGER trg_vouchers_open_fiscal_year BEFORE INSERT ON vouchers BEGIN SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM fiscal_years WHERE id = NEW.fiscal_year_id AND status = 'open' AND NEW.entry_date >= start_date AND NEW.entry_date <= end_date) THEN RAISE(ABORT, 'Voucher date must fall within an open fiscal year') END; END",
+    ),
+    (
+        "trg_vouchers_open_vat_period",
+        "CREATE TRIGGER trg_vouchers_open_vat_period BEFORE INSERT ON vouchers BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM vat_periods WHERE fiscal_year_id = NEW.fiscal_year_id AND status = 'locked' AND NEW.entry_date >= start_date AND NEW.entry_date <= end_date) THEN RAISE(ABORT, 'Voucher date falls within a locked VAT period') END; END",
+    ),
+    (
+        "trg_fiscal_years_locked_no_update",
+        "CREATE TRIGGER trg_fiscal_years_locked_no_update BEFORE UPDATE ON fiscal_years WHEN OLD.status = 'locked' BEGIN SELECT RAISE(ABORT, 'Locked fiscal years are immutable (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_fiscal_years_no_delete",
+        "CREATE TRIGGER trg_fiscal_years_no_delete BEFORE DELETE ON fiscal_years BEGIN SELECT RAISE(ABORT, 'Fiscal years cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_locked_no_update",
+        "CREATE TRIGGER trg_vat_periods_locked_no_update BEFORE UPDATE ON vat_periods WHEN OLD.status = 'locked' BEGIN SELECT RAISE(ABORT, 'Locked VAT periods are immutable (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_no_delete",
+        "CREATE TRIGGER trg_vat_periods_no_delete BEFORE DELETE ON vat_periods BEGIN SELECT RAISE(ABORT, 'VAT periods cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_receipts_no_update",
+        "CREATE TRIGGER trg_receipts_no_update BEFORE UPDATE ON receipts BEGIN SELECT RAISE(ABORT, 'Stored receipts are immutable (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_receipts_no_delete",
+        "CREATE TRIGGER trg_receipts_no_delete BEFORE DELETE ON receipts BEGIN SELECT RAISE(ABORT, 'Stored receipts cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_receipts_no_update",
+        "CREATE TRIGGER trg_voucher_receipts_no_update BEFORE UPDATE ON voucher_receipts BEGIN SELECT RAISE(ABORT, 'Voucher receipt links are immutable'); END",
+    ),
+    (
+        "trg_voucher_receipts_no_delete",
+        "CREATE TRIGGER trg_voucher_receipts_no_delete BEFORE DELETE ON voucher_receipts BEGIN SELECT RAISE(ABORT, 'Voucher receipt links cannot be deleted'); END",
+    ),
+    (
+        "trg_voucher_receipts_open_fiscal_year",
+        "CREATE TRIGGER trg_voucher_receipts_open_fiscal_year BEFORE INSERT ON voucher_receipts BEGIN SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM vouchers v INNER JOIN fiscal_years fy ON fy.id = v.fiscal_year_id WHERE v.id = NEW.voucher_id AND fy.status = 'open') THEN RAISE(ABORT, 'Receipts cannot be attached to vouchers in a locked fiscal year') END; END",
+    ),
+    (
+        "trg_accounts_referenced_no_reclassify",
+        "CREATE TRIGGER trg_accounts_referenced_no_reclassify BEFORE UPDATE ON accounts WHEN (OLD.account_type != NEW.account_type OR OLD.report_group != NEW.report_group OR OLD.is_heading != NEW.is_heading) AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = OLD.code) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be reclassified (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_accounts_referenced_no_delete",
+        "CREATE TRIGGER trg_accounts_referenced_no_delete BEFORE DELETE ON accounts WHEN EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = OLD.code) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be deleted (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_codes_referenced_no_mutate",
+        "CREATE TRIGGER trg_vat_codes_referenced_no_mutate BEFORE UPDATE ON vat_codes WHEN (OLD.rate != NEW.rate OR OLD.direction != NEW.direction) AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = OLD.code) BEGIN SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot change rate or direction (Kirjanpitolaki)'); END",
+    ),
+];
+
+/// Normalize trigger SQL text for tamper-detection comparisons against [`REQUIRED_TRIGGER_DEFS`].
+pub fn normalize_trigger_sql(sql: &str) -> String {
+    let collapsed: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim().trim_end_matches(';').trim();
+    let without_if = if let Some(rest) = trimmed.strip_prefix("CREATE TRIGGER IF NOT EXISTS ") {
+        format!("CREATE TRIGGER {rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("create trigger if not exists ") {
+        format!("CREATE TRIGGER {rest}")
+    } else {
+        trimmed.to_string()
+    };
+    without_if
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(" ;", ";")
+}
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -295,12 +404,92 @@ CREATE INDEX IF NOT EXISTS idx_staged_voucher_receipts_draft
     ON staged_voucher_receipts (staged_voucher_id, attached_at);
 "#;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 2;
+/// Schema version 3: additional Kirjanpitolaki tamper-resistance triggers guarding
+/// `voucher_lines` inserts, locked-period receipt attachments, and reclassification of
+/// accounts or VAT codes already referenced by committed postings.
+const MIGRATION_V3: &str = r#"
+CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_open_fiscal_year
+BEFORE INSERT ON voucher_lines
+BEGIN
+    SELECT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM vouchers v
+            INNER JOIN fiscal_years fy ON fy.id = v.fiscal_year_id
+            WHERE v.id = NEW.voucher_id
+              AND fy.status = 'open'
+              AND v.entry_date >= fy.start_date
+              AND v.entry_date <= fy.end_date
+        )
+        THEN RAISE(ABORT, 'Voucher lines can only be inserted into vouchers within an open fiscal year')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_open_vat_period
+BEFORE INSERT ON voucher_lines
+BEGIN
+    SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM vouchers v
+            INNER JOIN vat_periods vp ON vp.fiscal_year_id = v.fiscal_year_id
+            WHERE v.id = NEW.voucher_id
+              AND vp.status = 'locked'
+              AND v.entry_date >= vp.start_date
+              AND v.entry_date <= vp.end_date
+        )
+        THEN RAISE(ABORT, 'Voucher lines cannot be inserted into a locked VAT period')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_open_fiscal_year
+BEFORE INSERT ON voucher_receipts
+BEGIN
+    SELECT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM vouchers v
+            INNER JOIN fiscal_years fy ON fy.id = v.fiscal_year_id
+            WHERE v.id = NEW.voucher_id
+              AND fy.status = 'open'
+        )
+        THEN RAISE(ABORT, 'Receipts cannot be attached to vouchers in a locked fiscal year')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_accounts_referenced_no_reclassify
+BEFORE UPDATE ON accounts
+WHEN (OLD.account_type != NEW.account_type OR OLD.report_group != NEW.report_group OR OLD.is_heading != NEW.is_heading)
+ AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = OLD.code)
+BEGIN
+    SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be reclassified (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_accounts_referenced_no_delete
+BEFORE DELETE ON accounts
+WHEN EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = OLD.code)
+BEGIN
+    SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be deleted (Kirjanpitolaki)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vat_codes_referenced_no_mutate
+BEFORE UPDATE ON vat_codes
+WHEN (OLD.rate != NEW.rate OR OLD.direction != NEW.direction)
+ AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = OLD.code)
+BEGIN
+    SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot change rate or direction (Kirjanpitolaki)');
+END;
+"#;
+
+pub const LATEST_SCHEMA_VERSION: i64 = 3;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+pub fn configure_read_only_connection(conn: &Connection) -> Result<(), StorageError> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "query_only", "ON")?;
     Ok(())
 }
 
@@ -338,6 +527,23 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v2_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    conn.execute_batch(MIGRATION_V3)?;
+
+    let v3_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v3_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }
