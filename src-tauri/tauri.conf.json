@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "kirja — Paikallinen kirjanpito (Kirjanpitolaki 1336/1997)",
+        "title": "kirja — Paikallinen kirjanpito",
         "width": 1280,
         "height": 840,
         "minWidth": 960,

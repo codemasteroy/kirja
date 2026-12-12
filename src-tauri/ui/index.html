@@ -36,6 +36,7 @@
         <button class="nav-item" data-view="reports"><kbd>F5</kbd> Raportit &amp; PDF</button>
         <button class="nav-item" data-view="import"><kbd>F6</kbd> Tuonti (.tlk / CAMT / CSV)</button>
         <button class="nav-item" data-view="audit"><kbd>F7</kbd> Tarkistus &amp; Lukitus</button>
+        <button class="nav-item" data-view="drafts"><kbd>F8</kbd> Luonnokset &amp; MCP <span id="drafts-badge" class="nav-badge hidden">0</span></button>
 
         <div class="sidebar-footer">
           <div class="shortcut-hint"><kbd>Ctrl+Enter</kbd> Tallenna tosite</div>
@@ -52,6 +53,11 @@
           <div class="view-header">
             <h1>Tositesyöttö</h1>
             <div class="balance-pill" id="balance-pill">Debet 0,00 € · Kredit 0,00 € · Erotus 0,00 €</div>
+          </div>
+
+          <div id="editing-draft-banner" class="draft-edit-banner hidden">
+            <span id="editing-draft-label">Muokataan luonnosta</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-draft-edit">Peruuta luonnoksen muokkaus</button>
           </div>
 
           <form id="voucher-form" class="card">
@@ -100,7 +106,10 @@
                 <button type="button" class="btn btn-secondary" id="btn-add-line">+ Lisää rivi (Alt+N)</button>
                 <button type="button" class="btn btn-secondary" id="btn-balance-line">Täsmäytä erotus (Alt+B)</button>
               </div>
-              <button type="submit" class="btn btn-primary" id="btn-commit-voucher">Tallenna tosite (Ctrl+Enter)</button>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary" id="btn-save-draft">Tallenna luonnoksena</button>
+                <button type="submit" class="btn btn-primary" id="btn-commit-voucher">Tallenna tosite (Ctrl+Enter)</button>
+              </div>
             </div>
           </form>
         </section>
@@ -426,6 +435,55 @@
                 <button class="btn btn-primary" id="btn-audit-new-fy">Aloita uusi tilikausi</button>
               </div>
             </div>
+          </div>
+        </section>
+        <!-- VIEW 7: Staging Drafts & MCP Assistant Integration -->
+        <section id="view-drafts" class="view">
+          <div class="view-header" style="flex-wrap: wrap;">
+            <h1>Tositeluonnokset &amp; MCP</h1>
+            <div class="btn-group" style="flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary" id="btn-refresh-drafts">Päivitä luonnokset</button>
+              <button type="button" class="btn btn-primary" id="btn-commit-all-drafts" disabled>Hyväksy kaikki valmiit</button>
+            </div>
+          </div>
+
+          <p class="muted" style="margin-top: 0;">
+            Luonnokset tallennetaan <code>.kirja</code>-tiedostoon varsinaisen muuttumattoman kirjanpidon ulkopuolelle.
+            AI-avustajat (MCP) ja tuontityökalut voivat ehdottaa kirjauksia ja liittää kuitteja tänne tarkistettavaksi ennen lopullista hyväksyntää.
+          </p>
+
+          <div id="drafts-list" class="stack" style="margin-bottom: 18px;"></div>
+
+          <div class="card mcp-config-card">
+            <div class="csv-card-head">
+              <div>
+                <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille (Claude Desktop, Cursor, T3 Code)</h2>
+                <p class="muted" style="margin: 0;">
+                  Paikallinen <code>stdio</code>-palvelin ilman pilvipalvelua. Oletustilassa AI voi lukea tarkkoja <code>Decimal</code>-raportteja ja luoda luonnoksia tänne — varsinainen kirjanpito pysyy täysin muuttumattomana, kunnes hyväksyt luonnoksen.
+                </p>
+              </div>
+            </div>
+            <div class="form-row" style="margin-top: 12px;">
+              <label>
+                Käyttöoikeustila
+                <select id="mcp-mode-select">
+                  <option value="staging" selected>Luonnokset (suositeltu — ei suoraa kirjausta)</option>
+                  <option value="readonly">Vain luku (--read-only)</option>
+                  <option value="direct">Suora kirjaus sallittu (--allow-direct-commit)</option>
+                </select>
+              </label>
+              <label>
+                Komento
+                <select id="mcp-bin-select">
+                  <option value="desktop" selected>Tämä kirja-työpöytäsovellus</option>
+                  <option value="cli">kirja CLI (PATH:ssa)</option>
+                </select>
+              </label>
+              <div class="btn-group align-end">
+                <button type="button" class="btn btn-primary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
+              </div>
+            </div>
+            <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
           </div>
         </section>
       </main>

@@ -250,3 +250,83 @@ input:focus, select:focus { outline: 2px solid #2e86de; border-color: #2e86de; }
 .receipt-preview-body iframe {
   width: 100%; height: 72vh; border: 0; background: #fff;
 }
+
+.nav-badge {
+  margin-left: auto;
+  background: #2e86de;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+.nav-item.active .nav-badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+
+.draft-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: #eef5fc;
+  border: 1px solid #b6d4f2;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.draft-source-badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #e9eff7;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.draft-status-pill {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.draft-status-pill.ready {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.draft-status-pill.invalid {
+  background: var(--err-bg);
+  color: var(--err);
+}
+
+.draft-notes {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: #f5f8fc;
+  border-radius: 0 6px 6px 0;
+  font-size: 13px;
+  color: #243242;
+}
+
+.mcp-config-card {
+  margin-top: 8px;
+}
+
+.draft-card-actions {
+  flex-shrink: 0;
+  align-self: flex-start;
+  flex-wrap: nowrap;
+}
+.draft-card-actions .btn {
+  white-space: nowrap;
+}

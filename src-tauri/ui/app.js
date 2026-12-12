@@ -8,6 +8,9 @@ const invoke = (cmd, args = {}) => {
 
 let snapshot = null;
 let pendingReceiptPaths = [];
+let editingDraftId = null;
+let editingDraftSource = null;
+let editingDraftNotes = null;
 let activePreviewReceipt = null;
 let activePreviewBlobUrl = null;
 
@@ -91,34 +94,49 @@ function closeReceiptPreview() {
 async function openReceiptPreview(receiptId) {
   try {
     const res = await invoke("get_receipt_preview", { receiptId });
-    if (activePreviewBlobUrl) {
-      URL.revokeObjectURL(activePreviewBlobUrl);
-      activePreviewBlobUrl = null;
-    }
-    activePreviewReceipt = res.meta;
-    activePreviewBlobUrl = base64ToBlobUrl(res.data_base64, res.meta.mime_type);
-
-    $("rp-title").textContent = res.meta.filename;
-    $("rp-meta").textContent = `${receiptKindLabel(res.meta.mime_type)} · ${formatByteSize(res.meta.byte_size)} · SHA-256: ${res.meta.sha256_hex}`;
-
-    const body = $("rp-body");
-    body.innerHTML = "";
-    if (res.meta.mime_type === "application/pdf") {
-      const iframe = document.createElement("iframe");
-      iframe.src = activePreviewBlobUrl;
-      iframe.title = res.meta.filename;
-      body.appendChild(iframe);
-    } else {
-      const img = document.createElement("img");
-      img.src = activePreviewBlobUrl;
-      img.alt = res.meta.filename;
-      body.appendChild(img);
-    }
-
-    $("receipt-preview-dialog").showModal();
+    showReceiptPreviewModal(res.meta, res.data_base64, true);
   } catch (err) {
     showToast(String(err), true);
   }
+}
+
+async function openStagedReceiptPreview(stagedReceiptId) {
+  try {
+    const res = await invoke("get_staged_receipt_preview", { stagedReceiptId });
+    showReceiptPreviewModal(res.meta, res.data_base64, false);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function showReceiptPreviewModal(meta, dataBase64, canExport) {
+  if (activePreviewBlobUrl) {
+    URL.revokeObjectURL(activePreviewBlobUrl);
+    activePreviewBlobUrl = null;
+  }
+  activePreviewReceipt = canExport ? meta : null;
+  activePreviewBlobUrl = base64ToBlobUrl(dataBase64, meta.mime_type);
+
+  $("rp-title").textContent = meta.filename;
+  $("rp-meta").textContent = `${receiptKindLabel(meta.mime_type)} · ${formatByteSize(meta.byte_size)} · SHA-256: ${meta.sha256_hex}`;
+  const exportBtn = $("rp-export");
+  if (exportBtn) exportBtn.classList.toggle("hidden", !canExport);
+
+  const body = $("rp-body");
+  body.innerHTML = "";
+  if (meta.mime_type === "application/pdf") {
+    const iframe = document.createElement("iframe");
+    iframe.src = activePreviewBlobUrl;
+    iframe.title = meta.filename;
+    body.appendChild(iframe);
+  } else {
+    const img = document.createElement("img");
+    img.src = activePreviewBlobUrl;
+    img.alt = meta.filename;
+    body.appendChild(img);
+  }
+
+  $("receipt-preview-dialog").showModal();
 }
 
 async function exportReceipt(meta) {
@@ -184,6 +202,8 @@ function switchView(name) {
   });
   if (name === "entry") {
     $("v-desc").focus();
+  } else if (name === "drafts") {
+    refreshMcpConfig();
   }
 }
 
@@ -196,11 +216,23 @@ function activeFiscalYear() {
   return snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
 }
 
-function applySnapshot(data) {
+function clearDraftEditingState() {
+  editingDraftId = null;
+  editingDraftSource = null;
+  editingDraftNotes = null;
+  const banner = $("editing-draft-banner");
+  if (banner) banner.classList.add("hidden");
+  const saveBtn = $("btn-save-draft");
+  if (saveBtn) saveBtn.textContent = "Tallenna luonnoksena";
+}
+
+function applySnapshot(data, opts = {}) {
+  const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
   snapshot = data;
   if (ledgerChanged) {
     pendingReceiptPaths = [];
+    clearDraftEditingState();
     renderPendingReceipts();
   }
   const fy = activeFiscalYear();
@@ -222,7 +254,8 @@ function applySnapshot(data) {
   // Disable Lock button if current period is already locked
   $("btn-lock-fy").disabled = !fy || fy.status !== "open";
 
-  // Populate voucher series
+  // Populate voucher series (preserve selection if keeping entry form)
+  const prevSeries = $("v-series").value;
   const seriesEl = $("v-series");
   seriesEl.innerHTML = "";
   const csvSeriesEl = $("csv-series");
@@ -231,6 +264,7 @@ function applySnapshot(data) {
     const opt = document.createElement("option");
     opt.value = s.code;
     opt.textContent = `${s.code} — ${s.name}`;
+    if (preserveEntryForm && s.code === prevSeries) opt.selected = true;
     seriesEl.appendChild(opt);
 
     const csvOpt = document.createElement("option");
@@ -253,7 +287,7 @@ function applySnapshot(data) {
   $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
 
   // Keep voucher date within active fiscal year range
-  if (fy) {
+  if (fy && !preserveEntryForm) {
     const curDate = $("v-date").value;
     if (!curDate || curDate < fy.start_date || curDate > fy.end_date) {
       $("v-date").value = fy.start_date;
@@ -273,7 +307,11 @@ function applySnapshot(data) {
 
   renderAccounts();
   renderJournal();
-  resetEntryLines();
+  renderDrafts();
+  refreshMcpConfig();
+  if (!preserveEntryForm) {
+    resetEntryLines();
+  }
 }
 
 function buildVatOptions() {
@@ -289,13 +327,16 @@ function buildVatOptions() {
 function addEntryLine(prefill = {}) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
-    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${prefill.account || ""}" /></td>
-    <td><input type="text" class="line-debit num" placeholder="0,00" value="${prefill.debit || ""}" /></td>
-    <td><input type="text" class="line-credit num" placeholder="0,00" value="${prefill.credit || ""}" /></td>
+    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${escapeHtml(prefill.account || "")}" /></td>
+    <td><input type="text" class="line-debit num" placeholder="0,00" value="${escapeHtml(prefill.debit || "")}" /></td>
+    <td><input type="text" class="line-credit num" placeholder="0,00" value="${escapeHtml(prefill.credit || "")}" /></td>
     <td><select class="line-vat">${buildVatOptions()}</select></td>
-    <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${prefill.desc || ""}" /></td>
+    <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${escapeHtml(prefill.desc || "")}" /></td>
     <td><button type="button" class="btn-icon" title="Poista rivi">&times;</button></td>
   `;
+  if (prefill.vat) {
+    tr.querySelector(".line-vat").value = prefill.vat;
+  }
   const debInput = tr.querySelector(".line-debit");
   const credInput = tr.querySelector(".line-credit");
   debInput.addEventListener("input", () => {
@@ -373,13 +414,7 @@ function balanceRemainingLine() {
   target.querySelector(".line-account").focus();
 }
 
-async function submitVoucher(e) {
-  if (e) e.preventDefault();
-  const fy = activeFiscalYear();
-  if (!fy) {
-    showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
-    return;
-  }
+function collectEntryFormLines() {
   const lines = [];
   for (const tr of $("v-lines-body").children) {
     const account_code = tr.querySelector(".line-account").value.trim();
@@ -392,7 +427,7 @@ async function submitVoucher(e) {
     const cents = parseCents(dRaw || cRaw);
     if (Number.isNaN(cents) || cents <= 0) {
       showToast("Virheellinen rahasumma vientirivillä.", true);
-      return;
+      return null;
     }
     let vat_rate = null;
     let vat_amount = null;
@@ -400,7 +435,6 @@ async function submitVoucher(e) {
       const vc = snapshot.vat_codes.find((v) => v.code === vatCode);
       if (vc) {
         vat_rate = vc.rate;
-        // Exact integer cent VAT calculation (rate * 10 in permille-like integer scaling)
         const rateFloatSafe = Math.round(Number(vc.rate) * 100);
         const vatCents = Math.round((cents * rateFloatSafe) / 10000);
         vat_amount = centsToDecimalString(vatCents);
@@ -416,20 +450,99 @@ async function submitVoucher(e) {
       vat_amount,
     });
   }
+  return lines;
+}
 
-  const draft = {
+async function saveCurrentAsDraft() {
+  const fy = activeFiscalYear();
+  if (!fy) {
+    showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+    return;
+  }
+  const lines = collectEntryFormLines();
+  if (!lines) return;
+
+  const input = {
     fiscal_year_id: fy.id,
     series_code: $("v-series").value,
     entry_date: $("v-date").value,
     description: $("v-desc").value.trim(),
     reference: $("v-ref").value.trim() || null,
     corrects_voucher_id: null,
+    source: editingDraftSource || "desktop",
+    notes: editingDraftNotes || null,
     lines,
   };
 
   try {
     const receiptPaths = pendingReceiptPaths.slice();
-    const committed = await invoke("commit_voucher", { draft, receiptPaths });
+    const wasEditing = Boolean(editingDraftId);
+    await invoke("save_staged_voucher", {
+      draftId: editingDraftId,
+      input,
+      receiptPaths,
+    });
+    showToast(
+      wasEditing
+        ? "Tositeluonnos päivitetty."
+        : "Tositeluonnos tallennettu (Luonnokset & MCP — F8)."
+    );
+    $("v-desc").value = "";
+    $("v-ref").value = "";
+    pendingReceiptPaths = [];
+    clearDraftEditingState();
+    renderPendingReceipts();
+    const fresh = await invoke("get_ledger_snapshot");
+    applySnapshot(fresh);
+    $("v-desc").focus();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+async function submitVoucher(e) {
+  if (e) e.preventDefault();
+  const fy = activeFiscalYear();
+  if (!fy) {
+    showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+    return;
+  }
+  const lines = collectEntryFormLines();
+  if (!lines) return;
+
+  try {
+    const receiptPaths = pendingReceiptPaths.slice();
+    let committed;
+    if (editingDraftId) {
+      // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
+      await invoke("save_staged_voucher", {
+        draftId: editingDraftId,
+        input: {
+          fiscal_year_id: fy.id,
+          series_code: $("v-series").value,
+          entry_date: $("v-date").value,
+          description: $("v-desc").value.trim(),
+          reference: $("v-ref").value.trim() || null,
+          corrects_voucher_id: null,
+          source: editingDraftSource || "desktop",
+          notes: editingDraftNotes || null,
+          lines,
+        },
+        receiptPaths,
+      });
+      committed = await invoke("commit_staged_voucher", { stagedVoucherId: editingDraftId });
+    } else {
+      const draft = {
+        fiscal_year_id: fy.id,
+        series_code: $("v-series").value,
+        entry_date: $("v-date").value,
+        description: $("v-desc").value.trim(),
+        reference: $("v-ref").value.trim() || null,
+        corrects_voucher_id: null,
+        lines,
+      };
+      committed = await invoke("commit_voucher", { draft, receiptPaths });
+    }
     const receiptNote =
       receiptPaths.length === 1
         ? " + 1 kuitti liitetty"
@@ -442,6 +555,7 @@ async function submitVoucher(e) {
     $("v-desc").value = "";
     $("v-ref").value = "";
     pendingReceiptPaths = [];
+    clearDraftEditingState();
     renderPendingReceipts();
     const fresh = await invoke("get_ledger_snapshot");
     applySnapshot(fresh);
@@ -608,6 +722,242 @@ function renderJournal() {
   }
 }
 
+function loadDraftIntoEntryForm(item) {
+  const d = item.draft;
+  editingDraftId = d.id;
+  editingDraftSource = d.source || "desktop";
+  editingDraftNotes = d.notes || null;
+  pendingReceiptPaths = [];
+  renderPendingReceipts();
+
+  $("v-series").value = d.series_code;
+  $("v-date").value = d.entry_date;
+  $("v-desc").value = d.description;
+  $("v-ref").value = d.reference || "";
+
+  $("v-lines-body").innerHTML = "";
+  for (const l of d.lines) {
+    addEntryLine({
+      account: l.account_code,
+      debit: l.side === "debit" ? l.amount.replace(".", ",") : "",
+      credit: l.side === "credit" ? l.amount.replace(".", ",") : "",
+      vat: l.vat_code || "",
+      desc: l.description || "",
+    });
+  }
+  while ($("v-lines-body").children.length < 2) {
+    addEntryLine();
+  }
+  recalcBalance();
+
+  const banner = $("editing-draft-banner");
+  const label = $("editing-draft-label");
+  if (label) {
+    const srcText = d.source ? ` (${d.source.toUpperCase()})` : "";
+    label.textContent = `Muokataan luonnosta: ${d.description}${srcText}`;
+  }
+  if (banner) banner.classList.remove("hidden");
+  const saveBtn = $("btn-save-draft");
+  if (saveBtn) saveBtn.textContent = "Päivitä luonnos";
+
+  switchView("entry");
+}
+
+function renderDrafts() {
+  const badge = $("drafts-badge");
+  const list = $("drafts-list");
+  const commitAllBtn = $("btn-commit-all-drafts");
+  if (!list) return;
+
+  const items = (snapshot && snapshot.staged_vouchers) || [];
+  if (badge) {
+    badge.textContent = String(items.length);
+    badge.classList.toggle("hidden", items.length === 0);
+  }
+
+  const readyCount = items.filter((it) => !it.validation_error).length;
+  if (commitAllBtn) {
+    commitAllBtn.disabled = readyCount === 0;
+    commitAllBtn.textContent =
+      readyCount > 0 ? `Hyväksy kaikki valmiit (${readyCount})` : "Hyväksy kaikki valmiit";
+  }
+
+  list.innerHTML = "";
+  if (!snapshot) {
+    list.innerHTML = '<div class="card muted">Avaa tai luo .kirja-tiedosto tarkastellaksesi tositeluonnoksia.</div>';
+    return;
+  }
+  if (!items.length) {
+    list.innerHTML =
+      '<div class="card muted">Ei odottavia tositeluonnoksia. Voit tallentaa luonnoksen Tositesyötöstä (F2) tai antaa AI-avustajan ehdottaa kirjauksia MCP:n kautta.</div>';
+    return;
+  }
+
+  const accMap = new Map(snapshot.accounts.map((a) => [a.code, a.name]));
+
+  for (const item of items) {
+    const d = item.draft;
+    const isValid = !item.validation_error;
+    const receipts =
+      (snapshot.staged_voucher_receipts && snapshot.staged_voucher_receipts[d.id]) || [];
+
+    const rowsHtml = d.lines
+      .map(
+        (l) => `<tr>
+          <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
+          <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
+          <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
+          <td>${escapeHtml(l.vat_code || "")}</td>
+        </tr>`
+      )
+      .join("");
+
+    const notesHtml = d.notes
+      ? `<div class="draft-notes"><strong>Huomio / perustelu:</strong> ${escapeHtml(d.notes)}</div>`
+      : "";
+
+    const receiptsHtml = receipts.length
+      ? `<div class="voucher-receipts">
+          <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length}) — siirretään kuittiholviin hyväksynnässä</div>
+          ${receipts
+            .map(
+              (r, idx) => `<div class="receipt-row">
+                <div class="receipt-row-info">
+                  <span class="receipt-kind">${escapeHtml(receiptKindLabel(r.mime_type))}</span>
+                  <strong>${escapeHtml(r.filename)}</strong>
+                  <span class="muted" style="margin:0;">${formatByteSize(r.byte_size)}</span>
+                  <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-secondary btn-sm btn-preview-staged-receipt" data-ridx="${idx}">Esikatsele</button>
+                  <button type="button" class="btn btn-secondary btn-sm btn-delete-staged-receipt" data-rid="${escapeHtml(r.id)}">Poista</button>
+                </div>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : "";
+
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      <div class="voucher-card-head">
+        <div>
+          <span class="voucher-num">${escapeHtml(d.series_code)}</span>
+          ${d.source ? `<span class="draft-source-badge">${escapeHtml(d.source)}</span>` : ""}
+          <strong>${escapeHtml(d.description)}</strong>
+          <span class="muted"> · ${escapeHtml(d.entry_date)}${d.reference ? ` · Viite: ${escapeHtml(d.reference)}` : ""}</span>
+          <div style="margin-top: 6px;">
+            <span class="draft-status-pill ${isValid ? "ready" : "invalid"}">
+              ${isValid ? `Valmis kirjattavaksi (${item.total_debit.replace(".", ",")} €)` : `Vaatii tarkistuksen: ${escapeHtml(item.validation_error)}`}
+            </span>
+          </div>
+        </div>
+        <div class="btn-group draft-card-actions">
+          <button type="button" class="btn btn-primary btn-sm btn-commit-draft" ${isValid ? "" : "disabled"}>Hyväksy ja kirjaa</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-edit-draft">Muokkaa syötössä</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-attach-staged-receipt">Liitä kuitti</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-delete-draft">Poista</button>
+        </div>
+      </div>
+      ${notesHtml}
+      <table class="data-table">
+        <thead><tr><th>Tili</th><th class="num">Debet €</th><th class="num">Kredit €</th><th>ALV</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      ${receiptsHtml}
+    `;
+
+    card.querySelector(".btn-commit-draft").addEventListener("click", async () => {
+      try {
+        const committed = await invoke("commit_staged_voucher", { stagedVoucherId: d.id });
+        showToast(
+          `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.`
+        );
+        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+
+    card.querySelector(".btn-edit-draft").addEventListener("click", () => {
+      loadDraftIntoEntryForm(item);
+    });
+
+    card.querySelector(".btn-attach-staged-receipt").addEventListener("click", async () => {
+      try {
+        const picked = await invoke("pick_open_file", {
+          title: "Valitse luonnokseen liitettävä kuitti (PDF / JPEG / PNG)",
+          filterName: "Kuitit",
+          extensions: ["pdf", "jpg", "jpeg", "png"],
+        });
+        if (!picked) return;
+        const meta = await invoke("attach_staged_receipt_file", {
+          stagedVoucherId: d.id,
+          filePath: picked,
+        });
+        showToast(`Kuitti '${meta.filename}' liitetty luonnokseen.`);
+        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+
+    card.querySelector(".btn-delete-draft").addEventListener("click", async () => {
+      try {
+        await invoke("delete_staged_voucher", { stagedVoucherId: d.id });
+        if (editingDraftId === d.id) clearDraftEditingState();
+        showToast("Luonnos poistettu.");
+        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+
+    card.querySelectorAll(".btn-preview-staged-receipt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const meta = receipts[Number(btn.dataset.ridx)];
+        if (meta) openStagedReceiptPreview(meta.id);
+      });
+    });
+
+    card.querySelectorAll(".btn-delete-staged-receipt").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await invoke("delete_staged_receipt", { stagedReceiptId: btn.dataset.rid });
+          showToast("Kuitti poistettu luonnoksesta.");
+          applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      });
+    });
+
+    list.appendChild(card);
+  }
+}
+
+async function refreshMcpConfig() {
+  const pre = $("mcp-config-pre");
+  if (!pre) return;
+  if (!snapshot) {
+    pre.textContent = "Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.";
+    return;
+  }
+  const mode = $("mcp-mode-select") ? $("mcp-mode-select").value : "staging";
+  const bin = $("mcp-bin-select") ? $("mcp-bin-select").value : "desktop";
+  try {
+    const jsonText = await invoke("get_mcp_config", {
+      readOnly: mode === "readonly",
+      allowDirectCommit: mode === "direct",
+      useDesktopBinary: bin === "desktop",
+    });
+    pre.textContent = jsonText;
+  } catch (err) {
+    pre.textContent = String(err);
+  }
+}
+
 // Event bindings
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
@@ -615,6 +965,46 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 $("btn-add-line").addEventListener("click", () => addEntryLine());
 $("btn-balance-line").addEventListener("click", balanceRemainingLine);
+$("btn-save-draft").addEventListener("click", saveCurrentAsDraft);
+$("btn-cancel-draft-edit").addEventListener("click", () => {
+  clearDraftEditingState();
+  $("v-desc").value = "";
+  $("v-ref").value = "";
+  pendingReceiptPaths = [];
+  renderPendingReceipts();
+  resetEntryLines();
+});
+$("btn-refresh-drafts").addEventListener("click", async () => {
+  if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    showToast("Luonnokset päivitetty.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("btn-commit-all-drafts").addEventListener("click", async () => {
+  if (!snapshot) return;
+  try {
+    const committed = await invoke("commit_all_staged_vouchers");
+    showToast(`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`);
+    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("mcp-mode-select").addEventListener("change", refreshMcpConfig);
+$("mcp-bin-select").addEventListener("change", refreshMcpConfig);
+$("btn-copy-mcp-config").addEventListener("click", async () => {
+  if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const text = $("mcp-config-pre").textContent || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("MCP-asetus kopioitu leikepöydälle.");
+  } catch {
+    showToast("Kopiointi epäonnistui — valitse teksti käsin.", true);
+  }
+});
 $("btn-pick-draft-receipt").addEventListener("click", async () => {
   try {
     const picked = await invoke("pick_open_file", {
@@ -1423,6 +1813,7 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "F5") { e.preventDefault(); switchView("reports"); }
   else if (e.key === "F6") { e.preventDefault(); switchView("import"); }
   else if (e.key === "F7") { e.preventDefault(); switchView("audit"); }
+  else if (e.key === "F8") { e.preventDefault(); switchView("drafts"); }
   else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
@@ -1434,6 +1825,16 @@ window.addEventListener("keydown", (e) => {
   } else if (e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
+  }
+});
+
+// Silently refresh drafts/vouchers when returning focus to the window (e.g. after an MCP agent adds drafts)
+window.addEventListener("focus", async () => {
+  if (!snapshot) return;
+  try {
+    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+  } catch {
+    // Ignore transient focus refresh errors
   }
 });
 

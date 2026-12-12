@@ -485,3 +485,153 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         "unexpected alv json: {alv_json}"
     );
 }
+
+#[test]
+fn cli_draft_commands_and_mcp_stdio_roundtrip() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("mcp_e2e.kirja");
+
+    // 1. Init ledger
+    let out = kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "MCP E2E Oy",
+            "--business-id",
+            "9876543-2",
+            "--template",
+            "liikekirjuri",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    // 2. Spawn `kirja mcp <file>` over real stdio pipes, initialize, create a staging draft, and query overview
+    let mut child = kirja_bin()
+        .args(["mcp", db.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kirja mcp");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let reqs = [
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_staged_voucher",
+                    "arguments": {
+                        "series_code": "MY",
+                        "entry_date": "2026-02-01",
+                        "description": "MCP-luonnos #1",
+                        "notes": "Ehdotettu tili 3000",
+                        "lines": [
+                            { "account_code": "1910", "side": "debit", "amount": "125.50" },
+                            { "account_code": "3000", "side": "credit", "amount": "100.00", "vat_code": "ALV255" },
+                            { "account_code": "2939", "side": "credit", "amount": "25.50" }
+                        ]
+                    }
+                }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_ledger_overview",
+                    "arguments": {}
+                }
+            }),
+        ];
+        for req in &reqs {
+            writeln!(stdin, "{}", serde_json::to_string(req).unwrap()).unwrap();
+        }
+    }
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "kirja mcp exited non-zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "expected 3 JSON-RPC responses, got: {stdout}"
+    );
+
+    let r1: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r1["result"]["serverInfo"]["name"], "kirja");
+
+    let r2: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(r2["result"]["isError"], false);
+    let draft_id = r2["result"]["structuredContent"]["staged_voucher"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let r3: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+    assert_eq!(r3["result"]["structuredContent"]["total_pending_drafts"], 1);
+
+    // 3. Human reviews and commits the MCP-created draft via `kirja draft list` & `kirja draft commit`
+    let list_out = kirja_bin()
+        .args(["draft", "list", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_str = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_str.contains("MCP-luonnos #1"));
+    assert!(list_str.contains("src=mcp"));
+
+    let commit_out = kirja_bin()
+        .args(["draft", "commit", db.to_str().unwrap(), "--id", &draft_id])
+        .output()
+        .unwrap();
+    assert!(
+        commit_out.status.success(),
+        "draft commit failed: {}",
+        String::from_utf8_lossy(&commit_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&commit_out.stdout).contains("MY-0001"));
+
+    // 4. Verify `kirja mcp --print-config` outputs valid mcpServers JSON
+    let cfg_out = kirja_bin()
+        .args(["mcp", db.to_str().unwrap(), "--print-config"])
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&cfg_out.stdout)).unwrap();
+    assert!(cfg_json["mcpServers"]["kirja"]["args"].is_array());
+
+    // 5. Final integrity check passes
+    let check_out = kirja_bin()
+        .args(["check", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(check_out.status.success());
+}

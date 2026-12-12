@@ -31,4 +31,7 @@ pub enum StorageError {
 
     #[error("VAT period {start}..={end} overlaps an existing locked VAT period")]
     OverlappingVatPeriod { start: String, end: String },
+
+    #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
+    StagedVoucherAlreadyCommitted(String),
 }

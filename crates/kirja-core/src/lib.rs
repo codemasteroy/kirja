@@ -10,6 +10,7 @@ pub use error::DomainError;
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,
     PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
     TemplateKind, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
     VoucherSeries,
 };

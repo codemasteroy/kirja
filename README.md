@@ -27,7 +27,8 @@
   - *Tuloslaskelma* (Income Statement)
   - *Tase* (Balance Sheet, with verified *Vastaavaa == Vastattavaa* check)
   - *ALV-laskelma* (OmaVero VAT Summary)
-- **Keyboard-First Desktop UI (Tauri v2):** Rapid Tappio-style bookkeeping with function keys (`F2`–`F7`), `Ctrl+Enter` voucher commit, `Alt+N` add posting line, and `Alt+B` auto-balance difference.
+- **Keyboard-First Desktop UI (Tauri v2):** Rapid Tappio-style bookkeeping with function keys (`F2`–`F8`), `Ctrl+Enter` voucher commit, `Alt+N` add posting line, and `Alt+B` auto-balance difference.
+- **Staging Drafts (*Tositeluonnokset*) & Local MCP Server:** Mutable staging drafts live cleanly outside the immutable statutory ledger so AI assistants (Claude Desktop, Cursor, T3 Code) can query exact `Decimal` reports and propose categorized vouchers + receipts via local `stdio` MCP (`kirja mcp` or `kirja-desktop mcp`), while the human bookkeeper reviews and commits them in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
 
 ## Workspace Layout
 
@@ -41,8 +42,9 @@
 │   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
 │   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML, & configurable CSV parsers
 │   ├── kirja-reports/        # Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma + Typst PDF
-│   └── kirja-cli/            # `kirja` CLI (`init`, `voucher`, `import-csv`, `import-camt`, `import-tlk`, `new-period`, `lock-*`, `check`, `report`)
-└── src-tauri/                # Tauri v2 desktop application + keyboard-first UI
+│   ├── kirja-mcp/            # Local stdio Model Context Protocol (MCP) server for AI assistants
+│   └── kirja-cli/            # `kirja` CLI (`init`, `voucher`, `draft`, `mcp`, `import-*`, `new-period`, `lock-*`, `check`, `report`)
+└── src-tauri/                # Tauri v2 desktop application + keyboard-first UI (also supports `kirja-desktop mcp`)
 ```
 
 ## Quickstart (CLI)
@@ -93,7 +95,22 @@ cargo run -p kirja-cli -- check yritys.kirja
 cargo run -p kirja-cli -- report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
 cargo run -p kirja-cli -- report yritys.kirja --type tase --format pdf --output tase.pdf
 cargo run -p kirja-cli -- report yritys.kirja --type alv --format pdf --output alv.pdf
+
+# 8. Manage staging drafts (tositeluonnokset) & run the local stdio MCP server
+cargo run -p kirja-cli -- draft list yritys.kirja
+cargo run -p kirja-cli -- draft commit yritys.kirja --all
+cargo run -p kirja-cli -- mcp yritys.kirja --print-config
 ```
+
+## Local MCP Server (AI Assistants)
+
+Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a 100% local `stdio` Model Context Protocol (MCP) server with zero cloud dependencies:
+
+- **Default mode (recommended):** Read-only on the immutable statutory ledger; AI assistants can query exact `Decimal` reports (`Tuloslaskelma`, `Tase`, `ALV-laskelma`), inspect bank statements, compute exact VAT splits, and create/edit **mutable staging drafts** (*tositeluonnokset*) with embedded receipts for human approval in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
+- **`--read-only`:** Strictly read-only (disables staging drafts and PDF exports).
+- **`--allow-direct-commit`:** Opt-in flag enabling direct voucher commits, reversals, and receipt attachments. Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
+
+Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, or T3 Code via `kirja mcp yritys.kirja --print-config` (or copy it directly from the **`F8` Luonnokset & MCP** tab in the desktop app).
 
 ## Desktop Application
 
@@ -125,6 +142,11 @@ Dynamic CSV column header selection, default accounts & VAT setup, and an intera
 
 ![CSV Bank Statement Import](docs/screenshots/04-csv-import.png)
 
+#### Staging Drafts & Local MCP Server (*Luonnokset & MCP* — `F8`)
+Review AI-proposed or saved voucher drafts with rationale notes, live Kirjanpitolaki validation, staged PDF/JPEG/PNG receipts, one-click approval into the immutable ledger, and a built-in `mcpServers` JSON config generator:
+
+![Staging Drafts and MCP Server (Luonnokset & MCP)](docs/screenshots/05-drafts-mcp.png)
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -135,6 +157,7 @@ Dynamic CSV column header selection, default accounts & VAT setup, and an intera
 | `F5` | Statutory reports & offline Typst PDF (*Raportit & PDF*) |
 | `F6` | Importers — CSV, CAMT.053, & Tappio `.tlk` (*Tuonti*) |
 | `F7` | Integrity audit & period locking (*Tarkistus & Lukitus*) |
+| `F8` | Staging drafts & MCP assistant config (*Luonnokset & MCP*) |
 | `Ctrl+Enter` | Commit voucher |
 | `Alt+N` | Add posting line |
 | `Alt+B` | Auto-balance remaining debit/credit difference |
