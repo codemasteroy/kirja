@@ -596,8 +596,40 @@ fn commit_staged_voucher(
         .map_err(|e| e.to_string())
 }
 
+fn commit_staged_vouchers_in_store(
+    store: &mut LedgerStore,
+    target_fy_id: &str,
+    only_ids: Option<&HashSet<String>>,
+) -> Result<Vec<Voucher>, String> {
+    let pending = store
+        .list_staged_vouchers(Some(target_fy_id), Some(StagedVoucherStatus::Pending))
+        .map_err(|e| e.to_string())?;
+
+    let mut committed = Vec::new();
+    for draft in pending {
+        if let Some(allowed) = only_ids {
+            if !allowed.contains(&draft.id) {
+                continue;
+            }
+        }
+        if store
+            .validate_voucher_draft(&draft.to_voucher_draft())
+            .is_ok()
+        {
+            let v = store
+                .commit_staged_voucher(&draft.id)
+                .map_err(|e| e.to_string())?;
+            committed.push(v);
+        }
+    }
+    Ok(committed)
+}
+
 #[tauri::command]
-fn commit_all_staged_vouchers(state: State<'_, AppState>) -> Result<Vec<Voucher>, String> {
+fn commit_all_staged_vouchers(
+    state: State<'_, AppState>,
+    staged_voucher_ids: Option<Vec<String>>,
+) -> Result<Vec<Voucher>, String> {
     let (_path, mut store) = open_active(&state)?;
     let preferred_fy = current_fy_id(&state);
     let fys = store.list_fiscal_years().map_err(|e| e.to_string())?;
@@ -611,23 +643,8 @@ fn commit_all_staged_vouchers(state: State<'_, AppState>) -> Result<Vec<Voucher>
         })
         .ok_or_else(|| "Ei aktiivista tilikautta.".to_string())?;
 
-    let pending = store
-        .list_staged_vouchers(Some(&target_fy_id), Some(StagedVoucherStatus::Pending))
-        .map_err(|e| e.to_string())?;
-
-    let mut committed = Vec::new();
-    for draft in pending {
-        if store
-            .validate_voucher_draft(&draft.to_voucher_draft())
-            .is_ok()
-        {
-            let v = store
-                .commit_staged_voucher(&draft.id)
-                .map_err(|e| e.to_string())?;
-            committed.push(v);
-        }
-    }
-    Ok(committed)
+    let allowed_ids = staged_voucher_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
+    commit_staged_vouchers_in_store(&mut store, &target_fy_id, allowed_ids.as_ref())
 }
 
 #[tauri::command]
@@ -1354,7 +1371,70 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_base64;
+    use std::collections::HashSet;
+
+    use chrono::NaiveDate;
+    use kirja_core::{
+        Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind, VoucherLineDraft,
+    };
+    use kirja_storage::{InitLedgerParams, LedgerStore};
+    use rust_decimal::Decimal;
+
+    use super::{commit_staged_vouchers_in_store, encode_base64};
+
+    fn make_test_store() -> (LedgerStore, String) {
+        let store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Testi Oy".to_string(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "Tilikausi 2026".to_string(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        })
+        .expect("in-memory ledger");
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+        (store, fy_id)
+    }
+
+    fn stage_sample(store: &mut LedgerStore, fy_id: &str, desc: &str, balanced: bool) -> String {
+        let credit_amt = if balanced {
+            Decimal::new(1000, 2)
+        } else {
+            Decimal::new(500, 2)
+        };
+        let input = StagedVoucherInput {
+            fiscal_year_id: fy_id.to_string(),
+            series_code: "PA".to_string(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+            description: desc.to_string(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: Some("test".to_string()),
+            notes: None,
+            lines: vec![
+                VoucherLineDraft {
+                    account_code: "8790".to_string(),
+                    side: Side::Debit,
+                    amount: Decimal::new(1000, 2),
+                    vat_code: None,
+                    vat_rate: None,
+                    vat_amount: None,
+                    description: None,
+                },
+                VoucherLineDraft {
+                    account_code: "1910".to_string(),
+                    side: Side::Credit,
+                    amount: credit_amt,
+                    vat_code: None,
+                    vat_rate: None,
+                    vat_amount: None,
+                    description: None,
+                },
+            ],
+        };
+        store.create_staged_voucher(input).unwrap().id
+    }
 
     #[test]
     fn encodes_rfc4648_base64_vectors() {
@@ -1365,5 +1445,47 @@ mod tests {
         assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
         assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn commit_staged_vouchers_respects_visible_id_filter_and_leaves_unseen_drafts_pending() {
+        let (mut store, fy_id) = make_test_store();
+        let visible_valid = stage_sample(&mut store, &fy_id, "Visible valid", true);
+        let visible_invalid = stage_sample(&mut store, &fy_id, "Visible invalid", false);
+        let unseen_new = stage_sample(&mut store, &fy_id, "Arrived after UI render", true);
+
+        let allowed: HashSet<String> = [visible_valid.clone(), visible_invalid.clone()]
+            .into_iter()
+            .collect();
+        let committed =
+            commit_staged_vouchers_in_store(&mut store, &fy_id, Some(&allowed)).unwrap();
+
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0].description, "Visible valid");
+
+        let still_pending = store
+            .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
+            .unwrap();
+        let pending_ids: HashSet<String> = still_pending.into_iter().map(|d| d.id).collect();
+        assert!(pending_ids.contains(&visible_invalid));
+        assert!(pending_ids.contains(&unseen_new));
+        assert!(!pending_ids.contains(&visible_valid));
+    }
+
+    #[test]
+    fn commit_staged_vouchers_without_filter_commits_all_valid_pending() {
+        let (mut store, fy_id) = make_test_store();
+        stage_sample(&mut store, &fy_id, "Draft 1", true);
+        stage_sample(&mut store, &fy_id, "Draft 2", true);
+        stage_sample(&mut store, &fy_id, "Draft invalid", false);
+
+        let committed = commit_staged_vouchers_in_store(&mut store, &fy_id, None).unwrap();
+        assert_eq!(committed.len(), 2);
+
+        let remaining = store
+            .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].description, "Draft invalid");
     }
 }
