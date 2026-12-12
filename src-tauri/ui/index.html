@@ -68,7 +68,7 @@
               </label>
               <label>
                 Päivämäärä
-                <input type="date" id="v-date" required />
+                <input type="text" id="v-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
               </label>
               <label class="grow">
                 Selite
@@ -203,11 +203,11 @@
               <div class="account-detail-filters">
                 <label>
                   Alkupvm
-                  <input type="date" id="ad-start-date" />
+                  <input type="text" id="ad-start-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
                 </label>
                 <label>
                   Loppupvm
-                  <input type="date" id="ad-end-date" />
+                  <input type="text" id="ad-end-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
                 </label>
                 <label class="grow">
                   Suodata tapahtumia
@@ -260,11 +260,11 @@
               </label>
               <label>
                 Alkupvm (valinnainen)
-                <input type="date" id="rep-start" />
+                <input type="text" id="rep-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
               <label>
                 Loppupvm (valinnainen)
-                <input type="date" id="rep-end" />
+                <input type="text" id="rep-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
               <div class="btn-group align-end" style="flex-wrap: wrap;">
                 <button class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
@@ -514,8 +514,8 @@
               <h2>Lukitse ALV-verokausi</h2>
               <p class="muted">Lukitulle ALV-kaudelle ei voi enää tehdä kirjauksia (varmistettu SQLite-triggerillä).</p>
               <div class="form-row">
-                <label>Alku <input type="date" id="lock-vat-start" /></label>
-                <label>Loppu <input type="date" id="lock-vat-end" /></label>
+                <label>Alku <input type="text" id="lock-vat-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
+                <label>Loppu <input type="text" id="lock-vat-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
               </div>
               <button class="btn btn-danger" id="btn-lock-vat">Lukitse ALV-kausi</button>
             </div>
@@ -608,8 +608,8 @@
       </label>
       <div class="form-row">
         <label>Tilikauden nimi <input type="text" id="nl-fy-name" value="Tilikausi 2026" required /></label>
-        <label>Alku <input type="date" id="nl-fy-start" value="2026-01-01" required /></label>
-        <label>Loppu <input type="date" id="nl-fy-end" value="2026-12-31" required /></label>
+        <label>Alku <input type="text" id="nl-fy-start" class="fi-date" data-fi-date value="01.01.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
+        <label>Loppu <input type="text" id="nl-fy-end" class="fi-date" data-fi-date value="31.12.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
       </div>
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="nl-cancel">Peruuta</button>
@@ -625,8 +625,8 @@
       <p class="muted">Luo uusi avoin tilikausi samaan .kirja-tiedostoon. Voit siirtää edellisen tilikauden taseen loppusaldot ja tuloksen automaattisesti tilinavaustositteeksi (TP-0001).</p>
       <label>Tilikauden nimi <input type="text" id="nfy-name" required placeholder="Tilikausi 2026" /></label>
       <div class="form-row">
-        <label>Alkupäivä <input type="date" id="nfy-start" required /></label>
-        <label>Loppupäivä <input type="date" id="nfy-end" required /></label>
+        <label>Alkupäivä <input type="text" id="nfy-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
+        <label>Loppupäivä <input type="text" id="nfy-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
       </div>
       <label class="checkbox-row">
         <input type="checkbox" id="nfy-carry" checked />

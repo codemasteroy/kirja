@@ -229,6 +229,366 @@ function normalSideLabelFi(accountType) {
   return accountType === "asset" || accountType === "expense" ? "Debet" : "Kredit";
 }
 
+// =========================================================================
+// Finnish Date Helpers (pp.kk.vvvv) & Monday-first Calendar Popover
+// =========================================================================
+const FI_MONTH_NAMES = [
+  "Tammikuu", "Helmikuu", "Maaliskuu", "Huhtikuu", "Toukokuu", "Kesäkuu",
+  "Heinäkuu", "Elokuu", "Syyskuu", "Lokakuu", "Marraskuu", "Joulukuu",
+];
+const FI_DOW_LABELS = ["Ma", "Ti", "Ke", "To", "Pe", "La", "Su"];
+const CALENDAR_ICON_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function makeIsoDate(y, m, d) {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  if (y < 1900 || y > 2199 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return `${String(y).padStart(4, "0")}-${pad2(m)}-${pad2(d)}`;
+}
+
+function formatDateFi(isoDate) {
+  if (!isoDate) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate).trim());
+  if (!m) return String(isoDate);
+  return `${m[3]}.${m[2]}.${m[1]}`;
+}
+
+function defaultFiYear() {
+  const fy = typeof activeFiscalYear === "function" ? activeFiscalYear() : null;
+  if (fy && fy.start_date && /^\d{4}-/.test(fy.start_date)) {
+    return Number(fy.start_date.slice(0, 4));
+  }
+  return new Date().getFullYear();
+}
+
+function parseFiDateToIso(raw, fallbackYear) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+
+  // ISO fallback: YYYY-MM-DD
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (m) {
+    return makeIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+
+  // Finnish D.M.YYYY or D.M.YY
+  m = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(s);
+  if (m) {
+    const day = Number(m[1]);
+    const month = Number(m[2]);
+    let year = Number(m[3]);
+    if (m[3].length === 2) year += 2000;
+    return makeIsoDate(year, month, day);
+  }
+
+  // Short Finnish D.M or D.M. -> uses active fiscal year (or current year)
+  m = /^(\d{1,2})\.(\d{1,2})\.?$/.exec(s);
+  if (m) {
+    const year = fallbackYear || defaultFiYear();
+    return makeIsoDate(year, Number(m[2]), Number(m[1]));
+  }
+
+  return null;
+}
+
+function setDateInputIso(el, isoDate) {
+  if (!el) return;
+  el.value = isoDate ? formatDateFi(isoDate) : "";
+  el.classList.remove("invalid-date");
+}
+
+function optionalDateInputIso(el, label = "päivämäärä") {
+  if (!el) return null;
+  const raw = el.value.trim();
+  if (!raw) {
+    el.classList.remove("invalid-date");
+    return null;
+  }
+  const iso = parseFiDateToIso(raw);
+  if (!iso) {
+    el.classList.add("invalid-date");
+    throw new Error(`Virheellinen ${label}: '${raw}'. Käytä suomalaista muotoa pp.kk.vvvv (esim. 15.01.2026).`);
+  }
+  el.value = formatDateFi(iso);
+  el.classList.remove("invalid-date");
+  return iso;
+}
+
+function requireDateInputIso(el, label = "päivämäärä") {
+  const iso = optionalDateInputIso(el, label);
+  if (!iso) {
+    if (el) el.classList.add("invalid-date");
+    throw new Error(`Anna ${label} muodossa pp.kk.vvvv (esim. 15.01.2026).`);
+  }
+  return iso;
+}
+
+let fiDpEl = null;
+let fiDpTarget = null;
+let fiDpYear = new Date().getFullYear();
+let fiDpMonth = new Date().getMonth();
+
+function ensureFiDatePickerEl() {
+  if (!fiDpEl) {
+    fiDpEl = document.createElement("div");
+    fiDpEl.id = "fi-datepicker";
+    fiDpEl.className = "fi-datepicker hidden";
+    fiDpEl.setAttribute("role", "dialog");
+    fiDpEl.setAttribute("aria-label", "Valitse päivämäärä");
+    fiDpEl.addEventListener("mousedown", (e) => {
+      // Keep focus clean while interacting with calendar buttons
+      if (e.target.closest("button")) e.preventDefault();
+    });
+    document.body.appendChild(fiDpEl);
+  }
+  return fiDpEl;
+}
+
+function closeFiDatePicker() {
+  if (fiDpEl) fiDpEl.classList.add("hidden");
+  fiDpTarget = null;
+}
+
+function positionFiDatePicker() {
+  if (!fiDpEl || !fiDpTarget || fiDpEl.classList.contains("hidden")) return;
+  const rect = fiDpTarget.getBoundingClientRect();
+  const dpW = 256;
+  const dpH = fiDpEl.offsetHeight || 290;
+  let left = rect.left;
+  if (left + dpW > window.innerWidth - 8) {
+    left = Math.max(8, window.innerWidth - dpW - 8);
+  }
+  let top = rect.bottom + 4;
+  if (top + dpH > window.innerHeight - 8 && rect.top - dpH - 4 >= 8) {
+    top = rect.top - dpH - 4;
+  }
+  fiDpEl.style.left = `${Math.round(left)}px`;
+  fiDpEl.style.top = `${Math.round(top)}px`;
+}
+
+function renderFiDatePicker() {
+  const dp = ensureFiDatePickerEl();
+  const selectedIso = fiDpTarget ? parseFiDateToIso(fiDpTarget.value) : null;
+  const now = new Date();
+  const todayIso = makeIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate());
+
+  const firstOfMonth = new Date(Date.UTC(fiDpYear, fiDpMonth, 1));
+  // Monday-first offset: Mon=0 .. Sun=6
+  const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(fiDpYear, fiDpMonth + 1, 0)).getUTCDate();
+  const prevMonthDays = new Date(Date.UTC(fiDpYear, fiDpMonth, 0)).getUTCDate();
+
+  const cells = [];
+  for (let i = startOffset - 1; i >= 0; i--) {
+    const d = prevMonthDays - i;
+    const dt = new Date(Date.UTC(fiDpYear, fiDpMonth - 1, d));
+    cells.push({
+      iso: makeIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate()),
+      day: d,
+      outside: true,
+    });
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    cells.push({
+      iso: makeIsoDate(fiDpYear, fiDpMonth + 1, d),
+      day: d,
+      outside: false,
+    });
+  }
+  const trailing = (7 - (cells.length % 7)) % 7;
+  for (let d = 1; d <= trailing; d++) {
+    const dt = new Date(Date.UTC(fiDpYear, fiDpMonth + 1, d));
+    cells.push({
+      iso: makeIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate()),
+      day: d,
+      outside: true,
+    });
+  }
+
+  const isOptional = fiDpTarget && !fiDpTarget.required;
+  dp.innerHTML = `
+    <div class="fi-dp-head">
+      <button type="button" class="fi-dp-nav" data-nav="-1" title="Edellinen kuukausi">&lsaquo;</button>
+      <span class="fi-dp-title">${escapeHtml(FI_MONTH_NAMES[fiDpMonth])} ${fiDpYear}</span>
+      <button type="button" class="fi-dp-nav" data-nav="1" title="Seuraava kuukausi">&rsaquo;</button>
+    </div>
+    <div class="fi-dp-grid">
+      ${FI_DOW_LABELS.map((l) => `<span class="fi-dp-dow">${l}</span>`).join("")}
+      ${cells
+        .map((c) => {
+          const cls = [
+            "fi-dp-day",
+            c.outside ? "outside" : "",
+            c.iso === todayIso ? "today" : "",
+            c.iso === selectedIso ? "selected" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return `<button type="button" class="${cls}" data-iso="${c.iso}">${c.day}</button>`;
+        })
+        .join("")}
+    </div>
+    <div class="fi-dp-foot">
+      <button type="button" class="fi-dp-action" data-action="today">Tänään</button>
+      ${isOptional ? '<button type="button" class="fi-dp-action" data-action="clear">Tyhjennä</button>' : "<span></span>"}
+    </div>
+  `;
+
+  dp.querySelectorAll(".fi-dp-nav").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const delta = Number(btn.dataset.nav);
+      const dt = new Date(Date.UTC(fiDpYear, fiDpMonth + delta, 1));
+      fiDpYear = dt.getUTCFullYear();
+      fiDpMonth = dt.getUTCMonth();
+      renderFiDatePicker();
+    });
+  });
+
+  dp.querySelectorAll(".fi-dp-day").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!fiDpTarget) return;
+      const target = fiDpTarget;
+      setDateInputIso(target, btn.dataset.iso);
+      closeFiDatePicker();
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      target.focus();
+    });
+  });
+
+  const todayBtn = dp.querySelector('[data-action="today"]');
+  if (todayBtn) {
+    todayBtn.addEventListener("click", () => {
+      if (!fiDpTarget) return;
+      const target = fiDpTarget;
+      setDateInputIso(target, todayIso);
+      closeFiDatePicker();
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      target.focus();
+    });
+  }
+
+  const clearBtn = dp.querySelector('[data-action="clear"]');
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      if (!fiDpTarget) return;
+      const target = fiDpTarget;
+      setDateInputIso(target, "");
+      closeFiDatePicker();
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      target.focus();
+    });
+  }
+
+  positionFiDatePicker();
+}
+
+function openFiDatePicker(input) {
+  const dp = ensureFiDatePickerEl();
+  if (fiDpTarget === input && !dp.classList.contains("hidden")) {
+    closeFiDatePicker();
+    return;
+  }
+  // Mount inside an open <dialog> top-layer when applicable so backdrop doesn't obscure it
+  const parentDialog = input.closest("dialog[open]");
+  const host = parentDialog || document.body;
+  if (dp.parentElement !== host) {
+    host.appendChild(dp);
+  }
+
+  fiDpTarget = input;
+  const parsed = parseFiDateToIso(input.value);
+  const fy = typeof activeFiscalYear === "function" ? activeFiscalYear() : null;
+  const seedIso = parsed || (fy ? fy.start_date : null);
+  if (seedIso) {
+    fiDpYear = Number(seedIso.slice(0, 4));
+    fiDpMonth = Number(seedIso.slice(5, 7)) - 1;
+  } else {
+    const now = new Date();
+    fiDpYear = now.getFullYear();
+    fiDpMonth = now.getMonth();
+  }
+
+  dp.classList.remove("hidden");
+  renderFiDatePicker();
+}
+
+function enhanceFiDateInput(input) {
+  if (!input || input.dataset.fiDateInit === "1") return;
+  input.dataset.fiDateInit = "1";
+
+  const wrap = document.createElement("span");
+  wrap.className = "fi-date-wrap";
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(input);
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "fi-date-btn";
+  btn.title = "Valitse päivämäärä kalenterista";
+  btn.setAttribute("aria-label", "Valitse päivämäärä kalenterista");
+  btn.innerHTML = CALENDAR_ICON_SVG;
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openFiDatePicker(input);
+  });
+  wrap.appendChild(btn);
+
+  input.addEventListener("blur", () => {
+    const raw = input.value.trim();
+    if (!raw) {
+      input.classList.remove("invalid-date");
+      return;
+    }
+    const iso = parseFiDateToIso(raw);
+    if (iso) {
+      input.value = formatDateFi(iso);
+      input.classList.remove("invalid-date");
+    } else {
+      input.classList.add("invalid-date");
+    }
+  });
+  input.addEventListener("input", () => {
+    input.classList.remove("invalid-date");
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !input.form) {
+      e.preventDefault();
+      const raw = input.value.trim();
+      const iso = parseFiDateToIso(raw);
+      if (iso) {
+        input.value = formatDateFi(iso);
+        input.classList.remove("invalid-date");
+      }
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+}
+
+function initFiDateInputs() {
+  document.querySelectorAll("input[data-fi-date]").forEach(enhanceFiDateInput);
+  document.addEventListener("mousedown", (e) => {
+    if (!fiDpEl || fiDpEl.classList.contains("hidden")) return;
+    if (fiDpEl.contains(e.target)) return;
+    if (fiDpTarget && fiDpTarget.closest(".fi-date-wrap")?.contains(e.target)) return;
+    closeFiDatePicker();
+  });
+  window.addEventListener("resize", positionFiDatePicker);
+  window.addEventListener("scroll", positionFiDatePicker, true);
+}
+
 function switchView(name) {
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
@@ -296,8 +656,8 @@ function applySnapshot(data, opts = {}) {
     renderPendingReceipts();
     closeAccountDetail();
   } else if (fyChanged && selectedAccountCode) {
-    if ($("ad-start-date")) $("ad-start-date").value = "";
-    if ($("ad-end-date")) $("ad-end-date").value = "";
+    setDateInputIso($("ad-start-date"), "");
+    setDateInputIso($("ad-end-date"), "");
   }
   const fy = activeFiscalYear();
   $("org-subtitle").textContent = `${data.organization.name} — ${data.file_path}`;
@@ -359,9 +719,9 @@ function applySnapshot(data, opts = {}) {
 
   // Keep voucher date within active fiscal year range
   if (fy && !preserveEntryForm) {
-    const curDate = $("v-date").value;
+    const curDate = parseFiDateToIso($("v-date").value);
     if (!curDate || curDate < fy.start_date || curDate > fy.end_date) {
-      $("v-date").value = fy.start_date;
+      setDateInputIso($("v-date"), fy.start_date);
     }
   }
 
@@ -559,10 +919,18 @@ async function saveCurrentAsDraft() {
   const lines = collectEntryFormLines();
   if (!lines) return;
 
+  let entryDate;
+  try {
+    entryDate = requireDateInputIso($("v-date"), "päivämäärä");
+  } catch (err) {
+    showToast(err.message || String(err), true);
+    return;
+  }
+
   const input = {
     fiscal_year_id: fy.id,
     series_code: $("v-series").value,
-    entry_date: $("v-date").value,
+    entry_date: entryDate,
     description: $("v-desc").value.trim(),
     reference: $("v-ref").value.trim() || null,
     corrects_voucher_id: null,
@@ -608,6 +976,7 @@ async function submitVoucher(e) {
   if (!lines) return;
 
   try {
+    const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
     const receiptPaths = pendingReceiptPaths.slice();
     let committed;
     if (editingDraftId) {
@@ -617,7 +986,7 @@ async function submitVoucher(e) {
         input: {
           fiscal_year_id: fy.id,
           series_code: $("v-series").value,
-          entry_date: $("v-date").value,
+          entry_date: entryDate,
           description: $("v-desc").value.trim(),
           reference: $("v-ref").value.trim() || null,
           corrects_voucher_id: null,
@@ -632,7 +1001,7 @@ async function submitVoucher(e) {
       const draft = {
         fiscal_year_id: fy.id,
         series_code: $("v-series").value,
-        entry_date: $("v-date").value,
+        entry_date: entryDate,
         description: $("v-desc").value.trim(),
         reference: $("v-ref").value.trim() || null,
         corrects_voucher_id: null,
@@ -670,8 +1039,8 @@ function closeAccountDetail() {
   const panel = $("account-detail-panel");
   if (layout) layout.classList.remove("has-detail");
   if (panel) panel.classList.add("hidden");
-  if ($("ad-start-date")) $("ad-start-date").value = "";
-  if ($("ad-end-date")) $("ad-end-date").value = "";
+  setDateInputIso($("ad-start-date"), "");
+  setDateInputIso($("ad-end-date"), "");
   if ($("ad-entry-filter")) $("ad-entry-filter").value = "";
   document.querySelectorAll("#accounts-tbody tr.account-row.selected").forEach((r) => {
     r.classList.remove("selected");
@@ -715,8 +1084,19 @@ async function loadAccountLedger(opts = {}) {
     statusEl.classList.remove("hidden");
   }
 
-  const startDate = $("ad-start-date")?.value || null;
-  const endDate = $("ad-end-date")?.value || null;
+  let startDate;
+  let endDate;
+  try {
+    startDate = optionalDateInputIso($("ad-start-date"), "alkupäivämäärä");
+    endDate = optionalDateInputIso($("ad-end-date"), "loppupäivämäärä");
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = err.message || String(err);
+      statusEl.classList.remove("hidden");
+    }
+    if (!silent) showToast(err.message || String(err), true);
+    return;
+  }
 
   try {
     const data = await invoke("get_account_ledger", {
@@ -759,7 +1139,7 @@ function renderAccountDetail() {
     `Normaalisaldo: ${normalSideLabelFi(acc.account_type)}`,
   ];
   if (acc.default_vat_code) metaParts.push(`Oletus-ALV: ${acc.default_vat_code}`);
-  metaParts.push(`${data.fiscal_year_name} (${data.start_date} – ${data.end_date})`);
+  metaParts.push(`${data.fiscal_year_name} (${formatDateFi(data.start_date)} – ${formatDateFi(data.end_date)})`);
   $("ad-meta").textContent = metaParts.join(" · ");
 
   $("ad-kpi-count").textContent = String(data.entries.length);
@@ -774,7 +1154,7 @@ function renderAccountDetail() {
     (fy && data.start_date > fy.start_date) || !isZeroDecimal(data.opening_balance);
   if (openingBanner) {
     if (showOpening) {
-      openingBanner.innerHTML = `Alkusaldo ennen <strong>${escapeHtml(data.start_date)}</strong>: <strong class="num">${escapeHtml(formatDecimalFi(data.opening_balance))} €</strong>`;
+      openingBanner.innerHTML = `Alkusaldo ennen <strong>${escapeHtml(formatDateFi(data.start_date))}</strong>: <strong class="num">${escapeHtml(formatDecimalFi(data.opening_balance))} €</strong>`;
       openingBanner.classList.remove("hidden");
     } else {
       openingBanner.classList.add("hidden");
@@ -828,7 +1208,7 @@ function renderAccountDetail() {
     const balNeg = String(e.running_balance).startsWith("-");
 
     tr.innerHTML = `
-      <td style="white-space:nowrap;">${escapeHtml(e.entry_date)}</td>
+      <td style="white-space:nowrap;">${escapeHtml(formatDateFi(e.entry_date))}</td>
       <td><button type="button" class="voucher-jump-btn" title="Avaa tosite Päiväkirjassa">${escapeHtml(e.voucher_number)}</button></td>
       <td>${escapeHtml(e.voucher_description)}${tagsHtml}${subHtml}</td>
       <td>${escapeHtml(e.vat_code || "")}</td>
@@ -1028,7 +1408,7 @@ function renderJournal() {
         <div>
           <span class="voucher-num">${escapeHtml(num)}</span>
           <strong>${escapeHtml(v.description)}</strong>
-          <span class="muted"> · ${escapeHtml(v.entry_date)}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
+          <span class="muted"> · ${escapeHtml(formatDateFi(v.entry_date))}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
         </div>
         <div class="btn-group">
           <button class="btn btn-secondary btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
@@ -1116,7 +1496,7 @@ function loadDraftIntoEntryForm(item) {
   renderPendingReceipts();
 
   $("v-series").value = d.series_code;
-  $("v-date").value = d.entry_date;
+  setDateInputIso($("v-date"), d.entry_date);
   $("v-desc").value = d.description;
   $("v-ref").value = d.reference || "";
 
@@ -1231,7 +1611,7 @@ function renderDrafts() {
           <span class="voucher-num">${escapeHtml(d.series_code)}</span>
           ${d.source ? `<span class="draft-source-badge">${escapeHtml(d.source)}</span>` : ""}
           <strong>${escapeHtml(d.description)}</strong>
-          <span class="muted"> · ${escapeHtml(d.entry_date)}${d.reference ? ` · Viite: ${escapeHtml(d.reference)}` : ""}</span>
+          <span class="muted"> · ${escapeHtml(formatDateFi(d.entry_date))}${d.reference ? ` · Viite: ${escapeHtml(d.reference)}` : ""}</span>
           <div style="margin-top: 6px;">
             <span class="draft-status-pill ${isValid ? "ready" : "invalid"}">
               ${isValid ? `Valmis kirjattavaksi (${item.total_debit.replace(".", ",")} €)` : `Vaatii tarkistuksen: ${escapeHtml(item.validation_error)}`}
@@ -1440,8 +1820,8 @@ $("ad-start-date").addEventListener("change", () => loadAccountLedger());
 $("ad-end-date").addEventListener("change", () => loadAccountLedger());
 $("ad-entry-filter").addEventListener("input", renderAccountDetail);
 $("btn-ad-reset-dates").addEventListener("click", () => {
-  $("ad-start-date").value = "";
-  $("ad-end-date").value = "";
+  setDateInputIso($("ad-start-date"), "");
+  setDateInputIso($("ad-end-date"), "");
   $("ad-entry-filter").value = "";
   loadAccountLedger();
 });
@@ -1495,12 +1875,12 @@ function openNewFiscalYearDialog() {
     const nextYear = Number(nextStart.slice(0, 4));
     const nextEnd = `${nextYear}-12-31`;
     $("nfy-name").value = `Tilikausi ${nextYear}`;
-    $("nfy-start").value = nextStart;
-    $("nfy-end").value = nextEnd;
+    setDateInputIso($("nfy-start"), nextStart);
+    setDateInputIso($("nfy-end"), nextEnd);
   } else {
     $("nfy-name").value = "Tilikausi 2026";
-    $("nfy-start").value = "2026-01-01";
-    $("nfy-end").value = "2026-12-31";
+    setDateInputIso($("nfy-start"), "2026-01-01");
+    setDateInputIso($("nfy-end"), "2026-12-31");
   }
 
   const srcSel = $("nfy-source-fy");
@@ -1508,7 +1888,7 @@ function openNewFiscalYearDialog() {
   for (const f of snapshot.fiscal_years) {
     const opt = document.createElement("option");
     opt.value = f.id;
-    opt.textContent = `${f.name} (${f.start_date} – ${f.end_date})`;
+    opt.textContent = `${f.name} (${formatDateFi(f.start_date)} – ${formatDateFi(f.end_date)})`;
     if (lastFy && f.id === lastFy.id) opt.selected = true;
     srcSel.appendChild(opt);
   }
@@ -1543,8 +1923,8 @@ $("new-fy-form").addEventListener("submit", async (e) => {
     const carry = $("nfy-carry").checked;
     const req = {
       name: $("nfy-name").value.trim(),
-      start_date: $("nfy-start").value,
-      end_date: $("nfy-end").value,
+      start_date: requireDateInputIso($("nfy-start"), "alkupäivä"),
+      end_date: requireDateInputIso($("nfy-end"), "loppupäivä"),
       carry_forward_from_fy_id: carry ? $("nfy-source-fy").value || null : null,
       retained_earnings_account: carry ? $("nfy-re-account").value || null : null,
     };
@@ -1594,8 +1974,8 @@ $("new-ledger-form").addEventListener("submit", async (e) => {
       domicile: $("nl-domicile").value.trim() || null,
       template: $("nl-template").value,
       fy_name: $("nl-fy-name").value.trim(),
-      fy_start: $("nl-fy-start").value,
-      fy_end: $("nl-fy-end").value,
+      fy_start: requireDateInputIso($("nl-fy-start"), "tilikauden alkupäivä"),
+      fy_end: requireDateInputIso($("nl-fy-end"), "tilikauden loppupäivä"),
     };
     const snap = await invoke("create_ledger", { req });
     $("new-ledger-dialog").close();
@@ -1629,8 +2009,8 @@ $("btn-preview-report").addEventListener("click", async () => {
     const res = await invoke("preview_report", {
       fiscalYearId: fy.id,
       reportType: $("rep-type").value,
-      startDate: $("rep-start").value || null,
-      endDate: $("rep-end").value || null,
+      startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
+      endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
     });
     $("report-preview").textContent = res.text;
   } catch (err) {
@@ -1653,8 +2033,8 @@ $("btn-export-pdf").addEventListener("click", async () => {
     const res = await invoke("export_report_pdf", {
       fiscalYearId: fy.id,
       reportType: $("rep-type").value,
-      startDate: $("rep-start").value || null,
-      endDate: $("rep-end").value || null,
+      startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
+      endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
       outputPath,
     });
     showToast(`Typst PDF tallennettu: ${res.output_path} (${res.byte_size} tavua).`);
@@ -1706,8 +2086,8 @@ $("btn-export-report-json").addEventListener("click", async () => {
       fiscalYearId: fy.id,
       reportType: repType,
       format: "json",
-      startDate: $("rep-start").value || null,
-      endDate: $("rep-end").value || null,
+      startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
+      endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
       outputPath,
     });
     showToast(`JSON-raportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
@@ -1733,8 +2113,8 @@ $("btn-export-report-txt").addEventListener("click", async () => {
       fiscalYearId: fy.id,
       reportType: repType,
       format: "txt",
-      startDate: $("rep-start").value || null,
-      endDate: $("rep-end").value || null,
+      startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
+      endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
       outputPath,
     });
     showToast(`Tekstiraportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
@@ -1992,7 +2372,7 @@ function appendCsvEventRow(ev) {
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
     </td>
-    <td><input type="date" class="csv-ev-date" value="${escapeHtml(ev.entry_date)}" /></td>
+    <td><input type="text" class="csv-ev-date fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
     <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
     <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
     <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(ev.source_account)}" /></td>
@@ -2023,6 +2403,7 @@ function appendCsvEventRow(ev) {
   });
 
   $("csv-events-tbody").appendChild(tr);
+  enhanceFiDateInput(tr.querySelector(".csv-ev-date"));
 }
 
 $("btn-browse-csv").addEventListener("click", async () => {
@@ -2144,20 +2525,28 @@ $("btn-csv-commit").addEventListener("click", async () => {
   const rows = Array.from($("csv-events-tbody").children);
   if (!rows.length) return showToast("Ei kirjattavia tapahtumia.", true);
 
-  const events = rows.map((tr) => ({
-    row_number: parseInt(tr.dataset.rowNumber, 10),
-    transaction_label: tr.dataset.txLabel || "",
-    direction: tr.dataset.direction,
-    entry_date: tr.querySelector(".csv-ev-date").value,
-    gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
-    vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
-    vat_code: null,
-    source_account: tr.querySelector(".csv-ev-source").value.trim(),
-    target_account: tr.querySelector(".csv-ev-target").value.trim(),
-    vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
-    description: tr.querySelector(".csv-ev-desc").value.trim(),
-    reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
-  }));
+  let events;
+  try {
+    events = rows.map((tr) => ({
+      row_number: parseInt(tr.dataset.rowNumber, 10),
+      transaction_label: tr.dataset.txLabel || "",
+      direction: tr.dataset.direction,
+      entry_date: requireDateInputIso(
+        tr.querySelector(".csv-ev-date"),
+        `rivin ${tr.dataset.rowNumber} päivämäärä`
+      ),
+      gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
+      vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
+      vat_code: null,
+      source_account: tr.querySelector(".csv-ev-source").value.trim(),
+      target_account: tr.querySelector(".csv-ev-target").value.trim(),
+      vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
+      description: tr.querySelector(".csv-ev-desc").value.trim(),
+      reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
+    }));
+  } catch (err) {
+    return showToast(err.message || String(err), true);
+  }
 
   try {
     const res = await invoke("commit_csv_events", {
@@ -2201,10 +2590,10 @@ $("btn-lock-vat").addEventListener("click", async () => {
   try {
     const lock = await invoke("lock_vat_period", {
       fiscalYearId: fy.id,
-      startDate: $("lock-vat-start").value,
-      endDate: $("lock-vat-end").value,
+      startDate: requireDateInputIso($("lock-vat-start"), "ALV-kauden alkupäivä"),
+      endDate: requireDateInputIso($("lock-vat-end"), "ALV-kauden loppupäivä"),
     });
-    showToast(`ALV-kausi ${lock.start_date}–${lock.end_date} lukittu pysyvästi.`);
+    showToast(`ALV-kausi ${formatDateFi(lock.start_date)}–${formatDateFi(lock.end_date)} lukittu pysyvästi.`);
     applySnapshot(await invoke("get_ledger_snapshot"));
   } catch (err) {
     showToast(String(err), true);
@@ -2248,6 +2637,10 @@ window.addEventListener("keydown", (e) => {
   } else if (e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
+  } else if (e.key === "Escape" && fiDpEl && !fiDpEl.classList.contains("hidden")) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeFiDatePicker();
   } else if (
     e.key === "Escape" &&
     selectedAccountCode &&
@@ -2273,5 +2666,6 @@ setInterval(() => {
   }
 }, 2500);
 
-// Initialize blank entry rows on load
+// Initialize Finnish date inputs & blank entry rows on load
+initFiDateInputs();
 resetEntryLines();
