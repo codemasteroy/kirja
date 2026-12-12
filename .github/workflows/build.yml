@@ -462,12 +462,33 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      always() &&
+      !cancelled() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      (needs.build-linux.result == 'success' ||
+      needs.build-windows.result == 'success' ||
+      needs.build-macos.result == 'success')
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Check platform build outcomes
+        env:
+          LINUX_RESULT: ${{ needs.build-linux.result }}
+          WINDOWS_RESULT: ${{ needs.build-windows.result }}
+          MACOS_RESULT: ${{ needs.build-macos.result }}
+        run: |
+          echo "Build outcomes: linux=$LINUX_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT"
+          for pair in "Linux:$LINUX_RESULT" "Windows:$WINDOWS_RESULT" "macOS:$MACOS_RESULT"; do
+            platform="${pair%%:*}"
+            result="${pair#*:}"
+            if [[ "$result" != "success" ]]; then
+              echo "::warning::$platform build did not succeed (result=$result); publishing only the succeeded platform artifacts."
+            fi
+          done
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -478,8 +499,14 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
-          ls -lh
-          sha256sum kirja-* > SHA256SUMS.txt
+          shopt -s nullglob
+          assets=(kirja-*)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "::error::No release artifacts found to publish."
+            exit 1
+          fi
+          ls -lh "${assets[@]}"
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
