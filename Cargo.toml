@@ -6,6 +6,7 @@ members = [
     "crates/kirja-storage",
     "crates/kirja-import",
     "crates/kirja-reports",
+    "crates/kirja-mcp",
     "crates/kirja-cli",
     "src-tauri",
 ]
@@ -25,6 +26,7 @@ kirja-templates = { path = "crates/kirja-templates" }
 kirja-storage = { path = "crates/kirja-storage" }
 kirja-import = { path = "crates/kirja-import" }
 kirja-reports = { path = "crates/kirja-reports" }
+kirja-mcp = { path = "crates/kirja-mcp" }
 
 # Core / domain
 rust_decimal = { version = "1.43", features = ["serde-with-str"] }

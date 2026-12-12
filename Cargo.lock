@@ -2653,6 +2653,7 @@ dependencies = [
  "encoding_rs",
  "kirja-core",
  "kirja-import",
+ "kirja-mcp",
  "kirja-reports",
  "kirja-storage",
  "kirja-templates",
@@ -2679,6 +2680,7 @@ dependencies = [
  "chrono",
  "kirja-core",
  "kirja-import",
+ "kirja-mcp",
  "kirja-reports",
  "kirja-storage",
  "kirja-templates",
@@ -2701,6 +2703,23 @@ dependencies = [
  "rust_decimal",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kirja-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "kirja-core",
+ "kirja-import",
+ "kirja-reports",
+ "kirja-storage",
+ "kirja-templates",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

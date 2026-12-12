@@ -15,6 +15,7 @@ kirja-templates.workspace = true
 kirja-storage.workspace = true
 kirja-import.workspace = true
 kirja-reports.workspace = true
+kirja-mcp.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

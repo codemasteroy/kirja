@@ -38,8 +38,9 @@ This repository implements **`kirja`**, an open-source, local-first Finnish doub
 | `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
 | `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine | `kirja-core`, `kirja-storage` |
-| `kirja-cli` | Command-line interface (`kirja`) | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
-| `src-tauri` | Tauri v2 desktop application & keyboard-first UI | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
+| `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
+| `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
+| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
 
 Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja-core`.
 

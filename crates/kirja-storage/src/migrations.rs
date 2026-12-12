@@ -244,6 +244,59 @@ BEGIN
 END;
 "#;
 
+/// Schema version 2: mutable staging voucher drafts (*tositeluonnokset*) living cleanly outside
+/// the immutable statutory ledger until explicitly approved and committed.
+const MIGRATION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS staged_vouchers (
+    id TEXT PRIMARY KEY,
+    fiscal_year_id TEXT NOT NULL REFERENCES fiscal_years(id),
+    series_code TEXT NOT NULL,
+    entry_date TEXT NOT NULL,
+    description TEXT NOT NULL,
+    reference TEXT,
+    corrects_voucher_id TEXT REFERENCES vouchers(id),
+    source TEXT,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'committed')),
+    committed_voucher_id TEXT REFERENCES vouchers(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_staged_vouchers_fy_status
+    ON staged_vouchers (fiscal_year_id, status, entry_date);
+
+CREATE TABLE IF NOT EXISTS staged_voucher_lines (
+    id TEXT PRIMARY KEY,
+    staged_voucher_id TEXT NOT NULL REFERENCES staged_vouchers(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL CHECK (line_no >= 1),
+    account_code TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
+    amount TEXT NOT NULL,
+    description TEXT,
+    vat_code TEXT,
+    vat_rate TEXT,
+    vat_amount TEXT,
+    UNIQUE (staged_voucher_id, line_no)
+);
+
+CREATE TABLE IF NOT EXISTS staged_voucher_receipts (
+    id TEXT PRIMARY KEY,
+    staged_voucher_id TEXT NOT NULL REFERENCES staged_vouchers(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL CHECK (mime_type IN ('application/pdf', 'image/jpeg', 'image/png')),
+    sha256_hex TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    content BLOB NOT NULL,
+    attached_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_staged_voucher_receipts_draft
+    ON staged_voucher_receipts (staged_voucher_id, attached_at);
+"#;
+
+pub const LATEST_SCHEMA_VERSION: i64 = 2;
+
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -257,7 +310,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
 
     conn.execute_batch(MIGRATION_V1)?;
 
-    let applied: bool = conn
+    let v1_applied: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
             [],
@@ -265,12 +318,46 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         )
         .unwrap_or(false);
 
-    if !applied {
+    if !v1_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }
 
+    conn.execute_batch(MIGRATION_V2)?;
+
+    let v2_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v2_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Apply any pending incremental migrations (e.g. upgrading a v1 `.kirja` file to v2) without
+/// taking a write lock when the database is already on [`LATEST_SCHEMA_VERSION`].
+pub fn ensure_latest_schema(conn: &Connection) -> Result<(), StorageError> {
+    let current_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    if current_version < LATEST_SCHEMA_VERSION {
+        apply_migrations(conn)?;
+    }
     Ok(())
 }

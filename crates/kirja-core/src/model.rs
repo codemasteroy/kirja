@@ -604,3 +604,133 @@ pub struct IntegrityIssue {
     pub check: String,
     pub message: String,
 }
+
+/// Lifecycle state of a mutable staging voucher draft (*tositeluonnos*).
+///
+/// Staging drafts live outside the immutable statutory ledger until explicitly approved and
+/// committed into `vouchers`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagedVoucherStatus {
+    Pending,
+    Committed,
+}
+
+impl StagedVoucherStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Committed => "committed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" | "draft" => Some(Self::Pending),
+            "committed" | "posted" => Some(Self::Committed),
+            _ => None,
+        }
+    }
+}
+
+/// Input payload for creating or updating a mutable staging voucher draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedVoucherInput {
+    pub fiscal_year_id: String,
+    pub series_code: String,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub reference: Option<String>,
+    pub corrects_voucher_id: Option<String>,
+    /// Origin label for human review (e.g. `"mcp"`, `"cli"`, `"desktop"`, `"csv"`).
+    pub source: Option<String>,
+    /// Optional categorization notes or rationale for the human bookkeeper.
+    pub notes: Option<String>,
+    pub lines: Vec<VoucherLineDraft>,
+}
+
+/// Persisted mutable staging voucher draft awaiting human review before immutable commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedVoucher {
+    pub id: String,
+    pub fiscal_year_id: String,
+    pub series_code: String,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub reference: Option<String>,
+    pub corrects_voucher_id: Option<String>,
+    pub source: Option<String>,
+    pub notes: Option<String>,
+    pub status: StagedVoucherStatus,
+    pub committed_voucher_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub lines: Vec<VoucherLine>,
+}
+
+impl StagedVoucher {
+    pub fn total_debit(&self) -> Decimal {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Debit)
+            .map(|l| l.amount)
+            .fold(Decimal::ZERO, |acc, x| acc + x)
+    }
+
+    pub fn total_credit(&self) -> Decimal {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Credit)
+            .map(|l| l.amount)
+            .fold(Decimal::ZERO, |acc, x| acc + x)
+    }
+
+    pub fn is_balanced(&self) -> bool {
+        let debit = self.total_debit();
+        debit > Decimal::ZERO && debit == self.total_credit() && self.lines.len() >= 2
+    }
+
+    /// Convert this staging draft into a [`VoucherDraft`] ready for full Kirjanpitolaki validation.
+    pub fn to_voucher_draft(&self) -> VoucherDraft {
+        VoucherDraft {
+            fiscal_year_id: self.fiscal_year_id.clone(),
+            series_code: self.series_code.clone(),
+            entry_date: self.entry_date,
+            description: self.description.clone(),
+            reference: self.reference.clone(),
+            corrects_voucher_id: self.corrects_voucher_id.clone(),
+            lines: self
+                .lines
+                .iter()
+                .map(|l| VoucherLineDraft {
+                    account_code: l.account_code.clone(),
+                    side: l.side,
+                    amount: l.amount,
+                    description: l.description.clone(),
+                    vat_code: l.vat_code.clone(),
+                    vat_rate: l.vat_rate,
+                    vat_amount: l.vat_amount,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Receipt metadata attached to a mutable staging voucher draft (prior to immutable commit).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedReceiptMeta {
+    pub id: String,
+    pub staged_voucher_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub sha256_hex: String,
+    pub byte_size: u64,
+    pub attached_at: DateTime<Utc>,
+}
+
+/// Full receipt attachment on a mutable staging voucher draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedReceipt {
+    pub meta: StagedReceiptMeta,
+    pub content: Vec<u8>,
+}

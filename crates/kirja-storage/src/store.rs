@@ -4,17 +4,20 @@ use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_core::{
-    Account, AccountType, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
-    Organization, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReportGroup,
-    Side, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft,
-    VoucherLine, VoucherSeries,
+    normalize_eur, Account, AccountType, DomainError, FiscalYear, IntegrityCheckReport,
+    IntegrityIssue, Organization, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
+    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
+    VoucherDraft, VoucherLine, VoucherSeries,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::migrations::{apply_migrations, configure_connection, REQUIRED_TRIGGERS};
+use crate::migrations::{
+    apply_migrations, configure_connection, ensure_latest_schema, REQUIRED_TRIGGERS,
+};
 use crate::StorageError;
 
 /// Parameters for creating a brand-new `.kirja` ledger file.
@@ -100,6 +103,7 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        ensure_latest_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -688,8 +692,16 @@ impl LedgerStore {
         })
     }
 
-    /// Atomically validate and commit a voucher (*tosite*) with gapless monotonic numbering.
-    pub fn commit_voucher(&mut self, draft: VoucherDraft) -> Result<Voucher, StorageError> {
+    /// Validate a voucher draft against all Kirjanpitolaki invariants without modifying the ledger.
+    pub fn validate_voucher_draft(&self, draft: &VoucherDraft) -> Result<(), StorageError> {
+        let _ = self.validate_voucher_draft_internal(draft)?;
+        Ok(())
+    }
+
+    fn validate_voucher_draft_internal(
+        &self,
+        draft: &VoucherDraft,
+    ) -> Result<VoucherDraft, StorageError> {
         let fy = self.get_fiscal_year(&draft.fiscal_year_id)?;
         let accounts_map: HashMap<String, Account> = self
             .list_accounts()?
@@ -709,15 +721,10 @@ impl LedgerStore {
             vat_codes: &vat_map,
             vat_periods: &vat_periods,
         };
-        let validated = draft.validate(&ctx)?;
+        let validated = draft.clone().validate(&ctx)?;
         let v = validated.into_draft();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        // Ensure voucher series exists
-        let series_exists: bool = tx.query_row(
+        let series_exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM voucher_series WHERE code = ?1)",
             [&v.series_code],
             |r| r.get(0),
@@ -726,9 +733,8 @@ impl LedgerStore {
             return Err(StorageError::UnknownSeries(v.series_code));
         }
 
-        // Verify referenced original voucher exists if this is a correcting voucher
         if let Some(ref orig_id) = v.corrects_voucher_id {
-            let orig_exists: bool = tx.query_row(
+            let orig_exists: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
                 [orig_id],
                 |r| r.get(0),
@@ -740,79 +746,18 @@ impl LedgerStore {
             }
         }
 
-        // Gapless monotonic voucher number per (fiscal_year_id, series_code)
-        let next_number: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(voucher_number), 0) + 1
-             FROM vouchers WHERE fiscal_year_id = ?1 AND series_code = ?2",
-            params![v.fiscal_year_id, v.series_code],
-            |r| r.get(0),
-        )?;
+        Ok(v)
+    }
 
-        let voucher_id = format!("v-{}", Uuid::new_v4());
-        let committed_at = Utc::now();
-        tx.execute(
-            "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                voucher_id,
-                v.fiscal_year_id,
-                v.series_code,
-                next_number,
-                v.entry_date.format("%Y-%m-%d").to_string(),
-                v.description,
-                v.reference,
-                v.corrects_voucher_id,
-                committed_at.to_rfc3339(),
-            ],
-        )?;
-
-        let mut committed_lines = Vec::with_capacity(v.lines.len());
-        for (idx, line) in v.lines.into_iter().enumerate() {
-            let line_no = (idx + 1) as u32;
-            let line_id = format!("vl-{}", Uuid::new_v4());
-            tx.execute(
-                "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount, description, vat_code, vat_rate, vat_amount)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    line_id,
-                    voucher_id,
-                    line_no,
-                    line.account_code,
-                    line.side.as_str(),
-                    format!("{:.2}", line.amount),
-                    line.description,
-                    line.vat_code,
-                    line.vat_rate.map(|r| r.normalize().to_string()),
-                    line.vat_amount.map(|a| format!("{:.2}", a)),
-                ],
-            )?;
-            committed_lines.push(VoucherLine {
-                id: line_id,
-                line_no,
-                account_code: line.account_code,
-                side: line.side,
-                amount: line.amount,
-                description: line.description,
-                vat_code: line.vat_code,
-                vat_rate: line.vat_rate,
-                vat_amount: line.vat_amount,
-            });
-        }
-
+    /// Atomically validate and commit a voucher (*tosite*) with gapless monotonic numbering.
+    pub fn commit_voucher(&mut self, draft: VoucherDraft) -> Result<Voucher, StorageError> {
+        let v = self.validate_voucher_draft_internal(&draft)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let voucher = commit_validated_voucher_in_tx(&tx, v)?;
         tx.commit()?;
-
-        Ok(Voucher {
-            id: voucher_id,
-            fiscal_year_id: v.fiscal_year_id,
-            series_code: v.series_code,
-            voucher_number: next_number as u64,
-            entry_date: v.entry_date,
-            description: v.description,
-            reference: v.reference,
-            corrects_voucher_id: v.corrects_voucher_id,
-            committed_at,
-            lines: committed_lines,
-        })
+        Ok(voucher)
     }
 
     /// Create and commit an explicit reversing/correcting voucher (*korjaustosite*) referencing `voucher_id`.
@@ -1026,71 +971,10 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<ReceiptMeta, StorageError> {
-        let sha256_hex = compute_sha256_hex(bytes);
-        let now = Utc::now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        let voucher_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-            [voucher_id],
-            |r| r.get(0),
-        )?;
-        if !voucher_exists {
-            return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
-        }
-
-        // Content-addressed deduplication by SHA-256
-        let existing: Option<(String, String, String, i64, String)> = tx
-            .query_row(
-                "SELECT id, filename, mime_type, byte_size, uploaded_at
-                 FROM receipts WHERE sha256_hex = ?1",
-                [&sha256_hex],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-
-        let meta = if let Some((id, fname, mime, size, uploaded)) = existing {
-            ReceiptMeta {
-                id,
-                filename: fname,
-                mime_type: mime,
-                sha256_hex,
-                byte_size: size as u64,
-                uploaded_at: parse_dt(&uploaded)?,
-            }
-        } else {
-            let id = format!("rcpt-{}", Uuid::new_v4());
-            tx.execute(
-                "INSERT INTO receipts (id, filename, mime_type, sha256_hex, byte_size, content, uploaded_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    filename,
-                    mime_type.as_str(),
-                    sha256_hex,
-                    bytes.len() as i64,
-                    bytes,
-                    now.to_rfc3339(),
-                ],
-            )?;
-            ReceiptMeta {
-                id,
-                filename: filename.to_string(),
-                mime_type: mime_type.as_str().to_string(),
-                sha256_hex,
-                byte_size: bytes.len() as u64,
-                uploaded_at: now,
-            }
-        };
-
-        tx.execute(
-            "INSERT OR IGNORE INTO voucher_receipts (voucher_id, receipt_id, attached_at)
-             VALUES (?1, ?2, ?3)",
-            params![voucher_id, meta.id, now.to_rfc3339()],
-        )?;
-
+        let meta = store_and_attach_receipt_in_tx(&tx, voucher_id, filename, mime_type, bytes)?;
         tx.commit()?;
         Ok(meta)
     }
@@ -1219,6 +1103,650 @@ impl LedgerStore {
             },
             content,
         })
+    }
+
+    // =========================================================================
+    // Mutable Staging Voucher Drafts (*Tositeluonnokset*)
+    // =========================================================================
+
+    /// Create a mutable staging voucher draft outside the immutable statutory ledger.
+    pub fn create_staged_voucher(
+        &mut self,
+        input: StagedVoucherInput,
+    ) -> Result<StagedVoucher, StorageError> {
+        let normalized = normalize_staged_input(self, input)?;
+        let id = format!("draft-{}", Uuid::new_v4());
+        let now = Utc::now();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        tx.execute(
+            "INSERT INTO staged_vouchers
+                (id, fiscal_year_id, series_code, entry_date, description, reference,
+                 corrects_voucher_id, source, notes, status, committed_voucher_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL, ?10, ?11)",
+            params![
+                id,
+                normalized.fiscal_year_id,
+                normalized.series_code,
+                normalized.entry_date.format("%Y-%m-%d").to_string(),
+                normalized.description,
+                normalized.reference,
+                normalized.corrects_voucher_id,
+                normalized.source,
+                normalized.notes,
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )?;
+
+        let lines = insert_staged_lines_in_tx(&tx, &id, normalized.lines)?;
+        tx.commit()?;
+
+        Ok(StagedVoucher {
+            id,
+            fiscal_year_id: normalized.fiscal_year_id,
+            series_code: normalized.series_code,
+            entry_date: normalized.entry_date,
+            description: normalized.description,
+            reference: normalized.reference,
+            corrects_voucher_id: normalized.corrects_voucher_id,
+            source: normalized.source,
+            notes: normalized.notes,
+            status: StagedVoucherStatus::Pending,
+            committed_voucher_id: None,
+            created_at: now,
+            updated_at: now,
+            lines,
+        })
+    }
+
+    /// Update an existing pending staging voucher draft (metadata and posting lines).
+    pub fn update_staged_voucher(
+        &mut self,
+        id: &str,
+        input: StagedVoucherInput,
+    ) -> Result<StagedVoucher, StorageError> {
+        let existing = self.get_staged_voucher(id)?;
+        if existing.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+        let normalized = normalize_staged_input(self, input)?;
+        let now = Utc::now();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let current_status: String = tx.query_row(
+            "SELECT status FROM staged_vouchers WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if current_status != "pending" {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+
+        tx.execute(
+            "UPDATE staged_vouchers
+             SET fiscal_year_id = ?1,
+                 series_code = ?2,
+                 entry_date = ?3,
+                 description = ?4,
+                 reference = ?5,
+                 corrects_voucher_id = ?6,
+                 source = ?7,
+                 notes = ?8,
+                 updated_at = ?9
+             WHERE id = ?10",
+            params![
+                normalized.fiscal_year_id,
+                normalized.series_code,
+                normalized.entry_date.format("%Y-%m-%d").to_string(),
+                normalized.description,
+                normalized.reference,
+                normalized.corrects_voucher_id,
+                normalized.source,
+                normalized.notes,
+                now.to_rfc3339(),
+                id,
+            ],
+        )?;
+
+        tx.execute(
+            "DELETE FROM staged_voucher_lines WHERE staged_voucher_id = ?1",
+            [id],
+        )?;
+        let lines = insert_staged_lines_in_tx(&tx, id, normalized.lines)?;
+        tx.commit()?;
+
+        Ok(StagedVoucher {
+            id: id.to_string(),
+            fiscal_year_id: normalized.fiscal_year_id,
+            series_code: normalized.series_code,
+            entry_date: normalized.entry_date,
+            description: normalized.description,
+            reference: normalized.reference,
+            corrects_voucher_id: normalized.corrects_voucher_id,
+            source: normalized.source,
+            notes: normalized.notes,
+            status: StagedVoucherStatus::Pending,
+            committed_voucher_id: None,
+            created_at: existing.created_at,
+            updated_at: now,
+            lines,
+        })
+    }
+
+    /// Delete a pending staging voucher draft along with its staged lines and staged receipts.
+    pub fn delete_staged_voucher(&mut self, id: &str) -> Result<(), StorageError> {
+        let existing = self.get_staged_voucher(id)?;
+        if existing.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+        let deleted = self.conn.execute(
+            "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
+            [id],
+        )?;
+        if deleted == 0 {
+            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
+        }
+        Ok(())
+    }
+
+    /// Fetch a single staging voucher draft with all posting lines.
+    pub fn get_staged_voucher(&self, id: &str) -> Result<StagedVoucher, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, fiscal_year_id, series_code, entry_date, description, reference,
+                        corrects_voucher_id, source, notes, status, committed_voucher_id,
+                        created_at, updated_at
+                 FROM staged_vouchers WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((
+            id,
+            fiscal_year_id,
+            series_code,
+            entry_date_s,
+            description,
+            reference,
+            corrects_voucher_id,
+            source,
+            notes,
+            status_s,
+            committed_voucher_id,
+            created_at_s,
+            updated_at_s,
+        )) = row
+        else {
+            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
+        };
+
+        let status = StagedVoucherStatus::parse(&status_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid staged voucher status '{status_s}'"))
+        })?;
+        let lines = self.load_staged_voucher_lines(&id)?;
+
+        Ok(StagedVoucher {
+            id,
+            fiscal_year_id,
+            series_code,
+            entry_date: parse_date(&entry_date_s)?,
+            description,
+            reference,
+            corrects_voucher_id,
+            source,
+            notes,
+            status,
+            committed_voucher_id,
+            created_at: parse_dt(&created_at_s)?,
+            updated_at: parse_dt(&updated_at_s)?,
+            lines,
+        })
+    }
+
+    /// List staging voucher drafts, optionally filtered by fiscal year and/or status.
+    pub fn list_staged_vouchers(
+        &self,
+        fiscal_year_id: Option<&str>,
+        status: Option<StagedVoucherStatus>,
+    ) -> Result<Vec<StagedVoucher>, StorageError> {
+        let status_s = status.map(|s| s.as_str().to_string());
+        let mut stmt = self.conn.prepare(
+            "SELECT id, fiscal_year_id, series_code, entry_date, description, reference,
+                    corrects_voucher_id, source, notes, status, committed_voucher_id,
+                    created_at, updated_at
+             FROM staged_vouchers
+             WHERE (?1 IS NULL OR fiscal_year_id = ?1)
+               AND (?2 IS NULL OR status = ?2)
+             ORDER BY entry_date ASC, created_at ASC",
+        )?;
+
+        let rows = stmt.query_map(params![fiscal_year_id, status_s], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                fy_id,
+                series_code,
+                entry_date_s,
+                description,
+                reference,
+                corrects_voucher_id,
+                source,
+                notes,
+                st_s,
+                committed_voucher_id,
+                created_at_s,
+                updated_at_s,
+            ) = row?;
+            let status = StagedVoucherStatus::parse(&st_s).ok_or_else(|| {
+                StorageError::CorruptedData(format!("invalid staged voucher status '{st_s}'"))
+            })?;
+            let lines = self.load_staged_voucher_lines(&id)?;
+            out.push(StagedVoucher {
+                id,
+                fiscal_year_id: fy_id,
+                series_code,
+                entry_date: parse_date(&entry_date_s)?,
+                description,
+                reference,
+                corrects_voucher_id,
+                source,
+                notes,
+                status,
+                committed_voucher_id,
+                created_at: parse_dt(&created_at_s)?,
+                updated_at: parse_dt(&updated_at_s)?,
+                lines,
+            });
+        }
+        Ok(out)
+    }
+
+    fn load_staged_voucher_lines(
+        &self,
+        staged_voucher_id: &str,
+    ) -> Result<Vec<VoucherLine>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, line_no, account_code, side, amount, description, vat_code, vat_rate, vat_amount
+             FROM staged_voucher_lines
+             WHERE staged_voucher_id = ?1
+             ORDER BY line_no ASC",
+        )?;
+        let rows = stmt.query_map([staged_voucher_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+
+        let mut lines = Vec::new();
+        for row in rows {
+            let (
+                id,
+                line_no,
+                account_code,
+                side_s,
+                amount_s,
+                description,
+                vat_code,
+                vat_rate_s,
+                vat_amount_s,
+            ) = row?;
+            let side = Side::parse(&side_s)
+                .ok_or_else(|| StorageError::CorruptedData(format!("invalid side '{side_s}'")))?;
+            let amount = Decimal::from_str(&amount_s).map_err(|e| {
+                StorageError::CorruptedData(format!("invalid staged line amount '{amount_s}': {e}"))
+            })?;
+            let vat_rate = vat_rate_s
+                .as_deref()
+                .map(|s| {
+                    Decimal::from_str(s).map_err(|e| {
+                        StorageError::CorruptedData(format!("invalid staged vat_rate '{s}': {e}"))
+                    })
+                })
+                .transpose()?;
+            let vat_amount = vat_amount_s
+                .as_deref()
+                .map(|s| {
+                    Decimal::from_str(s).map_err(|e| {
+                        StorageError::CorruptedData(format!("invalid staged vat_amount '{s}': {e}"))
+                    })
+                })
+                .transpose()?;
+
+            lines.push(VoucherLine {
+                id,
+                line_no,
+                account_code,
+                side,
+                amount,
+                description,
+                vat_code,
+                vat_rate,
+                vat_amount,
+            });
+        }
+        Ok(lines)
+    }
+
+    /// Attach a receipt file (PDF, JPEG, or PNG) to a pending staging voucher draft.
+    ///
+    /// Staged receipts live outside the immutable `receipts` vault until the draft is committed.
+    pub fn attach_staged_receipt(
+        &mut self,
+        staged_voucher_id: &str,
+        filename: &str,
+        mime_type: ReceiptMimeType,
+        bytes: &[u8],
+    ) -> Result<StagedReceiptMeta, StorageError> {
+        let staged = self.get_staged_voucher(staged_voucher_id)?;
+        if staged.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(
+                staged_voucher_id.to_string(),
+            ));
+        }
+
+        let id = format!("srcpt-{}", Uuid::new_v4());
+        let sha256_hex = compute_sha256_hex(bytes);
+        let now = Utc::now();
+
+        self.conn.execute(
+            "INSERT INTO staged_voucher_receipts
+                (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                staged_voucher_id,
+                filename,
+                mime_type.as_str(),
+                sha256_hex,
+                bytes.len() as i64,
+                bytes,
+                now.to_rfc3339(),
+            ],
+        )?;
+
+        Ok(StagedReceiptMeta {
+            id,
+            staged_voucher_id: staged_voucher_id.to_string(),
+            filename: filename.to_string(),
+            mime_type: mime_type.as_str().to_string(),
+            sha256_hex,
+            byte_size: bytes.len() as u64,
+            attached_at: now,
+        })
+    }
+
+    /// List receipts attached to a specific staging voucher draft.
+    pub fn list_staged_voucher_receipts(
+        &self,
+        staged_voucher_id: &str,
+    ) -> Result<Vec<StagedReceiptMeta>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, attached_at
+             FROM staged_voucher_receipts
+             WHERE staged_voucher_id = ?1
+             ORDER BY attached_at ASC",
+        )?;
+        let rows = stmt.query_map([staged_voucher_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, draft_id, filename, mime_type, sha256_hex, byte_size, attached_s) = row?;
+            out.push(StagedReceiptMeta {
+                id,
+                staged_voucher_id: draft_id,
+                filename,
+                mime_type,
+                sha256_hex,
+                byte_size: byte_size as u64,
+                attached_at: parse_dt(&attached_s)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// List all staged receipts for drafts in a fiscal year, grouped by `staged_voucher_id`.
+    pub fn list_fiscal_year_staged_receipts(
+        &self,
+        fiscal_year_id: &str,
+    ) -> Result<BTreeMap<String, Vec<StagedReceiptMeta>>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.staged_voucher_id, r.filename, r.mime_type, r.sha256_hex, r.byte_size, r.attached_at
+             FROM staged_voucher_receipts r
+             INNER JOIN staged_vouchers s ON s.id = r.staged_voucher_id
+             WHERE s.fiscal_year_id = ?1
+             ORDER BY r.attached_at ASC",
+        )?;
+        let rows = stmt.query_map([fiscal_year_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out: BTreeMap<String, Vec<StagedReceiptMeta>> = BTreeMap::new();
+        for row in rows {
+            let (id, draft_id, filename, mime_type, sha256_hex, byte_size, attached_s) = row?;
+            out.entry(draft_id.clone())
+                .or_default()
+                .push(StagedReceiptMeta {
+                    id,
+                    staged_voucher_id: draft_id,
+                    filename,
+                    mime_type,
+                    sha256_hex,
+                    byte_size: byte_size as u64,
+                    attached_at: parse_dt(&attached_s)?,
+                });
+        }
+        Ok(out)
+    }
+
+    /// Load a staged receipt and verify its SHA-256 digest before returning its bytes.
+    pub fn get_staged_receipt(
+        &self,
+        staged_receipt_id: &str,
+    ) -> Result<StagedReceipt, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at
+                 FROM staged_voucher_receipts WHERE id = ?1",
+                [staged_receipt_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, Vec<u8>>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((
+            id,
+            staged_voucher_id,
+            filename,
+            mime_type,
+            sha256_hex,
+            byte_size,
+            content,
+            attached_s,
+        )) = row
+        else {
+            return Err(StorageError::NotFound(format!(
+                "staged receipt '{staged_receipt_id}'"
+            )));
+        };
+
+        let computed = compute_sha256_hex(&content);
+        if computed != sha256_hex {
+            return Err(StorageError::ReceiptHashMismatch {
+                receipt_id: id,
+                expected: sha256_hex,
+                actual: computed,
+            });
+        }
+
+        Ok(StagedReceipt {
+            meta: StagedReceiptMeta {
+                id,
+                staged_voucher_id,
+                filename,
+                mime_type,
+                sha256_hex,
+                byte_size: byte_size as u64,
+                attached_at: parse_dt(&attached_s)?,
+            },
+            content,
+        })
+    }
+
+    /// Delete a staged receipt from a pending staging voucher draft.
+    pub fn delete_staged_receipt(&mut self, staged_receipt_id: &str) -> Result<(), StorageError> {
+        let draft_info: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT s.id, s.status
+                 FROM staged_voucher_receipts r
+                 INNER JOIN staged_vouchers s ON s.id = r.staged_voucher_id
+                 WHERE r.id = ?1",
+                [staged_receipt_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let Some((draft_id, status)) = draft_info else {
+            return Err(StorageError::NotFound(format!(
+                "staged receipt '{staged_receipt_id}'"
+            )));
+        };
+        if status != "pending" {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(draft_id));
+        }
+
+        self.conn.execute(
+            "DELETE FROM staged_voucher_receipts WHERE id = ?1",
+            [staged_receipt_id],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
+    /// into an immutable committed voucher (*tosite*) in the statutory ledger.
+    pub fn commit_staged_voucher(&mut self, id: &str) -> Result<Voucher, StorageError> {
+        let staged = self.get_staged_voucher(id)?;
+        if staged.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+
+        let validated = self.validate_voucher_draft_internal(&staged.to_voucher_draft())?;
+
+        // Load and verify all staged receipts prior to entering the write transaction.
+        let staged_receipt_metas = self.list_staged_voucher_receipts(id)?;
+        let mut staged_receipts = Vec::with_capacity(staged_receipt_metas.len());
+        for meta in staged_receipt_metas {
+            let full = self.get_staged_receipt(&meta.id)?;
+            let mime = ReceiptMimeType::from_mime(&full.meta.mime_type)?;
+            staged_receipts.push((full.meta.filename, mime, full.content));
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let current_status: String = tx.query_row(
+            "SELECT status FROM staged_vouchers WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if current_status != "pending" {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+
+        let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
+
+        for (filename, mime, bytes) in &staged_receipts {
+            store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+        }
+
+        tx.execute(
+            "UPDATE staged_vouchers
+             SET status = 'committed', committed_voucher_id = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![voucher.id, Utc::now().to_rfc3339(), id],
+        )?;
+
+        tx.commit()?;
+        Ok(voucher)
     }
 
     /// Run a comprehensive Kirjanpitolaki integrity audit across SQLite, triggers, double-entry
@@ -1422,6 +1950,293 @@ pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+fn commit_validated_voucher_in_tx(
+    tx: &Transaction<'_>,
+    v: VoucherDraft,
+) -> Result<Voucher, StorageError> {
+    let series_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM voucher_series WHERE code = ?1)",
+        [&v.series_code],
+        |r| r.get(0),
+    )?;
+    if !series_exists {
+        return Err(StorageError::UnknownSeries(v.series_code));
+    }
+
+    if let Some(ref orig_id) = v.corrects_voucher_id {
+        let orig_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
+            [orig_id],
+            |r| r.get(0),
+        )?;
+        if !orig_exists {
+            return Err(StorageError::NotFound(format!(
+                "corrects_voucher_id '{orig_id}'"
+            )));
+        }
+    }
+
+    // Gapless monotonic voucher number per (fiscal_year_id, series_code)
+    let next_number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(voucher_number), 0) + 1
+         FROM vouchers WHERE fiscal_year_id = ?1 AND series_code = ?2",
+        params![v.fiscal_year_id, v.series_code],
+        |r| r.get(0),
+    )?;
+
+    let voucher_id = format!("v-{}", Uuid::new_v4());
+    let committed_at = Utc::now();
+    tx.execute(
+        "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            voucher_id,
+            v.fiscal_year_id,
+            v.series_code,
+            next_number,
+            v.entry_date.format("%Y-%m-%d").to_string(),
+            v.description,
+            v.reference,
+            v.corrects_voucher_id,
+            committed_at.to_rfc3339(),
+        ],
+    )?;
+
+    let mut committed_lines = Vec::with_capacity(v.lines.len());
+    for (idx, line) in v.lines.into_iter().enumerate() {
+        let line_no = (idx + 1) as u32;
+        let line_id = format!("vl-{}", Uuid::new_v4());
+        tx.execute(
+            "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount, description, vat_code, vat_rate, vat_amount)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                line_id,
+                voucher_id,
+                line_no,
+                line.account_code,
+                line.side.as_str(),
+                format!("{:.2}", line.amount),
+                line.description,
+                line.vat_code,
+                line.vat_rate.map(|r| r.normalize().to_string()),
+                line.vat_amount.map(|a| format!("{:.2}", a)),
+            ],
+        )?;
+        committed_lines.push(VoucherLine {
+            id: line_id,
+            line_no,
+            account_code: line.account_code,
+            side: line.side,
+            amount: line.amount,
+            description: line.description,
+            vat_code: line.vat_code,
+            vat_rate: line.vat_rate,
+            vat_amount: line.vat_amount,
+        });
+    }
+
+    Ok(Voucher {
+        id: voucher_id,
+        fiscal_year_id: v.fiscal_year_id,
+        series_code: v.series_code,
+        voucher_number: next_number as u64,
+        entry_date: v.entry_date,
+        description: v.description,
+        reference: v.reference,
+        corrects_voucher_id: v.corrects_voucher_id,
+        committed_at,
+        lines: committed_lines,
+    })
+}
+
+fn store_and_attach_receipt_in_tx(
+    tx: &Transaction<'_>,
+    voucher_id: &str,
+    filename: &str,
+    mime_type: ReceiptMimeType,
+    bytes: &[u8],
+) -> Result<ReceiptMeta, StorageError> {
+    let sha256_hex = compute_sha256_hex(bytes);
+    let now = Utc::now();
+
+    let voucher_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
+        [voucher_id],
+        |r| r.get(0),
+    )?;
+    if !voucher_exists {
+        return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
+    }
+
+    let existing: Option<(String, String, String, i64, String)> = tx
+        .query_row(
+            "SELECT id, filename, mime_type, byte_size, uploaded_at
+             FROM receipts WHERE sha256_hex = ?1",
+            [&sha256_hex],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+
+    let meta = if let Some((id, fname, mime, size, uploaded)) = existing {
+        ReceiptMeta {
+            id,
+            filename: fname,
+            mime_type: mime,
+            sha256_hex,
+            byte_size: size as u64,
+            uploaded_at: parse_dt(&uploaded)?,
+        }
+    } else {
+        let id = format!("rcpt-{}", Uuid::new_v4());
+        tx.execute(
+            "INSERT INTO receipts (id, filename, mime_type, sha256_hex, byte_size, content, uploaded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                filename,
+                mime_type.as_str(),
+                sha256_hex,
+                bytes.len() as i64,
+                bytes,
+                now.to_rfc3339(),
+            ],
+        )?;
+        ReceiptMeta {
+            id,
+            filename: filename.to_string(),
+            mime_type: mime_type.as_str().to_string(),
+            sha256_hex,
+            byte_size: bytes.len() as u64,
+            uploaded_at: now,
+        }
+    };
+
+    tx.execute(
+        "INSERT OR IGNORE INTO voucher_receipts (voucher_id, receipt_id, attached_at)
+         VALUES (?1, ?2, ?3)",
+        params![voucher_id, meta.id, now.to_rfc3339()],
+    )?;
+
+    Ok(meta)
+}
+
+fn normalize_staged_input(
+    store: &LedgerStore,
+    mut input: StagedVoucherInput,
+) -> Result<StagedVoucherInput, StorageError> {
+    // Verify fiscal year exists
+    let _ = store.get_fiscal_year(&input.fiscal_year_id)?;
+
+    input.description = input.description.trim().to_string();
+    if input.description.is_empty() {
+        return Err(DomainError::EmptyDescription.into());
+    }
+
+    input.series_code = input.series_code.trim().to_ascii_uppercase();
+    if input.series_code.is_empty()
+        || !input
+            .series_code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(DomainError::InvalidSeriesCode(input.series_code).into());
+    }
+
+    input.reference = input
+        .reference
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    input.source = input
+        .source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    input.notes = input
+        .notes
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref orig_id) = input.corrects_voucher_id {
+        let orig_exists: bool = store.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
+            [orig_id],
+            |r| r.get(0),
+        )?;
+        if !orig_exists {
+            return Err(StorageError::NotFound(format!(
+                "corrects_voucher_id '{orig_id}'"
+            )));
+        }
+    }
+
+    for (idx, line) in input.lines.iter_mut().enumerate() {
+        line.account_code = line.account_code.trim().to_string();
+        line.amount = normalize_eur(line.amount)?;
+        if line.amount <= Decimal::ZERO {
+            return Err(DomainError::NonPositiveAmount {
+                line_no: idx + 1,
+                amount: line.amount,
+            }
+            .into());
+        }
+        if let Some(vat_amount) = line.vat_amount {
+            line.vat_amount = Some(normalize_eur(vat_amount)?);
+        }
+        line.description = line
+            .description
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        line.vat_code = line
+            .vat_code
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+
+    Ok(input)
+}
+
+fn insert_staged_lines_in_tx(
+    tx: &Transaction<'_>,
+    staged_voucher_id: &str,
+    lines: Vec<kirja_core::VoucherLineDraft>,
+) -> Result<Vec<VoucherLine>, StorageError> {
+    let mut out = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.into_iter().enumerate() {
+        let line_no = (idx + 1) as u32;
+        let line_id = format!("svl-{}", Uuid::new_v4());
+        tx.execute(
+            "INSERT INTO staged_voucher_lines
+                (id, staged_voucher_id, line_no, account_code, side, amount, description, vat_code, vat_rate, vat_amount)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                line_id,
+                staged_voucher_id,
+                line_no,
+                line.account_code,
+                line.side.as_str(),
+                format!("{:.2}", line.amount),
+                line.description,
+                line.vat_code,
+                line.vat_rate.map(|r| r.normalize().to_string()),
+                line.vat_amount.map(|a| format!("{:.2}", a)),
+            ],
+        )?;
+        out.push(VoucherLine {
+            id: line_id,
+            line_no,
+            account_code: line.account_code,
+            side: line.side,
+            amount: line.amount,
+            description: line.description,
+            vat_code: line.vat_code,
+            vat_rate: line.vat_rate,
+            vat_amount: line.vat_amount,
+        });
+    }
+    Ok(out)
 }
 
 fn resolve_retained_earnings_account(

@@ -70,6 +70,7 @@
             <span><span class="check-mark" aria-hidden="true">✓</span> Ei liukulukuja — tarkka Decimal-laskenta</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> Muuttumaton kirjausketju SQLite-triggereillä</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> Offline Typst-PDF-raportit</span>
+            <span><span class="check-mark" aria-hidden="true">✓</span> Paikallinen MCP-palvelin &amp; tositeluonnokset</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> MIT / Apache-2.0 -lisenssi</span>
           </div>
         </div>
@@ -88,6 +89,9 @@
               </button>
               <button class="showcase-tab" role="tab" type="button" id="tab-import" aria-selected="false" aria-controls="panel-import" data-panel="import">
                 <kbd>F6</kbd> CSV-tuonti
+              </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-drafts" aria-selected="false" aria-controls="panel-drafts" data-panel="drafts">
+                <kbd>F8</kbd> Luonnokset &amp; MCP
               </button>
             </div>
           </div>
@@ -134,6 +138,17 @@
               <figcaption class="showcase-caption">
                 <span><strong>Tuonti (F6):</strong> Kaikkien pankkien CSV-tiliotteet dynaamisella sarakevalinnalla ja muokattavalla tarkistustaulukolla — sekä CAMT.053 XML ja Tappio <code>.tlk</code>.</span>
                 <span class="mono">CSV · CAMT.053 · .tlk</span>
+              </figcaption>
+            </figure>
+
+            <figure class="showcase-panel" id="panel-drafts" role="tabpanel" aria-labelledby="tab-drafts" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/05-drafts-mcp.png" data-zoom-title="Tositeluonnokset &amp; MCP (F8)">
+                <img src="assets/screenshots/05-drafts-mcp.png" alt="kirja-sovelluksen Luonnokset ja MCP -näkymä, jossa näkyvät AI-avustajan luomat tositeluonnokset, liitetty PDF-kuitti ja paikallinen MCP-asetus" width="2560" height="2480" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Luonnokset &amp; MCP (F8):</strong> Tarkasta AI-avustajan tai tuonnin luomat tositeluonnokset kuitteineen ennen pysyvää kirjausta ja kopioi valmis paikallinen MCP-asetus (JSON).</span>
+                <span class="mono">MCP · Luonnokset · SHA-256</span>
               </figcaption>
             </figure>
           </div>
@@ -304,6 +319,47 @@
               <li>Tilikauden sulkeminen</li>
             </ul>
           </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </div>
+              <h3>Tositeluonnokset &amp; tarkistusjono</h3>
+            </div>
+            <p>
+              Tallenna keskeneräiset tai AI-avustajan ehdottamat viennit muokattavina <em>tositeluonnoksina</em>
+              (<code>F8</code>) varsinaisen muuttumattoman kirjanpidon ulkopuolelle. Esikatsele ja liitä luonnoskuitit,
+              muokkaa vientejä syötössä (<code>F2</code>) ja hyväksy valmiit luonnokset atomisesti pysyvään kirjanpitoon.
+            </p>
+            <ul class="pill-list">
+              <li>F8 Luonnokset</li>
+              <li>Muokattava ennen kirjausta</li>
+              <li>Luonnoskuitit → SHA-256-holvi</li>
+              <li>kirja draft commit</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+              </div>
+              <h3>Paikallinen MCP-palvelin AI-avustajille</h3>
+            </div>
+            <p>
+              Sisäänrakennettu 100&nbsp;% paikallinen <code>stdio</code> MCP-palvelin toimii sekä CLI:ssä (<code>kirja mcp</code>)
+              että työpöytäsovelluksessa (<code>kirja-desktop mcp</code>). Oletustilassa varsinainen kirjanpito on
+              vain luku -tilassa: avustaja lukee tarkat <code>Decimal</code>-raportit, laskee ALV:t ja luo ehdotuksia
+              luonnoksiin — ja valmiin JSON-asetuksen voi kopioida yhdellä klikkauksella <code>F8</code>-näkymästä.
+            </p>
+            <ul class="pill-list">
+              <li>Claude Desktop / Cursor / T3 Code</li>
+              <li>Luonnokset oletuksena</li>
+              <li>--read-only</li>
+              <li>Ei kausilukkoja MCP:ssä</li>
+            </ul>
+          </article>
         </div>
 
         <div class="shortcuts-band" aria-label="Työpöytäsovelluksen pikanäppäimet">
@@ -320,6 +376,7 @@
             <div class="shortcut-item"><kbd>F5</kbd><span>Raportit &amp; PDF</span></div>
             <div class="shortcut-item"><kbd>F6</kbd><span>CSV / CAMT / .tlk</span></div>
             <div class="shortcut-item"><kbd>F7</kbd><span>Tarkistus &amp; Lukitus</span></div>
+            <div class="shortcut-item"><kbd>F8</kbd><span>Luonnokset &amp; MCP</span></div>
             <div class="shortcut-item"><kbd>Ctrl+Enter</kbd><span>Tallenna tosite</span></div>
             <div class="shortcut-item"><kbd>Alt+N</kbd><span>Lisää vientirivi</span></div>
             <div class="shortcut-item"><kbd>Alt+B</kbd><span>Täsmäytä erotus</span></div>
@@ -435,6 +492,9 @@
               <button class="cli-tab" role="tab" type="button" id="cli-tab-reports" aria-selected="false" aria-controls="cli-panel-reports" data-cli="reports">
                 4. Tarkista &amp; PDF
               </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-mcp" aria-selected="false" aria-controls="cli-panel-mcp" data-cli="mcp">
+                5. Luonnokset &amp; MCP
+              </button>
             </div>
             <button class="copy-btn" id="cli-copy-btn" type="button">Kopioi</button>
           </div>
@@ -478,6 +538,17 @@ kirja check yritys.kirja
 kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
 kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
 kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-mcp" role="tabpanel" aria-labelledby="cli-tab-mcp" hidden><code><span class="cli-comment"># Tarkasta ja hyväksy AI-avustajan tai tuonnin luomat tositeluonnokset</span>
+kirja draft list yritys.kirja
+kirja draft commit yritys.kirja --all
+
+<span class="cli-comment"># Tulosta valmis mcpServers-asetus (Claude Desktop, Cursor, T3 Code)</span>
+kirja mcp yritys.kirja --print-config
+
+<span class="cli-comment"># Käynnistä paikallinen stdio MCP-palvelin (oletuksena vain luonnokset, tai --read-only)</span>
+kirja mcp yritys.kirja
+kirja-desktop mcp yritys.kirja --read-only</code></pre>
         </div>
 
         <div class="source-note">
@@ -531,6 +602,21 @@ kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
                 (esim. OP, Nordea, S-Pankki, Danske Bank, Holvi, Wise). Ennen kirjausta voit tarkistaa, muokata tai
                 poistaa yksittäisiä rivejä Tappio-tyylisessä taulukossa. Lisäksi tuettuna on standardi ISO&nbsp;20022
                 <code>CAMT.053</code> XML.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Miten paikallinen MCP-palvelin toimii turvallisesti Kirjanpitolain kanssa?</summary>
+            <div class="faq-body">
+              <p>
+                MCP-palvelin (<code>kirja mcp</code> / <code>kirja-desktop mcp</code>) toimii täysin paikallisesti
+                <code>stdio</code>-putken yli ilman pilvipalvelua. Oletustilassa muuttumaton kirjanpito on AI-avustajalle
+                vain luku -tilassa: avustaja voi lukea tarkkoja <code>Decimal</code>-raportteja, laskea ALV-erittelyt
+                (<code>compute_vat</code>) ja ehdottaa kirjauksia sekä kuitteja erilliseen <strong>tositeluonnokset</strong>-tauluun.
+                Ihminen tarkistaa ja hyväksyy luonnokset työpöytäsovelluksen <code>F8</code>-näkymässä tai komennolla
+                <code>kirja draft commit</code>. Tarvittaessa palvelimen voi rajata täysin vain luku -tilaan
+                (<code>--read-only</code>), eivätkä pysyvät kausilukot ole koskaan avoimina MCP:n kautta.
               </p>
             </div>
           </details>

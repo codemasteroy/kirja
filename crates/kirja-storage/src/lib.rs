@@ -358,4 +358,192 @@ mod tests {
         let check = store.verify_integrity().unwrap();
         assert!(check.ok, "issues: {:?}", check.issues);
     }
+
+    #[test]
+    fn staging_voucher_drafts_lifecycle_and_atomic_promotion_with_receipts() {
+        let (mut store, fy_id) = test_ledger();
+
+        // 1. Create an initially unbalanced staging draft (mutable, outside immutable ledger)
+        let draft = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "os".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 10).unwrap(),
+                description: "Pilvipalvelulasku #42".into(),
+                reference: Some("RF99123".into()),
+                corrects_voucher_id: None,
+                source: Some("mcp".into()),
+                notes: Some("Ehdotettu tili 8560 (ALV 25,5 %)".into()),
+                lines: vec![
+                    VoucherLineDraft::debit("8560", dec("100.00")).with_vat(
+                        "OSTO255",
+                        dec("25.5"),
+                        dec("25.50"),
+                    ),
+                    VoucherLineDraft::credit("1910", dec("125.50")),
+                ],
+            })
+            .expect("create draft");
+
+        assert_eq!(draft.series_code, "OS");
+        assert_eq!(draft.status, kirja_core::StagedVoucherStatus::Pending);
+        assert!(!draft.is_balanced());
+        assert!(store
+            .validate_voucher_draft(&draft.to_voucher_draft())
+            .is_err());
+
+        // Attempting to commit an unbalanced draft must fail cleanly without touching vouchers
+        assert!(store.commit_staged_voucher(&draft.id).is_err());
+        assert!(store.list_vouchers(&fy_id, None, None).unwrap().is_empty());
+
+        // 2. Attach a staged PDF receipt (lives outside immutable receipts table)
+        let pdf_bytes = b"%PDF-1.4\n% Staged invoice\n%%EOF\n";
+        let staged_rcpt = store
+            .attach_staged_receipt(&draft.id, "pilvi-42.pdf", ReceiptMimeType::Pdf, pdf_bytes)
+            .expect("attach staged receipt");
+        assert_eq!(
+            store.list_staged_voucher_receipts(&draft.id).unwrap().len(),
+            1
+        );
+
+        // 3. Update the pending draft to add the VAT receivable line so it balances
+        let updated = store
+            .update_staged_voucher(
+                &draft.id,
+                kirja_core::StagedVoucherInput {
+                    fiscal_year_id: fy_id.clone(),
+                    series_code: "OS".into(),
+                    entry_date: NaiveDate::from_ymd_opt(2026, 2, 10).unwrap(),
+                    description: "Pilvipalvelulasku #42".into(),
+                    reference: Some("RF99123".into()),
+                    corrects_voucher_id: None,
+                    source: Some("mcp".into()),
+                    notes: Some("ALV-rivi lisätty".into()),
+                    lines: vec![
+                        VoucherLineDraft::debit("8560", dec("100.00")).with_vat(
+                            "OSTO255",
+                            dec("25.5"),
+                            dec("25.50"),
+                        ),
+                        VoucherLineDraft::debit("1763", dec("25.50")),
+                        VoucherLineDraft::credit("1910", dec("125.50")),
+                    ],
+                },
+            )
+            .expect("update draft");
+        assert!(updated.is_balanced());
+        assert!(store
+            .validate_voucher_draft(&updated.to_voucher_draft())
+            .is_ok());
+
+        // 4. Commit the staged draft atomically -> voucher + immutable receipt vault
+        let committed = store
+            .commit_staged_voucher(&draft.id)
+            .expect("commit staged voucher");
+        assert_eq!(committed.display_number(), "OS-0001");
+        assert_eq!(committed.total_debit(), dec("125.50"));
+
+        let attached = store.list_voucher_receipts(&committed.id).unwrap();
+        assert_eq!(attached.len(), 1);
+        assert_eq!(attached[0].filename, "pilvi-42.pdf");
+        assert_eq!(attached[0].sha256_hex, staged_rcpt.sha256_hex);
+
+        // 5. Committed draft cannot be edited, deleted, or committed again
+        let reloaded = store.get_staged_voucher(&draft.id).unwrap();
+        assert_eq!(reloaded.status, kirja_core::StagedVoucherStatus::Committed);
+        assert_eq!(
+            reloaded.committed_voucher_id.as_deref(),
+            Some(committed.id.as_str())
+        );
+        assert!(matches!(
+            store.delete_staged_voucher(&draft.id),
+            Err(StorageError::StagedVoucherAlreadyCommitted(_))
+        ));
+        assert!(matches!(
+            store.commit_staged_voucher(&draft.id),
+            Err(StorageError::StagedVoucherAlreadyCommitted(_))
+        ));
+
+        // 6. Pending drafts can be freely deleted (cascades lines & staged receipts)
+        let disposable = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 11).unwrap(),
+                description: "Poistettava luonnos".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                source: Some("cli".into()),
+                notes: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("10.00")),
+                    VoucherLineDraft::credit("3100", dec("10.00")),
+                ],
+            })
+            .unwrap();
+        store
+            .attach_staged_receipt(&disposable.id, "tmp.png", ReceiptMimeType::Png, b"\x89PNG")
+            .unwrap();
+        store.delete_staged_voucher(&disposable.id).unwrap();
+        assert!(store.get_staged_voucher(&disposable.id).is_err());
+
+        // 7. Full Kirjanpitolaki integrity audit still passes cleanly
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "issues: {:?}", report.issues);
+        assert_eq!(report.vouchers_checked, 1);
+        assert_eq!(report.receipts_checked, 1);
+        assert_eq!(report.triggers_verified, 14);
+    }
+
+    #[test]
+    fn legacy_v1_ledger_auto_migrates_to_v2_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v1.kirja");
+        {
+            let store = LedgerStore::create(
+                &db_path,
+                InitLedgerParams {
+                    org_name: "Vanha Oy".into(),
+                    business_id: Some("1111111-1".into()),
+                    domicile: Some("Turku".into()),
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            // Simulate a v1 database by dropping v2 staging tables and version 2 record
+            store
+                .connection()
+                .execute_batch(
+                    "DROP TABLE staged_voucher_receipts;
+                     DROP TABLE staged_voucher_lines;
+                     DROP TABLE staged_vouchers;
+                     DELETE FROM schema_migrations WHERE version = 2;",
+                )
+                .unwrap();
+        }
+
+        let mut reopened = LedgerStore::open(&db_path).expect("reopen & migrate v1 -> v2");
+        let fy_id = reopened.list_fiscal_years().unwrap()[0].id.clone();
+        let draft = reopened
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: fy_id,
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+                description: "Migroitu luonnos".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                source: Some("mcp".into()),
+                notes: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("50.00")),
+                    VoucherLineDraft::credit("3100", dec("50.00")),
+                ],
+            })
+            .expect("create draft after v1->v2 migration");
+        assert_eq!(draft.status, kirja_core::StagedVoucherStatus::Pending);
+        assert!(reopened.verify_integrity().unwrap().ok);
+    }
 }

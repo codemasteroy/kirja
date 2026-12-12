@@ -1,0 +1,21 @@
+[package]
+name = "kirja-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local stdio Model Context Protocol (MCP) server for kirja Finnish double-entry bookkeeping"
+
+[dependencies]
+kirja-core.workspace = true
+kirja-templates.workspace = true
+kirja-storage.workspace = true
+kirja-import.workspace = true
+kirja-reports.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

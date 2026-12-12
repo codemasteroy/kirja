@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use chrono::NaiveDate;
 use kirja_core::{
     parse_eur, Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus,
-    ReceiptMeta, ReceiptMimeType, TemplateKind, ValidationContext, VatCode, Voucher, VoucherDraft,
+    ReceiptMeta, ReceiptMimeType, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher, VoucherDraft,
     VoucherSeries,
 };
 use kirja_import::{
@@ -29,6 +30,15 @@ pub struct AppState {
 }
 
 #[derive(Debug, Serialize)]
+pub struct StagedVoucherSnapshotItem {
+    pub draft: StagedVoucher,
+    pub total_debit: String,
+    pub total_credit: String,
+    pub is_balanced: bool,
+    pub validation_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct LedgerSnapshot {
     pub file_path: String,
     pub active_fiscal_year_id: Option<String>,
@@ -39,6 +49,8 @@ pub struct LedgerSnapshot {
     pub voucher_series: Vec<VoucherSeries>,
     pub vouchers: Vec<Voucher>,
     pub voucher_receipts: BTreeMap<String, Vec<ReceiptMeta>>,
+    pub staged_vouchers: Vec<StagedVoucherSnapshotItem>,
+    pub staged_voucher_receipts: BTreeMap<String, Vec<StagedReceiptMeta>>,
     pub vat_periods: Vec<PeriodLock>,
 }
 
@@ -161,6 +173,12 @@ pub struct ReceiptPreviewResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct StagedReceiptPreviewResponse {
+    pub meta: StagedReceiptMeta,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ReceiptExportResponse {
     pub output_path: String,
     pub filename: String,
@@ -203,21 +221,60 @@ fn build_snapshot(
         })
         .or_else(|| fiscal_years.last());
 
-    let (active_fiscal_year_id, vouchers, voucher_receipts, vat_periods) =
-        if let Some(fy) = selected_fy {
-            (
-                Some(fy.id.clone()),
-                store
-                    .list_vouchers(&fy.id, None, None)
-                    .map_err(|e| e.to_string())?,
-                store
-                    .list_fiscal_year_receipts(&fy.id)
-                    .map_err(|e| e.to_string())?,
-                store.list_vat_periods(&fy.id).map_err(|e| e.to_string())?,
-            )
-        } else {
-            (None, vec![], BTreeMap::new(), vec![])
-        };
+    let (
+        active_fiscal_year_id,
+        vouchers,
+        voucher_receipts,
+        staged_vouchers,
+        staged_voucher_receipts,
+        vat_periods,
+    ) = if let Some(fy) = selected_fy {
+        let pending_drafts = store
+            .list_staged_vouchers(Some(&fy.id), Some(StagedVoucherStatus::Pending))
+            .map_err(|e| e.to_string())?;
+        let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
+            .into_iter()
+            .map(|draft| {
+                let total_debit = format!("{:.2}", draft.total_debit());
+                let total_credit = format!("{:.2}", draft.total_credit());
+                let is_balanced = draft.is_balanced();
+                let validation_error = store
+                    .validate_voucher_draft(&draft.to_voucher_draft())
+                    .err()
+                    .map(|e| e.to_string());
+                StagedVoucherSnapshotItem {
+                    draft,
+                    total_debit,
+                    total_credit,
+                    is_balanced,
+                    validation_error,
+                }
+            })
+            .collect();
+        (
+            Some(fy.id.clone()),
+            store
+                .list_vouchers(&fy.id, None, None)
+                .map_err(|e| e.to_string())?,
+            store
+                .list_fiscal_year_receipts(&fy.id)
+                .map_err(|e| e.to_string())?,
+            staged_items,
+            store
+                .list_fiscal_year_staged_receipts(&fy.id)
+                .map_err(|e| e.to_string())?,
+            store.list_vat_periods(&fy.id).map_err(|e| e.to_string())?,
+        )
+    } else {
+        (
+            None,
+            vec![],
+            BTreeMap::new(),
+            vec![],
+            BTreeMap::new(),
+            vec![],
+        )
+    };
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -229,6 +286,8 @@ fn build_snapshot(
         voucher_series,
         vouchers,
         voucher_receipts,
+        staged_vouchers,
+        staged_voucher_receipts,
         vat_periods,
     })
 }
@@ -400,6 +459,156 @@ fn commit_voucher(
             .map_err(|e| e.to_string())?;
     }
     Ok(voucher)
+}
+
+#[tauri::command]
+fn save_staged_voucher(
+    state: State<'_, AppState>,
+    draft_id: Option<String>,
+    input: StagedVoucherInput,
+    receipt_paths: Option<Vec<String>>,
+) -> Result<StagedVoucher, String> {
+    let mut prepared_receipts = Vec::new();
+    for path in receipt_paths.unwrap_or_default() {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            prepared_receipts.push(read_receipt_input(trimmed)?);
+        }
+    }
+
+    let (_path, mut store) = open_active(&state)?;
+    let saved = match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => store
+            .update_staged_voucher(id, input)
+            .map_err(|e| e.to_string())?,
+        None => store
+            .create_staged_voucher(input)
+            .map_err(|e| e.to_string())?,
+    };
+
+    for (filename, mime, bytes) in prepared_receipts {
+        store
+            .attach_staged_receipt(&saved.id, &filename, mime, &bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+fn commit_staged_voucher(
+    state: State<'_, AppState>,
+    staged_voucher_id: String,
+) -> Result<Voucher, String> {
+    let (_path, mut store) = open_active(&state)?;
+    store
+        .commit_staged_voucher(&staged_voucher_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn commit_all_staged_vouchers(state: State<'_, AppState>) -> Result<Vec<Voucher>, String> {
+    let (_path, mut store) = open_active(&state)?;
+    let preferred_fy = current_fy_id(&state);
+    let fys = store.list_fiscal_years().map_err(|e| e.to_string())?;
+    let target_fy_id = preferred_fy
+        .filter(|id| fys.iter().any(|f| f.id == *id))
+        .or_else(|| {
+            fys.iter()
+                .rev()
+                .find(|f| f.status == PeriodStatus::Open)
+                .map(|f| f.id.clone())
+        })
+        .ok_or_else(|| "Ei aktiivista tilikautta.".to_string())?;
+
+    let pending = store
+        .list_staged_vouchers(Some(&target_fy_id), Some(StagedVoucherStatus::Pending))
+        .map_err(|e| e.to_string())?;
+
+    let mut committed = Vec::new();
+    for draft in pending {
+        if store
+            .validate_voucher_draft(&draft.to_voucher_draft())
+            .is_ok()
+        {
+            let v = store
+                .commit_staged_voucher(&draft.id)
+                .map_err(|e| e.to_string())?;
+            committed.push(v);
+        }
+    }
+    Ok(committed)
+}
+
+#[tauri::command]
+fn delete_staged_voucher(
+    state: State<'_, AppState>,
+    staged_voucher_id: String,
+) -> Result<(), String> {
+    let (_path, mut store) = open_active(&state)?;
+    store
+        .delete_staged_voucher(&staged_voucher_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn attach_staged_receipt_file(
+    state: State<'_, AppState>,
+    staged_voucher_id: String,
+    file_path: String,
+) -> Result<StagedReceiptMeta, String> {
+    let (_path, mut store) = open_active(&state)?;
+    let (filename, mime, bytes) = read_receipt_input(&file_path)?;
+    store
+        .attach_staged_receipt(&staged_voucher_id, &filename, mime, &bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_staged_receipt(
+    state: State<'_, AppState>,
+    staged_receipt_id: String,
+) -> Result<(), String> {
+    let (_path, mut store) = open_active(&state)?;
+    store
+        .delete_staged_receipt(&staged_receipt_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_staged_receipt_preview(
+    state: State<'_, AppState>,
+    staged_receipt_id: String,
+) -> Result<StagedReceiptPreviewResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let receipt = store
+        .get_staged_receipt(&staged_receipt_id)
+        .map_err(|e| e.to_string())?;
+    Ok(StagedReceiptPreviewResponse {
+        data_base64: encode_base64(&receipt.content),
+        meta: receipt.meta,
+    })
+}
+
+#[tauri::command]
+fn get_mcp_config(
+    state: State<'_, AppState>,
+    read_only: bool,
+    allow_direct_commit: bool,
+    use_desktop_binary: bool,
+) -> Result<String, String> {
+    let (path, _store) = open_active(&state)?;
+    let abs_path = std::fs::canonicalize(&path).unwrap_or(path);
+    let command = if use_desktop_binary {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(String::from))
+            .unwrap_or_else(|| "kirja-desktop".to_string())
+    } else {
+        "kirja".to_string()
+    };
+    let cfg =
+        kirja_mcp::build_client_config_json(&command, &abs_path, read_only, allow_direct_commit);
+    serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -985,6 +1194,14 @@ pub fn run() {
             select_fiscal_year,
             start_new_fiscal_year,
             commit_voucher,
+            save_staged_voucher,
+            commit_staged_voucher,
+            commit_all_staged_vouchers,
+            delete_staged_voucher,
+            attach_staged_receipt_file,
+            delete_staged_receipt,
+            get_staged_receipt_preview,
+            get_mcp_config,
             reverse_voucher,
             attach_receipt_file,
             list_voucher_receipts,

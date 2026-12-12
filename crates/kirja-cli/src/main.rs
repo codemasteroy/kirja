@@ -5,12 +5,14 @@ use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_core::{
     compute_vat_from_net, format_fi_eur, parse_eur, PeriodStatus, ReceiptMimeType, Side,
-    TemplateKind, ValidationContext, VoucherDraft, VoucherLineDraft,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VoucherDraft,
+    VoucherLineDraft,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
     parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults,
 };
+use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
     build_alv_laskelma, generate_audit_package_zip, generate_report_json, generate_report_pdf,
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
@@ -131,6 +133,27 @@ enum Commands {
     Voucher {
         #[command(subcommand)]
         action: VoucherCommands,
+    },
+
+    /// Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable commit
+    Draft {
+        #[command(subcommand)]
+        action: DraftCommands,
+    },
+
+    /// Start a local stdio Model Context Protocol (MCP) server for AI assistants
+    Mcp {
+        /// Path to the .kirja accounting file
+        file: PathBuf,
+        /// Strict read-only mode (disables staging draft creation/edits and PDF export)
+        #[arg(long)]
+        read_only: bool,
+        /// Opt-in: allow direct immutable commits, reversals, and receipt attachments
+        #[arg(long)]
+        allow_direct_commit: bool,
+        /// Print a ready-to-paste mcpServers JSON config snippet and exit
+        #[arg(long)]
+        print_config: bool,
     },
 
     /// List the chart of accounts (tilikartta)
@@ -356,6 +379,76 @@ enum VoucherCommands {
         id: String,
         #[arg(long, short)]
         output: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DraftCommands {
+    /// Save a new mutable staging voucher draft (tositeluonnos)
+    Add {
+        file: PathBuf,
+        #[arg(long)]
+        date: NaiveDate,
+        #[arg(long, default_value = "MU")]
+        series: String,
+        #[arg(long)]
+        desc: String,
+        #[arg(long = "ref")]
+        reference: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long, default_value = "cli")]
+        source: String,
+        #[arg(long)]
+        fy: Option<String>,
+        /// Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
+        #[arg(long = "line", required = true)]
+        lines: Vec<String>,
+        /// Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
+        #[arg(long = "receipt")]
+        receipts: Vec<PathBuf>,
+    },
+
+    /// List staging voucher drafts (defaults to pending drafts)
+    List {
+        file: PathBuf,
+        #[arg(long)]
+        fy: Option<String>,
+        /// Include already-committed drafts
+        #[arg(long)]
+        all: bool,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show details and live validation status of a single staging draft
+    Show {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
+    Commit {
+        file: PathBuf,
+        #[arg(long, required_unless_present = "all")]
+        id: Option<String>,
+        /// Commit all pending drafts in the selected fiscal year
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+        #[arg(long)]
+        fy: Option<String>,
+    },
+
+    /// Discard and delete a pending staging draft
+    Delete {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
     },
 }
 
@@ -1124,6 +1217,260 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if summary.integrity_ok { "OK" } else { "FAILED" },
                 output.display()
             );
+        }
+
+        Commands::Draft { action } => match action {
+            DraftCommands::Add {
+                file,
+                date,
+                series,
+                desc,
+                reference,
+                notes,
+                source,
+                fy,
+                lines,
+                receipts,
+            } => {
+                let mut store = LedgerStore::open(&file)?;
+                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let vat_map: std::collections::HashMap<_, _> = store
+                    .list_vat_codes()?
+                    .into_iter()
+                    .map(|v| (v.code.clone(), v))
+                    .collect();
+
+                let mut parsed_lines = Vec::with_capacity(lines.len());
+                for raw in &lines {
+                    parsed_lines.push(parse_line_spec(raw, &vat_map)?);
+                }
+
+                let draft = store.create_staged_voucher(StagedVoucherInput {
+                    fiscal_year_id: fy_id,
+                    series_code: series,
+                    entry_date: date,
+                    description: desc,
+                    reference,
+                    corrects_voucher_id: None,
+                    source: Some(source),
+                    notes,
+                    lines: parsed_lines,
+                })?;
+
+                for rpath in &receipts {
+                    let filename = rpath
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| anyhow!("invalid receipt filename '{}'", rpath.display()))?;
+                    let mime = ReceiptMimeType::from_filename(filename)?;
+                    let bytes = std::fs::read(rpath)
+                        .with_context(|| format!("failed to read receipt '{}'", rpath.display()))?;
+                    let meta = store.attach_staged_receipt(&draft.id, filename, mime, &bytes)?;
+                    println!(
+                        "  Attached staged receipt '{}' (SHA-256: {})",
+                        meta.filename, meta.sha256_hex
+                    );
+                }
+
+                let validation_status =
+                    match store.validate_voucher_draft(&draft.to_voucher_draft()) {
+                        Ok(()) => "READY".to_string(),
+                        Err(e) => format!("NEEDS REVIEW ({e})"),
+                    };
+                println!(
+                    "Saved staging draft {} [{}] ({}) {} — Debet {} € / Kredit {} € [{}]",
+                    draft.id,
+                    draft.series_code,
+                    draft.entry_date,
+                    draft.description,
+                    format_fi_eur(draft.total_debit()),
+                    format_fi_eur(draft.total_credit()),
+                    validation_status
+                );
+            }
+
+            DraftCommands::List {
+                file,
+                fy,
+                all,
+                json,
+            } => {
+                let store = LedgerStore::open(&file)?;
+                let status = if all {
+                    None
+                } else {
+                    Some(StagedVoucherStatus::Pending)
+                };
+                let drafts = store.list_staged_vouchers(fy.as_deref(), status)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&drafts)?);
+                } else if drafts.is_empty() {
+                    println!("No staging drafts found.");
+                } else {
+                    for d in &drafts {
+                        let receipts = store.list_staged_voucher_receipts(&d.id)?;
+                        let status_tag = match d.status {
+                            StagedVoucherStatus::Committed => format!(
+                                "COMMITTED -> {}",
+                                d.committed_voucher_id.as_deref().unwrap_or("-")
+                            ),
+                            StagedVoucherStatus::Pending => {
+                                match store.validate_voucher_draft(&d.to_voucher_draft()) {
+                                    Ok(()) => "PENDING (READY)".to_string(),
+                                    Err(e) => format!("PENDING (INVALID: {e})"),
+                                }
+                            }
+                        };
+                        let src = d.source.as_deref().unwrap_or("-");
+                        println!(
+                            "{} | {} | {} | {} | D: {} € / C: {} € | src={} | receipts={} | {}",
+                            d.id,
+                            d.entry_date,
+                            d.series_code,
+                            d.description,
+                            format_fi_eur(d.total_debit()),
+                            format_fi_eur(d.total_credit()),
+                            src,
+                            receipts.len(),
+                            status_tag
+                        );
+                    }
+                }
+            }
+
+            DraftCommands::Show { file, id, json } => {
+                let store = LedgerStore::open(&file)?;
+                let draft = store.get_staged_voucher(&id)?;
+                let receipts = store.list_staged_voucher_receipts(&draft.id)?;
+                let validation = match draft.status {
+                    StagedVoucherStatus::Committed => Ok(()),
+                    StagedVoucherStatus::Pending => {
+                        store.validate_voucher_draft(&draft.to_voucher_draft())
+                    }
+                };
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "staged_voucher": draft,
+                            "receipts": receipts,
+                            "valid": validation.is_ok(),
+                            "validation_error": validation.err().map(|e| e.to_string()),
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Draft {} ({}, status={})",
+                        draft.id,
+                        draft.series_code,
+                        draft.status.as_str()
+                    );
+                    println!("  Date:        {}", draft.entry_date);
+                    println!("  Description: {}", draft.description);
+                    if let Some(ref r) = draft.reference {
+                        println!("  Reference:   {r}");
+                    }
+                    if let Some(ref s) = draft.source {
+                        println!("  Source:      {s}");
+                    }
+                    if let Some(ref n) = draft.notes {
+                        println!("  Notes:       {n}");
+                    }
+                    println!("  Lines:");
+                    for l in &draft.lines {
+                        println!(
+                            "    #{:<2} {:<6} {:<6} {:>12} €  {}{}",
+                            l.line_no,
+                            l.account_code,
+                            l.side.as_str(),
+                            format_fi_eur(l.amount),
+                            l.vat_code.as_deref().unwrap_or(""),
+                            l.description
+                                .as_deref()
+                                .map(|d| format!(" — {d}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                    if !receipts.is_empty() {
+                        println!("  Staged receipts:");
+                        for r in &receipts {
+                            println!(
+                                "    {} ({}, {} bytes, SHA-256: {})",
+                                r.filename, r.mime_type, r.byte_size, r.sha256_hex
+                            );
+                        }
+                    }
+                    match validation {
+                        Ok(()) => println!("  Validation:  OK (ready to commit)"),
+                        Err(e) => println!("  Validation:  FAILED ({e})"),
+                    }
+                }
+            }
+
+            DraftCommands::Commit { file, id, all, fy } => {
+                let mut store = LedgerStore::open(&file)?;
+                if all {
+                    let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                    let pending = store
+                        .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
+                    if pending.is_empty() {
+                        println!("No pending staging drafts to commit.");
+                    } else {
+                        for d in pending {
+                            let v = store.commit_staged_voucher(&d.id)?;
+                            println!(
+                                "Committed draft {} -> {} ({}) {} — {} €",
+                                d.id,
+                                v.display_number(),
+                                v.entry_date,
+                                v.description,
+                                format_fi_eur(v.total_debit())
+                            );
+                        }
+                    }
+                } else {
+                    let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
+                    let v = store.commit_staged_voucher(&draft_id)?;
+                    println!(
+                        "Committed draft {} -> {} ({}) {} — {} € (id: {})",
+                        draft_id,
+                        v.display_number(),
+                        v.entry_date,
+                        v.description,
+                        format_fi_eur(v.total_debit()),
+                        v.id
+                    );
+                }
+            }
+
+            DraftCommands::Delete { file, id } => {
+                let mut store = LedgerStore::open(&file)?;
+                store.delete_staged_voucher(&id)?;
+                println!("Deleted pending staging draft '{id}'.");
+            }
+        },
+
+        Commands::Mcp {
+            file,
+            read_only,
+            allow_direct_commit,
+            print_config,
+        } => {
+            if print_config {
+                let abs_path = std::fs::canonicalize(&file).unwrap_or(file);
+                let exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.to_str().map(String::from))
+                    .unwrap_or_else(|| "kirja".to_string());
+                let cfg = build_client_config_json(&exe, &abs_path, read_only, allow_direct_commit);
+                println!("{}", serde_json::to_string_pretty(&cfg)?);
+            } else {
+                run_stdio_server(McpServerConfig {
+                    ledger_path: file,
+                    read_only,
+                    allow_direct_commit,
+                })?;
+            }
         }
     }
     Ok(())
