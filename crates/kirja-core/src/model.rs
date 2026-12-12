@@ -472,12 +472,26 @@ impl Voucher {
         format!("{}-{:04}", self.series_code, self.voucher_number)
     }
 
+    pub fn checked_total_debit(&self) -> Option<Decimal> {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Debit)
+            .try_fold(Decimal::ZERO, |acc, l| acc.checked_add(l.amount))
+    }
+
+    pub fn checked_total_credit(&self) -> Option<Decimal> {
+        self.lines
+            .iter()
+            .filter(|l| l.side == Side::Credit)
+            .try_fold(Decimal::ZERO, |acc, l| acc.checked_add(l.amount))
+    }
+
     pub fn total_debit(&self) -> Decimal {
         self.lines
             .iter()
             .filter(|l| l.side == Side::Debit)
             .map(|l| l.amount)
-            .fold(Decimal::ZERO, |acc, x| acc + x)
+            .fold(Decimal::ZERO, |acc, x| acc.saturating_add(x))
     }
 
     pub fn total_credit(&self) -> Decimal {
@@ -485,7 +499,7 @@ impl Voucher {
             .iter()
             .filter(|l| l.side == Side::Credit)
             .map(|l| l.amount)
-            .fold(Decimal::ZERO, |acc, x| acc + x)
+            .fold(Decimal::ZERO, |acc, x| acc.saturating_add(x))
     }
 
     /// Build a reversing *korjaustosite* draft that exactly negates every posting line of this voucher
@@ -529,6 +543,9 @@ impl Voucher {
     }
 }
 
+/// Maximum allowed size for a single embedded receipt attachment (25 MiB).
+pub const MAX_RECEIPT_BYTES: usize = 25 * 1024 * 1024;
+
 /// Allowed MIME types for source receipts stored in the `.kirja` receipt vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReceiptMimeType {
@@ -568,6 +585,29 @@ impl ReceiptMimeType {
                 filename.to_string(),
             ))
         }
+    }
+
+    /// Validate receipt byte size and file magic-byte header against the expected MIME type.
+    pub fn validate_content(&self, filename: &str, bytes: &[u8]) -> Result<(), DomainError> {
+        if bytes.len() > MAX_RECEIPT_BYTES {
+            return Err(DomainError::ReceiptTooLarge {
+                filename: filename.to_string(),
+                byte_size: bytes.len(),
+                max_bytes: MAX_RECEIPT_BYTES,
+            });
+        }
+        let valid_magic = match self {
+            Self::Pdf => bytes.starts_with(b"%PDF-"),
+            Self::Jpeg => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+            Self::Png => bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        };
+        if !valid_magic {
+            return Err(DomainError::InvalidReceiptContent {
+                filename: filename.to_string(),
+                expected_mime: self.as_str().to_string(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -674,7 +714,7 @@ impl StagedVoucher {
             .iter()
             .filter(|l| l.side == Side::Debit)
             .map(|l| l.amount)
-            .fold(Decimal::ZERO, |acc, x| acc + x)
+            .fold(Decimal::ZERO, |acc, x| acc.saturating_add(x))
     }
 
     pub fn total_credit(&self) -> Decimal {
@@ -682,7 +722,7 @@ impl StagedVoucher {
             .iter()
             .filter(|l| l.side == Side::Credit)
             .map(|l| l.amount)
-            .fold(Decimal::ZERO, |acc, x| acc + x)
+            .fold(Decimal::ZERO, |acc, x| acc.saturating_add(x))
     }
 
     pub fn is_balanced(&self) -> bool {

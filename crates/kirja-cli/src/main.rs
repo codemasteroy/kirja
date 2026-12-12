@@ -145,12 +145,15 @@ enum Commands {
     Mcp {
         /// Path to the .kirja accounting file
         file: PathBuf,
-        /// Strict read-only mode (disables staging draft creation/edits and PDF export)
+        /// Strict read-only mode (disables staging draft creation/edits and PDF export; opens SQLite read-only)
         #[arg(long)]
         read_only: bool,
         /// Opt-in: allow direct immutable commits, reversals, and receipt attachments
         #[arg(long)]
         allow_direct_commit: bool,
+        /// Opt-in: permit MCP file tools (CSV/CAMT preview, receipts, PDF export) within this directory (repeatable)
+        #[arg(long = "allow-dir")]
+        allow_dirs: Vec<PathBuf>,
         /// Print a ready-to-paste mcpServers JSON config snippet and exit
         #[arg(long)]
         print_config: bool,
@@ -897,19 +900,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                     parsed_lines.push(parse_line_spec(raw, &vat_codes)?);
                 }
 
-                let v = store.commit_voucher(VoucherDraft {
-                    fiscal_year_id: fy_id,
-                    series_code: series,
-                    entry_date: date,
-                    description: desc,
-                    reference,
-                    corrects_voucher_id: None,
-                    lines: parsed_lines,
-                })?;
-
-                for rpath in receipts {
-                    attach_receipt_file(&mut store, &v.id, &rpath)?;
+                let mut prepared_receipts = Vec::with_capacity(receipts.len());
+                for rpath in &receipts {
+                    prepared_receipts.push(read_receipt_for_cli(rpath)?);
                 }
+
+                let (v, _) = store.commit_voucher_with_receipts(
+                    VoucherDraft {
+                        fiscal_year_id: fy_id,
+                        series_code: series,
+                        entry_date: date,
+                        description: desc,
+                        reference,
+                        corrects_voucher_id: None,
+                        lines: parsed_lines,
+                    },
+                    &prepared_receipts,
+                )?;
 
                 println!(
                     "Committed voucher {} (id={}) on {} — {} €",
@@ -1454,21 +1461,33 @@ fn run_cli(cli: Cli) -> Result<()> {
             file,
             read_only,
             allow_direct_commit,
+            allow_dirs,
             print_config,
         } => {
             if print_config {
                 let abs_path = std::fs::canonicalize(&file).unwrap_or(file);
+                let canon_dirs: Vec<PathBuf> = allow_dirs
+                    .into_iter()
+                    .map(|d| std::fs::canonicalize(&d).unwrap_or(d))
+                    .collect();
                 let exe = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.to_str().map(String::from))
                     .unwrap_or_else(|| "kirja".to_string());
-                let cfg = build_client_config_json(&exe, &abs_path, read_only, allow_direct_commit);
+                let cfg = build_client_config_json(
+                    &exe,
+                    &abs_path,
+                    read_only,
+                    allow_direct_commit,
+                    &canon_dirs,
+                );
                 println!("{}", serde_json::to_string_pretty(&cfg)?);
             } else {
                 run_stdio_server(McpServerConfig {
                     ledger_path: file,
                     read_only,
                     allow_direct_commit,
+                    allowed_dirs: allow_dirs,
                 })?;
             }
         }
@@ -1530,17 +1549,37 @@ fn parse_line_spec(
     Ok(line)
 }
 
+fn read_receipt_for_cli(path: &Path) -> Result<(String, ReceiptMimeType, Vec<u8>)> {
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("invalid receipt filename '{}'", path.display()))?
+        .to_string();
+    let mime = ReceiptMimeType::from_filename(&filename)?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat receipt '{}'", path.display()))?;
+    if !meta.is_file() {
+        bail!("receipt path '{}' is not a regular file", path.display());
+    }
+    if meta.len() > kirja_core::MAX_RECEIPT_BYTES as u64 {
+        bail!(
+            "receipt '{}' is too large ({} bytes; max {} bytes)",
+            path.display(),
+            meta.len(),
+            kirja_core::MAX_RECEIPT_BYTES
+        );
+    }
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
+    mime.validate_content(&filename, &bytes)?;
+    Ok((filename, mime, bytes))
+}
+
 fn attach_receipt_file(
     store: &mut LedgerStore,
     voucher_id: &str,
     path: &Path,
 ) -> Result<kirja_core::ReceiptMeta> {
-    let filename = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| anyhow!("invalid receipt filename '{}'", path.display()))?;
-    let mime = ReceiptMimeType::from_filename(filename)?;
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
-    Ok(store.store_and_attach_receipt(voucher_id, filename, mime, &bytes)?)
+    let (filename, mime, bytes) = read_receipt_for_cli(path)?;
+    Ok(store.store_and_attach_receipt(voucher_id, &filename, mime, &bytes)?)
 }

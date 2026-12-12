@@ -9,7 +9,8 @@
 //! - `--allow-direct-commit` explicitly opts into direct immutable commits/reversals.
 //! - Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
 
-use std::io::{self, BufRead, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -18,27 +19,37 @@ use chrono::NaiveDate;
 use kirja_core::{
     compute_vat_from_net, format_fi_eur, normalize_eur, parse_eur, split_gross_to_net_and_vat,
     AccountType, PeriodStatus, ReceiptMimeType, Side, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, VoucherDraft, VoucherLineDraft,
+    StagedVoucherStatus, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
     resolve_column_spec, CamtMappingRule, CsvImportDefaults,
 };
 use kirja_reports::{generate_report_json, generate_report_pdf, generate_report_text, ReportKind};
-use kirja_storage::LedgerStore;
+use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+/// Maximum JSON-RPC request line length accepted over stdio (4 MiB).
+const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum file size accepted when reading local CSV or CAMT.053 statements via MCP (25 MiB).
+const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
 
 /// Configuration for the local `kirja` MCP server.
 #[derive(Debug, Clone)]
 pub struct McpServerConfig {
     pub ledger_path: PathBuf,
-    /// When `true`, disables all write tools including staging drafts and PDF exports.
+    /// When `true`, disables all write tools including staging drafts and PDF exports,
+    /// and opens the SQLite database with `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`.
     pub read_only: bool,
     /// When `true` (and `read_only` is `false`), enables direct immutable voucher commits,
     /// reversals, and receipt attachments on committed vouchers.
     pub allow_direct_commit: bool,
+    /// Optional explicit allowlist of local directories that MCP file tools (CSV/CAMT inspection,
+    /// receipt attachment, PDF export) are permitted to access. Empty by default (no arbitrary
+    /// host filesystem access).
+    pub allowed_dirs: Vec<PathBuf>,
 }
 
 impl McpServerConfig {
@@ -48,6 +59,10 @@ impl McpServerConfig {
 
     pub fn can_direct_commit(&self) -> bool {
         !self.read_only && self.allow_direct_commit
+    }
+
+    pub fn has_allowed_dirs(&self) -> bool {
+        !self.allowed_dirs.is_empty()
     }
 
     pub fn mode_label(&self) -> &'static str {
@@ -68,12 +83,17 @@ pub fn build_client_config_json(
     ledger_path: &Path,
     read_only: bool,
     allow_direct_commit: bool,
+    allowed_dirs: &[PathBuf],
 ) -> Value {
     let mut args = vec!["mcp".to_string(), ledger_path.display().to_string()];
     if read_only {
         args.push("--read-only".to_string());
     } else if allow_direct_commit {
         args.push("--allow-direct-commit".to_string());
+    }
+    for dir in allowed_dirs {
+        args.push("--allow-dir".to_string());
+        args.push(dir.display().to_string());
     }
     json!({
         "mcpServers": {
@@ -90,7 +110,12 @@ pub fn build_client_config_json(
 /// Validates that the `.kirja` ledger file exists and can be opened before entering the loop.
 pub fn run_stdio_server(config: McpServerConfig) -> Result<()> {
     // Verify the ledger opens cleanly up front so misconfigured paths fail loudly on stderr.
-    let _ = LedgerStore::open(&config.ledger_path).with_context(|| {
+    let _ = if config.read_only {
+        LedgerStore::open_read_only(&config.ledger_path)
+    } else {
+        LedgerStore::open(&config.ledger_path)
+    }
+    .with_context(|| {
         format!(
             "failed to open .kirja ledger at '{}'",
             config.ledger_path.display()
@@ -100,28 +125,80 @@ pub fn run_stdio_server(config: McpServerConfig) -> Result<()> {
     let mut server = McpServer::new(config);
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let mut reader = stdin.lock();
     let mut out = stdout.lock();
+    let mut line_buf = Vec::new();
 
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("[kirja-mcp] stdin read error: {e}");
+    loop {
+        line_buf.clear();
+        let mut oversized = false;
+        loop {
+            let available = match reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(e) => {
+                    eprintln!("[kirja-mcp] stdin read error: {e}");
+                    return Ok(());
+                }
+            };
+            if available.is_empty() {
                 break;
             }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+            if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+                let to_take = nl_pos + 1;
+                if !oversized && line_buf.len() + to_take <= MAX_RPC_LINE_BYTES {
+                    line_buf.extend_from_slice(&available[..to_take]);
+                } else {
+                    oversized = true;
+                }
+                reader.consume(to_take);
+                break;
+            } else {
+                let n = available.len();
+                if !oversized && line_buf.len() + n <= MAX_RPC_LINE_BYTES {
+                    line_buf.extend_from_slice(available);
+                } else {
+                    oversized = true;
+                }
+                reader.consume(n);
+            }
         }
 
-        let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(msg) => server.handle_message(msg),
-            Err(e) => Some(jsonrpc_error(
+        if line_buf.is_empty() && !oversized {
+            break;
+        }
+
+        let response = if oversized {
+            Some(jsonrpc_error(
                 Value::Null,
-                -32700,
-                &format!("Parse error: {e}"),
-            )),
+                -32600,
+                &format!("Request exceeds maximum allowed size ({MAX_RPC_LINE_BYTES} bytes)"),
+            ))
+        } else {
+            let line = match std::str::from_utf8(&line_buf) {
+                Ok(s) => s,
+                Err(e) => {
+                    let resp = jsonrpc_error(
+                        Value::Null,
+                        -32700,
+                        &format!("Invalid UTF-8 in request: {e}"),
+                    );
+                    writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+                    out.flush()?;
+                    continue;
+                }
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(msg) => server.handle_message(msg),
+                Err(e) => Some(jsonrpc_error(
+                    Value::Null,
+                    -32700,
+                    &format!("Parse error: {e}"),
+                )),
+            }
         };
 
         if let Some(resp) = response {
@@ -360,7 +437,10 @@ impl McpServer {
             ),
             tool_def(
                 "check_integrity",
-                "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 14 immutability triggers, double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+                &format!(
+                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+                    REQUIRED_TRIGGERS.len()
+                ),
                 json!({
                     "type": "object",
                     "properties": {},
@@ -410,87 +490,92 @@ impl McpServer {
                     "additionalProperties": false
                 }),
             ),
-            tool_def(
-                "inspect_csv_statement",
-                "Inspect a local CSV bank statement file: detect encoding (UTF-8 / Windows-1252), delimiter, headers, suggested column mapping, and sample rows (read-only).",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "csv_path": { "type": "string", "description": "Absolute or relative path to the CSV file." },
-                        "delimiter": { "type": "string", "description": "Optional delimiter override: ';', ',', or 'tab'." },
-                        "has_header": { "type": "boolean", "description": "Whether the first row contains column headers (default: true)." }
-                    },
-                    "required": ["csv_path"],
-                    "additionalProperties": false
-                }),
-            ),
-            tool_def(
-                "preview_csv_statement",
-                "Parse and preview a local CSV bank statement into suggested double-entry staging events (read-only dry-run).",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "csv_path": { "type": "string" },
-                        "delimiter": { "type": "string" },
-                        "has_header": { "type": "boolean" },
-                        "date_col": { "type": "string", "description": "Header name or 0-based index." },
-                        "amount_col": { "type": "string" },
-                        "debit_col": { "type": "string" },
-                        "credit_col": { "type": "string" },
-                        "direction_col": { "type": "string" },
-                        "counterparty_col": { "type": "string" },
-                        "desc_col": { "type": "string" },
-                        "type_col": { "type": "string" },
-                        "ref_col": { "type": "string" },
-                        "bank_account": { "type": "string", "description": "Default: 1910" },
-                        "credit_account": { "type": "string", "description": "Default incoming contra account: 2990" },
-                        "debit_account": { "type": "string", "description": "Default outgoing contra account: 2990" },
-                        "vat_debit_account": { "type": "string", "description": "Default: 1763" },
-                        "vat_credit_account": { "type": "string", "description": "Default: 2939" },
-                        "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"" },
-                        "rules": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "keyword": { "type": "string" },
-                                    "account_code": { "type": "string" }
-                                },
-                                "required": ["keyword", "account_code"]
-                            }
-                        }
-                    },
-                    "required": ["csv_path"],
-                    "additionalProperties": false
-                }),
-            ),
-            tool_def(
-                "preview_camt053",
-                "Parse and preview an ISO 20022 CAMT.053 XML bank statement (read-only dry-run).",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "xml_path": { "type": "string" },
-                        "bank_account": { "type": "string", "description": "Default: 1910" },
-                        "default_contra": { "type": "string", "description": "Default: 2990" },
-                        "series_code": { "type": "string", "description": "Default: PA" },
-                        "rules": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "keyword": { "type": "string" },
-                                    "account_code": { "type": "string" }
-                                },
-                                "required": ["keyword", "account_code"]
-                            }
-                        }
-                    },
-                    "required": ["xml_path"],
-                    "additionalProperties": false
-                }),
-            ),
         ];
+
+        if self.config.has_allowed_dirs() {
+            tools.extend([
+                tool_def(
+                    "inspect_csv_statement",
+                    "Inspect a local CSV bank statement file inside an --allow-dir root: detect encoding (UTF-8 / Windows-1252), delimiter, headers, suggested column mapping, and sample rows (read-only).",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "csv_path": { "type": "string", "description": "Path to a CSV file inside an allowed directory." },
+                            "delimiter": { "type": "string", "description": "Optional delimiter override: ';', ',', or 'tab'." },
+                            "has_header": { "type": "boolean", "description": "Whether the first row contains column headers (default: true)." }
+                        },
+                        "required": ["csv_path"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
+                    "preview_csv_statement",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run).",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "csv_path": { "type": "string" },
+                            "delimiter": { "type": "string" },
+                            "has_header": { "type": "boolean" },
+                            "date_col": { "type": "string", "description": "Header name or 0-based index." },
+                            "amount_col": { "type": "string" },
+                            "debit_col": { "type": "string" },
+                            "credit_col": { "type": "string" },
+                            "direction_col": { "type": "string" },
+                            "counterparty_col": { "type": "string" },
+                            "desc_col": { "type": "string" },
+                            "type_col": { "type": "string" },
+                            "ref_col": { "type": "string" },
+                            "bank_account": { "type": "string", "description": "Default: 1910" },
+                            "credit_account": { "type": "string", "description": "Default incoming contra account: 2990" },
+                            "debit_account": { "type": "string", "description": "Default outgoing contra account: 2990" },
+                            "vat_debit_account": { "type": "string", "description": "Default: 1763" },
+                            "vat_credit_account": { "type": "string", "description": "Default: 2939" },
+                            "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"" },
+                            "rules": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "keyword": { "type": "string" },
+                                        "account_code": { "type": "string" }
+                                    },
+                                    "required": ["keyword", "account_code"]
+                                }
+                            }
+                        },
+                        "required": ["csv_path"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
+                    "preview_camt053",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run).",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "xml_path": { "type": "string" },
+                            "bank_account": { "type": "string", "description": "Default: 1910" },
+                            "default_contra": { "type": "string", "description": "Default: 2990" },
+                            "series_code": { "type": "string", "description": "Default: PA" },
+                            "rules": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "keyword": { "type": "string" },
+                                        "account_code": { "type": "string" }
+                                    },
+                                    "required": ["keyword", "account_code"]
+                                }
+                            }
+                        },
+                        "required": ["xml_path"],
+                        "additionalProperties": false
+                    }),
+                ),
+            ]);
+        }
 
         if self.config.can_write_staging() {
             tools.extend([
@@ -516,36 +601,40 @@ impl McpServer {
                         "additionalProperties": false
                     }),
                 ),
-                tool_def(
-                    "attach_staged_receipt",
-                    "Embed a local PDF, JPEG, or PNG receipt file onto a pending staging voucher draft. It will be promoted into the immutable SHA-256 receipt vault when the draft is committed.",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "staged_voucher_id": { "type": "string" },
-                            "file_path": { "type": "string", "description": "Path to a PDF, JPEG, or PNG receipt file." }
-                        },
-                        "required": ["staged_voucher_id", "file_path"],
-                        "additionalProperties": false
-                    }),
-                ),
-                tool_def(
-                    "export_report_pdf",
-                    "Compile a statutory Finnish report to a 100% offline Typst PDF file on disk.",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
-                            "output_path": { "type": "string", "description": "Destination PDF file path." },
-                            "fiscal_year_id": { "type": "string" },
-                            "start_date": { "type": "string" },
-                            "end_date": { "type": "string" }
-                        },
-                        "required": ["report_type", "output_path"],
-                        "additionalProperties": false
-                    }),
-                ),
             ]);
+            if self.config.has_allowed_dirs() {
+                tools.extend([
+                    tool_def(
+                        "attach_staged_receipt",
+                        "Embed a local PDF, JPEG, or PNG receipt file (inside an --allow-dir root) onto a pending staging voucher draft. It will be promoted into the immutable SHA-256 receipt vault when the draft is committed.",
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "staged_voucher_id": { "type": "string" },
+                                "file_path": { "type": "string", "description": "Path to a PDF, JPEG, or PNG receipt file inside an allowed directory." }
+                            },
+                            "required": ["staged_voucher_id", "file_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                    tool_def(
+                        "export_report_pdf",
+                        "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
+                                "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." },
+                                "fiscal_year_id": { "type": "string" },
+                                "start_date": { "type": "string" },
+                                "end_date": { "type": "string" }
+                            },
+                            "required": ["report_type", "output_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                ]);
+            }
         }
 
         if self.config.can_direct_commit() {
@@ -582,9 +671,11 @@ impl McpServer {
                         "additionalProperties": false
                     }),
                 ),
-                tool_def(
+            ]);
+            if self.config.has_allowed_dirs() {
+                tools.push(tool_def(
                     "attach_receipt",
-                    "Embed a local PDF, JPEG, or PNG receipt directly into the immutable SHA-256 receipt vault and link it to a committed voucher. Requires --allow-direct-commit.",
+                    "Embed a local PDF, JPEG, or PNG receipt (inside an --allow-dir root) directly into the immutable SHA-256 receipt vault and link it to a committed voucher. Requires --allow-direct-commit.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -594,8 +685,8 @@ impl McpServer {
                         "required": ["voucher_id", "file_path"],
                         "additionalProperties": false
                     }),
-                ),
-            ]);
+                ));
+            }
         }
 
         json!({ "tools": tools })
@@ -701,12 +792,146 @@ impl McpServer {
     }
 
     fn open_store(&self) -> Result<LedgerStore> {
-        LedgerStore::open(&self.config.ledger_path).with_context(|| {
+        if self.config.read_only {
+            LedgerStore::open_read_only(&self.config.ledger_path)
+        } else {
+            LedgerStore::open(&self.config.ledger_path)
+        }
+        .with_context(|| {
             format!(
                 "failed to open .kirja ledger at '{}'",
                 self.config.ledger_path.display()
             )
         })
+    }
+
+    fn canonical_allowed_dirs(&self) -> Result<Vec<PathBuf>> {
+        if self.config.allowed_dirs.is_empty() {
+            bail!(
+                "local filesystem access is disabled for MCP; restart with --allow-dir <DIR> to permit reading or writing files inside an explicit directory"
+            );
+        }
+        let mut out = Vec::with_capacity(self.config.allowed_dirs.len());
+        for d in &self.config.allowed_dirs {
+            let canon = std::fs::canonicalize(d)
+                .with_context(|| format!("failed to resolve --allow-dir '{}'", d.display()))?;
+            if !canon.is_dir() {
+                bail!("--allow-dir '{}' is not a directory", d.display());
+            }
+            out.push(canon);
+        }
+        Ok(out)
+    }
+
+    fn is_ledger_protected_path(&self, candidate: &Path) -> bool {
+        let Ok(canon_ledger) = std::fs::canonicalize(&self.config.ledger_path) else {
+            return false;
+        };
+        if candidate == canon_ledger {
+            return true;
+        }
+        let base = canon_ledger.to_string_lossy();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if candidate == Path::new(&format!("{base}{suffix}")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn read_allowed_file(&self, raw_path: &str, max_bytes: usize) -> Result<(PathBuf, Vec<u8>)> {
+        let allowed = self.canonical_allowed_dirs()?;
+        let canon = std::fs::canonicalize(raw_path)
+            .with_context(|| format!("failed to resolve file path '{raw_path}'"))?;
+        if !allowed.iter().any(|root| canon.starts_with(root)) {
+            bail!(
+                "access denied: '{}' is outside all configured --allow-dir directories",
+                canon.display()
+            );
+        }
+        if self.is_ledger_protected_path(&canon) {
+            bail!("access denied: direct file access to the active .kirja ledger is not permitted");
+        }
+        let meta = std::fs::metadata(&canon)
+            .with_context(|| format!("failed to stat '{}'", canon.display()))?;
+        if !meta.is_file() {
+            bail!("'{}' is not a regular file", canon.display());
+        }
+        if meta.len() > max_bytes as u64 {
+            bail!(
+                "file '{}' exceeds maximum allowed size ({} bytes > {} bytes)",
+                canon.display(),
+                meta.len(),
+                max_bytes
+            );
+        }
+        let file =
+            File::open(&canon).with_context(|| format!("failed to open '{}'", canon.display()))?;
+        let mut bytes = Vec::with_capacity(meta.len().min(max_bytes as u64) as usize);
+        file.take((max_bytes as u64) + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("failed to read '{}'", canon.display()))?;
+        if bytes.len() > max_bytes {
+            bail!(
+                "file '{}' exceeded maximum allowed size ({max_bytes} bytes) while reading",
+                canon.display()
+            );
+        }
+        Ok((canon, bytes))
+    }
+
+    fn read_allowed_receipt(&self, raw_path: &str) -> Result<(String, ReceiptMimeType, Vec<u8>)> {
+        let (canon, bytes) = self.read_allowed_file(raw_path, MAX_RECEIPT_BYTES)?;
+        let filename = canon
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| anyhow!("invalid receipt filename '{}'", canon.display()))?
+            .to_string();
+        let mime = ReceiptMimeType::from_filename(&filename)?;
+        mime.validate_content(&filename, &bytes)?;
+        Ok((filename, mime, bytes))
+    }
+
+    fn resolve_allowed_pdf_output(&self, raw_path: &str) -> Result<PathBuf> {
+        let allowed = self.canonical_allowed_dirs()?;
+        let out_path = Path::new(raw_path);
+        let file_name = out_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .ok_or_else(|| anyhow!("invalid output PDF filename '{raw_path}'"))?;
+        if !file_name.to_ascii_lowercase().ends_with(".pdf") {
+            bail!("output_path must end with '.pdf', got '{raw_path}'");
+        }
+        let parent = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| {
+                anyhow!("output_path must include a parent directory inside --allow-dir")
+            })?;
+        let canon_parent = std::fs::canonicalize(parent).with_context(|| {
+            format!(
+                "output directory '{}' must already exist inside an --allow-dir directory",
+                parent.display()
+            )
+        })?;
+        if !allowed.iter().any(|root| canon_parent.starts_with(root)) {
+            bail!(
+                "access denied: output directory '{}' is outside all configured --allow-dir directories",
+                canon_parent.display()
+            );
+        }
+        let target = canon_parent.join(file_name);
+        if self.is_ledger_protected_path(&target) {
+            bail!("access denied: cannot write over the active .kirja ledger file");
+        }
+        if target.exists() || target.symlink_metadata().is_ok() {
+            bail!(
+                "refusing to overwrite existing path '{}'; choose a new .pdf filename",
+                target.display()
+            );
+        }
+        Ok(target)
     }
 
     fn build_overview(&self, store: &LedgerStore) -> Result<Value> {
@@ -1042,6 +1267,16 @@ impl McpServer {
         let notes = opt_str(args, "notes");
         let lines = parse_lines_from_args(&store, args)?;
 
+        let mut prepared_receipts = Vec::new();
+        if let Some(paths) = args.get("receipt_paths").and_then(Value::as_array) {
+            for p_val in paths {
+                let p_str = p_val
+                    .as_str()
+                    .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
+                prepared_receipts.push(self.read_allowed_receipt(p_str)?);
+            }
+        }
+
         let created = store.create_staged_voucher(StagedVoucherInput {
             fiscal_year_id: fy_id,
             series_code,
@@ -1054,21 +1289,8 @@ impl McpServer {
             lines,
         })?;
 
-        if let Some(paths) = args.get("receipt_paths").and_then(Value::as_array) {
-            for p_val in paths {
-                let p_str = p_val
-                    .as_str()
-                    .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
-                let path = Path::new(p_str);
-                let filename = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("receipt");
-                let mime = ReceiptMimeType::from_filename(filename)?;
-                let bytes = std::fs::read(path)
-                    .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
-                store.attach_staged_receipt(&created.id, filename, mime, &bytes)?;
-            }
+        for (filename, mime, bytes) in prepared_receipts {
+            store.attach_staged_receipt(&created.id, &filename, mime, &bytes)?;
         }
 
         enrich_staged_voucher(&store, created)
@@ -1155,16 +1377,9 @@ impl McpServer {
     fn tool_attach_staged_receipt(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let file_path = required_str(args, "file_path")?;
-        let path = Path::new(file_path);
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("receipt");
-        let mime = ReceiptMimeType::from_filename(filename)?;
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
+        let (filename, mime, bytes) = self.read_allowed_receipt(file_path)?;
         let mut store = self.open_store()?;
-        let meta = store.attach_staged_receipt(id, filename, mime, &bytes)?;
+        let meta = store.attach_staged_receipt(id, &filename, mime, &bytes)?;
         Ok(serde_json::to_value(meta)?)
     }
 
@@ -1173,7 +1388,7 @@ impl McpServer {
         let kind = ReportKind::parse(kind_str).ok_or_else(|| {
             anyhow!("unknown report_type '{kind_str}' (expected paivakirja, paakirja, tuloslaskelma, tase, alv)")
         })?;
-        let output_path = PathBuf::from(required_str(args, "output_path")?);
+        let output_path = self.resolve_allowed_pdf_output(required_str(args, "output_path")?)?;
         let start_date = parse_opt_date(args, "start_date")?;
         let end_date = parse_opt_date(args, "end_date")?;
 
@@ -1182,12 +1397,12 @@ impl McpServer {
         let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
 
         let pdf_bytes = generate_report_pdf(&store, &fy_id, kind, start_date, end_date)?;
-        if let Some(parent) = output_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        std::fs::write(&output_path, &pdf_bytes)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)
+            .with_context(|| format!("failed to create PDF '{}'", output_path.display()))?;
+        file.write_all(&pdf_bytes)?;
 
         Ok(json!({
             "report_type": kind,
@@ -1212,28 +1427,19 @@ impl McpServer {
     }
 
     fn tool_commit_voucher(&self, args: &Value) -> Result<Value> {
-        let mut store = self.open_store()?;
-        let draft = parse_voucher_draft_from_args(&store, args)?;
-        let voucher = store.commit_voucher(draft)?;
-
-        let mut attached = Vec::new();
+        let mut prepared_receipts = Vec::new();
         if let Some(paths) = args.get("receipt_paths").and_then(Value::as_array) {
             for p_val in paths {
                 let p_str = p_val
                     .as_str()
                     .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
-                let path = Path::new(p_str);
-                let filename = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("receipt");
-                let mime = ReceiptMimeType::from_filename(filename)?;
-                let bytes = std::fs::read(path)
-                    .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
-                let meta = store.store_and_attach_receipt(&voucher.id, filename, mime, &bytes)?;
-                attached.push(meta);
+                prepared_receipts.push(self.read_allowed_receipt(p_str)?);
             }
         }
+
+        let mut store = self.open_store()?;
+        let draft = parse_voucher_draft_from_args(&store, args)?;
+        let (voucher, attached) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
         Ok(json!({
             "display_number": voucher.display_number(),
@@ -1263,23 +1469,15 @@ impl McpServer {
     fn tool_attach_receipt(&self, args: &Value) -> Result<Value> {
         let voucher_id = required_str(args, "voucher_id")?;
         let file_path = required_str(args, "file_path")?;
-        let path = Path::new(file_path);
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("receipt");
-        let mime = ReceiptMimeType::from_filename(filename)?;
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
+        let (filename, mime, bytes) = self.read_allowed_receipt(file_path)?;
         let mut store = self.open_store()?;
-        let meta = store.store_and_attach_receipt(voucher_id, filename, mime, &bytes)?;
+        let meta = store.store_and_attach_receipt(voucher_id, &filename, mime, &bytes)?;
         Ok(serde_json::to_value(meta)?)
     }
 
     fn tool_inspect_csv(&self, args: &Value) -> Result<Value> {
-        let csv_path = Path::new(required_str(args, "csv_path")?);
-        let bytes = std::fs::read(csv_path)
-            .with_context(|| format!("failed to read CSV '{}'", csv_path.display()))?;
+        let (_canon, bytes) =
+            self.read_allowed_file(required_str(args, "csv_path")?, MAX_IMPORT_FILE_BYTES)?;
         let delimiter = match args.get("delimiter").and_then(Value::as_str) {
             Some(s) if !s.trim().is_empty() => Some(parse_delimiter_spec(s)?),
             _ => None,
@@ -1293,9 +1491,8 @@ impl McpServer {
     }
 
     fn tool_preview_csv(&self, args: &Value) -> Result<Value> {
-        let csv_path = Path::new(required_str(args, "csv_path")?);
-        let bytes = std::fs::read(csv_path)
-            .with_context(|| format!("failed to read CSV '{}'", csv_path.display()))?;
+        let (_canon, bytes) =
+            self.read_allowed_file(required_str(args, "csv_path")?, MAX_IMPORT_FILE_BYTES)?;
         let delimiter = match args.get("delimiter").and_then(Value::as_str) {
             Some(s) if !s.trim().is_empty() => Some(parse_delimiter_spec(s)?),
             _ => None,
@@ -1372,9 +1569,10 @@ impl McpServer {
     }
 
     fn tool_preview_camt(&self, args: &Value) -> Result<Value> {
-        let xml_path = Path::new(required_str(args, "xml_path")?);
-        let xml = std::fs::read_to_string(xml_path)
-            .with_context(|| format!("failed to read CAMT.053 XML '{}'", xml_path.display()))?;
+        let (canon, bytes) =
+            self.read_allowed_file(required_str(args, "xml_path")?, MAX_IMPORT_FILE_BYTES)?;
+        let xml = String::from_utf8(bytes)
+            .with_context(|| format!("CAMT.053 XML '{}' is not valid UTF-8", canon.display()))?;
         let stmt = parse_camt053(&xml)?;
         let store = self.open_store()?;
         let fys = store.list_fiscal_years()?;
@@ -1810,6 +2008,7 @@ mod tests {
             ledger_path: db.clone(),
             read_only: false,
             allow_direct_commit: false,
+            allowed_dirs: vec![dir.path().to_path_buf()],
         });
 
         // 1. Initialize & verify tools list hides direct commit tools in default mode
@@ -1908,6 +2107,7 @@ mod tests {
             ledger_path: db.clone(),
             read_only: false,
             allow_direct_commit: true,
+            allowed_dirs: vec![dir.path().to_path_buf()],
         });
         let committed = call_tool(
             &mut commit_server,
@@ -1938,7 +2138,10 @@ mod tests {
         let integrity = call_tool(&mut commit_server, 9, "check_integrity", json!({}));
         assert_eq!(integrity["isError"], false);
         assert_eq!(integrity["structuredContent"]["ok"], true);
-        assert_eq!(integrity["structuredContent"]["triggers_verified"], 14);
+        assert_eq!(
+            integrity["structuredContent"]["triggers_verified"],
+            REQUIRED_TRIGGERS.len()
+        );
     }
 
     #[test]
@@ -1948,6 +2151,7 @@ mod tests {
             ledger_path: db,
             read_only: true,
             allow_direct_commit: true, // read_only must take precedence
+            allowed_dirs: Vec::new(),
         });
 
         let tools_resp = ro_server
@@ -1962,6 +2166,7 @@ mod tests {
         assert!(!tool_names.contains(&"create_staged_voucher"));
         assert!(!tool_names.contains(&"commit_voucher"));
         assert!(!tool_names.contains(&"export_report_pdf"));
+        assert!(!tool_names.contains(&"inspect_csv_statement"));
 
         let res = call_tool(
             &mut ro_server,
@@ -1977,5 +2182,118 @@ mod tests {
             }),
         );
         assert_eq!(res["isError"], true);
+    }
+
+    #[test]
+    fn mcp_enforces_allowed_dir_confinement_and_no_clobber_pdf_export() {
+        let (ledger_dir, db) = create_test_ledger();
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+
+        let outside_secret = outside_dir.path().join("secret.env");
+        std::fs::write(&outside_secret, "SECRET_KEY=supersecret\n").unwrap();
+
+        let allowed_csv = allowed_dir.path().join("bank.csv");
+        std::fs::write(&allowed_csv, "Date;Amount\n2026-01-10;100,00\n").unwrap();
+
+        // 1. Default server with no allowed_dirs blocks all local filesystem tools
+        let mut locked_server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: Vec::new(),
+        });
+        let blocked_csv = call_tool(
+            &mut locked_server,
+            1,
+            "inspect_csv_statement",
+            json!({ "csv_path": allowed_csv.to_str().unwrap() }),
+        );
+        assert_eq!(blocked_csv["isError"], true);
+
+        let blocked_pdf = call_tool(
+            &mut locked_server,
+            2,
+            "export_report_pdf",
+            json!({
+                "report_type": "tase",
+                "output_path": allowed_dir.path().join("tase.pdf").to_str().unwrap()
+            }),
+        );
+        assert_eq!(blocked_pdf["isError"], true);
+
+        // 2. Server with explicit allowed_dir allows inside-dir reads & new PDF writes,
+        //    but blocks outside-dir reads, non-PDF writes, overwrites, and touching the ledger
+        let mut scoped_server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: vec![
+                allowed_dir.path().to_path_buf(),
+                ledger_dir.path().to_path_buf(),
+            ],
+        });
+
+        let ok_csv = call_tool(
+            &mut scoped_server,
+            3,
+            "inspect_csv_statement",
+            json!({ "csv_path": allowed_csv.to_str().unwrap() }),
+        );
+        assert_eq!(ok_csv["isError"], false);
+
+        let blocked_outside = call_tool(
+            &mut scoped_server,
+            4,
+            "inspect_csv_statement",
+            json!({ "csv_path": outside_secret.to_str().unwrap() }),
+        );
+        assert_eq!(blocked_outside["isError"], true);
+
+        // Cannot read or overwrite the .kirja ledger even though ledger_dir is in allowed_dirs
+        let blocked_ledger_read = call_tool(
+            &mut scoped_server,
+            5,
+            "inspect_csv_statement",
+            json!({ "csv_path": db.to_str().unwrap() }),
+        );
+        assert_eq!(blocked_ledger_read["isError"], true);
+
+        // Non-.pdf output must be rejected
+        let blocked_ext = call_tool(
+            &mut scoped_server,
+            6,
+            "export_report_pdf",
+            json!({
+                "report_type": "tase",
+                "output_path": allowed_dir.path().join("overwrite.txt").to_str().unwrap()
+            }),
+        );
+        assert_eq!(blocked_ext["isError"], true);
+
+        // New .pdf inside allowed_dir succeeds once, then refuses to overwrite
+        let pdf_out = allowed_dir.path().join("tase.pdf");
+        let first_pdf = call_tool(
+            &mut scoped_server,
+            7,
+            "export_report_pdf",
+            json!({
+                "report_type": "tase",
+                "output_path": pdf_out.to_str().unwrap()
+            }),
+        );
+        assert_eq!(first_pdf["isError"], false);
+        assert!(pdf_out.exists());
+
+        let overwrite_pdf = call_tool(
+            &mut scoped_server,
+            8,
+            "export_report_pdf",
+            json!({
+                "report_type": "tase",
+                "output_path": pdf_out.to_str().unwrap()
+            }),
+        );
+        assert_eq!(overwrite_pdf["isError"], true);
     }
 }

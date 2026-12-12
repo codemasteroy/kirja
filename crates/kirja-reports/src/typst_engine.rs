@@ -119,10 +119,28 @@ fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\\' | '#' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '[' | ']' | '~' => {
+            '\\' | '#' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '[' | ']' | '~' | '/' | '='
+            | '-' | '+' => {
                 out.push('\\');
                 out.push(ch);
             }
+            '\r' | '\n' => out.push(' '),
+            '\0' => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn esc_typst_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => {}
             other => out.push(other),
         }
     }
@@ -526,7 +544,7 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
     let corr_line = v
         .corrects_voucher_id
         .as_deref()
-        .map(|c| format!("*Korjaa tositetta:* `{}` \\ ", esc(c)))
+        .map(|c| format!("*Korjaa tositetta:* #raw(\"{}\") \\ ", esc_typst_string(c)))
         .unwrap_or_default();
 
     let _ = writeln!(
@@ -562,7 +580,7 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
         ref_line = ref_line,
         corr_line = corr_line,
         created = v.committed_at.format("%d.%m.%Y %H:%M UTC"),
-        vid = v.id.replace('"', ""),
+        vid = esc_typst_string(&v.id),
     );
 
     for line in &v.lines {
@@ -632,7 +650,7 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
                 esc(&r.filename),
                 esc(&r.mime_type),
                 r.byte_size,
-                r.sha256_hex.replace('"', ""),
+                esc_typst_string(&r.sha256_hex),
             );
         }
         doc.push_str(")\n");

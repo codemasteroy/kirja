@@ -146,6 +146,9 @@ impl CamtStatement {
     }
 }
 
+const MAX_XML_DEPTH: usize = 128;
+const MAX_TEXT_BUF_BYTES: usize = 1024 * 1024;
+
 /// Parse an ISO 20022 `CAMT.053` XML bank statement from UTF-8 bytes or string.
 pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
     let mut reader = Reader::from_str(xml);
@@ -176,6 +179,11 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
             }
             Ok(Event::Start(e)) => {
                 text_buf.clear();
+                if path.len() >= MAX_XML_DEPTH {
+                    return Err(ImportError::CamtXml(format!(
+                        "maximum XML element depth ({MAX_XML_DEPTH}) exceeded"
+                    )));
+                }
                 let name = local_name(e.name().as_ref());
                 path.push(name.clone());
 
@@ -199,10 +207,22 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 }
             }
             Ok(Event::Text(e)) => {
-                text_buf.push_str(&e.xml_content(xml_version));
+                let chunk = e.xml_content(xml_version);
+                if text_buf.len().saturating_add(chunk.len()) > MAX_TEXT_BUF_BYTES {
+                    return Err(ImportError::CamtXml(
+                        "XML text node exceeds maximum allowed length".into(),
+                    ));
+                }
+                text_buf.push_str(&chunk);
             }
             Ok(Event::CData(e)) => {
-                text_buf.push_str(&e.xml_content(xml_version));
+                let chunk = e.xml_content(xml_version);
+                if text_buf.len().saturating_add(chunk.len()) > MAX_TEXT_BUF_BYTES {
+                    return Err(ImportError::CamtXml(
+                        "XML CDATA node exceeds maximum allowed length".into(),
+                    ));
+                }
+                text_buf.push_str(&chunk);
             }
             Ok(Event::GeneralRef(e)) => {
                 if let Some(ch) = e

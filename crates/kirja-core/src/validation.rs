@@ -117,8 +117,12 @@ impl VoucherDraft {
             }
 
             if let Some(ref vc) = line.vat_code {
-                if !ctx.vat_codes.contains_key(vc) {
-                    return Err(DomainError::UnknownVatCode(vc.clone()));
+                let vat = ctx
+                    .vat_codes
+                    .get(vc)
+                    .ok_or_else(|| DomainError::UnknownVatCode(vc.clone()))?;
+                if !vat.is_active {
+                    return Err(DomainError::InactiveVatCode(vc.clone()));
                 }
             }
 
@@ -128,8 +132,16 @@ impl VoucherDraft {
             };
 
             match line.side {
-                Side::Debit => total_debit += amount,
-                Side::Credit => total_credit += amount,
+                Side::Debit => {
+                    total_debit = total_debit
+                        .checked_add(amount)
+                        .ok_or(DomainError::ArithmeticOverflow)?;
+                }
+                Side::Credit => {
+                    total_credit = total_credit
+                        .checked_add(amount)
+                        .ok_or(DomainError::ArithmeticOverflow)?;
+                }
             }
 
             normalized_lines.push(VoucherLineDraft {
@@ -147,7 +159,7 @@ impl VoucherDraft {
             return Err(DomainError::UnbalancedVoucher {
                 total_debit,
                 total_credit,
-                difference: total_debit - total_credit,
+                difference: total_debit.saturating_sub(total_credit),
             });
         }
 

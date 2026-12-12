@@ -206,7 +206,7 @@
               <label class="grow">
                 Tiliotetiedosto (.csv)
                 <div class="input-with-btn">
-                  <input type="text" id="imp-csv-path" placeholder="/polku/tiliote.csv" />
+                  <input type="text" id="imp-csv-path" readonly placeholder="Valitse CSV-tiliote Selaa…-painikkeella" />
                   <button type="button" class="btn btn-secondary" id="btn-browse-csv">Selaa…</button>
                   <button type="button" class="btn btn-secondary" id="btn-inspect-csv">Lue otsikot</button>
                 </div>
@@ -364,14 +364,14 @@
               <label>
                 Lähdetiedosto (.tlk)
                 <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-path" placeholder="/polku/tilikausi2025.tlk" />
+                  <input type="text" id="imp-tlk-path" readonly placeholder="Valitse .tlk-tiedosto Selaa…-painikkeella" />
                   <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
                 </div>
               </label>
               <label>
                 Kohde .kirja (tyhjä = nykyinen)
                 <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-target" placeholder="Valinnainen uusi .kirja-polku" />
+                  <input type="text" id="imp-tlk-target" readonly placeholder="Valinnainen uusi .kirja (Selaa…)" />
                   <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
                 </div>
               </label>
@@ -384,7 +384,7 @@
               <label>
                 CAMT.053 XML -polku
                 <div class="input-with-btn">
-                  <input type="text" id="imp-camt-path" placeholder="/polku/tiliote.xml" />
+                  <input type="text" id="imp-camt-path" readonly placeholder="Valitse CAMT.053 XML Selaa…-painikkeella" />
                   <button type="button" class="btn btn-secondary" id="btn-browse-camt">Selaa…</button>
                 </div>
               </label>
@@ -497,7 +497,7 @@
       <label>
         Tiedostopolku (.kirja)
         <div class="input-with-btn">
-          <input type="text" id="nl-path" required placeholder="/polku/yritys.kirja" />
+          <input type="text" id="nl-path" required readonly placeholder="Valitse sijainti Selaa…-painikkeella" />
           <button type="button" class="btn btn-secondary" id="nl-browse">Selaa…</button>
         </div>
       </label>

@@ -207,10 +207,14 @@ impl Sexp {
     }
 }
 
+const MAX_SEXP_DEPTH: usize = 128;
+const MAX_ACCOUNT_TREE_DEPTH: usize = 128;
+
 struct SexpParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> SexpParser<'a> {
@@ -219,6 +223,7 @@ impl<'a> SexpParser<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -258,11 +263,19 @@ impl<'a> SexpParser<'a> {
 
     fn parse_list(&mut self) -> Result<Sexp, ImportError> {
         let start = self.pos;
+        if self.depth >= MAX_SEXP_DEPTH {
+            return Err(ImportError::TlkSyntax {
+                offset: start,
+                message: format!("maximum S-expression nesting depth ({MAX_SEXP_DEPTH}) exceeded"),
+            });
+        }
+        self.depth += 1;
         self.pos += 1;
         let mut items = Vec::new();
         loop {
             self.skip_ws_and_comments();
             if self.pos >= self.bytes.len() {
+                self.depth -= 1;
                 return Err(ImportError::TlkSyntax {
                     offset: start,
                     message: "unclosed '('".into(),
@@ -270,9 +283,16 @@ impl<'a> SexpParser<'a> {
             }
             if self.bytes[self.pos] == b')' {
                 self.pos += 1;
+                self.depth -= 1;
                 return Ok(Sexp::List(items));
             }
-            items.push(self.parse_one()?);
+            match self.parse_one() {
+                Ok(item) => items.push(item),
+                Err(err) => {
+                    self.depth -= 1;
+                    return Err(err);
+                }
+            }
         }
     }
 
@@ -412,6 +432,7 @@ fn parse_fiscal_year_node(
                 TreeContext::default(),
                 &mut heading_counter,
                 &mut accounts,
+                0,
             )?;
         }
     } else {
@@ -632,7 +653,13 @@ fn parse_tappio_account_tree(
     ctx: TreeContext,
     heading_counter: &mut u32,
     out: &mut Vec<TlkAccount>,
+    depth: usize,
 ) -> Result<(), ImportError> {
+    if depth >= MAX_ACCOUNT_TREE_DEPTH {
+        return Err(ImportError::TlkStructure(format!(
+            "maximum account tree nesting depth ({MAX_ACCOUNT_TREE_DEPTH}) exceeded"
+        )));
+    }
     let Some(list) = node.as_list() else {
         return Ok(());
     };
@@ -703,7 +730,14 @@ fn parse_tappio_account_tree(
     }
 
     for child in children_slice {
-        parse_tappio_account_tree(child, Some(&code), refined_ctx, heading_counter, out)?;
+        parse_tappio_account_tree(
+            child,
+            Some(&code),
+            refined_ctx,
+            heading_counter,
+            out,
+            depth + 1,
+        )?;
     }
 
     Ok(())

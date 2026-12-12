@@ -483,4 +483,25 @@ mod tests {
         assert_eq!(stmt.entries[1].amount, dec("100.00"));
         assert_eq!(stmt.entries[1].direction, CamtDirection::Crdt);
     }
+
+    #[test]
+    fn rejects_excessive_nesting_in_tlk_and_camt() {
+        let deep_tlk = format!("{}{}", "(".repeat(256), ")".repeat(256));
+        assert!(matches!(
+            parse_tlk_str(&deep_tlk),
+            Err(ImportError::TlkSyntax { .. })
+        ));
+
+        let mut deep_xml = String::new();
+        for _ in 0..200 {
+            deep_xml.push_str("<a>");
+        }
+        for _ in 0..200 {
+            deep_xml.push_str("</a>");
+        }
+        assert!(matches!(
+            parse_camt053(&deep_xml),
+            Err(ImportError::CamtXml(_))
+        ));
+    }
 }

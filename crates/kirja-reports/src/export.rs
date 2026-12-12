@@ -63,6 +63,22 @@ fn csv_escape_semicolon(field: &str) -> String {
     }
 }
 
+/// Neutralize spreadsheet formula triggers (CSV/DDE injection) in untrusted text fields
+/// before semicolon CSV escaping so Excel / LibreOffice Calc treats them as literal text.
+fn csv_escape_text_field(field: &str) -> String {
+    let trimmed = field.trim_start_matches(' ');
+    let needs_prefix = matches!(
+        field.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    ) || matches!(trimmed.chars().next(), Some('=' | '+' | '-' | '@'));
+    if needs_prefix {
+        let neutralized = format!("'{field}");
+        csv_escape_semicolon(&neutralized)
+    } else {
+        csv_escape_semicolon(field)
+    }
+}
+
 fn format_csv_decimal_fi(val: Decimal) -> String {
     val.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
         .to_string()
@@ -113,27 +129,31 @@ pub fn generate_vouchers_csv(
                 .unwrap_or_default();
             let line_desc = line.description.as_deref().unwrap_or("");
 
-            let fields = [
-                num.as_str(),
-                date.as_str(),
-                v.series_code.as_str(),
-                v.description.as_str(),
-                reference,
-                line.account_code.as_str(),
-                acc_name,
-                debit_s.as_str(),
-                credit_s.as_str(),
-                vat_code,
-                vat_rate.as_str(),
-                vat_amount.as_str(),
-                line_desc,
-                v.id.as_str(),
+            let fields: [(&str, bool); 14] = [
+                (num.as_str(), true),
+                (date.as_str(), true),
+                (v.series_code.as_str(), true),
+                (v.description.as_str(), true),
+                (reference, true),
+                (line.account_code.as_str(), true),
+                (acc_name, true),
+                (debit_s.as_str(), false),
+                (credit_s.as_str(), false),
+                (vat_code, true),
+                (vat_rate.as_str(), false),
+                (vat_amount.as_str(), false),
+                (line_desc, true),
+                (v.id.as_str(), true),
             ];
-            for (idx, field) in fields.iter().enumerate() {
+            for (idx, (field, is_text)) in fields.iter().enumerate() {
                 if idx > 0 {
                     out.push(';');
                 }
-                out.push_str(&csv_escape_semicolon(field));
+                if *is_text {
+                    out.push_str(&csv_escape_text_field(field));
+                } else {
+                    out.push_str(&csv_escape_semicolon(field));
+                }
             }
             out.push_str("\r\n");
         }
@@ -188,20 +208,20 @@ pub fn generate_audit_package_zip(
 
     for (slug, kind) in report_specs {
         let pdf = generate_report_pdf(store, fiscal_year_id, kind, None, None)?;
-        zip.add_file(&format!("raportit/{slug}.pdf"), &pdf);
+        zip.add_file(&format!("raportit/{slug}.pdf"), &pdf)?;
 
         let json = generate_report_json(store, fiscal_year_id, kind, None, None)?;
-        zip.add_file(&format!("data/{slug}.json"), json.as_bytes());
+        zip.add_file(&format!("data/{slug}.json"), json.as_bytes())?;
     }
 
     // 2. Vouchers CSV for spreadsheets / audit tools
     let csv = generate_vouchers_csv(store, fiscal_year_id, None, None)?;
-    zip.add_file("data/paivakirja.csv", csv.as_bytes());
+    zip.add_file("data/paivakirja.csv", csv.as_bytes())?;
 
     // 3. Kirjanpitolaki integrity report JSON
     let integrity_json = serde_json::to_string_pretty(&integrity)
         .map_err(|e| ReportError::TypstCompile(e.to_string()))?;
-    zip.add_file("tarkistusraportti.json", integrity_json.as_bytes());
+    zip.add_file("tarkistusraportti.json", integrity_json.as_bytes())?;
 
     // 4. All verified receipts attached to vouchers in this fiscal year
     let mut checksums = String::new();
@@ -230,14 +250,14 @@ pub fn generate_audit_package_zip(
                 }
             };
             let rel_path = format!("kuitit/{entry_name}");
-            zip.add_file(&rel_path, &receipt.content);
+            zip.add_file(&rel_path, &receipt.content)?;
             let _ = writeln!(checksums, "{}  {}", receipt.meta.sha256_hex, entry_name);
             receipt_count += 1;
         }
     }
 
     if !checksums.is_empty() {
-        zip.add_file("kuitit/SHA256SUMS.txt", checksums.as_bytes());
+        zip.add_file("kuitit/SHA256SUMS.txt", checksums.as_bytes())?;
     }
 
     // 5. Human-readable Finnish README.txt summary
@@ -290,9 +310,9 @@ pub fn generate_audit_package_zip(
         readme,
         "  tarkistusraportti.json — Kirjanpitolain eheystarkistusraportti"
     );
-    zip.add_file("README.txt", readme.as_bytes());
+    zip.add_file("README.txt", readme.as_bytes())?;
 
-    let bytes = zip.finish();
+    let bytes = zip.finish()?;
     let summary = AuditPackageSummary {
         fiscal_year_name: fy.name,
         voucher_count: vouchers.len(),
@@ -327,11 +347,17 @@ impl ZipWriter {
         }
     }
 
-    fn add_file(&mut self, name: &str, data: &[u8]) {
+    fn add_file(&mut self, name: &str, data: &[u8]) -> Result<(), ReportError> {
         let name_bytes = name.as_bytes().to_vec();
+        let name_len = u16::try_from(name_bytes.len()).map_err(|_| {
+            ReportError::ArchiveLimit("ZIP entry filename exceeds 65535 bytes".into())
+        })?;
+        let size = u32::try_from(data.len())
+            .map_err(|_| ReportError::ArchiveLimit("ZIP entry exceeds 4 GiB limit".into()))?;
+        let offset = u32::try_from(self.buf.len()).map_err(|_| {
+            ReportError::ArchiveLimit("ZIP archive offset exceeds 4 GiB limit".into())
+        })?;
         let crc32 = crc32_ieee(data);
-        let size = data.len() as u32;
-        let offset = self.buf.len() as u32;
         let (dos_time, dos_date) = current_dos_datetime();
 
         // Local file header (30 bytes + filename)
@@ -344,8 +370,7 @@ impl ZipWriter {
         self.buf.extend_from_slice(&crc32.to_le_bytes());
         self.buf.extend_from_slice(&size.to_le_bytes()); // compressed size
         self.buf.extend_from_slice(&size.to_le_bytes()); // uncompressed size
-        self.buf
-            .extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        self.buf.extend_from_slice(&name_len.to_le_bytes());
         self.buf.extend_from_slice(&0u16.to_le_bytes()); // extra field length
         self.buf.extend_from_slice(&name_bytes);
         self.buf.extend_from_slice(data);
@@ -358,10 +383,15 @@ impl ZipWriter {
             dos_time,
             dos_date,
         });
+        Ok(())
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        let cd_offset = self.buf.len() as u32;
+    fn finish(mut self) -> Result<Vec<u8>, ReportError> {
+        let cd_offset = u32::try_from(self.buf.len()).map_err(|_| {
+            ReportError::ArchiveLimit("ZIP central directory offset exceeds 4 GiB".into())
+        })?;
+        let entry_count = u16::try_from(self.entries.len())
+            .map_err(|_| ReportError::ArchiveLimit("ZIP archive exceeds 65535 entries".into()))?;
 
         for e in &self.entries {
             // Central directory file header (46 bytes + filename)
@@ -387,8 +417,11 @@ impl ZipWriter {
             self.buf.extend_from_slice(&e.name);
         }
 
-        let cd_size = (self.buf.len() as u32) - cd_offset;
-        let entry_count = self.entries.len() as u16;
+        let end_pos = u32::try_from(self.buf.len())
+            .map_err(|_| ReportError::ArchiveLimit("ZIP archive exceeds 4 GiB limit".into()))?;
+        let cd_size = end_pos.checked_sub(cd_offset).ok_or_else(|| {
+            ReportError::ArchiveLimit("ZIP central directory size underflow".into())
+        })?;
 
         // End of central directory record (22 bytes)
         self.buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
@@ -400,7 +433,7 @@ impl ZipWriter {
         self.buf.extend_from_slice(&cd_offset.to_le_bytes());
         self.buf.extend_from_slice(&0u16.to_le_bytes()); // comment length
 
-        self.buf
+        Ok(self.buf)
     }
 }
 

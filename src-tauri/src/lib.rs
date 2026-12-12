@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -7,7 +9,7 @@ use kirja_core::{
     parse_eur, Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus,
     ReceiptMeta, ReceiptMimeType, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
     StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher, VoucherDraft,
-    VoucherSeries,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
@@ -24,9 +26,96 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
+
 pub struct AppState {
     pub active_path: Mutex<Option<PathBuf>>,
     pub active_fy_id: Mutex<Option<String>>,
+    /// Paths explicitly selected by the user via native open-file dialogs (`pick_open_file`).
+    pub approved_read_paths: Mutex<HashSet<PathBuf>>,
+    /// Paths explicitly selected by the user via native save-file dialogs (`pick_save_file`).
+    pub approved_write_paths: Mutex<HashSet<PathBuf>>,
+}
+
+fn normalize_dialog_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn approve_read_path(state: &State<'_, AppState>, path: &Path) {
+    if let Ok(mut guard) = state.approved_read_paths.lock() {
+        guard.insert(path.to_path_buf());
+        guard.insert(normalize_dialog_path(path));
+    }
+}
+
+fn approve_write_path(state: &State<'_, AppState>, path: &Path, extensions: Option<&[String]>) {
+    if let Ok(mut guard) = state.approved_write_paths.lock() {
+        guard.insert(path.to_path_buf());
+        if let Some(exts) = extensions {
+            let s = path.to_string_lossy();
+            for ext in exts {
+                let suffix = format!(".{ext}");
+                if !s.ends_with(&suffix) {
+                    guard.insert(PathBuf::from(format!("{s}{suffix}")));
+                }
+            }
+        }
+    }
+}
+
+fn require_approved_read_path(state: &State<'_, AppState>, raw: &str) -> Result<PathBuf, String> {
+    let pb = PathBuf::from(raw);
+    let norm = normalize_dialog_path(&pb);
+    let guard = state
+        .approved_read_paths
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if !guard.contains(&pb) && !guard.contains(&norm) {
+        return Err(
+            "Tiedostopolku täytyy valita sovelluksen Selaa…-tiedostovalitsimella.".to_string(),
+        );
+    }
+    Ok(norm)
+}
+
+fn require_approved_write_path(state: &State<'_, AppState>, raw: &str) -> Result<PathBuf, String> {
+    let pb = PathBuf::from(raw);
+    let guard = state
+        .approved_write_paths
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if !guard.contains(&pb) {
+        return Err(
+            "Tallennuspolku täytyy valita sovelluksen Selaa…-tallennusvalitsimella.".to_string(),
+        );
+    }
+    Ok(pb)
+}
+
+fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("{label} metatietojen luku epäonnistui: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{label} polku ei ole tavallinen tiedosto."));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "{label} ylittää enimmäiskoon ({} > {} tavua).",
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let file = File::open(path).map_err(|e| format!("{label} avaus epäonnistui: {e}"))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes as u64) as usize);
+    file.take((max_bytes as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{label} luku epäonnistui: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "{label} ylitti enimmäiskoon ({max_bytes} tavua) lukemisen aikana."
+        ));
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, Serialize)]
@@ -309,7 +398,7 @@ fn create_ledger(
 ) -> Result<LedgerSnapshot, String> {
     let template = TemplateKind::parse(&req.template)
         .ok_or_else(|| format!("Tuntematon tilikarttamalli: {}", req.template))?;
-    let path = PathBuf::from(&req.path);
+    let path = require_approved_write_path(&state, &req.path)?;
     let store = LedgerStore::create(
         &path,
         InitLedgerParams {
@@ -324,6 +413,7 @@ fn create_ledger(
     )
     .map_err(|e| e.to_string())?;
 
+    approve_read_path(&state, &path);
     {
         let mut guard = state
             .active_path
@@ -338,7 +428,7 @@ fn create_ledger(
 
 #[tauri::command]
 fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapshot, String> {
-    let pb = PathBuf::from(&path);
+    let pb = require_approved_read_path(&state, &path)?;
     let store = LedgerStore::open(&pb).map_err(|e| e.to_string())?;
     {
         let mut guard = state
@@ -399,16 +489,20 @@ fn start_new_fiscal_year(
     })
 }
 
-fn read_receipt_input(file_path: &str) -> Result<(String, ReceiptMimeType, Vec<u8>), String> {
-    let pb = PathBuf::from(file_path);
+fn read_receipt_input(
+    state: &State<'_, AppState>,
+    file_path: &str,
+) -> Result<(String, ReceiptMimeType, Vec<u8>), String> {
+    let pb = require_approved_read_path(state, file_path)?;
     let filename = pb
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("Virheellinen tiedostonimi: {file_path}"))?
         .to_string();
     let mime = ReceiptMimeType::from_filename(&filename).map_err(|e| e.to_string())?;
-    let bytes =
-        std::fs::read(&pb).map_err(|e| format!("Kuitin '{filename}' luku epäonnistui: {e}"))?;
+    let bytes = read_bounded_file(&pb, MAX_RECEIPT_BYTES, &format!("Kuitin '{filename}'"))?;
+    mime.validate_content(&filename, &bytes)
+        .map_err(|e| e.to_string())?;
     Ok((filename, mime, bytes))
 }
 
@@ -442,22 +536,19 @@ fn commit_voucher(
     draft: VoucherDraft,
     receipt_paths: Option<Vec<String>>,
 ) -> Result<Voucher, String> {
-    // Validate & read any attached receipts before committing the voucher
+    // Validate & read any attached receipts before committing the voucher atomically
     let mut prepared_receipts = Vec::new();
     for path in receipt_paths.unwrap_or_default() {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
-            prepared_receipts.push(read_receipt_input(trimmed)?);
+            prepared_receipts.push(read_receipt_input(&state, trimmed)?);
         }
     }
 
     let (_path, mut store) = open_active(&state)?;
-    let voucher = store.commit_voucher(draft).map_err(|e| e.to_string())?;
-    for (filename, mime, bytes) in prepared_receipts {
-        store
-            .store_and_attach_receipt(&voucher.id, &filename, mime, &bytes)
-            .map_err(|e| e.to_string())?;
-    }
+    let (voucher, _metas) = store
+        .commit_voucher_with_receipts(draft, &prepared_receipts)
+        .map_err(|e| e.to_string())?;
     Ok(voucher)
 }
 
@@ -472,7 +563,7 @@ fn save_staged_voucher(
     for path in receipt_paths.unwrap_or_default() {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
-            prepared_receipts.push(read_receipt_input(trimmed)?);
+            prepared_receipts.push(read_receipt_input(&state, trimmed)?);
         }
     }
 
@@ -557,7 +648,7 @@ fn attach_staged_receipt_file(
     file_path: String,
 ) -> Result<StagedReceiptMeta, String> {
     let (_path, mut store) = open_active(&state)?;
-    let (filename, mime, bytes) = read_receipt_input(&file_path)?;
+    let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
         .attach_staged_receipt(&staged_voucher_id, &filename, mime, &bytes)
         .map_err(|e| e.to_string())
@@ -606,8 +697,13 @@ fn get_mcp_config(
     } else {
         "kirja".to_string()
     };
-    let cfg =
-        kirja_mcp::build_client_config_json(&command, &abs_path, read_only, allow_direct_commit);
+    let cfg = kirja_mcp::build_client_config_json(
+        &command,
+        &abs_path,
+        read_only,
+        allow_direct_commit,
+        &[],
+    );
     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
 }
 
@@ -631,7 +727,7 @@ fn attach_receipt_file(
     file_path: String,
 ) -> Result<ReceiptMeta, String> {
     let (_path, mut store) = open_active(&state)?;
-    let (filename, mime, bytes) = read_receipt_input(&file_path)?;
+    let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
         .store_and_attach_receipt(&voucher_id, &filename, mime, &bytes)
         .map_err(|e| e.to_string())
@@ -667,12 +763,17 @@ fn export_receipt_file(
     receipt_id: String,
     output_path: String,
 ) -> Result<ReceiptExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let (_path, store) = open_active(&state)?;
     let receipt = store.get_receipt(&receipt_id).map_err(|e| e.to_string())?;
-    std::fs::write(&output_path, &receipt.content)
-        .map_err(|e| format!("Kuitin tallennus polkuun '{output_path}' epäonnistui: {e}"))?;
+    std::fs::write(&dest, &receipt.content).map_err(|e| {
+        format!(
+            "Kuitin tallennus polkuun '{}' epäonnistui: {e}",
+            dest.display()
+        )
+    })?;
     Ok(ReceiptExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         filename: receipt.meta.filename,
         byte_size: receipt.content.len(),
         sha256_hex: receipt.meta.sha256_hex,
@@ -685,12 +786,12 @@ fn import_tlk_file(
     tlk_path: String,
     target_kirja_path: Option<String>,
 ) -> Result<ImportTlkSummary, String> {
-    let bytes =
-        std::fs::read(&tlk_path).map_err(|e| format!("TLK-tiedoston luku epäonnistui: {e}"))?;
+    let tlk_pb = require_approved_read_path(&state, &tlk_path)?;
+    let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
     let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
 
     let (target_pb, mut store) = if let Some(target) = target_kirja_path {
-        let pb = PathBuf::from(target);
+        let pb = require_approved_write_path(&state, &target)?;
         let store = if pb.exists() {
             LedgerStore::open(&pb).map_err(|e| e.to_string())?
         } else {
@@ -708,6 +809,7 @@ fn import_tlk_file(
             )
             .map_err(|e| e.to_string())?
         };
+        approve_read_path(&state, &pb);
         {
             let mut guard = state
                 .active_path
@@ -760,8 +862,10 @@ fn import_camt_file(
     commit: bool,
 ) -> Result<CamtPreviewSummary, String> {
     let (_path, mut store) = open_active(&state)?;
-    let xml = std::fs::read_to_string(&xml_path)
-        .map_err(|e| format!("CAMT.053-tiedoston luku epäonnistui: {e}"))?;
+    let xml_pb = require_approved_read_path(&state, &xml_path)?;
+    let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
+    let xml = String::from_utf8(raw)
+        .map_err(|e| format!("CAMT.053-tiedosto ei ole kelvollista UTF-8:aa: {e}"))?;
     let stmt = parse_camt053(&xml).map_err(|e| e.to_string())?;
 
     let mut vouchers_committed = 0usize;
@@ -787,12 +891,13 @@ fn import_camt_file(
 
 #[tauri::command]
 fn inspect_csv_statement(
+    state: State<'_, AppState>,
     csv_path: String,
     delimiter: Option<String>,
     has_header: Option<bool>,
 ) -> Result<CsvInspection, String> {
-    let bytes =
-        std::fs::read(&csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+    let csv_pb = require_approved_read_path(&state, &csv_path)?;
+    let bytes = read_bounded_file(&csv_pb, MAX_IMPORT_BYTES, "CSV-tiedoston")?;
     let delim = delimiter
         .as_deref()
         .map(str::trim)
@@ -804,9 +909,12 @@ fn inspect_csv_statement(
 }
 
 #[tauri::command]
-fn preview_csv_statement(req: CsvPreviewRequest) -> Result<CsvPreviewResponse, String> {
-    let bytes =
-        std::fs::read(&req.csv_path).map_err(|e| format!("CSV-tiedoston luku epäonnistui: {e}"))?;
+fn preview_csv_statement(
+    state: State<'_, AppState>,
+    req: CsvPreviewRequest,
+) -> Result<CsvPreviewResponse, String> {
+    let csv_pb = require_approved_read_path(&state, &req.csv_path)?;
+    let bytes = read_bounded_file(&csv_pb, MAX_IMPORT_BYTES, "CSV-tiedoston")?;
     let default_vat_rate = if req.default_vat_rate.trim().is_empty() {
         rust_decimal::Decimal::ZERO
     } else {
@@ -995,14 +1103,15 @@ fn export_report_pdf(
     end_date: Option<NaiveDate>,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let kind = ReportKind::parse(&report_type)
         .ok_or_else(|| format!("Tuntematon raporttityyppi: {report_type}"))?;
     let (_path, store) = open_active(&state)?;
     let pdf = generate_report_pdf(&store, &fiscal_year_id, kind, start_date, end_date)
         .map_err(|e| e.to_string())?;
-    std::fs::write(&output_path, &pdf).map_err(|e| format!("PDF:n tallennus epäonnistui: {e}"))?;
+    std::fs::write(&dest, &pdf).map_err(|e| format!("PDF:n tallennus epäonnistui: {e}"))?;
     Ok(PdfExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         byte_size: pdf.len(),
     })
 }
@@ -1017,6 +1126,7 @@ fn export_report_file(
     end_date: Option<NaiveDate>,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let kind = ReportKind::parse(&report_type)
         .ok_or_else(|| format!("Tuntematon raporttityyppi: {report_type}"))?;
     let (_path, store) = open_active(&state)?;
@@ -1039,10 +1149,9 @@ fn export_report_file(
         }
         other => return Err(format!("Tuntematon vientimuoto: {other}")),
     };
-    std::fs::write(&output_path, &bytes)
-        .map_err(|e| format!("Tiedoston tallennus epäonnistui: {e}"))?;
+    std::fs::write(&dest, &bytes).map_err(|e| format!("Tiedoston tallennus epäonnistui: {e}"))?;
     Ok(PdfExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         byte_size: bytes.len(),
     })
 }
@@ -1053,12 +1162,12 @@ fn export_voucher_pdf(
     voucher_id: String,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let (_path, store) = open_active(&state)?;
     let pdf = generate_voucher_pdf(&store, &voucher_id).map_err(|e| e.to_string())?;
-    std::fs::write(&output_path, &pdf)
-        .map_err(|e| format!("Tosite-PDF:n tallennus epäonnistui: {e}"))?;
+    std::fs::write(&dest, &pdf).map_err(|e| format!("Tosite-PDF:n tallennus epäonnistui: {e}"))?;
     Ok(PdfExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         byte_size: pdf.len(),
     })
 }
@@ -1071,14 +1180,15 @@ fn export_vouchers_csv(
     end_date: Option<NaiveDate>,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let (_path, store) = open_active(&state)?;
     let csv = generate_vouchers_csv(&store, &fiscal_year_id, start_date, end_date)
         .map_err(|e| e.to_string())?;
     let bytes = csv.into_bytes();
-    std::fs::write(&output_path, &bytes)
+    std::fs::write(&dest, &bytes)
         .map_err(|e| format!("CSV-tiedoston tallennus epäonnistui: {e}"))?;
     Ok(PdfExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         byte_size: bytes.len(),
     })
 }
@@ -1089,13 +1199,14 @@ fn export_audit_package_zip(
     fiscal_year_id: String,
     output_path: String,
 ) -> Result<AuditPackageExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
     let (_path, store) = open_active(&state)?;
     let (zip_bytes, summary) =
         generate_audit_package_zip(&store, &fiscal_year_id).map_err(|e| e.to_string())?;
-    std::fs::write(&output_path, &zip_bytes)
+    std::fs::write(&dest, &zip_bytes)
         .map_err(|e| format!("Tilintarkastuspaketin tallennus epäonnistui: {e}"))?;
     Ok(AuditPackageExportResponse {
-        output_path,
+        output_path: dest.display().to_string(),
         summary,
     })
 }
@@ -1103,11 +1214,12 @@ fn export_audit_package_zip(
 #[tauri::command]
 async fn pick_open_file(
     app: AppHandle,
+    state: State<'_, AppState>,
     title: String,
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let picked_path = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app.dialog().file().set_title(&title);
         if let (Some(name), Some(exts)) = (filter_name, extensions) {
             if !exts.is_empty() {
@@ -1119,24 +1231,31 @@ async fn pick_open_file(
         match picked {
             Some(fp) => fp
                 .into_path()
-                .map(|p| Some(p.display().to_string()))
+                .map(Some)
                 .map_err(|e| format!("Tiedostopolun luku epäonnistui: {e}")),
             None => Ok(None),
         }
     })
     .await
-    .map_err(|e| format!("Dialogivirhe: {e}"))?
+    .map_err(|e| format!("Dialogivirhe: {e}"))??;
+
+    if let Some(ref pb) = picked_path {
+        approve_read_path(&state, pb);
+    }
+    Ok(picked_path.map(|p| p.display().to_string()))
 }
 
 #[tauri::command]
 async fn pick_save_file(
     app: AppHandle,
+    state: State<'_, AppState>,
     title: String,
     default_name: Option<String>,
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let exts_for_approve = extensions.clone();
+    let picked_path = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app.dialog().file().set_title(&title);
         if let Some(ref name) = default_name {
             builder = builder.set_file_name(name);
@@ -1151,13 +1270,18 @@ async fn pick_save_file(
         match picked {
             Some(fp) => fp
                 .into_path()
-                .map(|p| Some(p.display().to_string()))
+                .map(Some)
                 .map_err(|e| format!("Tallennuspolun luku epäonnistui: {e}")),
             None => Ok(None),
         }
     })
     .await
-    .map_err(|e| format!("Dialogivirhe: {e}"))?
+    .map_err(|e| format!("Dialogivirhe: {e}"))??;
+
+    if let Some(ref pb) = picked_path {
+        approve_write_path(&state, pb, exts_for_approve.as_deref());
+    }
+    Ok(picked_path.map(|p| p.display().to_string()))
 }
 
 #[tauri::command]
@@ -1183,6 +1307,8 @@ pub fn run() {
         .manage(AppState {
             active_path: Mutex::new(None),
             active_fy_id: Mutex::new(None),
+            approved_read_paths: Mutex::new(HashSet::new()),
+            approved_write_paths: Mutex::new(HashSet::new()),
         })
         .invoke_handler(tauri::generate_handler![
             pick_open_file,
