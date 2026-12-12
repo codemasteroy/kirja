@@ -7,6 +7,8 @@ const invoke = (cmd, args = {}) => {
 };
 
 let snapshot = null;
+let snapshotDigest = null;
+let snapshotRefreshInFlight = false;
 let pendingReceiptPaths = [];
 let editingDraftId = null;
 let editingDraftSource = null;
@@ -205,6 +207,28 @@ function switchView(name) {
     $("v-desc").focus();
   } else if (name === "drafts") {
     refreshMcpConfig();
+    refreshSnapshotIfChanged();
+  } else if (name === "journal") {
+    refreshSnapshotIfChanged();
+  }
+}
+
+async function refreshSnapshotIfChanged({ force = false, preserveEntryForm = true } = {}) {
+  if (!snapshot || snapshotRefreshInFlight) return false;
+  snapshotRefreshInFlight = true;
+  try {
+    const data = await invoke("get_ledger_snapshot");
+    const nextDigest = JSON.stringify(data);
+    if (force || nextDigest !== snapshotDigest) {
+      applySnapshot(data, { preserveEntryForm, digest: nextDigest });
+      return true;
+    }
+    return false;
+  } catch {
+    // Ignore transient background refresh errors (e.g. concurrent SQLite lock)
+    return false;
+  } finally {
+    snapshotRefreshInFlight = false;
   }
 }
 
@@ -231,6 +255,7 @@ function applySnapshot(data, opts = {}) {
   const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
   snapshot = data;
+  snapshotDigest = opts.digest || JSON.stringify(data);
   if (ledgerChanged) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
@@ -259,6 +284,7 @@ function applySnapshot(data, opts = {}) {
   const prevSeries = $("v-series").value;
   const seriesEl = $("v-series");
   seriesEl.innerHTML = "";
+  const prevCsvSeries = $("csv-series").value;
   const csvSeriesEl = $("csv-series");
   csvSeriesEl.innerHTML = "";
   for (const s of data.voucher_series) {
@@ -271,21 +297,27 @@ function applySnapshot(data, opts = {}) {
     const csvOpt = document.createElement("option");
     csvOpt.value = s.code;
     csvOpt.textContent = `${s.code} — ${s.name}`;
-    if (s.code === "PA") csvOpt.selected = true;
+    if (preserveEntryForm && !ledgerChanged && prevCsvSeries) {
+      if (s.code === prevCsvSeries) csvOpt.selected = true;
+    } else if (s.code === "PA") {
+      csvOpt.selected = true;
+    }
     csvSeriesEl.appendChild(csvOpt);
   }
 
-  // Smart-pick existing account codes for CSV import defaults
-  const postableCodes = new Set(
-    data.accounts.filter((a) => !a.is_heading && a.is_active).map((a) => a.code)
-  );
-  const pickFirst = (candidates, fallback) =>
-    candidates.find((c) => postableCodes.has(c)) || fallback;
-  $("csv-bank-acct").value = pickFirst(["1910", "1901"], $("csv-bank-acct").value || "1910");
-  $("csv-credit-acct").value = pickFirst(["3000", "3500", "2990"], "2990");
-  $("csv-debit-acct").value = pickFirst(["4000", "7000", "2990"], "2990");
-  $("csv-vat-debit-acct").value = pickFirst(["1763"], "1763");
-  $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
+  // Smart-pick existing account codes for CSV import defaults (only on ledger open / full reset)
+  if (ledgerChanged || !preserveEntryForm) {
+    const postableCodes = new Set(
+      data.accounts.filter((a) => !a.is_heading && a.is_active).map((a) => a.code)
+    );
+    const pickFirst = (candidates, fallback) =>
+      candidates.find((c) => postableCodes.has(c)) || fallback;
+    $("csv-bank-acct").value = pickFirst(["1910", "1901"], $("csv-bank-acct").value || "1910");
+    $("csv-credit-acct").value = pickFirst(["3000", "3500", "2990"], "2990");
+    $("csv-debit-acct").value = pickFirst(["4000", "7000", "2990"], "2990");
+    $("csv-vat-debit-acct").value = pickFirst(["1763"], "1763");
+    $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
+  }
 
   // Keep voucher date within active fiscal year range
   if (fy && !preserveEntryForm) {
@@ -1002,10 +1034,24 @@ $("btn-refresh-drafts").addEventListener("click", async () => {
 });
 $("btn-commit-all-drafts").addEventListener("click", async () => {
   if (!snapshot) return;
+  const readyIds = ((snapshot && snapshot.staged_vouchers) || [])
+    .filter((it) => !it.validation_error)
+    .map((it) => it.draft.id);
+  if (!readyIds.length) return;
   try {
-    const committed = await invoke("commit_all_staged_vouchers");
-    showToast(`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`);
-    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    const committed = await invoke("commit_all_staged_vouchers", {
+      stagedVoucherIds: readyIds,
+    });
+    const fresh = await invoke("get_ledger_snapshot");
+    applySnapshot(fresh, { preserveEntryForm: true });
+    const remainingPending = (fresh.staged_vouchers || []).length;
+    if (remainingPending > 0) {
+      showToast(
+        `Hyväksyttiin ja kirjattiin ${committed.length} näkyvissä ollutta luonnosta. ${remainingPending} muuta luonnosta odottaa tarkistusta.`
+      );
+    } else {
+      showToast(`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`);
+    }
   } catch (err) {
     showToast(String(err), true);
   }
@@ -1836,15 +1882,19 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Silently refresh drafts/vouchers when returning focus to the window (e.g. after an MCP agent adds drafts)
-window.addEventListener("focus", async () => {
-  if (!snapshot) return;
-  try {
-    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
-  } catch {
-    // Ignore transient focus refresh errors
-  }
+// Silently refresh drafts/vouchers on focus, visibility restore, and periodically while open
+// so external MCP/CLI staged drafts appear in real time without unnecessary DOM re-renders.
+window.addEventListener("focus", () => {
+  refreshSnapshotIfChanged();
 });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshSnapshotIfChanged();
+});
+setInterval(() => {
+  if (snapshot && !document.hidden) {
+    refreshSnapshotIfChanged();
+  }
+}, 2500);
 
 // Initialize blank entry rows on load
 resetEntryLines();
