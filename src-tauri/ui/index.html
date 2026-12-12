@@ -130,22 +130,114 @@
 
         <!-- VIEW 3: Chart of Accounts (Tilikartta) -->
         <section id="view-accounts" class="view">
-          <div class="view-header">
-            <h1>Tilikartta</h1>
-            <input type="search" id="account-filter" class="search-input" placeholder="Hae tilinumerolla tai nimellä…" />
+          <div class="view-header" style="flex-wrap: wrap;">
+            <div>
+              <h1>Tilikartta</h1>
+              <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Valitse tili nähdäksesi sen kirjaukset ja juoksevan saldon.</p>
+            </div>
+            <div class="accounts-toolbar">
+              <label class="checkbox-inline" for="account-only-used">
+                <input type="checkbox" id="account-only-used" />
+                <span>Vain käytetyt tilit</span>
+              </label>
+              <input type="search" id="account-filter" class="search-input" placeholder="Hae tilinumerolla tai nimellä…" />
+            </div>
           </div>
-          <div class="card">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Tili</th>
-                  <th>Nimi</th>
-                  <th>Tyyppi</th>
-                  <th>Oletus-ALV</th>
-                </tr>
-              </thead>
-              <tbody id="accounts-tbody"></tbody>
-            </table>
+
+          <div id="accounts-layout" class="accounts-layout">
+            <div class="card accounts-list-card">
+              <div class="table-scroll">
+                <table class="data-table accounts-table">
+                  <thead>
+                    <tr>
+                      <th>Tili</th>
+                      <th>Nimi</th>
+                      <th class="col-acc-meta">Tyyppi</th>
+                      <th class="col-acc-meta">Oletus-ALV</th>
+                      <th class="num">Kirjauksia</th>
+                      <th class="num">Saldo €</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accounts-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <aside id="account-detail-panel" class="card account-detail-panel hidden" aria-label="Tilin tapahtumat">
+              <div class="account-detail-head">
+                <div class="account-detail-title-wrap">
+                  <div class="account-detail-title-row">
+                    <code id="ad-code" class="account-code-pill"></code>
+                    <h2 id="ad-name" style="margin: 0;"></h2>
+                  </div>
+                  <div id="ad-meta" class="muted" style="margin: 4px 0 0; font-size: 12.5px;"></div>
+                </div>
+                <div class="btn-group" style="flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-new-entry">Uusi kirjaus</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-open-paakirja">Pääkirja</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-close" title="Sulje tilinäkymä (Esc)">Sulje</button>
+                </div>
+              </div>
+
+              <div class="account-kpi-grid">
+                <div class="account-kpi">
+                  <span class="account-kpi-label">Kirjauksia</span>
+                  <strong id="ad-kpi-count" class="num">0</strong>
+                </div>
+                <div class="account-kpi">
+                  <span class="account-kpi-label">Debet €</span>
+                  <strong id="ad-kpi-debit" class="num">0,00</strong>
+                </div>
+                <div class="account-kpi">
+                  <span class="account-kpi-label">Kredit €</span>
+                  <strong id="ad-kpi-credit" class="num">0,00</strong>
+                </div>
+                <div class="account-kpi account-kpi-balance">
+                  <span class="account-kpi-label">Loppusaldo €</span>
+                  <strong id="ad-kpi-balance" class="num">0,00</strong>
+                </div>
+              </div>
+
+              <div id="ad-opening-banner" class="account-opening-banner hidden"></div>
+
+              <div class="account-detail-filters">
+                <label>
+                  Alkupvm
+                  <input type="date" id="ad-start-date" />
+                </label>
+                <label>
+                  Loppupvm
+                  <input type="date" id="ad-end-date" />
+                </label>
+                <label class="grow">
+                  Suodata tapahtumia
+                  <input type="search" id="ad-entry-filter" placeholder="Tositenumero, selite tai viite…" />
+                </label>
+                <div class="btn-group align-end">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-reset-dates">Koko tilikausi</button>
+                </div>
+              </div>
+
+              <div id="ad-status" class="muted hidden" style="margin: 8px 0;"></div>
+
+              <div class="table-scroll">
+                <table class="data-table account-entries-table">
+                  <thead>
+                    <tr>
+                      <th>Pvm</th>
+                      <th>Tosite</th>
+                      <th>Selite</th>
+                      <th>ALV</th>
+                      <th class="num">Debet €</th>
+                      <th class="num">Kredit €</th>
+                      <th class="num">Saldo €</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ad-entries-tbody"></tbody>
+                  <tfoot id="ad-entries-tfoot"></tfoot>
+                </table>
+              </div>
+            </aside>
           </div>
         </section>
 

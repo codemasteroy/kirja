@@ -84,6 +84,9 @@
               <button class="showcase-tab" role="tab" type="button" id="tab-journal" aria-selected="false" aria-controls="panel-journal" data-panel="journal">
                 <kbd>F3</kbd> Päiväkirja
               </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-accounts" aria-selected="false" aria-controls="panel-accounts" data-panel="accounts">
+                <kbd>F4</kbd> Tilikartta
+              </button>
               <button class="showcase-tab" role="tab" type="button" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-panel="reports">
                 <kbd>F5</kbd> Raportit &amp; PDF
               </button>
@@ -116,6 +119,17 @@
               <figcaption class="showcase-caption">
                 <span><strong>Päiväkirja (F3):</strong> Liitettyjen SHA-256-kuittien esikatselu ja vienti, yksittäisen tositteen PDF, korjaustosite, CSV/JSON-vienti ja tilintarkastuspaketti (<code>.zip</code>).</span>
                 <span class="mono">PDF · CSV · JSON · ZIP</span>
+              </figcaption>
+            </figure>
+
+            <figure class="showcase-panel" id="panel-accounts" role="tabpanel" aria-labelledby="tab-accounts" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/06-accounts-ledger.png" data-zoom-title="Tilikartta ja tilikohtaiset kirjaukset (F4)">
+                <img src="assets/screenshots/06-accounts-ledger.png" alt="kirja-sovelluksen Tilikartta-näkymä, jossa näkyvät tilikohtaiset kirjausmäärät, saldot sekä valitun Pankkitilin juokseva tiliote" width="2560" height="1760" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Tilikartta (F4):</strong> Näe tilikohtaiset kirjausmäärät ja tarkat <code>Decimal</code>-saldot suoraan tilikartasta, suodata käytetyt tilit ja avaa minkä tahansa tilin kirjaukset juoksevalla saldolla, aikavälisuodatuksella ja suoralla Päiväkirja-linkillä.</span>
+                <span class="mono">Saldot · Tilin tapahtumat · Aikaväli</span>
               </figcaption>
             </figure>
 
@@ -248,13 +262,15 @@
             </div>
             <p>
               Aloita sekunneissa upotetuilla suomalaisilla tilikartoilla ja ajantasaisilla arvonlisäverokannoilla.
-              Uudet tilikaudet avautuvat samaan tiedostoon automaattisella tilinavauksella (<code>TP-0001</code>)
+              Tarkastele tilikohtaisia saldoja ja kirjauksia suoraan <code>F4</code> Tilikartasta juoksevalla saldolla,
+              ja avaa uudet tilikaudet samaan tiedostoon automaattisella tilinavauksella (<code>TP-0001</code>)
               sekä edellisen tilikauden tuloksen siirrolla.
             </p>
             <ul class="pill-list">
               <li>Liikekirjuri (Oy / Tmi)</li>
               <li>Yhdistys ry</li>
               <li>Asunto-osakeyhtiö</li>
+              <li>Tilikohtaiset kirjaukset &amp; saldot</li>
               <li>ALV 25,5 % / 14 % / 10 % / 24 % / 0 %</li>
               <li>EU-käännetty verovelvollisuus</li>
             </ul>

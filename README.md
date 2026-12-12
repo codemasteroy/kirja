@@ -14,7 +14,7 @@
 
 ## Key Features
 
-- **Finnish Chart-of-Accounts Templates:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), and housing companies (*Asunto-osakeyhtiö*), plus standard Finnish VAT codes (`25.5%`, `14%`, `10%`, legacy `24%`, `0%`, EU reverse charge).
+- **Finnish Chart-of-Accounts Templates & Interactive Account Ledger:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), and housing companies (*Asunto-osakeyhtiö*), plus standard Finnish VAT codes (`25.5%`, `14%`, `10%`, legacy `24%`, `0%`, EU reverse charge), live per-account balances & posting counts, and instant drill-down into each account's chronological records and running balance (`F4`).
 - **Multi-Period Accounting:** Create new fiscal years (*tilikausi*) in the same `.kirja` file with automatic closing balance and profit/loss carry-forward (*tilinavaus* `TP-0001`), plus irreversible fiscal year and VAT period locks.
 - **Bank Statement & Legacy Importers:**
   - **Configurable CSV Bank Statements:** Works with any bank's CSV format (OP, Nordea, S-Pankki, Danske, Holvi, Wise, etc.) with UTF-8 / Windows-1252 detection, delimiter auto-detection (`;`, `,`, `\t`), dynamic column header selection, optional VAT splitting, and a Tappio-inspired interactive review/edit table before committing.
@@ -131,6 +131,11 @@ Keyboard-first double-entry voucher entry with live zero-sum balance verificatio
 Immutable committed vouchers with attached SHA-256 receipt preview & export, single-voucher Typst PDF export, correcting voucher (*korjaustosite*) creation, CSV/JSON export, and full audit package (`.zip`) export:
 
 ![Journal (Päiväkirja)](docs/screenshots/02-journal.png)
+
+#### Chart of Accounts & Account Records (*Tilikartta* — `F4`)
+Live per-account posting counts and exact `Decimal` fiscal-year balances, *"Vain käytetyt tilit"* (used accounts only) filter, and interactive drill-down into any account's chronological postings, running balance, date-range opening balance, and direct voucher links to *Päiväkirja*:
+
+![Chart of Accounts and Account Records (Tilikartta)](docs/screenshots/06-accounts-ledger.png)
 
 #### Statutory Reports & Offline Typst PDF (*Raportit & PDF* — `F5`)
 Instant text preview and 100% offline Typst PDF, JSON, TXT, and audit package (`.zip`) export for *Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, and *ALV-laskelma*:

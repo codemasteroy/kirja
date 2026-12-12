@@ -15,6 +15,9 @@ let editingDraftSource = null;
 let editingDraftNotes = null;
 let activePreviewReceipt = null;
 let activePreviewBlobUrl = null;
+let selectedAccountCode = null;
+let accountLedgerData = null;
+let accountLedgerRequestSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -196,6 +199,36 @@ function centsToDecimalString(cents) {
   return `${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
 }
 
+function formatDecimalFi(decStr) {
+  const raw = String(decStr ?? "0.00").trim();
+  const neg = raw.startsWith("-");
+  const unsigned = neg ? raw.slice(1) : raw;
+  const [intPart = "0", fracPart = "00"] = unsigned.split(".");
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  const frac = (fracPart + "00").slice(0, 2);
+  return `${neg ? "-" : ""}${grouped},${frac}`;
+}
+
+function isZeroDecimal(decStr) {
+  const s = String(decStr ?? "0").trim().replace(/^-/, "");
+  return /^0+(\.0+)?$/.test(s);
+}
+
+function accountTypeLabelFi(accountType) {
+  switch (accountType) {
+    case "asset": return "Vastaavaa";
+    case "liability": return "Vieras pääoma";
+    case "equity": return "Oma pääoma";
+    case "revenue": return "Tuotot";
+    case "expense": return "Kulut";
+    default: return accountType || "";
+  }
+}
+
+function normalSideLabelFi(accountType) {
+  return accountType === "asset" || accountType === "expense" ? "Debet" : "Kredit";
+}
+
 function switchView(name) {
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
@@ -208,7 +241,7 @@ function switchView(name) {
   } else if (name === "drafts") {
     refreshMcpConfig();
     refreshSnapshotIfChanged();
-  } else if (name === "journal") {
+  } else if (name === "journal" || name === "accounts") {
     refreshSnapshotIfChanged();
   }
 }
@@ -254,12 +287,17 @@ function clearDraftEditingState() {
 function applySnapshot(data, opts = {}) {
   const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
+  const fyChanged = !snapshot || snapshot.active_fiscal_year_id !== data.active_fiscal_year_id;
   snapshot = data;
   snapshotDigest = opts.digest || JSON.stringify(data);
   if (ledgerChanged) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
     renderPendingReceipts();
+    closeAccountDetail();
+  } else if (fyChanged && selectedAccountCode) {
+    if ($("ad-start-date")) $("ad-start-date").value = "";
+    if ($("ad-end-date")) $("ad-end-date").value = "";
   }
   const fy = activeFiscalYear();
   $("org-subtitle").textContent = `${data.organization.name} — ${data.file_path}`;
@@ -339,6 +377,16 @@ function applySnapshot(data, opts = {}) {
   }
 
   renderAccounts();
+  if (selectedAccountCode) {
+    const stillExists = data.accounts.some(
+      (a) => a.code === selectedAccountCode && !a.is_heading
+    );
+    if (stillExists) {
+      loadAccountLedger({ silent: true });
+    } else {
+      closeAccountDetail();
+    }
+  }
   renderJournal();
   renderDrafts();
   refreshMcpConfig();
@@ -614,22 +662,310 @@ async function submitVoucher(e) {
   }
 }
 
+function closeAccountDetail() {
+  selectedAccountCode = null;
+  accountLedgerData = null;
+  accountLedgerRequestSeq += 1;
+  const layout = $("accounts-layout");
+  const panel = $("account-detail-panel");
+  if (layout) layout.classList.remove("has-detail");
+  if (panel) panel.classList.add("hidden");
+  if ($("ad-start-date")) $("ad-start-date").value = "";
+  if ($("ad-end-date")) $("ad-end-date").value = "";
+  if ($("ad-entry-filter")) $("ad-entry-filter").value = "";
+  document.querySelectorAll("#accounts-tbody tr.account-row.selected").forEach((r) => {
+    r.classList.remove("selected");
+    r.setAttribute("aria-selected", "false");
+  });
+}
+
+function selectAccount(code) {
+  if (!snapshot) return;
+  const acc = snapshot.accounts.find((a) => a.code === code && !a.is_heading);
+  if (!acc) return;
+  const switchingAccount = selectedAccountCode !== code;
+  selectedAccountCode = code;
+  if (switchingAccount) {
+    if ($("ad-entry-filter")) $("ad-entry-filter").value = "";
+  }
+  const layout = $("accounts-layout");
+  const panel = $("account-detail-panel");
+  if (layout) layout.classList.add("has-detail");
+  if (panel) panel.classList.remove("hidden");
+
+  document.querySelectorAll("#accounts-tbody tr.account-row").forEach((r) => {
+    const isSel = r.dataset.code === code;
+    r.classList.toggle("selected", isSel);
+    r.setAttribute("aria-selected", isSel ? "true" : "false");
+  });
+
+  loadAccountLedger();
+}
+
+async function loadAccountLedger(opts = {}) {
+  const silent = Boolean(opts.silent);
+  if (!snapshot || !selectedAccountCode) return;
+  const fy = activeFiscalYear();
+  if (!fy) return;
+
+  const seq = ++accountLedgerRequestSeq;
+  const statusEl = $("ad-status");
+  if (!silent && statusEl) {
+    statusEl.textContent = "Ladataan tilin tapahtumia…";
+    statusEl.classList.remove("hidden");
+  }
+
+  const startDate = $("ad-start-date")?.value || null;
+  const endDate = $("ad-end-date")?.value || null;
+
+  try {
+    const data = await invoke("get_account_ledger", {
+      fiscalYearId: fy.id,
+      accountCode: selectedAccountCode,
+      startDate,
+      endDate,
+    });
+    if (seq !== accountLedgerRequestSeq) return;
+    accountLedgerData = data;
+    if (statusEl) statusEl.classList.add("hidden");
+    renderAccountDetail();
+  } catch (err) {
+    if (seq !== accountLedgerRequestSeq) return;
+    if (statusEl) {
+      statusEl.textContent = String(err);
+      statusEl.classList.remove("hidden");
+    }
+    if (!silent) showToast(String(err), true);
+  }
+}
+
+function jumpToVoucherInJournal(voucherNumber) {
+  const filter = $("journal-filter");
+  if (filter) filter.value = voucherNumber;
+  renderJournal();
+  switchView("journal");
+}
+
+function renderAccountDetail() {
+  const data = accountLedgerData;
+  if (!data) return;
+  const acc = data.account;
+  const fy = activeFiscalYear();
+
+  $("ad-code").textContent = acc.code;
+  $("ad-name").textContent = acc.name;
+  const metaParts = [
+    accountTypeLabelFi(acc.account_type),
+    `Normaalisaldo: ${normalSideLabelFi(acc.account_type)}`,
+  ];
+  if (acc.default_vat_code) metaParts.push(`Oletus-ALV: ${acc.default_vat_code}`);
+  metaParts.push(`${data.fiscal_year_name} (${data.start_date} – ${data.end_date})`);
+  $("ad-meta").textContent = metaParts.join(" · ");
+
+  $("ad-kpi-count").textContent = String(data.entries.length);
+  $("ad-kpi-debit").textContent = formatDecimalFi(data.total_debit);
+  $("ad-kpi-credit").textContent = formatDecimalFi(data.total_credit);
+  const balEl = $("ad-kpi-balance");
+  balEl.textContent = formatDecimalFi(data.closing_balance);
+  balEl.classList.toggle("val-negative", String(data.closing_balance).startsWith("-"));
+
+  const openingBanner = $("ad-opening-banner");
+  const showOpening =
+    (fy && data.start_date > fy.start_date) || !isZeroDecimal(data.opening_balance);
+  if (openingBanner) {
+    if (showOpening) {
+      openingBanner.innerHTML = `Alkusaldo ennen <strong>${escapeHtml(data.start_date)}</strong>: <strong class="num">${escapeHtml(formatDecimalFi(data.opening_balance))} €</strong>`;
+      openingBanner.classList.remove("hidden");
+    } else {
+      openingBanner.classList.add("hidden");
+    }
+  }
+
+  const q = ($("ad-entry-filter")?.value || "").trim().toLowerCase();
+  const visibleEntries = data.entries.filter((e) => {
+    if (!q) return true;
+    return (
+      e.voucher_number.toLowerCase().includes(q) ||
+      e.voucher_description.toLowerCase().includes(q) ||
+      (e.line_description || "").toLowerCase().includes(q) ||
+      (e.reference || "").toLowerCase().includes(q) ||
+      (e.vat_code || "").toLowerCase().includes(q)
+    );
+  });
+
+  const tbody = $("ad-entries-tbody");
+  const tfoot = $("ad-entries-tfoot");
+  tbody.innerHTML = "";
+  tfoot.innerHTML = "";
+
+  if (!visibleEntries.length) {
+    const emptyMsg = data.entries.length
+      ? "Ei suodatusta vastaavia kirjauksia."
+      : "Ei kirjauksia valitulla aikavälillä.";
+    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="padding: 14px 6px;">${escapeHtml(emptyMsg)}</td></tr>`;
+    return;
+  }
+
+  for (const e of visibleEntries) {
+    const tr = document.createElement("tr");
+    const subParts = [];
+    if (e.line_description && e.line_description !== e.voucher_description) {
+      subParts.push(e.line_description);
+    }
+    if (e.reference) {
+      subParts.push(`Viite: ${e.reference}`);
+    }
+    const subHtml = subParts.length
+      ? `<div class="entry-subline">${escapeHtml(subParts.join(" · "))}</div>`
+      : "";
+    const tagsHtml =
+      (e.is_correction ? '<span class="entry-tag entry-tag-correction">Korjaus</span>' : "") +
+      (e.receipt_count > 0
+        ? `<span class="entry-tag entry-tag-receipt" title="Liitettyjä kuitteja">${e.receipt_count} kuitti${e.receipt_count === 1 ? "" : "a"}</span>`
+        : "");
+    const debitText = isZeroDecimal(e.debit) ? "" : formatDecimalFi(e.debit);
+    const creditText = isZeroDecimal(e.credit) ? "" : formatDecimalFi(e.credit);
+    const balNeg = String(e.running_balance).startsWith("-");
+
+    tr.innerHTML = `
+      <td style="white-space:nowrap;">${escapeHtml(e.entry_date)}</td>
+      <td><button type="button" class="voucher-jump-btn" title="Avaa tosite Päiväkirjassa">${escapeHtml(e.voucher_number)}</button></td>
+      <td>${escapeHtml(e.voucher_description)}${tagsHtml}${subHtml}</td>
+      <td>${escapeHtml(e.vat_code || "")}</td>
+      <td class="num">${escapeHtml(debitText)}</td>
+      <td class="num">${escapeHtml(creditText)}</td>
+      <td class="num${balNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(e.running_balance))}</td>
+    `;
+    tr.querySelector(".voucher-jump-btn").addEventListener("click", () => {
+      jumpToVoucherInJournal(e.voucher_number);
+    });
+    tbody.appendChild(tr);
+  }
+
+  const filterNote = q
+    ? `Näytetään ${visibleEntries.length} / ${data.entries.length} kirjausta — tilikauden/aikavälin yhteissummat:`
+    : `Yhteensä (${data.entries.length} ${data.entries.length === 1 ? "kirjaus" : "kirjausta"})`;
+  const closingNeg = String(data.closing_balance).startsWith("-");
+  tfoot.innerHTML = `
+    <tr>
+      <td colspan="4">${escapeHtml(filterNote)}</td>
+      <td class="num">${escapeHtml(formatDecimalFi(data.total_debit))}</td>
+      <td class="num">${escapeHtml(formatDecimalFi(data.total_credit))}</td>
+      <td class="num${closingNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(data.closing_balance))}</td>
+    </tr>
+  `;
+}
+
 function renderAccounts() {
   if (!snapshot) return;
   const q = $("account-filter").value.trim().toLowerCase();
+  const onlyUsed = Boolean($("account-only-used")?.checked);
+  const summaries = snapshot.account_summaries || {};
   const tbody = $("accounts-tbody");
   tbody.innerHTML = "";
+
+  const accByCode = new Map(snapshot.accounts.map((a) => [a.code, a]));
+  const matchingPostableCodes = new Set();
   for (const acc of snapshot.accounts) {
+    if (acc.is_heading) continue;
+    const summary = summaries[acc.code];
+    const count = summary ? summary.entry_count : 0;
+    if (onlyUsed && count === 0) continue;
     if (q && !acc.code.toLowerCase().includes(q) && !acc.name.toLowerCase().includes(q)) continue;
+    matchingPostableCodes.add(acc.code);
+  }
+
+  const filtering = Boolean(q || onlyUsed);
+  const visibleHeadingCodes = new Set();
+  if (filtering) {
+    for (const code of matchingPostableCodes) {
+      let parent = accByCode.get(code)?.parent_code;
+      const seen = new Set();
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        visibleHeadingCodes.add(parent);
+        parent = accByCode.get(parent)?.parent_code;
+      }
+    }
+    if (q && !onlyUsed) {
+      for (const acc of snapshot.accounts) {
+        if (
+          acc.is_heading &&
+          (acc.code.toLowerCase().includes(q) || acc.name.toLowerCase().includes(q))
+        ) {
+          visibleHeadingCodes.add(acc.code);
+        }
+      }
+    }
+  }
+
+  let renderedCount = 0;
+  for (const acc of snapshot.accounts) {
+    if (acc.is_heading) {
+      if (filtering && !visibleHeadingCodes.has(acc.code)) continue;
+      const tr = document.createElement("tr");
+      tr.className = "heading-row";
+      tr.innerHTML = `
+        <td><code>${escapeHtml(acc.code)}</code></td>
+        <td>${escapeHtml(acc.name)}</td>
+        <td class="col-acc-meta">Otsikko</td>
+        <td class="col-acc-meta">—</td>
+        <td class="num">—</td>
+        <td class="num">—</td>
+      `;
+      tbody.appendChild(tr);
+      renderedCount += 1;
+      continue;
+    }
+
+    if (!matchingPostableCodes.has(acc.code)) continue;
+    const summary = summaries[acc.code];
+    const count = summary ? summary.entry_count : 0;
+    const balance = summary ? summary.balance : "0.00";
+    const isSelected = selectedAccountCode === acc.code;
+    const isNeg = String(balance).startsWith("-");
+
     const tr = document.createElement("tr");
-    if (acc.is_heading) tr.className = "heading-row";
+    tr.className = "account-row";
+    if (count > 0) tr.classList.add("has-activity");
+    if (isSelected) tr.classList.add("selected");
+    tr.dataset.code = acc.code;
+    tr.tabIndex = 0;
+    tr.setAttribute("role", "button");
+    tr.setAttribute("aria-selected", isSelected ? "true" : "false");
+    tr.title = "Näytä tilin kirjaukset";
     tr.innerHTML = `
       <td><code>${escapeHtml(acc.code)}</code></td>
       <td>${escapeHtml(acc.name)}</td>
-      <td>${acc.is_heading ? "Otsikko" : escapeHtml(acc.account_type)}</td>
-      <td>${escapeHtml(acc.default_vat_code || "—")}</td>
+      <td class="col-acc-meta">${escapeHtml(accountTypeLabelFi(acc.account_type))}</td>
+      <td class="col-acc-meta">${escapeHtml(acc.default_vat_code || "—")}</td>
+      <td class="num">${count > 0 ? `<span class="count-pill">${count}</span>` : '<span class="count-zero">0</span>'}</td>
+      <td class="num${isNeg ? " val-negative" : ""}">${count > 0 ? escapeHtml(formatDecimalFi(balance)) : '<span class="count-zero">0,00</span>'}</td>
     `;
+    tr.addEventListener("click", () => selectAccount(acc.code));
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        selectAccount(acc.code);
+      } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        const rows = Array.from(tbody.querySelectorAll("tr.account-row"));
+        const idx = rows.indexOf(tr);
+        const nextIdx = ev.key === "ArrowDown" ? idx + 1 : idx - 1;
+        if (nextIdx >= 0 && nextIdx < rows.length) {
+          ev.preventDefault();
+          rows[nextIdx].focus();
+        }
+      }
+    });
     tbody.appendChild(tr);
+    renderedCount += 1;
+  }
+
+  if (!renderedCount) {
+    const msg = onlyUsed && !q
+      ? "Ei käytettyjä tilejä tällä tilikaudella."
+      : "Ei hakua vastaavia tilejä.";
+    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="padding: 14px 6px;">${escapeHtml(msg)}</td></tr>`;
   }
 }
 
@@ -1098,6 +1434,39 @@ $("receipt-preview-dialog").addEventListener("close", () => {
 });
 $("voucher-form").addEventListener("submit", submitVoucher);
 $("account-filter").addEventListener("input", renderAccounts);
+$("account-only-used").addEventListener("change", renderAccounts);
+$("btn-ad-close").addEventListener("click", closeAccountDetail);
+$("ad-start-date").addEventListener("change", () => loadAccountLedger());
+$("ad-end-date").addEventListener("change", () => loadAccountLedger());
+$("ad-entry-filter").addEventListener("input", renderAccountDetail);
+$("btn-ad-reset-dates").addEventListener("click", () => {
+  $("ad-start-date").value = "";
+  $("ad-end-date").value = "";
+  $("ad-entry-filter").value = "";
+  loadAccountLedger();
+});
+$("btn-ad-open-paakirja").addEventListener("click", () => {
+  $("rep-type").value = "paakirja";
+  $("rep-start").value = $("ad-start-date").value || "";
+  $("rep-end").value = $("ad-end-date").value || "";
+  switchView("reports");
+  $("btn-preview-report").click();
+});
+$("btn-ad-new-entry").addEventListener("click", () => {
+  if (!selectedAccountCode) return;
+  if (!editingDraftId) {
+    const accountInputs = Array.from(document.querySelectorAll("#v-lines-body .line-account"));
+    const emptyInput = accountInputs.find((inp) => !inp.value.trim());
+    if (emptyInput) {
+      emptyInput.value = selectedAccountCode;
+    } else if (accountInputs.length) {
+      accountInputs[0].value = selectedAccountCode;
+    } else {
+      addEntryLine({ account: selectedAccountCode });
+    }
+  }
+  switchView("entry");
+});
 $("journal-filter").addEventListener("input", renderJournal);
 renderPendingReceipts();
 
@@ -1879,6 +2248,14 @@ window.addEventListener("keydown", (e) => {
   } else if (e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
+  } else if (
+    e.key === "Escape" &&
+    selectedAccountCode &&
+    $("view-accounts").classList.contains("active") &&
+    !document.querySelector("dialog[open]")
+  ) {
+    e.preventDefault();
+    closeAccountDetail();
   }
 });
 

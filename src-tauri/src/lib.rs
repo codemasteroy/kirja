@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -6,10 +6,10 @@ use std::sync::Mutex;
 
 use chrono::NaiveDate;
 use kirja_core::{
-    parse_eur, Account, FiscalYear, IntegrityCheckReport, Organization, PeriodLock, PeriodStatus,
-    ReceiptMeta, ReceiptMimeType, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher, VoucherDraft,
-    VoucherSeries, MAX_RECEIPT_BYTES,
+    parse_eur, Account, AccountType, FiscalYear, IntegrityCheckReport, Organization, PeriodLock,
+    PeriodStatus, ReceiptMeta, ReceiptMimeType, Side, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
+    VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
@@ -22,6 +22,7 @@ use kirja_reports::{
     ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -127,6 +128,44 @@ pub struct StagedVoucherSnapshotItem {
     pub validation_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountActivitySummary {
+    pub entry_count: usize,
+    pub total_debit: String,
+    pub total_credit: String,
+    pub balance: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLedgerEntry {
+    pub voucher_id: String,
+    pub voucher_number: String,
+    pub entry_date: NaiveDate,
+    pub voucher_description: String,
+    pub line_description: Option<String>,
+    pub reference: Option<String>,
+    pub vat_code: Option<String>,
+    pub debit: String,
+    pub credit: String,
+    pub running_balance: String,
+    pub receipt_count: usize,
+    pub is_correction: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLedgerResponse {
+    pub account: Account,
+    pub fiscal_year_id: String,
+    pub fiscal_year_name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub opening_balance: String,
+    pub total_debit: String,
+    pub total_credit: String,
+    pub closing_balance: String,
+    pub entries: Vec<AccountLedgerEntry>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LedgerSnapshot {
     pub file_path: String,
@@ -134,6 +173,7 @@ pub struct LedgerSnapshot {
     pub organization: Organization,
     pub fiscal_years: Vec<FiscalYear>,
     pub accounts: Vec<Account>,
+    pub account_summaries: BTreeMap<String, AccountActivitySummary>,
     pub vat_codes: Vec<VatCode>,
     pub voucher_series: Vec<VoucherSeries>,
     pub vouchers: Vec<Voucher>,
@@ -289,6 +329,171 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
     Ok((path.clone(), store))
 }
 
+fn checked_add_dec(a: Decimal, b: Decimal) -> Result<Decimal, String> {
+    a.checked_add(b)
+        .ok_or_else(|| "Aritmeettinen ylivuoto tiliotteiden laskennassa.".to_string())
+}
+
+fn checked_sub_dec(a: Decimal, b: Decimal) -> Result<Decimal, String> {
+    a.checked_sub(b)
+        .ok_or_else(|| "Aritmeettinen ylivuoto tiliotteiden laskennassa.".to_string())
+}
+
+fn normal_balance_delta(account_type: AccountType, side: Side, amount: Decimal) -> Decimal {
+    if account_type.normal_side() == side {
+        amount
+    } else {
+        -amount
+    }
+}
+
+fn compute_account_summaries(
+    accounts: &[Account],
+    vouchers: &[Voucher],
+) -> Result<BTreeMap<String, AccountActivitySummary>, String> {
+    let type_by_code: HashMap<&str, AccountType> = accounts
+        .iter()
+        .map(|a| (a.code.as_str(), a.account_type))
+        .collect();
+
+    let mut acc_totals: BTreeMap<String, (usize, Decimal, Decimal, Decimal)> = BTreeMap::new();
+    for v in vouchers {
+        for l in &v.lines {
+            let acc_type = type_by_code
+                .get(l.account_code.as_str())
+                .copied()
+                .unwrap_or(AccountType::Expense);
+            let entry = acc_totals.entry(l.account_code.clone()).or_insert((
+                0,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+            ));
+            entry.0 += 1;
+            match l.side {
+                Side::Debit => entry.1 = checked_add_dec(entry.1, l.amount)?,
+                Side::Credit => entry.2 = checked_add_dec(entry.2, l.amount)?,
+            }
+            let delta = normal_balance_delta(acc_type, l.side, l.amount);
+            entry.3 = checked_add_dec(entry.3, delta)?;
+        }
+    }
+
+    Ok(acc_totals
+        .into_iter()
+        .map(|(code, (count, debit, credit, balance))| {
+            (
+                code,
+                AccountActivitySummary {
+                    entry_count: count,
+                    total_debit: format!("{debit:.2}"),
+                    total_credit: format!("{credit:.2}"),
+                    balance: format!("{balance:.2}"),
+                },
+            )
+        })
+        .collect())
+}
+
+fn build_account_ledger(
+    store: &LedgerStore,
+    fiscal_year_id: &str,
+    account_code: &str,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+) -> Result<AccountLedgerResponse, String> {
+    let fy = store
+        .get_fiscal_year(fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+    let account = store
+        .list_accounts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|a| a.code == account_code)
+        .ok_or_else(|| format!("Tiliä '{account_code}' ei löytynyt tilikartasta."))?;
+
+    if account.is_heading {
+        return Err(format!(
+            "Tili '{}' ({}) on otsikkotili eikä sisällä kirjauksia.",
+            account.code, account.name
+        ));
+    }
+
+    let p_start = start_date.unwrap_or(fy.start_date);
+    let p_end = end_date.unwrap_or(fy.end_date);
+    if p_start > p_end {
+        return Err("Alkupäivämäärä ei voi olla loppupäivämäärää myöhäisempi.".to_string());
+    }
+
+    let vouchers = store
+        .list_vouchers(fiscal_year_id, None, Some(p_end))
+        .map_err(|e| e.to_string())?;
+    let receipts_map = store
+        .list_fiscal_year_receipts(fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+
+    let mut opening_balance = Decimal::ZERO;
+    let mut running_balance = Decimal::ZERO;
+    let mut total_debit = Decimal::ZERO;
+    let mut total_credit = Decimal::ZERO;
+    let mut entries = Vec::new();
+
+    for v in &vouchers {
+        for l in &v.lines {
+            if l.account_code != account.code {
+                continue;
+            }
+            let (debit, credit) = match l.side {
+                Side::Debit => (l.amount, Decimal::ZERO),
+                Side::Credit => (Decimal::ZERO, l.amount),
+            };
+            let delta = match account.account_type.normal_side() {
+                Side::Debit => checked_sub_dec(debit, credit)?,
+                Side::Credit => checked_sub_dec(credit, debit)?,
+            };
+
+            if v.entry_date < p_start {
+                opening_balance = checked_add_dec(opening_balance, delta)?;
+                running_balance = checked_add_dec(running_balance, delta)?;
+                continue;
+            }
+
+            total_debit = checked_add_dec(total_debit, debit)?;
+            total_credit = checked_add_dec(total_credit, credit)?;
+            running_balance = checked_add_dec(running_balance, delta)?;
+
+            let receipt_count = receipts_map.get(&v.id).map(Vec::len).unwrap_or(0);
+            entries.push(AccountLedgerEntry {
+                voucher_id: v.id.clone(),
+                voucher_number: v.display_number(),
+                entry_date: v.entry_date,
+                voucher_description: v.description.clone(),
+                line_description: l.description.clone(),
+                reference: v.reference.clone(),
+                vat_code: l.vat_code.clone(),
+                debit: format!("{debit:.2}"),
+                credit: format!("{credit:.2}"),
+                running_balance: format!("{running_balance:.2}"),
+                receipt_count,
+                is_correction: v.corrects_voucher_id.is_some(),
+            });
+        }
+    }
+
+    Ok(AccountLedgerResponse {
+        account,
+        fiscal_year_id: fy.id,
+        fiscal_year_name: fy.name,
+        start_date: p_start,
+        end_date: p_end,
+        opening_balance: format!("{opening_balance:.2}"),
+        total_debit: format!("{total_debit:.2}"),
+        total_credit: format!("{total_credit:.2}"),
+        closing_balance: format!("{running_balance:.2}"),
+        entries,
+    })
+}
+
 fn build_snapshot(
     path: &Path,
     store: &LedgerStore,
@@ -365,12 +570,15 @@ fn build_snapshot(
         )
     };
 
+    let account_summaries = compute_account_summaries(&accounts, &vouchers)?;
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
         organization,
         fiscal_years,
         accounts,
+        account_summaries,
         vat_codes,
         voucher_series,
         vouchers,
@@ -1093,6 +1301,18 @@ fn lock_vat_period(
 }
 
 #[tauri::command]
+fn get_account_ledger(
+    state: State<'_, AppState>,
+    fiscal_year_id: String,
+    account_code: String,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+) -> Result<AccountLedgerResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    build_account_ledger(&store, &fiscal_year_id, &account_code, start_date, end_date)
+}
+
+#[tauri::command]
 fn preview_report(
     state: State<'_, AppState>,
     fiscal_year_id: String,
@@ -1358,6 +1578,7 @@ pub fn run() {
             check_integrity,
             lock_fiscal_year,
             lock_vat_period,
+            get_account_ledger,
             preview_report,
             export_report_pdf,
             export_report_file,
@@ -1375,12 +1596,15 @@ mod tests {
 
     use chrono::NaiveDate;
     use kirja_core::{
-        Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind, VoucherLineDraft,
+        Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind, VoucherDraft, VoucherLineDraft,
     };
     use kirja_storage::{InitLedgerParams, LedgerStore};
     use rust_decimal::Decimal;
 
-    use super::{commit_staged_vouchers_in_store, encode_base64};
+    use super::{
+        build_account_ledger, commit_staged_vouchers_in_store, compute_account_summaries,
+        encode_base64,
+    };
 
     fn make_test_store() -> (LedgerStore, String) {
         let store = LedgerStore::create_in_memory(InitLedgerParams {
@@ -1487,5 +1711,173 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].description, "Draft invalid");
+    }
+
+    #[test]
+    fn account_summaries_and_ledger_compute_exact_decimal_balances_and_date_ranges() {
+        let (mut store, fy_id) = make_test_store();
+
+        // Jan 10: Sales invoice paid to bank (1910 +125.50 debit, 3000 +100.00 credit, 2939 +25.50 credit)
+        let v1 = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MY".to_string(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 1, 10).unwrap(),
+                description: "Konsultointi tammikuu".to_string(),
+                reference: Some("1001".to_string()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft {
+                        account_code: "1910".to_string(),
+                        side: Side::Debit,
+                        amount: Decimal::new(12550, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                    VoucherLineDraft {
+                        account_code: "3000".to_string(),
+                        side: Side::Credit,
+                        amount: Decimal::new(10000, 2),
+                        vat_code: Some("ALV255".to_string()),
+                        vat_rate: Some(Decimal::new(255, 1)),
+                        vat_amount: Some(Decimal::new(2550, 2)),
+                        description: Some("Myynti 25,5 %".to_string()),
+                    },
+                    VoucherLineDraft {
+                        account_code: "2939".to_string(),
+                        side: Side::Credit,
+                        amount: Decimal::new(2550, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                ],
+            })
+            .unwrap();
+
+        // Feb 05: Expense paid from bank (8790 +40.00 debit, 1910 -40.00 credit)
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "PA".to_string(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 5).unwrap(),
+                description: "Pankkipalvelumaksu".to_string(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft {
+                        account_code: "8790".to_string(),
+                        side: Side::Debit,
+                        amount: Decimal::new(4000, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                    VoucherLineDraft {
+                        account_code: "1910".to_string(),
+                        side: Side::Credit,
+                        amount: Decimal::new(4000, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                ],
+            })
+            .unwrap();
+
+        // Mar 12: Another bank deposit (1910 +15.25 debit, 3000 +15.25 credit)
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MY".to_string(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 3, 12).unwrap(),
+                description: "Pienmyynti maaliskuu".to_string(),
+                reference: None,
+                corrects_voucher_id: Some(v1.id.clone()),
+                lines: vec![
+                    VoucherLineDraft {
+                        account_code: "1910".to_string(),
+                        side: Side::Debit,
+                        amount: Decimal::new(1525, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                    VoucherLineDraft {
+                        account_code: "3000".to_string(),
+                        side: Side::Credit,
+                        amount: Decimal::new(1525, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                ],
+            })
+            .unwrap();
+
+        // Verify per-account summaries
+        let accounts = store.list_accounts().unwrap();
+        let vouchers = store.list_vouchers(&fy_id, None, None).unwrap();
+        let summaries = compute_account_summaries(&accounts, &vouchers).unwrap();
+
+        let bank = summaries.get("1910").expect("bank summary");
+        assert_eq!(bank.entry_count, 3);
+        assert_eq!(bank.total_debit, "140.75");
+        assert_eq!(bank.total_credit, "40.00");
+        assert_eq!(bank.balance, "100.75");
+
+        // Credit-normal revenue account should have positive balance when credited
+        let sales = summaries.get("3000").expect("sales summary");
+        assert_eq!(sales.entry_count, 2);
+        assert_eq!(sales.total_debit, "0.00");
+        assert_eq!(sales.total_credit, "115.25");
+        assert_eq!(sales.balance, "115.25");
+
+        // Verify full-year ledger for 1910
+        let full = build_account_ledger(&store, &fy_id, "1910", None, None).unwrap();
+        assert_eq!(full.opening_balance, "0.00");
+        assert_eq!(full.total_debit, "140.75");
+        assert_eq!(full.total_credit, "40.00");
+        assert_eq!(full.closing_balance, "100.75");
+        assert_eq!(full.entries.len(), 3);
+        assert_eq!(full.entries[0].running_balance, "125.50");
+        assert_eq!(full.entries[1].running_balance, "85.50");
+        assert_eq!(full.entries[2].running_balance, "100.75");
+        assert!(full.entries[2].is_correction);
+
+        // Verify sub-period date range carries forward prior fiscal-year opening balance
+        let feb_only = build_account_ledger(
+            &store,
+            &fy_id,
+            "1910",
+            NaiveDate::from_ymd_opt(2026, 2, 1),
+            NaiveDate::from_ymd_opt(2026, 2, 28),
+        )
+        .unwrap();
+        assert_eq!(feb_only.opening_balance, "125.50");
+        assert_eq!(feb_only.total_debit, "0.00");
+        assert_eq!(feb_only.total_credit, "40.00");
+        assert_eq!(feb_only.closing_balance, "85.50");
+        assert_eq!(feb_only.entries.len(), 1);
+        assert_eq!(feb_only.entries[0].running_balance, "85.50");
+
+        // Verify heading account, unknown account, and inverted date range are rejected
+        assert!(build_account_ledger(&store, &fy_id, "1000", None, None).is_err());
+        assert!(build_account_ledger(&store, &fy_id, "9999", None, None).is_err());
+        assert!(build_account_ledger(
+            &store,
+            &fy_id,
+            "1910",
+            NaiveDate::from_ymd_opt(2026, 5, 1),
+            NaiveDate::from_ymd_opt(2026, 4, 1),
+        )
+        .is_err());
     }
 }
