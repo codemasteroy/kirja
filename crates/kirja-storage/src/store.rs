@@ -4,11 +4,11 @@ use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_core::{
-    normalize_eur, Account, AccountType, DomainError, FiscalYear, IntegrityCheckReport,
-    IntegrityIssue, Organization, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
-    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
-    VoucherDraft, VoucherLine, VoucherSeries,
+    normalize_eur, validate_account, Account, AccountType, DomainError, FiscalYear,
+    IntegrityCheckReport, IntegrityIssue, Organization, PeriodLock, PeriodStatus, Receipt,
+    ReceiptMeta, ReceiptMimeType, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
+    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -290,6 +290,157 @@ impl LedgerStore {
             ],
         )?;
         Ok(())
+    }
+
+    /// Fetch a single account by code, returning `None` if it does not exist.
+    pub fn get_account(&self, code: &str) -> Result<Option<Account>, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT code, name, account_type, parent_code, is_heading, default_vat_code, report_group, is_active
+                 FROM accounts WHERE code = ?1",
+                params![code],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i32>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, i32>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        match row {
+            None => Ok(None),
+            Some((
+                code,
+                name,
+                ty_s,
+                parent_code,
+                is_heading,
+                default_vat_code,
+                rg_s,
+                is_active,
+            )) => {
+                let account_type = AccountType::parse(&ty_s).ok_or_else(|| {
+                    StorageError::CorruptedData(format!("invalid account_type: {ty_s}"))
+                })?;
+                let report_group = ReportGroup::parse(&rg_s).ok_or_else(|| {
+                    StorageError::CorruptedData(format!("invalid report_group: {rg_s}"))
+                })?;
+                Ok(Some(Account {
+                    code,
+                    name,
+                    account_type,
+                    parent_code,
+                    is_heading: is_heading != 0,
+                    default_vat_code,
+                    report_group,
+                    is_active: is_active != 0,
+                }))
+            }
+        }
+    }
+
+    fn validate_account_references(&self, account: &Account) -> Result<(), StorageError> {
+        if let Some(ref parent) = account.parent_code {
+            let mut cursor = Some(parent.clone());
+            let mut depth = 0usize;
+            while let Some(curr) = cursor {
+                if curr == account.code {
+                    return Err(DomainError::SelfParentAccount(account.code.clone()).into());
+                }
+                depth += 1;
+                if depth > 64 {
+                    return Err(DomainError::SelfParentAccount(account.code.clone()).into());
+                }
+                let parent_acc = self
+                    .get_account(&curr)?
+                    .ok_or_else(|| DomainError::UnknownAccount(curr.clone()))?;
+                cursor = parent_acc.parent_code;
+            }
+        }
+
+        if let Some(ref vc) = account.default_vat_code {
+            let vat_exists: Option<i32> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM vat_codes WHERE code = ?1",
+                    params![vc],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if vat_exists.is_none() {
+                return Err(DomainError::UnknownVatCode(vc.clone()).into());
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Create a brand-new account in the chart of accounts.
+    /// Rejects duplicate account codes, invalid parent/VAT references, and incompatible report groups.
+    pub fn create_account(&self, account: &Account) -> Result<Account, StorageError> {
+        let normalized = validate_account(account)?;
+        if self.get_account(&normalized.code)?.is_some() {
+            return Err(DomainError::DuplicateAccountCode(normalized.code).into());
+        }
+        self.validate_account_references(&normalized)?;
+
+        self.conn.execute(
+            "INSERT INTO accounts (code, name, account_type, parent_code, is_heading, default_vat_code, report_group, is_active)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                normalized.code,
+                normalized.name,
+                normalized.account_type.as_str(),
+                normalized.parent_code,
+                i32::from(normalized.is_heading),
+                normalized.default_vat_code,
+                normalized.report_group.as_str(),
+                i32::from(normalized.is_active),
+            ],
+        )?;
+        Ok(normalized)
+    }
+
+    /// Update an existing account in the chart of accounts.
+    /// SQLite's `trg_accounts_referenced_no_reclassify` prevents changing `account_type`,
+    /// `report_group`, or `is_heading` once the account is referenced by any committed voucher.
+    pub fn update_account(&self, account: &Account) -> Result<Account, StorageError> {
+        let normalized = validate_account(account)?;
+        if self.get_account(&normalized.code)?.is_none() {
+            return Err(DomainError::UnknownAccount(normalized.code).into());
+        }
+        self.validate_account_references(&normalized)?;
+
+        self.conn.execute(
+            "UPDATE accounts
+             SET name = ?2,
+                 account_type = ?3,
+                 parent_code = ?4,
+                 is_heading = ?5,
+                 default_vat_code = ?6,
+                 report_group = ?7,
+                 is_active = ?8
+             WHERE code = ?1",
+            params![
+                normalized.code,
+                normalized.name,
+                normalized.account_type.as_str(),
+                normalized.parent_code,
+                i32::from(normalized.is_heading),
+                normalized.default_vat_code,
+                normalized.report_group.as_str(),
+                i32::from(normalized.is_active),
+            ],
+        )?;
+        Ok(normalized)
     }
 
     /// List all accounts ordered by code.
@@ -2412,7 +2563,7 @@ fn resolve_retained_earnings_account(
     }
 
     // Standard Finnish retained earnings account codes in priority order:
-    // 2280 (Liikekirjuri / Asunto-Oy), 2250 (Tappio / SVOP/Retained earnings), 2010 (Yhdistys)
+    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio / SVOP/Retained earnings), 2010 (Yhdistys)
     for preferred in ["2280", "2250", "2370", "2010"] {
         if let Some(acc) = accounts.iter().find(|a| {
             a.code == preferred

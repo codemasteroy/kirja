@@ -14,6 +14,8 @@ pub enum TemplateKind {
     Yhdistys,
     /// Finnish housing company (*Asunto-osakeyhtiö*).
     AsuntoOy,
+    /// Private home / property rental (*Vuokraustoiminta* — yksityinen vuokranantaja).
+    Vuokraustoiminta,
     /// Imported or custom chart of accounts.
     Custom,
 }
@@ -24,6 +26,7 @@ impl TemplateKind {
             Self::Liikekirjuri => "liikekirjuri",
             Self::Yhdistys => "yhdistys",
             Self::AsuntoOy => "asunto-oy",
+            Self::Vuokraustoiminta => "vuokraustoiminta",
             Self::Custom => "custom",
         }
     }
@@ -33,6 +36,9 @@ impl TemplateKind {
             "liikekirjuri" | "oy" | "tmi" => Some(Self::Liikekirjuri),
             "yhdistys" | "ry" => Some(Self::Yhdistys),
             "asunto-oy" | "asunto_oy" | "asuntooy" | "asoy" => Some(Self::AsuntoOy),
+            "vuokraustoiminta" | "vuokraus" | "vuokra" | "rental" | "landlord" => {
+                Some(Self::Vuokraustoiminta)
+            }
             "custom" => Some(Self::Custom),
             _ => None,
         }
@@ -208,6 +214,41 @@ impl ReportGroup {
             AccountType::Revenue => Self::Revenue,
             AccountType::Expense => Self::OtherOperatingExpenses,
         }
+    }
+
+    /// Valid statutory report groups for a given fundamental account type.
+    pub fn allowed_for_account_type(account_type: AccountType) -> &'static [Self] {
+        match account_type {
+            AccountType::Asset => &[
+                Self::FixedAssets,
+                Self::Inventory,
+                Self::Receivables,
+                Self::CashAndBank,
+            ],
+            AccountType::Equity => &[Self::Equity, Self::Appropriations],
+            AccountType::Liability => &[
+                Self::LongTermLiabilities,
+                Self::ShortTermLiabilities,
+                Self::Appropriations,
+            ],
+            AccountType::Revenue => &[
+                Self::Revenue,
+                Self::OtherOperatingIncome,
+                Self::FinancialIncomeAndExpenses,
+            ],
+            AccountType::Expense => &[
+                Self::MaterialsAndServices,
+                Self::PersonnelExpenses,
+                Self::Depreciation,
+                Self::OtherOperatingExpenses,
+                Self::FinancialIncomeAndExpenses,
+                Self::IncomeTaxes,
+            ],
+        }
+    }
+
+    pub fn is_compatible_with(&self, account_type: AccountType) -> bool {
+        Self::allowed_for_account_type(account_type).contains(self)
     }
 }
 

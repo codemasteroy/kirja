@@ -92,4 +92,25 @@ pub enum DomainError {
         byte_size: usize,
         max_bytes: usize,
     },
+
+    #[error("account code '{0}' is invalid; use 1-16 ASCII letters, digits, '-' or '_'")]
+    InvalidAccountCode(String),
+
+    #[error("account name cannot be empty")]
+    EmptyAccountName,
+
+    #[error("account '{0}' already exists")]
+    DuplicateAccountCode(String),
+
+    #[error("account '{0}' cannot be its own parent")]
+    SelfParentAccount(String),
+
+    #[error("heading account '{0}' cannot have a default VAT code")]
+    HeadingAccountDefaultVat(String),
+
+    #[error("report group '{report_group}' is incompatible with account type '{account_type}'")]
+    IncompatibleReportGroup {
+        account_type: String,
+        report_group: String,
+    },
 }

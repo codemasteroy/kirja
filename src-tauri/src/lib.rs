@@ -7,9 +7,9 @@ use std::sync::Mutex;
 use chrono::NaiveDate;
 use kirja_core::{
     parse_eur, Account, AccountType, FiscalYear, IntegrityCheckReport, Organization, PeriodLock,
-    PeriodStatus, ReceiptMeta, ReceiptMimeType, Side, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
-    VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
+    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReportGroup, Side, StagedReceiptMeta,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
+    VatCode, Voucher, VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
@@ -1300,6 +1300,74 @@ fn lock_vat_period(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Deserialize)]
+struct AccountUpsertRequest {
+    code: String,
+    name: String,
+    account_type: String,
+    report_group: Option<String>,
+    parent_code: Option<String>,
+    default_vat_code: Option<String>,
+    is_heading: bool,
+    is_active: bool,
+}
+
+fn parse_account_upsert_request(req: AccountUpsertRequest) -> Result<Account, String> {
+    let account_type = AccountType::parse(&req.account_type)
+        .ok_or_else(|| format!("Tuntematon tilityyppi: {}", req.account_type))?;
+    let report_group = match req
+        .report_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(rg) => {
+            ReportGroup::parse(rg).ok_or_else(|| format!("Tuntematon raporttiryhmä: {rg}"))?
+        }
+        None => ReportGroup::default_for(account_type),
+    };
+    Ok(Account {
+        code: req.code,
+        name: req.name,
+        account_type,
+        parent_code: req
+            .parent_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        is_heading: req.is_heading,
+        default_vat_code: req
+            .default_vat_code
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        report_group,
+        is_active: req.is_active,
+    })
+}
+
+#[tauri::command]
+fn create_account(
+    state: State<'_, AppState>,
+    req: AccountUpsertRequest,
+) -> Result<LedgerSnapshot, String> {
+    let (path, store) = open_active(&state)?;
+    let account = parse_account_upsert_request(req)?;
+    store.create_account(&account).map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn update_account(
+    state: State<'_, AppState>,
+    req: AccountUpsertRequest,
+) -> Result<LedgerSnapshot, String> {
+    let (path, store) = open_active(&state)?;
+    let account = parse_account_upsert_request(req)?;
+    store.update_account(&account).map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
 #[tauri::command]
 fn get_account_ledger(
     state: State<'_, AppState>,
@@ -1578,6 +1646,8 @@ pub fn run() {
             check_integrity,
             lock_fiscal_year,
             lock_vat_period,
+            create_account,
+            update_account,
             get_account_ledger,
             preview_report,
             export_report_pdf,

@@ -18,7 +18,7 @@ pub use money::{
     compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
     split_gross_to_net_and_vat,
 };
-pub use validation::{ValidatedVoucher, ValidationContext};
+pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 
 #[cfg(test)]
 mod tests {
@@ -364,6 +364,66 @@ mod tests {
         assert!(matches!(
             ReceiptMimeType::Pdf.validate_content("spoof.pdf", b"<html><script>"),
             Err(DomainError::InvalidReceiptContent { .. })
+        ));
+    }
+
+    #[test]
+    fn validates_accounts_and_parses_rental_template() {
+        assert_eq!(
+            TemplateKind::parse("vuokraustoiminta"),
+            Some(TemplateKind::Vuokraustoiminta)
+        );
+        assert_eq!(
+            TemplateKind::parse("rental"),
+            Some(TemplateKind::Vuokraustoiminta)
+        );
+        assert_eq!(TemplateKind::Vuokraustoiminta.as_str(), "vuokraustoiminta");
+
+        let valid = Account {
+            code: " 4020 ".into(),
+            name: " Hoitovastike (Asunto B) ".into(),
+            account_type: AccountType::Expense,
+            parent_code: Some(" 4000H ".into()),
+            is_heading: false,
+            default_vat_code: Some(" VEROTON ".into()),
+            report_group: ReportGroup::OtherOperatingExpenses,
+            is_active: true,
+        };
+        let norm = validate_account(&valid).unwrap();
+        assert_eq!(norm.code, "4020");
+        assert_eq!(norm.name, "Hoitovastike (Asunto B)");
+        assert_eq!(norm.parent_code.as_deref(), Some("4000H"));
+        assert_eq!(norm.default_vat_code.as_deref(), Some("VEROTON"));
+
+        // Incompatible report group
+        let bad_rg = Account {
+            report_group: ReportGroup::CashAndBank,
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_account(&bad_rg),
+            Err(DomainError::IncompatibleReportGroup { .. })
+        ));
+
+        // Heading cannot carry default VAT
+        let bad_heading = Account {
+            is_heading: true,
+            ..valid.clone()
+        };
+        assert!(matches!(
+            validate_account(&bad_heading),
+            Err(DomainError::HeadingAccountDefaultVat(_))
+        ));
+
+        // Self-parent is rejected
+        let self_parent = Account {
+            code: "4020".into(),
+            parent_code: Some("4020".into()),
+            ..valid
+        };
+        assert!(matches!(
+            validate_account(&self_parent),
+            Err(DomainError::SelfParentAccount(_))
         ));
     }
 }

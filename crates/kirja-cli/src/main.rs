@@ -4,9 +4,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_core::{
-    compute_vat_from_net, format_fi_eur, parse_eur, PeriodStatus, ReceiptMimeType, Side,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VoucherDraft,
-    VoucherLineDraft,
+    compute_vat_from_net, format_fi_eur, parse_eur, Account, AccountType, PeriodStatus,
+    ReceiptMimeType, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    ValidationContext, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
@@ -35,6 +35,7 @@ enum CliTemplate {
     Liikekirjuri,
     Yhdistys,
     AsuntoOy,
+    Vuokraustoiminta,
 }
 
 impl From<CliTemplate> for TemplateKind {
@@ -43,6 +44,7 @@ impl From<CliTemplate> for TemplateKind {
             CliTemplate::Liikekirjuri => TemplateKind::Liikekirjuri,
             CliTemplate::Yhdistys => TemplateKind::Yhdistys,
             CliTemplate::AsuntoOy => TemplateKind::AsuntoOy,
+            CliTemplate::Vuokraustoiminta => TemplateKind::Vuokraustoiminta,
         }
     }
 }
@@ -165,6 +167,12 @@ enum Commands {
         /// Include structural headings
         #[arg(long)]
         all: bool,
+    },
+
+    /// Add, update, or list accounts in the chart of accounts (tilikartta)
+    Account {
+        #[command(subcommand)]
+        action: AccountCommands,
     },
 
     /// Manage SHA-256 verified receipt attachments inside .kirja
@@ -452,6 +460,81 @@ enum DraftCommands {
         file: PathBuf,
         #[arg(long)]
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AccountCommands {
+    /// List accounts in the chart of accounts (tilikartta)
+    List {
+        file: PathBuf,
+        /// Include structural headings
+        #[arg(long)]
+        all: bool,
+    },
+
+    /// Add a new account to the chart of accounts
+    Add {
+        file: PathBuf,
+        /// Account code (e.g. "4020")
+        #[arg(long)]
+        code: String,
+        /// Account name (e.g. "Hoitovastike - Asunto B")
+        #[arg(long)]
+        name: String,
+        /// Account type: asset, liability, equity, revenue, or expense
+        #[arg(long = "type")]
+        account_type: String,
+        /// Optional report group (defaults to standard group for the account type)
+        #[arg(long)]
+        group: Option<String>,
+        /// Optional parent heading account code (e.g. "4000H")
+        #[arg(long)]
+        parent: Option<String>,
+        /// Optional default VAT code (e.g. "VEROTON", "ALV255", "OSTO255")
+        #[arg(long)]
+        vat: Option<String>,
+        /// Create as a non-postable structural heading
+        #[arg(long)]
+        heading: bool,
+        /// Create as inactive
+        #[arg(long)]
+        inactive: bool,
+    },
+
+    /// Update an existing account in the chart of accounts
+    Update {
+        file: PathBuf,
+        /// Existing account code to update
+        #[arg(long)]
+        code: String,
+        /// New account name
+        #[arg(long)]
+        name: Option<String>,
+        /// New account type (only allowed if the account has no committed vouchers)
+        #[arg(long = "type")]
+        account_type: Option<String>,
+        /// New report group (only allowed if the account has no committed vouchers)
+        #[arg(long)]
+        group: Option<String>,
+        /// New parent account code
+        #[arg(long)]
+        parent: Option<String>,
+        /// Clear parent account code
+        #[arg(long)]
+        clear_parent: bool,
+        /// New default VAT code
+        #[arg(long)]
+        vat: Option<String>,
+        /// Clear default VAT code
+        #[arg(long)]
+        clear_vat: bool,
+        /// Set structural heading flag (true/false; only allowed if unused)
+        #[arg(long)]
+        heading: Option<bool>,
+        /// Set active flag (true/false)
+        #[arg(long)]
+        active: Option<bool>,
     },
 }
 
@@ -979,25 +1062,139 @@ fn run_cli(cli: Cli) -> Result<()> {
         },
 
         Commands::Accounts { file, all } => {
-            let store = LedgerStore::open(&file)?;
-            for acc in store.list_accounts()? {
-                if !all && acc.is_heading {
-                    continue;
-                }
-                let kind = if acc.is_heading {
-                    "HEADING"
-                } else {
-                    acc.account_type.as_str()
+            print_accounts_table(&file, all)?;
+        }
+
+        Commands::Account { action } => match action {
+            AccountCommands::List { file, all } => {
+                print_accounts_table(&file, all)?;
+            }
+            AccountCommands::Add {
+                file,
+                code,
+                name,
+                account_type,
+                group,
+                parent,
+                vat,
+                heading,
+                inactive,
+            } => {
+                let store = LedgerStore::open(&file)?;
+                let parsed_type = AccountType::parse(&account_type).ok_or_else(|| {
+                    anyhow!(
+                        "invalid account type '{account_type}'; expected asset, liability, equity, revenue, or expense"
+                    )
+                })?;
+                let parsed_group = match group {
+                    Some(g) => ReportGroup::parse(&g).ok_or_else(|| {
+                        anyhow!(
+                            "invalid report group '{g}'; valid groups for {} are: {}",
+                            parsed_type.as_str(),
+                            ReportGroup::allowed_for_account_type(parsed_type)
+                                .iter()
+                                .map(ReportGroup::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?,
+                    None => ReportGroup::default_for(parsed_type),
                 };
+                let created = store.create_account(&Account {
+                    code,
+                    name,
+                    account_type: parsed_type,
+                    parent_code: parent,
+                    is_heading: heading,
+                    default_vat_code: vat,
+                    report_group: parsed_group,
+                    is_active: !inactive,
+                })?;
                 println!(
-                    "{:<8} {:<10} {:<44} {}",
-                    acc.code,
-                    kind,
-                    acc.name,
-                    acc.default_vat_code.as_deref().unwrap_or("")
+                    "Created account {} — {} ({}, group={}, vat={})",
+                    created.code,
+                    created.name,
+                    if created.is_heading {
+                        "HEADING"
+                    } else {
+                        created.account_type.as_str()
+                    },
+                    created.report_group.as_str(),
+                    created.default_vat_code.as_deref().unwrap_or("none")
                 );
             }
-        }
+            AccountCommands::Update {
+                file,
+                code,
+                name,
+                account_type,
+                group,
+                parent,
+                clear_parent,
+                vat,
+                clear_vat,
+                heading,
+                active,
+            } => {
+                let store = LedgerStore::open(&file)?;
+                let existing = store
+                    .get_account(code.trim())?
+                    .ok_or_else(|| anyhow!("unknown account code '{code}'"))?;
+                let next_type = match account_type {
+                    Some(t) => AccountType::parse(&t).ok_or_else(|| {
+                        anyhow!(
+                            "invalid account type '{t}'; expected asset, liability, equity, revenue, or expense"
+                        )
+                    })?,
+                    None => existing.account_type,
+                };
+                let next_group = match group {
+                    Some(g) => ReportGroup::parse(&g)
+                        .ok_or_else(|| anyhow!("invalid report group '{g}'"))?,
+                    None => {
+                        if next_type != existing.account_type
+                            && !existing.report_group.is_compatible_with(next_type)
+                        {
+                            ReportGroup::default_for(next_type)
+                        } else {
+                            existing.report_group
+                        }
+                    }
+                };
+                let next_parent = if clear_parent {
+                    None
+                } else {
+                    parent.or(existing.parent_code)
+                };
+                let next_vat = if clear_vat {
+                    None
+                } else {
+                    vat.or(existing.default_vat_code)
+                };
+                let updated = store.update_account(&Account {
+                    code: existing.code,
+                    name: name.unwrap_or(existing.name),
+                    account_type: next_type,
+                    parent_code: next_parent,
+                    is_heading: heading.unwrap_or(existing.is_heading),
+                    default_vat_code: next_vat,
+                    report_group: next_group,
+                    is_active: active.unwrap_or(existing.is_active),
+                })?;
+                println!(
+                    "Updated account {} — {} ({}, group={}, active={})",
+                    updated.code,
+                    updated.name,
+                    if updated.is_heading {
+                        "HEADING"
+                    } else {
+                        updated.account_type.as_str()
+                    },
+                    updated.report_group.as_str(),
+                    updated.is_active
+                );
+            }
+        },
 
         Commands::Receipt { action } => match action {
             ReceiptCommands::Attach {
@@ -1582,4 +1779,28 @@ fn attach_receipt_file(
 ) -> Result<kirja_core::ReceiptMeta> {
     let (filename, mime, bytes) = read_receipt_for_cli(path)?;
     Ok(store.store_and_attach_receipt(voucher_id, &filename, mime, &bytes)?)
+}
+
+fn print_accounts_table(file: &Path, all: bool) -> Result<()> {
+    let store = LedgerStore::open(file)?;
+    for acc in store.list_accounts()? {
+        if !all && acc.is_heading {
+            continue;
+        }
+        let kind = if acc.is_heading {
+            "HEADING"
+        } else {
+            acc.account_type.as_str()
+        };
+        let status = if acc.is_active { "" } else { " [INACTIVE]" };
+        println!(
+            "{:<8} {:<10} {:<44} {}{}",
+            acc.code,
+            kind,
+            acc.name,
+            acc.default_vat_code.as_deref().unwrap_or(""),
+            status
+        );
+    }
+    Ok(())
 }

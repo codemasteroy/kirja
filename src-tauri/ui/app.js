@@ -229,6 +229,39 @@ function normalSideLabelFi(accountType) {
   return accountType === "asset" || accountType === "expense" ? "Debet" : "Kredit";
 }
 
+const REPORT_GROUPS_BY_TYPE = {
+  asset: [
+    { value: "fixed_assets", label: "Pysyvät vastaavat" },
+    { value: "inventory", label: "Vaihto-omaisuus" },
+    { value: "receivables", label: "Saamiset" },
+    { value: "cash_and_bank", label: "Rahat ja pankkisaamiset" },
+  ],
+  equity: [
+    { value: "equity", label: "Oma pääoma" },
+    { value: "appropriations", label: "Tilinpäätössiirtojen kertymä ja varaukset" },
+  ],
+  liability: [
+    { value: "short_term_liabilities", label: "Lyhytaikainen vieras pääoma" },
+    { value: "long_term_liabilities", label: "Pitkäaikainen vieras pääoma" },
+    { value: "appropriations", label: "Tilinpäätössiirtojen kertymä ja varaukset" },
+  ],
+  revenue: [
+    { value: "revenue", label: "Liikevaihto / Varsinaisen toiminnan tuotot" },
+    { value: "other_operating_income", label: "Liiketoiminnan muut tuotot" },
+    { value: "financial_income_and_expenses", label: "Rahoitustuotot ja -kulut" },
+  ],
+  expense: [
+    { value: "other_operating_expenses", label: "Liiketoiminnan muut kulut" },
+    { value: "materials_and_services", label: "Materiaalit ja palvelut" },
+    { value: "personnel_expenses", label: "Henkilöstökulut" },
+    { value: "depreciation", label: "Poistot ja arvonalentumiset" },
+    { value: "financial_income_and_expenses", label: "Rahoitustuotot ja -kulut" },
+    { value: "income_taxes", label: "Tuloverot" },
+  ],
+};
+
+let editingAccountCode = null;
+
 // =========================================================================
 // Finnish Date Helpers (pp.kk.vvvv) & Monday-first Calendar Popover
 // =========================================================================
@@ -1139,6 +1172,7 @@ function renderAccountDetail() {
     `Normaalisaldo: ${normalSideLabelFi(acc.account_type)}`,
   ];
   if (acc.default_vat_code) metaParts.push(`Oletus-ALV: ${acc.default_vat_code}`);
+  if (!acc.is_active) metaParts.push("Ei käytössä");
   metaParts.push(`${data.fiscal_year_name} (${formatDateFi(data.start_date)} – ${formatDateFi(data.end_date)})`);
   $("ad-meta").textContent = metaParts.join(" · ");
 
@@ -1308,15 +1342,17 @@ function renderAccounts() {
     const tr = document.createElement("tr");
     tr.className = "account-row";
     if (count > 0) tr.classList.add("has-activity");
+    if (!acc.is_active) tr.classList.add("is-inactive");
     if (isSelected) tr.classList.add("selected");
     tr.dataset.code = acc.code;
     tr.tabIndex = 0;
     tr.setAttribute("role", "button");
     tr.setAttribute("aria-selected", isSelected ? "true" : "false");
     tr.title = "Näytä tilin kirjaukset";
+    const inactiveBadge = acc.is_active ? "" : ' <span class="badge-light">Ei käytössä</span>';
     tr.innerHTML = `
       <td><code>${escapeHtml(acc.code)}</code></td>
-      <td>${escapeHtml(acc.name)}</td>
+      <td>${escapeHtml(acc.name)}${inactiveBadge}</td>
       <td class="col-acc-meta">${escapeHtml(accountTypeLabelFi(acc.account_type))}</td>
       <td class="col-acc-meta">${escapeHtml(acc.default_vat_code || "—")}</td>
       <td class="num">${count > 0 ? `<span class="count-pill">${count}</span>` : '<span class="count-zero">0</span>'}</td>
@@ -1815,6 +1851,12 @@ $("receipt-preview-dialog").addEventListener("close", () => {
 $("voucher-form").addEventListener("submit", submitVoucher);
 $("account-filter").addEventListener("input", renderAccounts);
 $("account-only-used").addEventListener("change", renderAccounts);
+$("btn-add-account").addEventListener("click", () => openAccountDialog(null));
+$("btn-ad-edit-account").addEventListener("click", () => {
+  if (!snapshot || !selectedAccountCode) return;
+  const acc = snapshot.accounts.find((a) => a.code === selectedAccountCode);
+  if (acc) openAccountDialog(acc);
+});
 $("btn-ad-close").addEventListener("click", closeAccountDetail);
 $("ad-start-date").addEventListener("change", () => loadAccountLedger());
 $("ad-end-date").addEventListener("change", () => loadAccountLedger());
@@ -1945,6 +1987,124 @@ $("new-fy-form").addEventListener("submit", async (e) => {
 
 $("btn-new-ledger").addEventListener("click", () => $("new-ledger-dialog").showModal());
 $("nl-cancel").addEventListener("click", () => $("new-ledger-dialog").close());
+
+function populateAccountReportGroups(accountType, preferredGroup = null) {
+  const sel = $("acc-report-group");
+  const options = REPORT_GROUPS_BY_TYPE[accountType] || REPORT_GROUPS_BY_TYPE.expense;
+  sel.innerHTML = "";
+  for (const item of options) {
+    const opt = document.createElement("option");
+    opt.value = item.value;
+    opt.textContent = item.label;
+    if (preferredGroup && item.value === preferredGroup) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function syncAccountHeadingState() {
+  const isHeading = $("acc-heading").checked;
+  const vatSel = $("acc-vat");
+  if (isHeading) {
+    vatSel.value = "";
+  }
+  vatSel.disabled = isHeading;
+}
+
+function openAccountDialog(existing = null) {
+  if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  editingAccountCode = existing ? existing.code : null;
+
+  $("acc-dialog-title").textContent = existing
+    ? `Muokkaa tiliä ${existing.code}`
+    : "Lisää uusi tili";
+  $("acc-submit").textContent = existing ? "Tallenna muutokset" : "Lisää tili";
+
+  const codeEl = $("acc-code");
+  codeEl.value = existing ? existing.code : "";
+  codeEl.readOnly = Boolean(existing);
+
+  $("acc-name").value = existing ? existing.name : "";
+
+  const accType = existing ? existing.account_type : "expense";
+  $("acc-type").value = accType;
+  populateAccountReportGroups(accType, existing ? existing.report_group : null);
+
+  const parentSel = $("acc-parent");
+  parentSel.innerHTML = '<option value="">(Ei ylätiliä)</option>';
+  for (const a of snapshot.accounts) {
+    if (!a.is_heading) continue;
+    if (existing && a.code === existing.code) continue;
+    const opt = document.createElement("option");
+    opt.value = a.code;
+    opt.textContent = `${a.code} — ${a.name}`;
+    if (existing && existing.parent_code === a.code) opt.selected = true;
+    parentSel.appendChild(opt);
+  }
+
+  const vatSel = $("acc-vat");
+  vatSel.innerHTML = '<option value="">(Ei oletus-ALV:ta)</option>';
+  for (const vc of snapshot.vat_codes) {
+    const opt = document.createElement("option");
+    opt.value = vc.code;
+    opt.textContent = `${vc.code} (${vc.rate}%) — ${vc.description}`;
+    if (existing && existing.default_vat_code === vc.code) opt.selected = true;
+    vatSel.appendChild(opt);
+  }
+
+  $("acc-heading").checked = existing ? Boolean(existing.is_heading) : false;
+  $("acc-active").checked = existing ? Boolean(existing.is_active) : true;
+  syncAccountHeadingState();
+
+  const summary = existing ? snapshot.account_summaries?.[existing.code] : null;
+  const hasEntries = Boolean(summary && summary.entry_count > 0);
+  $("acc-reclassify-note").classList.toggle("hidden", !hasEntries);
+  $("acc-type").disabled = hasEntries;
+  $("acc-report-group").disabled = hasEntries;
+  $("acc-heading").disabled = hasEntries;
+
+  $("account-dialog").showModal();
+  if (existing) {
+    $("acc-name").focus();
+  } else {
+    codeEl.focus();
+  }
+}
+
+$("acc-type").addEventListener("change", () => {
+  populateAccountReportGroups($("acc-type").value);
+});
+$("acc-heading").addEventListener("change", syncAccountHeadingState);
+$("acc-cancel").addEventListener("click", () => $("account-dialog").close());
+$("account-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const isEdit = Boolean(editingAccountCode);
+    const isHeading = $("acc-heading").checked;
+    const req = {
+      code: $("acc-code").value.trim(),
+      name: $("acc-name").value.trim(),
+      account_type: $("acc-type").value,
+      report_group: $("acc-report-group").value || null,
+      parent_code: $("acc-parent").value || null,
+      default_vat_code: isHeading ? null : $("acc-vat").value || null,
+      is_heading: isHeading,
+      is_active: $("acc-active").checked,
+    };
+    const snap = await invoke(isEdit ? "update_account" : "create_account", { req });
+    $("account-dialog").close();
+    applySnapshot(snap, { preserveEntryForm: true });
+    if (!req.is_heading) {
+      selectAccount(req.code);
+    }
+    showToast(
+      isEdit
+        ? `Tili ${req.code} (${req.name}) päivitetty.`
+        : `Uusi tili ${req.code} (${req.name}) lisätty tilikarttaan.`
+    );
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 $("nl-browse").addEventListener("click", async () => {
   try {
     const picked = await invoke("pick_save_file", {

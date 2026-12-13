@@ -141,6 +141,7 @@
                 <span>Vain käytetyt tilit</span>
               </label>
               <input type="search" id="account-filter" class="search-input" placeholder="Hae tilinumerolla tai nimellä…" />
+              <button type="button" class="btn btn-primary" id="btn-add-account">+ Lisää tili</button>
             </div>
           </div>
 
@@ -173,6 +174,7 @@
                   <div id="ad-meta" class="muted" style="margin: 4px 0 0; font-size: 12.5px;"></div>
                 </div>
                 <div class="btn-group" style="flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-edit-account">Muokkaa</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-new-entry">Uusi kirjaus</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-open-paakirja">Pääkirja</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-close" title="Sulje tilinäkymä (Esc)">Sulje</button>
@@ -585,7 +587,8 @@
   <!-- Modal: Create New Ledger -->
   <dialog id="new-ledger-dialog" class="modal">
     <form method="dialog" id="new-ledger-form">
-      <h2>Luo uusi .kirja-kirjanpitotiedosto</h2>
+      <h2>Luo uusi kirjanpitotiedosto</h2>
+
       <label>
         Tiedostopolku (.kirja)
         <div class="input-with-btn">
@@ -593,24 +596,53 @@
           <button type="button" class="btn btn-secondary" id="nl-browse">Selaa…</button>
         </div>
       </label>
-      <label>Organisaation nimi <input type="text" id="nl-org" required placeholder="Esimerkki Oy" /></label>
-      <div class="form-row">
-        <label>Y-tunnus <input type="text" id="nl-bid" placeholder="1234567-8" /></label>
-        <label>Kotipaikka <input type="text" id="nl-domicile" placeholder="Helsinki" /></label>
-      </div>
+
       <label>
         Tilikarttamalli
         <select id="nl-template">
           <option value="liikekirjuri">Liikekirjuri (Oy / Tmi)</option>
           <option value="yhdistys">Yhdistys (ry)</option>
           <option value="asunto-oy">Asunto-osakeyhtiö (As Oy)</option>
+          <option value="vuokraustoiminta">Vuokraustoiminta (yksityinen vuokranantaja)</option>
         </select>
       </label>
-      <div class="form-row">
-        <label>Tilikauden nimi <input type="text" id="nl-fy-name" value="Tilikausi 2026" required /></label>
-        <label>Alku <input type="text" id="nl-fy-start" class="fi-date" data-fi-date value="01.01.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
-        <label>Loppu <input type="text" id="nl-fy-end" class="fi-date" data-fi-date value="31.12.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
+
+      <div class="modal-section">
+        <div class="modal-section-title">Perustiedot</div>
+        <label>
+          Nimi / Organisaatio
+          <input type="text" id="nl-org" required placeholder="Esimerkki Oy tai Oma vuokra-asunto" />
+        </label>
+        <div class="modal-grid-2">
+          <label>
+            <span>Y-tunnus <span class="label-opt">(valinnainen)</span></span>
+            <input type="text" id="nl-bid" placeholder="1234567-8" />
+          </label>
+          <label>
+            <span>Kotipaikka <span class="label-opt">(valinnainen)</span></span>
+            <input type="text" id="nl-domicile" placeholder="Helsinki" />
+          </label>
+        </div>
       </div>
+
+      <div class="modal-section">
+        <div class="modal-section-title">Ensimmäinen tilikausi</div>
+        <div class="modal-grid-3">
+          <label>
+            Tilikauden nimi
+            <input type="text" id="nl-fy-name" value="Tilikausi 2026" required />
+          </label>
+          <label>
+            Alkupäivä
+            <input type="text" id="nl-fy-start" class="fi-date" data-fi-date value="01.01.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+          </label>
+          <label>
+            Loppupäivä
+            <input type="text" id="nl-fy-end" class="fi-date" data-fi-date value="31.12.2026" placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+          </label>
+        </div>
+      </div>
+
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="nl-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary">Luo kirjanpito</button>
@@ -624,27 +656,92 @@
       <h2>Aloita uusi tilikausi</h2>
       <p class="muted">Luo uusi avoin tilikausi samaan .kirja-tiedostoon. Voit siirtää edellisen tilikauden taseen loppusaldot ja tuloksen automaattisesti tilinavaustositteeksi (TP-0001).</p>
       <label>Tilikauden nimi <input type="text" id="nfy-name" required placeholder="Tilikausi 2026" /></label>
-      <div class="form-row">
+      <div class="modal-grid-2">
         <label>Alkupäivä <input type="text" id="nfy-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
         <label>Loppupäivä <input type="text" id="nfy-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required /></label>
       </div>
-      <label class="checkbox-row">
-        <input type="checkbox" id="nfy-carry" checked />
-        <span>Siirrä loppusaldot ja tulos edelliseltä tilikaudelta (Tilinavaus)</span>
-      </label>
-      <div id="nfy-carry-options">
-        <label>
-          Lähdetilikausi
-          <select id="nfy-source-fy"></select>
+      <div class="modal-section">
+        <label class="checkbox-row">
+          <input type="checkbox" id="nfy-carry" checked />
+          <span>Siirrä loppusaldot ja tulos edelliseltä tilikaudelta (Tilinavaus)</span>
         </label>
-        <label>
-          Edellisten tilikausien voitto/tappio -tili
-          <select id="nfy-re-account"></select>
-        </label>
+        <div id="nfy-carry-options" class="modal-grid-2">
+          <label>
+            Lähdetilikausi
+            <select id="nfy-source-fy"></select>
+          </label>
+          <label>
+            Voitto/tappio -tili
+            <select id="nfy-re-account"></select>
+          </label>
+        </div>
       </div>
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="nfy-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary">Aloita tilikausi</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Add / Edit Account (Lisää tai muokkaa tiliä) -->
+  <dialog id="account-dialog" class="modal">
+    <form method="dialog" id="account-form">
+      <h2 id="acc-dialog-title">Lisää uusi tili</h2>
+      <p id="acc-reclassify-note" class="muted hidden">
+        Tilillä on jo kirjattuja tositteita. Kirjanpitolain mukaan tilityyppiä, raporttiryhmää tai otsikkotilaa ei voi muuttaa, mutta nimeä, ylätiliä, oletus-ALV:ta ja aktiivisuutta voi päivittää.
+      </p>
+      <div class="modal-grid-2" style="grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.5fr);">
+        <label>
+          Tilinumero
+          <input type="text" id="acc-code" required maxlength="16" placeholder="esim. 4020" autocomplete="off" />
+        </label>
+        <label>
+          Tilin nimi
+          <input type="text" id="acc-name" required placeholder="esim. Hoitovastike (Asunto B)" autocomplete="off" />
+        </label>
+      </div>
+      <div class="modal-section">
+        <div class="modal-section-title">Luokittelu</div>
+        <div class="modal-grid-2">
+          <label>
+            Tilityyppi
+            <select id="acc-type">
+              <option value="asset">Vastaavaa (Asset)</option>
+              <option value="liability">Vieras pääoma (Liability)</option>
+              <option value="equity">Oma pääoma (Equity)</option>
+              <option value="revenue">Tuotot (Revenue)</option>
+              <option value="expense" selected>Kulut (Expense)</option>
+            </select>
+          </label>
+          <label>
+            Raporttiryhmä
+            <select id="acc-report-group"></select>
+          </label>
+        </div>
+        <div class="modal-grid-2">
+          <label>
+            <span>Ylätili / otsikko <span class="label-opt">(valinnainen)</span></span>
+            <select id="acc-parent"></select>
+          </label>
+          <label>
+            <span>Oletus-ALV <span class="label-opt">(valinnainen)</span></span>
+            <select id="acc-vat"></select>
+          </label>
+        </div>
+        <div class="modal-checks">
+          <label class="checkbox-row">
+            <input type="checkbox" id="acc-heading" />
+            <span>Otsikkotili (ei kirjauksia)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="acc-active" checked />
+            <span>Aktiivinen tili</span>
+          </label>
+        </div>
+      </div>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="acc-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary" id="acc-submit">Tallenna tili</button>
       </div>
     </form>
   </dialog>

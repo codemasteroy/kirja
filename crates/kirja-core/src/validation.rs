@@ -182,3 +182,63 @@ impl VoucherDraft {
         })
     }
 }
+
+/// Validate and normalize an `Account` definition before inserting or updating it in the chart
+/// of accounts.
+pub fn validate_account(account: &Account) -> Result<Account, DomainError> {
+    let code = account.code.trim();
+    if code.is_empty()
+        || code.len() > 16
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(DomainError::InvalidAccountCode(account.code.clone()));
+    }
+
+    let name = account.name.trim();
+    if name.is_empty() {
+        return Err(DomainError::EmptyAccountName);
+    }
+
+    let parent_code = account
+        .parent_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if parent_code.as_deref() == Some(code) {
+        return Err(DomainError::SelfParentAccount(code.to_string()));
+    }
+
+    let default_vat_code = account
+        .default_vat_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if account.is_heading && default_vat_code.is_some() {
+        return Err(DomainError::HeadingAccountDefaultVat(code.to_string()));
+    }
+
+    if !account
+        .report_group
+        .is_compatible_with(account.account_type)
+    {
+        return Err(DomainError::IncompatibleReportGroup {
+            account_type: account.account_type.as_str().to_string(),
+            report_group: account.report_group.as_str().to_string(),
+        });
+    }
+
+    Ok(Account {
+        code: code.to_string(),
+        name: name.to_string(),
+        account_type: account.account_type,
+        parent_code,
+        is_heading: account.is_heading,
+        default_vat_code,
+        report_group: account.report_group,
+        is_active: account.is_active,
+    })
+}

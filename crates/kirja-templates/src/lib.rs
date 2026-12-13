@@ -3,6 +3,7 @@
 
 pub mod asunto_oy;
 pub mod liikekirjuri;
+pub mod vuokraustoiminta;
 pub mod yhdistys;
 
 use kirja_core::{Account, TemplateKind, VatCode, VatDirection, VoucherSeries};
@@ -15,6 +16,7 @@ pub fn accounts_for_template(kind: TemplateKind) -> Vec<Account> {
         TemplateKind::Liikekirjuri => liikekirjuri::accounts(),
         TemplateKind::Yhdistys => yhdistys::accounts(),
         TemplateKind::AsuntoOy => asunto_oy::accounts(),
+        TemplateKind::Vuokraustoiminta => vuokraustoiminta::accounts(),
         TemplateKind::Custom => Vec::new(),
     }
 }
@@ -162,6 +164,7 @@ mod tests {
             TemplateKind::Liikekirjuri,
             TemplateKind::Yhdistys,
             TemplateKind::AsuntoOy,
+            TemplateKind::Vuokraustoiminta,
         ] {
             let accounts = accounts_for_template(kind);
             assert!(accounts.len() >= 25, "{kind:?} should have full chart");
@@ -174,6 +177,8 @@ mod tests {
                 );
             }
             for acc in &accounts {
+                kirja_core::validate_account(acc)
+                    .unwrap_or_else(|e| panic!("invalid account {} in {kind:?}: {e}", acc.code));
                 if let Some(ref parent) = acc.parent_code {
                     assert!(
                         seen.contains(parent),
