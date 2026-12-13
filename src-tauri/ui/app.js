@@ -14,7 +14,6 @@ let editingDraftId = null;
 let editingDraftSource = null;
 let editingDraftNotes = null;
 let activePreviewReceipt = null;
-let activePreviewBlobUrl = null;
 let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
@@ -74,23 +73,18 @@ function renderPendingReceipts() {
   });
 }
 
-function base64ToBlobUrl(b64, mimeType) {
-  const binStr = atob(b64);
-  const bytes = new Uint8Array(binStr.length);
-  for (let i = 0; i < binStr.length; i++) {
-    bytes[i] = binStr.charCodeAt(i);
+function buildReceiptPreviewUrl(kind, receiptId, sha256Hex) {
+  if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.core.convertFileSrc) {
+    throw new Error("Tauri runtime ei ole saatavilla (aja sovellus Tauri-ikkunassa).");
   }
-  const blob = new Blob([bytes], { type: mimeType });
-  return URL.createObjectURL(blob);
+  const base = window.__TAURI__.core.convertFileSrc(`${kind}/${receiptId}`, "kirja-receipt");
+  const hashTag = encodeURIComponent(String(sha256Hex || "").slice(0, 16));
+  return hashTag ? `${base}?h=${hashTag}` : base;
 }
 
 function closeReceiptPreview() {
   const dlg = $("receipt-preview-dialog");
   if (dlg && dlg.open) dlg.close();
-  if (activePreviewBlobUrl) {
-    URL.revokeObjectURL(activePreviewBlobUrl);
-    activePreviewBlobUrl = null;
-  }
   activePreviewReceipt = null;
   const body = $("rp-body");
   if (body) body.innerHTML = "";
@@ -99,7 +93,7 @@ function closeReceiptPreview() {
 async function openReceiptPreview(receiptId) {
   try {
     const res = await invoke("get_receipt_preview", { receiptId });
-    showReceiptPreviewModal(res.meta, res.data_base64, true);
+    showReceiptPreviewModal(res.meta, "committed", true);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -108,19 +102,15 @@ async function openReceiptPreview(receiptId) {
 async function openStagedReceiptPreview(stagedReceiptId) {
   try {
     const res = await invoke("get_staged_receipt_preview", { stagedReceiptId });
-    showReceiptPreviewModal(res.meta, res.data_base64, false);
+    showReceiptPreviewModal(res.meta, "staged", false);
   } catch (err) {
     showToast(String(err), true);
   }
 }
 
-function showReceiptPreviewModal(meta, dataBase64, canExport) {
-  if (activePreviewBlobUrl) {
-    URL.revokeObjectURL(activePreviewBlobUrl);
-    activePreviewBlobUrl = null;
-  }
+function showReceiptPreviewModal(meta, kind, canExport) {
   activePreviewReceipt = canExport ? meta : null;
-  activePreviewBlobUrl = base64ToBlobUrl(dataBase64, meta.mime_type);
+  const previewUrl = buildReceiptPreviewUrl(kind, meta.id, meta.sha256_hex);
 
   $("rp-title").textContent = meta.filename;
   $("rp-meta").textContent = `${receiptKindLabel(meta.mime_type)} · ${formatByteSize(meta.byte_size)} · SHA-256: ${meta.sha256_hex}`;
@@ -131,13 +121,13 @@ function showReceiptPreviewModal(meta, dataBase64, canExport) {
   body.innerHTML = "";
   if (meta.mime_type === "application/pdf") {
     const iframe = document.createElement("iframe");
-    iframe.src = activePreviewBlobUrl;
+    iframe.src = previewUrl;
     iframe.title = meta.filename;
     iframe.setAttribute("referrerpolicy", "no-referrer");
     body.appendChild(iframe);
   } else {
     const img = document.createElement("img");
-    img.src = activePreviewBlobUrl;
+    img.src = previewUrl;
     img.alt = meta.filename;
     body.appendChild(img);
   }
@@ -1841,10 +1831,6 @@ $("rp-export").addEventListener("click", () => {
   if (activePreviewReceipt) exportReceipt(activePreviewReceipt);
 });
 $("receipt-preview-dialog").addEventListener("close", () => {
-  if (activePreviewBlobUrl) {
-    URL.revokeObjectURL(activePreviewBlobUrl);
-    activePreviewBlobUrl = null;
-  }
   activePreviewReceipt = null;
   $("rp-body").innerHTML = "";
 });

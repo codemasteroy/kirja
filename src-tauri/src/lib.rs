@@ -21,10 +21,10 @@ use kirja_reports::{
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
     ReportKind,
 };
-use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
+use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
@@ -298,13 +298,11 @@ pub struct AuditPackageExportResponse {
 #[derive(Debug, Serialize)]
 pub struct ReceiptPreviewResponse {
     pub meta: ReceiptMeta,
-    pub data_base64: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct StagedReceiptPreviewResponse {
     pub meta: StagedReceiptMeta,
-    pub data_base64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -714,28 +712,173 @@ fn read_receipt_input(
     Ok((filename, mime, bytes))
 }
 
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReceiptProtocolTarget {
+    Committed(String),
+    Staged(String),
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
+            let lo = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
         } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    out
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn parse_receipt_protocol_path(raw_path: &str) -> Result<ReceiptProtocolTarget, ()> {
+    let trimmed = raw_path.strip_prefix('/').unwrap_or(raw_path);
+    let decoded = percent_decode_utf8(trimmed)?;
+    let (kind, id) = decoded.split_once('/').ok_or(())?;
+    if id.is_empty() || id.contains('\0') {
+        return Err(());
+    }
+    match kind {
+        "committed" => Ok(ReceiptProtocolTarget::Committed(id.to_string())),
+        "staged" => Ok(ReceiptProtocolTarget::Staged(id.to_string())),
+        _ => Err(()),
+    }
+}
+
+fn sanitize_disposition_filename(filename: &str) -> String {
+    let cleaned: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "receipt".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn receipt_protocol_error_response(
+    status: tauri::http::StatusCode,
+    message: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header(
+            tauri::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )
+        .header(tauri::http::header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(message.as_bytes().to_vec())
+        .expect("valid error HTTP response")
+}
+
+fn build_receipt_protocol_response(
+    method: &tauri::http::Method,
+    raw_path: &str,
+    active_path: Option<&Path>,
+) -> tauri::http::Response<Vec<u8>> {
+    let is_head = if method == tauri::http::Method::GET {
+        false
+    } else if method == tauri::http::Method::HEAD {
+        true
+    } else {
+        return receipt_protocol_error_response(
+            tauri::http::StatusCode::METHOD_NOT_ALLOWED,
+            "Method Not Allowed",
+        );
+    };
+
+    let Ok(target) = parse_receipt_protocol_path(raw_path) else {
+        return receipt_protocol_error_response(
+            tauri::http::StatusCode::BAD_REQUEST,
+            "Invalid receipt preview path",
+        );
+    };
+
+    let Some(path) = active_path else {
+        return receipt_protocol_error_response(
+            tauri::http::StatusCode::NOT_FOUND,
+            "No active ledger",
+        );
+    };
+
+    let store = match LedgerStore::open_read_only(path) {
+        Ok(store) => store,
+        Err(StorageError::NotFound(_)) => {
+            return receipt_protocol_error_response(
+                tauri::http::StatusCode::NOT_FOUND,
+                "Ledger not found",
+            );
+        }
+        Err(_) => {
+            return receipt_protocol_error_response(
+                tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to open ledger",
+            );
+        }
+    };
+
+    let loaded = match target {
+        ReceiptProtocolTarget::Committed(id) => store
+            .get_receipt(&id)
+            .map(|r| (r.meta.filename, r.meta.mime_type, r.content)),
+        ReceiptProtocolTarget::Staged(id) => store
+            .get_staged_receipt(&id)
+            .map(|r| (r.meta.filename, r.meta.mime_type, r.content)),
+    };
+
+    let (filename, mime_type, content) = match loaded {
+        Ok(v) => v,
+        Err(StorageError::NotFound(_)) => {
+            return receipt_protocol_error_response(
+                tauri::http::StatusCode::NOT_FOUND,
+                "Receipt not found",
+            );
+        }
+        Err(_) => {
+            return receipt_protocol_error_response(
+                tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Receipt integrity check failed",
+            );
+        }
+    };
+
+    let safe_name = sanitize_disposition_filename(&filename);
+    let content_len = content.len().to_string();
+    let body = if is_head { Vec::new() } else { content };
+
+    tauri::http::Response::builder()
+        .status(tauri::http::StatusCode::OK)
+        .header(tauri::http::header::CONTENT_TYPE, mime_type.as_str())
+        .header(tauri::http::header::CONTENT_LENGTH, content_len)
+        .header(
+            tauri::http::header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"{safe_name}\""),
+        )
+        .header(tauri::http::header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(
+            "Content-Security-Policy",
+            "frame-ancestors 'self' tauri://localhost http://tauri.localhost https://tauri.localhost",
+        )
+        .body(body)
+        .expect("valid receipt HTTP response")
 }
 
 #[tauri::command]
@@ -899,10 +1042,7 @@ fn get_staged_receipt_preview(
     let receipt = store
         .get_staged_receipt(&staged_receipt_id)
         .map_err(|e| e.to_string())?;
-    Ok(StagedReceiptPreviewResponse {
-        data_base64: encode_base64(&receipt.content),
-        meta: receipt.meta,
-    })
+    Ok(StagedReceiptPreviewResponse { meta: receipt.meta })
 }
 
 #[tauri::command]
@@ -976,10 +1116,7 @@ fn get_receipt_preview(
 ) -> Result<ReceiptPreviewResponse, String> {
     let (_path, store) = open_active(&state)?;
     let receipt = store.get_receipt(&receipt_id).map_err(|e| e.to_string())?;
-    Ok(ReceiptPreviewResponse {
-        data_base64: encode_base64(&receipt.content),
-        meta: receipt.meta,
-    })
+    Ok(ReceiptPreviewResponse { meta: receipt.meta })
 }
 
 #[tauri::command]
@@ -1615,6 +1752,29 @@ pub fn run() {
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
         })
+        .register_asynchronous_uri_scheme_protocol("kirja-receipt", |ctx, request, responder| {
+            if ctx.webview_label() != "main" {
+                responder.respond(receipt_protocol_error_response(
+                    tauri::http::StatusCode::FORBIDDEN,
+                    "Forbidden",
+                ));
+                return;
+            }
+            let active_path = ctx
+                .app_handle()
+                .state::<AppState>()
+                .active_path
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            let method = request.method().clone();
+            let raw_path = request.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response =
+                    build_receipt_protocol_response(&method, &raw_path, active_path.as_deref());
+                responder.respond(response);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             pick_open_file,
             pick_save_file,
@@ -1666,14 +1826,17 @@ mod tests {
 
     use chrono::NaiveDate;
     use kirja_core::{
-        Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind, VoucherDraft, VoucherLineDraft,
+        ReceiptMimeType, Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind, VoucherDraft,
+        VoucherLineDraft,
     };
     use kirja_storage::{InitLedgerParams, LedgerStore};
     use rust_decimal::Decimal;
+    use tempfile::tempdir;
 
     use super::{
-        build_account_ledger, commit_staged_vouchers_in_store, compute_account_summaries,
-        encode_base64,
+        build_account_ledger, build_receipt_protocol_response, commit_staged_vouchers_in_store,
+        compute_account_summaries, parse_receipt_protocol_path, sanitize_disposition_filename,
+        ReceiptProtocolTarget,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -1731,14 +1894,189 @@ mod tests {
     }
 
     #[test]
-    fn encodes_rfc4648_base64_vectors() {
-        assert_eq!(encode_base64(b""), "");
-        assert_eq!(encode_base64(b"f"), "Zg==");
-        assert_eq!(encode_base64(b"fo"), "Zm8=");
-        assert_eq!(encode_base64(b"foo"), "Zm9v");
-        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
-        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
-        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    fn parses_receipt_protocol_paths_encoded_and_raw() {
+        assert_eq!(
+            parse_receipt_protocol_path("/committed%2Fr-1234"),
+            Ok(ReceiptProtocolTarget::Committed("r-1234".to_string()))
+        );
+        assert_eq!(
+            parse_receipt_protocol_path("/staged/sr-5678"),
+            Ok(ReceiptProtocolTarget::Staged("sr-5678".to_string()))
+        );
+        assert!(parse_receipt_protocol_path("/committed/").is_err());
+        assert!(parse_receipt_protocol_path("/unknown/r-1234").is_err());
+        assert!(parse_receipt_protocol_path("/committed%ZZr-1").is_err());
+        assert!(parse_receipt_protocol_path("/committed%2Fbad%00id").is_err());
+    }
+
+    #[test]
+    fn sanitizes_content_disposition_filenames() {
+        assert_eq!(
+            sanitize_disposition_filename("sN3C9M-invoice-2026-524.pdf"),
+            "sN3C9M-invoice-2026-524.pdf"
+        );
+        assert_eq!(
+            sanitize_disposition_filename("Sähkö\"lasku\r\n2026.pdf"),
+            "S_hk__lasku__2026.pdf"
+        );
+        assert_eq!(sanitize_disposition_filename("..."), "receipt");
+    }
+
+    #[test]
+    fn receipt_protocol_serves_committed_and_staged_receipts_and_rejects_invalid_requests() {
+        let dir = tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("preview.kirja");
+        let mut store = LedgerStore::create(
+            &ledger_path,
+            InitLedgerParams {
+                org_name: "Testi Oy".to_string(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "Tilikausi 2026".to_string(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .expect("create ledger");
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+
+        let pdf_bytes = b"%PDF-1.4\n%test\n%%EOF\n";
+        let voucher = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "OS".to_string(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                description: "Ostolasku".to_string(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft {
+                        account_code: "4000".to_string(),
+                        side: Side::Debit,
+                        amount: Decimal::new(1000, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                    VoucherLineDraft {
+                        account_code: "1910".to_string(),
+                        side: Side::Credit,
+                        amount: Decimal::new(1000, 2),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                        description: None,
+                    },
+                ],
+            })
+            .expect("commit voucher");
+        let committed_meta = store
+            .store_and_attach_receipt(
+                &voucher.id,
+                "Sähkölasku.pdf",
+                ReceiptMimeType::Pdf,
+                pdf_bytes,
+            )
+            .expect("attach committed receipt");
+
+        let staged_id = stage_sample(&mut store, &fy_id, "Luonnos", true);
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+        let staged_meta = store
+            .attach_staged_receipt(&staged_id, "kuitti.png", ReceiptMimeType::Png, png_bytes)
+            .expect("attach staged receipt");
+
+        // Committed PDF via percent-encoded path (matches Tauri convertFileSrc)
+        let resp = build_receipt_protocol_response(
+            &tauri::http::Method::GET,
+            &format!("/committed%2F{}", committed_meta.id),
+            Some(&ledger_path),
+        );
+        assert_eq!(resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(tauri::http::header::CONTENT_TYPE)
+                .unwrap(),
+            "application/pdf"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(tauri::http::header::CONTENT_DISPOSITION)
+                .unwrap(),
+            "inline; filename=\"S_hk_lasku.pdf\""
+        );
+        assert_eq!(
+            resp.headers().get("X-Content-Type-Options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(resp.body().as_slice(), pdf_bytes);
+
+        // HEAD returns headers + Content-Length with empty body
+        let head_resp = build_receipt_protocol_response(
+            &tauri::http::Method::HEAD,
+            &format!("/committed/{}", committed_meta.id),
+            Some(&ledger_path),
+        );
+        assert_eq!(head_resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(
+            head_resp
+                .headers()
+                .get(tauri::http::header::CONTENT_LENGTH)
+                .unwrap(),
+            &pdf_bytes.len().to_string()
+        );
+        assert!(head_resp.body().is_empty());
+
+        // Staged PNG
+        let staged_resp = build_receipt_protocol_response(
+            &tauri::http::Method::GET,
+            &format!("/staged%2F{}", staged_meta.id),
+            Some(&ledger_path),
+        );
+        assert_eq!(staged_resp.status(), tauri::http::StatusCode::OK);
+        assert_eq!(
+            staged_resp
+                .headers()
+                .get(tauri::http::header::CONTENT_TYPE)
+                .unwrap(),
+            "image/png"
+        );
+        assert_eq!(staged_resp.body().as_slice(), png_bytes);
+
+        // Error cases
+        assert_eq!(
+            build_receipt_protocol_response(
+                &tauri::http::Method::POST,
+                &format!("/committed/{}", committed_meta.id),
+                Some(&ledger_path),
+            )
+            .status(),
+            tauri::http::StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            build_receipt_protocol_response(
+                &tauri::http::Method::GET,
+                "/committed/nonexistent",
+                Some(&ledger_path),
+            )
+            .status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            build_receipt_protocol_response(&tauri::http::Method::GET, "/committed/any", None,)
+                .status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            build_receipt_protocol_response(
+                &tauri::http::Method::GET,
+                "/invalid",
+                Some(&ledger_path),
+            )
+            .status(),
+            tauri::http::StatusCode::BAD_REQUEST
+        );
     }
 
     #[test]
