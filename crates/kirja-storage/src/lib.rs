@@ -690,4 +690,108 @@ mod tests {
         // Any write attempt on read-only connection must fail at SQLite level
         assert!(ro.lock_fiscal_year(&fy_id).is_err());
     }
+
+    #[test]
+    fn rental_template_and_custom_account_create_update_respect_immutability() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vuokraus.kirja");
+        let mut store = LedgerStore::create(
+            &db_path,
+            InitLedgerParams {
+                org_name: "Asunto Oy Kallion Helmi - Sijoitusasunto".into(),
+                business_id: None,
+                domicile: Some("Helsinki".into()),
+                template: TemplateKind::Vuokraustoiminta,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            store.organization().unwrap().template_kind,
+            TemplateKind::Vuokraustoiminta
+        );
+        // Core landlord accounts exist
+        assert!(store.get_account("3000").unwrap().is_some());
+        assert!(store.get_account("4000").unwrap().is_some());
+        assert!(store.get_account("2850").unwrap().is_some());
+
+        // Add custom account for a second apartment's maintenance charge
+        let custom = kirja_core::Account {
+            code: "4020".into(),
+            name: "Hoitovastike (Asunto B)".into(),
+            account_type: kirja_core::AccountType::Expense,
+            parent_code: Some("4000H".into()),
+            is_heading: false,
+            default_vat_code: Some("VEROTON".into()),
+            report_group: kirja_core::ReportGroup::OtherOperatingExpenses,
+            is_active: true,
+        };
+        let created = store.create_account(&custom).unwrap();
+        assert_eq!(created.code, "4020");
+
+        // Duplicate account code rejected
+        assert!(matches!(
+            store.create_account(&custom),
+            Err(StorageError::Domain(
+                kirja_core::DomainError::DuplicateAccountCode(_)
+            ))
+        ));
+
+        // Unknown parent rejected
+        let bad_parent = kirja_core::Account {
+            code: "4021".into(),
+            parent_code: Some("NO_SUCH_PARENT".into()),
+            ..custom.clone()
+        };
+        assert!(matches!(
+            store.create_account(&bad_parent),
+            Err(StorageError::Domain(
+                kirja_core::DomainError::UnknownAccount(_)
+            ))
+        ));
+
+        // Commit a rental expense voucher against the newly created custom account
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id,
+                series_code: "PA".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 5).unwrap(),
+                description: "Helmikuun hoitovastike Asunto B".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("4020", dec("245.50")),
+                    VoucherLineDraft::credit("1910", dec("245.50")),
+                ],
+            })
+            .unwrap();
+
+        // Renaming a referenced account is allowed
+        let renamed = store
+            .update_account(&kirja_core::Account {
+                name: "Hoitovastike — Kallion yksiö".into(),
+                ..custom.clone()
+            })
+            .unwrap();
+        assert_eq!(renamed.name, "Hoitovastike — Kallion yksiö");
+
+        // Reclassifying a referenced account is blocked by SQLite trigger
+        let reclassify_err = store
+            .update_account(&kirja_core::Account {
+                account_type: kirja_core::AccountType::Revenue,
+                report_group: kirja_core::ReportGroup::Revenue,
+                ..custom
+            })
+            .unwrap_err();
+        assert!(
+            reclassify_err.to_string().contains("reclassified"),
+            "unexpected error: {reclassify_err}"
+        );
+
+        assert!(store.verify_integrity().unwrap().ok);
+    }
 }

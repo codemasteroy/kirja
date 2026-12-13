@@ -635,3 +635,155 @@ fn cli_draft_commands_and_mcp_stdio_roundtrip() {
         .unwrap();
     assert!(check_out.status.success());
 }
+
+#[test]
+fn cli_rental_template_and_account_add_update_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("vuokra-asunto.kirja");
+
+    // 1. Initialize a personal rental ledger using the Vuokraustoiminta template (no Y-tunnus)
+    let init_out = kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "Oma vuokra-asunto",
+            "--domicile",
+            "Tampere",
+            "--template",
+            "vuokraustoiminta",
+            "--fy-name",
+            "Verovuosi 2026",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "init vuokraustoiminta failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    // 2. Add a custom rental expense account
+    let add_acc_out = kirja_bin()
+        .args([
+            "account",
+            "add",
+            db.to_str().unwrap(),
+            "--code",
+            "4150",
+            "--name",
+            "Laajakaista ja kaapeli-TV",
+            "--type",
+            "expense",
+            "--parent",
+            "4000H",
+            "--vat",
+            "VEROTON",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_acc_out.status.success(),
+        "account add failed: {}",
+        String::from_utf8_lossy(&add_acc_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&add_acc_out.stdout).contains("Created account 4150"));
+
+    // 3. Update the custom account name
+    let upd_acc_out = kirja_bin()
+        .args([
+            "account",
+            "update",
+            db.to_str().unwrap(),
+            "--code",
+            "4150",
+            "--name",
+            "Taloyhtiölaajakaista",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        upd_acc_out.status.success(),
+        "account update failed: {}",
+        String::from_utf8_lossy(&upd_acc_out.stderr)
+    );
+
+    // 4. Record monthly rent income and expenses (maintenance + custom account)
+    let rent_out = kirja_bin()
+        .args([
+            "voucher",
+            "add",
+            db.to_str().unwrap(),
+            "--date",
+            "2026-01-05",
+            "--series",
+            "PA",
+            "--desc",
+            "Tammikuun vuokra",
+            "--line",
+            "1910:D:950.00",
+            "--line",
+            "3000:C:950.00:VEROTON:0.00",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rent_out.status.success(),
+        "rent voucher failed: {}",
+        String::from_utf8_lossy(&rent_out.stderr)
+    );
+
+    let exp_out = kirja_bin()
+        .args([
+            "voucher",
+            "add",
+            db.to_str().unwrap(),
+            "--date",
+            "2026-01-10",
+            "--series",
+            "PA",
+            "--desc",
+            "Hoitovastike ja laajakaista",
+            "--line",
+            "4000:D:220.00:VEROTON:0.00",
+            "--line",
+            "4150:D:15.00:VEROTON:0.00",
+            "--line",
+            "1910:C:235.00",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        exp_out.status.success(),
+        "expense voucher failed: {}",
+        String::from_utf8_lossy(&exp_out.stderr)
+    );
+
+    // 5. Verify income statement & full integrity audit
+    let rep_out = kirja_bin()
+        .args([
+            "report",
+            db.to_str().unwrap(),
+            "--type",
+            "tuloslaskelma",
+            "--format",
+            "text",
+        ])
+        .output()
+        .unwrap();
+    assert!(rep_out.status.success());
+    let rep_text = String::from_utf8_lossy(&rep_out.stdout);
+    assert!(rep_text.contains("950,00"));
+    assert!(rep_text.contains("Taloyhtiölaajakaista"));
+    assert!(rep_text.contains("715,00"));
+
+    let check_out = kirja_bin()
+        .args(["check", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(check_out.status.success());
+}
