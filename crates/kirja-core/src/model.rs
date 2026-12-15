@@ -57,6 +57,70 @@ pub struct Organization {
     /// Reporting currency, always `"EUR"` for Finnish statutory bookkeeping.
     pub currency: String,
     pub created_at: DateTime<Utc>,
+    /// Seller street address (*Lähiosoite*) for invoices.
+    #[serde(default)]
+    pub street_address: Option<String>,
+    /// Seller postal code (*Postinumero*), e.g. `00100`.
+    #[serde(default)]
+    pub postal_code: Option<String>,
+    /// Seller postal city (*Postitoimipaikka*). Falls back to `domicile` when omitted.
+    #[serde(default)]
+    pub city: Option<String>,
+    /// Seller Finnish IBAN (*Tilino*), e.g. `FI21 1234 5600 0007 85`.
+    #[serde(default)]
+    pub iban: Option<String>,
+    /// Seller BIC / SWIFT code, e.g. `NDEAFIHH`.
+    #[serde(default)]
+    pub bic: Option<String>,
+    /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345678`.
+    #[serde(default)]
+    pub vat_id: Option<String>,
+    /// Whether the organization is VAT-registered (*ALV-rekisterissä*).
+    #[serde(default = "default_vat_registered")]
+    pub vat_registered: bool,
+    /// Seller contact email printed on invoices.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Seller contact phone printed on invoices.
+    #[serde(default)]
+    pub phone: Option<String>,
+    /// Default invoice payment terms in days (*Maksuehto*), e.g. `14`.
+    #[serde(default = "default_payment_terms_days")]
+    pub default_payment_terms_days: i64,
+    /// Default late payment interest percentage (*Viivästyskorko %*), e.g. `"11.5"`.
+    #[serde(default)]
+    pub default_late_interest_pct: Option<String>,
+    /// Optional default footer note printed on invoices.
+    #[serde(default)]
+    pub invoice_footer: Option<String>,
+}
+
+fn default_vat_registered() -> bool {
+    true
+}
+
+fn default_payment_terms_days() -> i64 {
+    14
+}
+
+/// Editable organization profile and seller billing details used for Finnish invoices.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OrganizationBillingUpdate {
+    pub name: Option<String>,
+    pub business_id: Option<String>,
+    pub domicile: Option<String>,
+    pub street_address: Option<String>,
+    pub postal_code: Option<String>,
+    pub city: Option<String>,
+    pub iban: Option<String>,
+    pub bic: Option<String>,
+    pub vat_id: Option<String>,
+    pub vat_registered: Option<bool>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub default_payment_terms_days: Option<i64>,
+    pub default_late_interest_pct: Option<String>,
+    pub invoice_footer: Option<String>,
 }
 
 /// Fundamental double-entry account class.

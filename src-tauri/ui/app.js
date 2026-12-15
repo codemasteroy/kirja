@@ -19,6 +19,13 @@ let appInfoCache = null;
 let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
+let editingInvoiceId = null;
+let editingInvoiceKind = "invoice";
+let editingCreditsInvoiceId = null;
+let invoiceStatusFilter = "all";
+let pendingFinalizeInvoiceId = null;
+let invPreviewRequestSeq = 0;
+let invPreviewTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -823,7 +830,7 @@ function switchView(name) {
   } else if (name === "drafts") {
     refreshMcpConfig();
     refreshSnapshotIfChanged();
-  } else if (name === "journal" || name === "accounts") {
+  } else if (name === "journal" || name === "accounts" || name === "invoices") {
     refreshSnapshotIfChanged();
   }
 }
@@ -983,6 +990,7 @@ function applySnapshot(data, opts = {}) {
   }
   renderJournal();
   renderDrafts();
+  renderInvoices();
   refreshMcpConfig();
   if (!preserveEntryForm) {
     resetEntryLines();
@@ -3126,6 +3134,7 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "F6") { e.preventDefault(); switchView("import"); }
   else if (e.key === "F7") { e.preventDefault(); switchView("audit"); }
   else if (e.key === "F8") { e.preventDefault(); switchView("drafts"); }
+  else if (e.key === "F9") { e.preventDefault(); switchView("invoices"); }
   else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
@@ -3181,6 +3190,733 @@ setInterval(() => {
     refreshSnapshotIfChanged();
   }
 }, 2500);
+
+// =========================================================================
+// Finnish Invoicing (Laskutus — F9), Seller Billing Profile & Contacts
+// =========================================================================
+
+const INV_STATUS_LABELS = {
+  draft: "Luonnos",
+  issued: "Lähetetty",
+  paid: "Maksettu",
+  credited: "Hyvitetty",
+};
+
+function todayIsoDate() {
+  const d = new Date();
+  return makeIsoDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
+
+function addDaysIso(isoDate, days) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ""));
+  if (!m) return isoDate;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() + (Number(days) || 0));
+  return makeIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+
+function formatRefDisplayJs(raw) {
+  const s = String(raw || "").replace(/\s+/g, "").toUpperCase();
+  if (!s) return "—";
+  if (s.startsWith("RF")) {
+    return s.replace(/(.{4})(?=.)/g, "$1 ");
+  }
+  return s.replace(/\B(?=(\d{5})+(?!\d))/g, " ");
+}
+
+function parseLocaleNumberJs(raw) {
+  const cleaned = String(raw || "").trim().replace(/\s+/g, "").replace(",", ".");
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function defaultInvoiceVatCode() {
+  if (!snapshot) return "";
+  if (snapshot.organization && snapshot.organization.vat_registered) {
+    if (snapshot.vat_codes.some((v) => v.code === "ALV255")) return "ALV255";
+  }
+  if (snapshot.vat_codes.some((v) => v.code === "VEROTON")) return "VEROTON";
+  if (snapshot.vat_codes.some((v) => v.code === "ALV0")) return "ALV0";
+  return "";
+}
+
+function buildInvoiceVatOptions(selectedCode = "") {
+  const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
+  if (snapshot) {
+    for (const vc of snapshot.vat_codes) {
+      if (!vc.is_active) continue;
+      if (vc.direction === "purchase") continue;
+      const sel = vc.code === selectedCode ? " selected" : "";
+      opts.push(
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${sel}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
+      );
+    }
+  }
+  return opts.join("");
+}
+
+function addInvoiceLineRow(prefill = {}) {
+  const tbody = $("inv-lines-body");
+  if (!tbody) return;
+  const defSales = (snapshot && snapshot.default_sales_account) || "3000";
+  const defVat = prefill.vat_code !== undefined ? (prefill.vat_code || "") : defaultInvoiceVatCode();
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td><input type="text" class="inv-l-desc" placeholder="Palvelu tai tuote" value="${escapeHtml(prefill.description || "")}" required /></td>
+    <td><input type="text" class="inv-l-qty num" value="${escapeHtml(prefill.quantity || "1")}" /></td>
+    <td><input type="text" class="inv-l-unit" value="${escapeHtml(prefill.unit || "kpl")}" /></td>
+    <td><input type="text" class="inv-l-price num" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
+    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat)}</select></td>
+    <td><input type="text" class="inv-l-acc" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
+    <td class="num inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
+    <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi">&times;</button></td>
+  `;
+  tr.querySelectorAll("input, select").forEach((el) => {
+    el.addEventListener("input", () => recalcInvoiceTotals());
+    el.addEventListener("change", () => recalcInvoiceTotals());
+  });
+  tr.querySelector(".inv-l-del").addEventListener("click", () => {
+    if (tbody.children.length > 1) {
+      tr.remove();
+      recalcInvoiceTotals();
+    }
+  });
+  tbody.appendChild(tr);
+  recalcInvoiceTotals();
+}
+
+function collectInvoiceLinesFromDom() {
+  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr"));
+  return rows.map((tr) => {
+    const vatSel = tr.querySelector(".inv-l-vat");
+    const opt = vatSel && vatSel.selectedOptions[0];
+    const vatRate = opt ? (opt.dataset.rate || "0") : "0";
+    return {
+      description: tr.querySelector(".inv-l-desc").value.trim(),
+      quantity: tr.querySelector(".inv-l-qty").value.trim() || "1",
+      unit: tr.querySelector(".inv-l-unit").value.trim() || "kpl",
+      unit_price_net: tr.querySelector(".inv-l-price").value.trim() || "0",
+      vat_code: vatSel && vatSel.value ? vatSel.value : null,
+      vat_rate: vatRate,
+      account_code: tr.querySelector(".inv-l-acc").value.trim() || ((snapshot && snapshot.default_sales_account) || "3000"),
+    };
+  });
+}
+
+function recalcInvoiceTotals() {
+  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr"));
+  let totalNetCents = 0;
+  let totalVatCents = 0;
+
+  for (const tr of rows) {
+    const qty = parseLocaleNumberJs(tr.querySelector(".inv-l-qty").value);
+    const price = parseLocaleNumberJs(tr.querySelector(".inv-l-price").value);
+    const vatSel = tr.querySelector(".inv-l-vat");
+    const opt = vatSel && vatSel.selectedOptions[0];
+    const rate = parseLocaleNumberJs(opt ? opt.dataset.rate : "0");
+    const netCents = Math.round(qty * price * 100);
+    const vatCents = Math.round(netCents * (rate / 100));
+    const grossCents = netCents + vatCents;
+    totalNetCents += netCents;
+    totalVatCents += vatCents;
+    const cell = tr.querySelector(".inv-l-gross");
+    if (cell) cell.textContent = `${formatCentsFi(grossCents)} €`;
+  }
+
+  const grandCents = totalNetCents + totalVatCents;
+  if ($("inv-sum-net")) $("inv-sum-net").textContent = `${formatCentsFi(totalNetCents)} €`;
+  if ($("inv-sum-vat")) $("inv-sum-vat").textContent = `${formatCentsFi(totalVatCents)} €`;
+  if ($("inv-sum-gross")) $("inv-sum-gross").textContent = `${formatCentsFi(grandCents)} €`;
+
+  scheduleInvoicePaymentPreview(grandCents);
+}
+
+function scheduleInvoicePaymentPreview(grandCents) {
+  if (invPreviewTimer) clearTimeout(invPreviewTimer);
+  invPreviewTimer = setTimeout(() => {
+    refreshInvoicePaymentPreview(grandCents);
+  }, 120);
+}
+
+async function refreshInvoicePaymentPreview(grandCents) {
+  if (!snapshot) return;
+  const seq = ++invPreviewRequestSeq;
+  const invNum = Number($("inv-number").value) || snapshot.next_invoice_number || 1001;
+  const refFormat = $("inv-ref-format").value || "finnish";
+  const customRef = $("inv-custom-ref").value.trim() || null;
+  const dueIso = parseFiDateToIso($("inv-due-date").value) || null;
+  const grossStr = (grandCents / 100).toFixed(2);
+
+  try {
+    const res = await invoke("preview_invoice_payment_codes", {
+      req: {
+        invoice_number: invNum,
+        reference_format: refFormat,
+        custom_reference: customRef,
+        total_gross: grossStr,
+        due_date: dueIso,
+        kind: editingInvoiceKind,
+      },
+    });
+    if (seq !== invPreviewRequestSeq) return;
+    $("inv-live-ref").textContent = res.formatted_reference || "—";
+    $("inv-live-vbc").textContent = res.virtual_barcode || "—";
+    const svgWrap = $("inv-live-barcode-svg");
+    if (res.barcode_svg) {
+      svgWrap.innerHTML = res.barcode_svg;
+      svgWrap.classList.remove("hidden");
+    } else {
+      svgWrap.innerHTML = "";
+      svgWrap.classList.add("hidden");
+    }
+    $("inv-live-barcode-warn").textContent = res.warning || "";
+  } catch (err) {
+    if (seq !== invPreviewRequestSeq) return;
+    $("inv-live-ref").textContent = "Virheellinen viite";
+    $("inv-live-vbc").textContent = "—";
+    $("inv-live-barcode-svg").innerHTML = "";
+    $("inv-live-barcode-svg").classList.add("hidden");
+    $("inv-live-barcode-warn").textContent = String(err);
+  }
+}
+
+function populateInvoiceContactDropdown() {
+  const sel = $("inv-contact-select");
+  if (!sel || !snapshot) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">— Syötä käsin —</option>';
+  for (const c of snapshot.contacts || []) {
+    const opt = document.createElement("option");
+    opt.value = c.id;
+    opt.textContent = c.business_id ? `${c.name} (${c.business_id})` : c.name;
+    sel.appendChild(opt);
+  }
+  if (cur) sel.value = cur;
+}
+
+function openInvoiceEditor(existingInvoice = null) {
+  if (!snapshot) {
+    showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
+    return;
+  }
+  populateInvoiceContactDropdown();
+  const card = $("invoice-editor-card");
+  card.classList.remove("hidden");
+
+  const fy = activeFiscalYear();
+  const org = snapshot.organization;
+  const tbody = $("inv-lines-body");
+  tbody.innerHTML = "";
+
+  if (existingInvoice) {
+    editingInvoiceId = existingInvoice.id;
+    editingInvoiceKind = existingInvoice.kind || "invoice";
+    editingCreditsInvoiceId = existingInvoice.credits_invoice_id || null;
+    $("inv-editor-title").textContent =
+      editingInvoiceKind === "credit_note"
+        ? `Muokkaa hyvityslaskua #${existingInvoice.invoice_number}`
+        : `Muokkaa laskua #${existingInvoice.invoice_number}`;
+    $("inv-contact-select").value = existingInvoice.contact_id || "";
+    $("inv-buyer-name").value = existingInvoice.buyer_name || "";
+    $("inv-buyer-bid").value = existingInvoice.buyer_business_id || "";
+    $("inv-buyer-address").value = existingInvoice.buyer_address || "";
+    $("inv-buyer-postal").value = existingInvoice.buyer_postal_code || "";
+    $("inv-buyer-city").value = existingInvoice.buyer_city || "";
+    $("inv-buyer-email").value = existingInvoice.buyer_email || "";
+    $("inv-number").value = existingInvoice.invoice_number;
+    setDateInputIso($("inv-issue-date"), existingInvoice.issue_date);
+    $("inv-terms").value = existingInvoice.payment_terms_days;
+    setDateInputIso($("inv-due-date"), existingInvoice.due_date);
+    $("inv-ref-format").value = existingInvoice.reference_format || "finnish";
+    $("inv-custom-ref").value = existingInvoice.reference_number || "";
+    $("inv-receivable-acc").value = existingInvoice.receivable_account_code || (snapshot.default_receivable_account || "1701");
+    $("inv-our-ref").value = existingInvoice.our_reference || "";
+    $("inv-your-ref").value = existingInvoice.your_reference || "";
+    $("inv-notes").value = existingInvoice.notes || "";
+    for (const l of existingInvoice.lines || []) {
+      addInvoiceLineRow({
+        description: l.description,
+        quantity: String(l.quantity).replace(".", ","),
+        unit: l.unit,
+        unit_price_net: formatDecimalFi(l.unit_price_net),
+        vat_code: l.vat_code || "",
+        account_code: l.account_code,
+      });
+    }
+  } else {
+    editingInvoiceId = null;
+    editingInvoiceKind = "invoice";
+    editingCreditsInvoiceId = null;
+    const nextNo = snapshot.next_invoice_number || 1001;
+    const terms = (org && Number.isInteger(org.default_payment_terms_days)) ? org.default_payment_terms_days : 14;
+    let issueIso = todayIsoDate();
+    if (fy && (issueIso < fy.start_date || issueIso > fy.end_date)) {
+      issueIso = fy.start_date;
+    }
+    $("inv-editor-title").textContent = `Uusi lasku #${nextNo}`;
+    $("inv-contact-select").value = "";
+    $("inv-buyer-name").value = "";
+    $("inv-buyer-bid").value = "";
+    $("inv-buyer-address").value = "";
+    $("inv-buyer-postal").value = "";
+    $("inv-buyer-city").value = "";
+    $("inv-buyer-email").value = "";
+    $("inv-number").value = nextNo;
+    setDateInputIso($("inv-issue-date"), issueIso);
+    $("inv-terms").value = terms;
+    setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
+    $("inv-ref-format").value = "finnish";
+    $("inv-custom-ref").value = "";
+    $("inv-receivable-acc").value = snapshot.default_receivable_account || "1701";
+    $("inv-our-ref").value = "";
+    $("inv-your-ref").value = "";
+    $("inv-notes").value = "";
+    addInvoiceLineRow();
+  }
+
+  $("inv-buyer-name").focus();
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function closeInvoiceEditor() {
+  editingInvoiceId = null;
+  editingInvoiceKind = "invoice";
+  editingCreditsInvoiceId = null;
+  const card = $("invoice-editor-card");
+  if (card) card.classList.add("hidden");
+}
+
+function renderInvoices() {
+  if (!snapshot) return;
+  const org = snapshot.organization;
+  const ibanBanner = $("inv-iban-warning");
+  if (ibanBanner) {
+    ibanBanner.classList.toggle("hidden", Boolean(org && org.iban));
+  }
+  populateInvoiceContactDropdown();
+
+  const allInvoices = snapshot.invoices || [];
+  const openCount = allInvoices.filter((i) => i.status === "draft" || i.status === "issued").length;
+  const badge = $("invoices-badge");
+  if (badge) {
+    badge.textContent = String(openCount);
+    badge.classList.toggle("hidden", openCount === 0);
+  }
+
+  const filtered = invoiceStatusFilter === "all"
+    ? allInvoices
+    : allInvoices.filter((i) => i.status === invoiceStatusFilter);
+
+  const summary = $("inv-list-summary");
+  if (summary) {
+    summary.textContent = `${filtered.length} / ${allInvoices.length} laskua`;
+  }
+
+  const tbody = $("inv-list-body");
+  if (!tbody) return;
+  if (!filtered.length) {
+    tbody.innerHTML =
+      '<tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja valitulla suodattimella.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = "";
+  for (const inv of filtered) {
+    const tr = document.createElement("tr");
+    const isCredit = inv.kind === "credit_note";
+    const statusLabel = INV_STATUS_LABELS[inv.status] || inv.status;
+    const numLabel = isCredit ? `H-${inv.invoice_number}` : `#${inv.invoice_number}`;
+    const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
+    const refText = formatRefDisplayJs(inv.reference_number);
+
+    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna offline PDF (viivakoodi + viitenumero)">PDF</button>`;
+    if (inv.virtual_barcode) {
+      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-copy-bc" title="Kopioi 54-numeroinen virtuaaliviivakoodi">Viivakoodi</button>`;
+    }
+    if (inv.status === "draft") {
+      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-edit">Muokkaa</button>`;
+      actionsHtml += `<button type="button" class="btn btn-primary btn-sm inv-act-finalize">Viimeistele</button>`;
+      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-delete" title="Poista luonnos">&times;</button>`;
+    } else if (inv.status === "issued") {
+      if (!isCredit) {
+        actionsHtml += `<button type="button" class="btn btn-secondary btn-sm inv-act-paid">Maksettu</button>`;
+        actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
+      }
+    } else if (inv.status === "paid" && !isCredit) {
+      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
+    }
+
+    tr.innerHTML = `
+      <td style="font-family: var(--mono); font-weight: 700;">${escapeHtml(numLabel)}</td>
+      <td><span class="inv-badge inv-badge-${escapeHtml(inv.status)}">${escapeHtml(statusLabel)}</span></td>
+      <td>
+        <strong>${escapeHtml(inv.buyer_name)}</strong>
+        ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Kirjattu kirjanpitoon">MY</span>' : ""}
+        ${!inv.voucher_id && inv.staged_voucher_id ? '<span class="entry-tag entry-tag-correction" title="Odottaa hyväksyntää F8 Luonnoksissa">F8</span>' : ""}
+      </td>
+      <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
+      <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
+      <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
+      <td class="num" style="font-family: var(--mono); font-weight: 600;">${escapeHtml(grossText)} €</td>
+      <td><div class="inv-actions-cell">${actionsHtml}</div></td>
+    `;
+
+    tr.querySelector(".inv-act-pdf")?.addEventListener("click", () => exportInvoicePdfInteractive(inv));
+    tr.querySelector(".inv-act-copy-bc")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(inv.virtual_barcode);
+        showToast("Virtuaaliviivakoodi kopioitu leikepöydälle.");
+      } catch {
+        showToast(inv.virtual_barcode);
+      }
+    });
+    tr.querySelector(".inv-act-edit")?.addEventListener("click", () => openInvoiceEditor(inv));
+    tr.querySelector(".inv-act-finalize")?.addEventListener("click", () => openFinalizeInvoiceModal(inv));
+    tr.querySelector(".inv-act-delete")?.addEventListener("click", async () => {
+      try {
+        const ok = await invoke("ask_confirm", {
+          title: "Poista laskuluonnos",
+          message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
+        });
+        if (!ok) return;
+        const snap = await invoke("delete_invoice_draft", { invoiceId: inv.id });
+        if (editingInvoiceId === inv.id) closeInvoiceEditor();
+        applySnapshot(snap, { preserveEntryForm: true });
+        showToast(`Laskuluonnos #${inv.invoice_number} poistettu.`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+    tr.querySelector(".inv-act-paid")?.addEventListener("click", async () => {
+      try {
+        const snap = await invoke("mark_invoice_paid_cmd", {
+          invoiceId: inv.id,
+          paidAt: todayIsoDate(),
+        });
+        applySnapshot(snap, { preserveEntryForm: true });
+        showToast(`Lasku #${inv.invoice_number} merkitty maksetuksi.`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+    tr.querySelector(".inv-act-credit")?.addEventListener("click", async () => {
+      try {
+        const ok = await invoke("ask_confirm", {
+          title: "Luo hyvityslasku",
+          message: `Luodaanko hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
+        });
+        if (!ok) return;
+        const res = await invoke("create_credit_note_cmd", {
+          invoiceId: inv.id,
+          issueDate: todayIsoDate(),
+          notes: null,
+        });
+        applySnapshot(res.snapshot, { preserveEntryForm: true });
+        openInvoiceEditor(res.invoice);
+        showToast(`Hyvityslaskuluonnos #${res.invoice.invoice_number} luotu.`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+
+    tbody.appendChild(tr);
+  }
+}
+
+async function exportInvoicePdfInteractive(inv) {
+  try {
+    const defaultName = inv.kind === "credit_note"
+      ? `hyvityslasku-${inv.invoice_number}.pdf`
+      : `lasku-${inv.invoice_number}.pdf`;
+    const chosen = await invoke("pick_save_file", {
+      title: "Tallenna lasku-PDF",
+      defaultName,
+      filterName: "PDF-tiedosto",
+      extensions: ["pdf"],
+    });
+    if (!chosen) return;
+    const res = await invoke("export_invoice_pdf_cmd", {
+      invoiceId: inv.id,
+      outputPath: chosen,
+    });
+    showToast(`Lasku-PDF tallennettu (${formatByteSize(res.byte_size)}): ${fileBasename(res.output_path)}`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function openFinalizeInvoiceModal(inv) {
+  pendingFinalizeInvoiceId = inv.id;
+  const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
+  $("fin-inv-title").textContent = `Viimeistele ${label}`;
+  $("fin-inv-desc").textContent =
+    `${inv.buyer_name} — ${formatDecimalFi(inv.total_gross)} €, viite ${formatRefDisplayJs(inv.reference_number)}. Viimeistelyn jälkeen laskun tiedot lukitaan muuttumattomiksi.`;
+  $("finalize-invoice-dialog").showModal();
+}
+
+function openBillingDialog() {
+  if (!snapshot) {
+    showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
+    return;
+  }
+  const org = snapshot.organization;
+  $("bill-name").value = org.name || "";
+  $("bill-bid").value = org.business_id || "";
+  $("bill-iban").value = org.iban || "";
+  $("bill-bic").value = org.bic || "";
+  $("bill-street").value = org.street_address || "";
+  $("bill-postal").value = org.postal_code || "";
+  $("bill-city").value = org.city || org.domicile || "";
+  $("bill-vat-id").value = org.vat_id || "";
+  $("bill-vat-reg").checked = Boolean(org.vat_registered);
+  $("bill-email").value = org.email || "";
+  $("bill-phone").value = org.phone || "";
+  $("bill-terms").value = org.default_payment_terms_days ?? 14;
+  $("bill-interest").value = org.default_late_interest_pct || "11.5";
+  $("bill-footer").value = org.invoice_footer || "";
+  $("billing-dialog").showModal();
+}
+
+function renderContactsModalList() {
+  const tbody = $("contacts-list-body");
+  if (!tbody || !snapshot) return;
+  const list = snapshot.contacts || [];
+  if (!list.length) {
+    tbody.innerHTML =
+      '<tr><td colspan="5" class="muted" style="text-align:center; padding: 16px;">Ei tallennettuja asiakkaita.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = "";
+  for (const c of list) {
+    const addr = [c.street_address, [c.postal_code, c.city].filter(Boolean).join(" ")]
+      .filter(Boolean)
+      .join(", ");
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${escapeHtml(c.name)}</strong></td>
+      <td style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</td>
+      <td>${escapeHtml(addr || "—")}</td>
+      <td>${escapeHtml(c.email || "—")}</td>
+      <td style="text-align: right;"><button type="button" class="btn btn-ghost btn-sm ct-del-btn">Poista</button></td>
+    `;
+    tr.querySelector(".ct-del-btn").addEventListener("click", async () => {
+      try {
+        const snap = await invoke("delete_contact", { contactId: c.id });
+        applySnapshot(snap, { preserveEntryForm: true });
+        renderContactsModalList();
+        showToast(`Asiakas '${c.name}' poistettu.`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+    tbody.appendChild(tr);
+  }
+}
+
+// Event listeners for Invoicing (Laskutus)
+$("btn-new-invoice")?.addEventListener("click", () => openInvoiceEditor(null));
+$("btn-close-inv-editor")?.addEventListener("click", closeInvoiceEditor);
+$("btn-inv-cancel")?.addEventListener("click", closeInvoiceEditor);
+$("btn-inv-add-line")?.addEventListener("click", () => addInvoiceLineRow());
+$("btn-open-billing")?.addEventListener("click", openBillingDialog);
+$("btn-warn-open-billing")?.addEventListener("click", openBillingDialog);
+$("bill-cancel")?.addEventListener("click", () => $("billing-dialog").close());
+$("btn-open-contacts")?.addEventListener("click", () => {
+  if (!snapshot) {
+    showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
+    return;
+  }
+  renderContactsModalList();
+  $("contacts-dialog").showModal();
+});
+$("contacts-close")?.addEventListener("click", () => $("contacts-dialog").close());
+$("fin-inv-cancel")?.addEventListener("click", () => $("finalize-invoice-dialog").close());
+
+$("inv-status-filters")?.querySelectorAll("[data-inv-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    invoiceStatusFilter = btn.dataset.invFilter || "all";
+    $("inv-status-filters").querySelectorAll("[data-inv-filter]").forEach((b) => {
+      b.classList.toggle("active-filter", b === btn);
+    });
+    renderInvoices();
+  });
+});
+
+$("inv-contact-select")?.addEventListener("change", () => {
+  if (!snapshot) return;
+  const cid = $("inv-contact-select").value;
+  const c = (snapshot.contacts || []).find((x) => x.id === cid);
+  if (!c) return;
+  $("inv-buyer-name").value = c.name || "";
+  $("inv-buyer-bid").value = c.business_id || "";
+  $("inv-buyer-address").value = c.street_address || "";
+  $("inv-buyer-postal").value = c.postal_code || "";
+  $("inv-buyer-city").value = c.city || "";
+  $("inv-buyer-email").value = c.email || "";
+  if (c.reference_note) $("inv-your-ref").value = c.reference_note;
+  if (Number.isInteger(c.payment_terms_days)) {
+    $("inv-terms").value = c.payment_terms_days;
+    const issueIso = parseFiDateToIso($("inv-issue-date").value);
+    if (issueIso) setDateInputIso($("inv-due-date"), addDaysIso(issueIso, c.payment_terms_days));
+  }
+  recalcInvoiceTotals();
+});
+
+const syncInvDueFromTerms = () => {
+  const issueIso = parseFiDateToIso($("inv-issue-date").value);
+  const terms = Number($("inv-terms").value);
+  if (issueIso && Number.isFinite(terms) && terms >= 0) {
+    setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
+  }
+  recalcInvoiceTotals();
+};
+$("inv-issue-date")?.addEventListener("change", syncInvDueFromTerms);
+$("inv-terms")?.addEventListener("change", syncInvDueFromTerms);
+["inv-number", "inv-due-date", "inv-ref-format", "inv-custom-ref"].forEach((id) => {
+  $(id)?.addEventListener("input", () => recalcInvoiceTotals());
+  $(id)?.addEventListener("change", () => recalcInvoiceTotals());
+});
+
+$("invoice-editor-card")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!snapshot) return;
+  const fy = activeFiscalYear();
+  if (!fy) {
+    showToast("Aktiivista tilikautta ei löytynyt.", true);
+    return;
+  }
+  const issueIso = parseFiDateToIso($("inv-issue-date").value);
+  const dueIso = parseFiDateToIso($("inv-due-date").value);
+  if (!issueIso || !dueIso) {
+    showToast("Tarkista päivämäärät (muoto pp.kk.vvvv).", true);
+    return;
+  }
+  const lines = collectInvoiceLinesFromDom().filter((l) => l.description);
+  if (!lines.length) {
+    showToast("Lisää vähintään yksi laskurivi.", true);
+    return;
+  }
+  try {
+    const res = await invoke("save_invoice_draft", {
+      req: {
+        invoice_id: editingInvoiceId,
+        fiscal_year_id: fy.id,
+        invoice_number: Number($("inv-number").value) || null,
+        kind: editingInvoiceKind,
+        credits_invoice_id: editingCreditsInvoiceId,
+        contact_id: $("inv-contact-select").value || null,
+        buyer_name: $("inv-buyer-name").value.trim(),
+        buyer_business_id: $("inv-buyer-bid").value.trim() || null,
+        buyer_address: $("inv-buyer-address").value.trim() || null,
+        buyer_postal_code: $("inv-buyer-postal").value.trim() || null,
+        buyer_city: $("inv-buyer-city").value.trim() || null,
+        buyer_country: "Suomi",
+        buyer_email: $("inv-buyer-email").value.trim() || null,
+        issue_date: issueIso,
+        due_date: dueIso,
+        delivery_date: issueIso,
+        payment_terms_days: Number($("inv-terms").value) || 0,
+        late_interest_pct: snapshot.organization.default_late_interest_pct || null,
+        our_reference: $("inv-our-ref").value.trim() || null,
+        your_reference: $("inv-your-ref").value.trim() || null,
+        reference_format: $("inv-ref-format").value || "finnish",
+        reference_number: $("inv-custom-ref").value.trim() || null,
+        receivable_account_code: $("inv-receivable-acc").value.trim() || "1701",
+        notes: $("inv-notes").value.trim() || null,
+        lines,
+      },
+    });
+    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    closeInvoiceEditor();
+    showToast(`Laskuluonnos #${res.invoice.invoice_number} tallennettu (viite ${formatRefDisplayJs(res.invoice.reference_number)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("billing-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const snap = await invoke("update_organization_billing", {
+      update: {
+        name: $("bill-name").value.trim(),
+        business_id: $("bill-bid").value.trim(),
+        iban: $("bill-iban").value.trim(),
+        bic: $("bill-bic").value.trim(),
+        street_address: $("bill-street").value.trim(),
+        postal_code: $("bill-postal").value.trim(),
+        city: $("bill-city").value.trim(),
+        vat_id: $("bill-vat-id").value.trim(),
+        vat_registered: $("bill-vat-reg").checked,
+        email: $("bill-email").value.trim(),
+        phone: $("bill-phone").value.trim(),
+        default_payment_terms_days: Number($("bill-terms").value) || 14,
+        default_late_interest_pct: $("bill-interest").value.trim(),
+        invoice_footer: $("bill-footer").value.trim(),
+      },
+    });
+    $("billing-dialog").close();
+    applySnapshot(snap, { preserveEntryForm: true });
+    recalcInvoiceTotals();
+    showToast("Yrityksen laskutustiedot tallennettu.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("contact-add-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const termsVal = $("ct-terms").value.trim();
+    const snap = await invoke("save_contact", {
+      id: null,
+      input: {
+        name: $("ct-name").value.trim(),
+        business_id: $("ct-bid").value.trim() || null,
+        street_address: $("ct-street").value.trim() || null,
+        postal_code: $("ct-postal").value.trim() || null,
+        city: $("ct-city").value.trim() || null,
+        country: "Suomi",
+        email: $("ct-email").value.trim() || null,
+        phone: null,
+        reference_note: null,
+        payment_terms_days: termsVal ? Number(termsVal) : null,
+      },
+    });
+    $("contact-add-form").reset();
+    applySnapshot(snap, { preserveEntryForm: true });
+    renderContactsModalList();
+    showToast("Asiakas tallennettu.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("finalize-invoice-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!pendingFinalizeInvoiceId) return;
+  const selected = document.querySelector('input[name="fin-booking"]:checked');
+  const bookingMode = selected ? selected.value : "stage";
+  try {
+    const res = await invoke("finalize_invoice_cmd", {
+      invoiceId: pendingFinalizeInvoiceId,
+      bookingMode,
+    });
+    $("finalize-invoice-dialog").close();
+    pendingFinalizeInvoiceId = null;
+    if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
+    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (res.voucher_number) {
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}.`);
+    } else if (res.staged_voucher_id) {
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin.`);
+    } else {
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 
 // Initialize theme, app version metadata, Finnish date inputs & blank entry rows on load
 applyThemePreference(readSavedTheme(), false);

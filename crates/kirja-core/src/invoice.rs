@@ -1,0 +1,1301 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    compute_vat_from_net, round_eur, DomainError, VatCode, VoucherDraft, VoucherLineDraft,
+};
+
+/// Reference number format supported on Finnish invoices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceFormat {
+    /// Domestic Finnish reference number (*kotimainen viitenumero*, 7-3-1 weighted check digit).
+    #[default]
+    Finnish,
+    /// International ISO 11649 creditor reference (*RF-viite*, Mod-97 check digits).
+    Rf,
+}
+
+impl ReferenceFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Finnish => "finnish",
+            Self::Rf => "rf",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "finnish" | "fi" | "kotimainen" | "domestic" | "v4" => Some(Self::Finnish),
+            "rf" | "iso" | "iso11649" | "sepa" | "v5" => Some(Self::Rf),
+            _ => None,
+        }
+    }
+}
+
+/// Lifecycle state of an invoice (*lasku*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceStatus {
+    /// Mutable draft; can be edited or deleted freely before finalizing.
+    #[default]
+    Draft,
+    /// Finalized / sent invoice; immutable lines and amounts.
+    Issued,
+    /// Finalized invoice marked as paid.
+    Paid,
+    /// Finalized invoice reversed by a credit note (*hyvityslasku*).
+    Credited,
+}
+
+impl InvoiceStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Issued => "issued",
+            Self::Paid => "paid",
+            Self::Credited => "credited",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "draft" | "luonnos" => Some(Self::Draft),
+            "issued" | "sent" | "lahetetty" | "lähetetty" => Some(Self::Issued),
+            "paid" | "maksettu" => Some(Self::Paid),
+            "credited" | "hyvitetty" => Some(Self::Credited),
+            _ => None,
+        }
+    }
+}
+
+/// Document type: standard sales invoice (*lasku*) or credit note (*hyvityslasku*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceKind {
+    #[default]
+    Invoice,
+    CreditNote,
+}
+
+impl InvoiceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Invoice => "invoice",
+            Self::CreditNote => "credit_note",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "invoice" | "lasku" | "sales" => Some(Self::Invoice),
+            "credit_note" | "credit" | "hyvityslasku" => Some(Self::CreditNote),
+            _ => None,
+        }
+    }
+}
+
+/// How finalizing an invoice interacts with the statutory double-entry ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceBookingMode {
+    /// Finalize invoice and save PDF only (typical for cash-basis *maksuperuste* bookkeeping).
+    None,
+    /// Finalize invoice and create a pending `MY` staging draft with the PDF attached for review.
+    #[default]
+    StageVoucher,
+    /// Finalize invoice, embed the PDF in the SHA-256 receipt vault, and commit an immutable `MY` voucher.
+    CommitVoucher,
+}
+
+impl InvoiceBookingMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "pdf" | "pdf_only" | "cash" => Some(Self::None),
+            "stage" | "stage_voucher" | "draft" => Some(Self::StageVoucher),
+            "commit" | "commit_voucher" | "direct" => Some(Self::CommitVoucher),
+            _ => None,
+        }
+    }
+}
+
+// =============================================================================
+// Finnish Reference Numbers (Kotimainen viitenumero & ISO 11649 RF)
+// =============================================================================
+
+/// Compute a Finnish domestic reference number (*kotimainen viitenumero*) from a numeric base.
+///
+/// The base must contain 3..=19 ASCII digits and must not be all zeros (leading zeros are stripped
+/// unless stripping would leave fewer than 3 digits). Appends the 7-3-1 weighted Mod-10 check digit.
+pub fn compute_finnish_reference(base: &str) -> Result<String, DomainError> {
+    let digits: String = base.chars().filter(|c| !c.is_whitespace()).collect();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
+    }
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
+    }
+    let normalized = if trimmed.len() >= 3 {
+        trimmed.to_string()
+    } else if digits.len() >= 3 {
+        digits
+    } else {
+        return Err(DomainError::InvalidFinnishReference(format!(
+            "base '{base}' must be at least 3 digits (e.g. 1001)"
+        )));
+    };
+    if normalized.len() > 19 {
+        return Err(DomainError::InvalidFinnishReference(format!(
+            "base '{base}' exceeds 19 digits"
+        )));
+    }
+
+    let check = finnish_ref_check_digit(&normalized);
+    Ok(format!("{normalized}{check}"))
+}
+
+fn finnish_ref_check_digit(base_digits: &str) -> u8 {
+    const WEIGHTS: [u32; 3] = [7, 3, 1];
+    let sum: u32 = base_digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| u32::from(b - b'0') * WEIGHTS[i % 3])
+        .sum();
+    ((10 - (sum % 10)) % 10) as u8
+}
+
+/// Strip spaces and validate a Finnish domestic reference number (4..=20 digits + valid 7-3-1 check digit).
+pub fn normalize_finnish_reference(raw: &str) -> Result<String, DomainError> {
+    let digits: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if digits.len() < 4
+        || digits.len() > 20
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || digits.bytes().all(|b| b == b'0')
+    {
+        return Err(DomainError::InvalidFinnishReference(raw.to_string()));
+    }
+    let (base, last) = digits.split_at(digits.len() - 1);
+    let expected = finnish_ref_check_digit(base);
+    let actual = last.as_bytes()[0] - b'0';
+    if actual != expected {
+        return Err(DomainError::InvalidFinnishReference(raw.to_string()));
+    }
+    // Strip leading zeros while keeping at least 4 digits
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.len() >= 4 {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(digits)
+    }
+}
+
+/// Validate a Finnish domestic reference number.
+pub fn validate_finnish_reference(raw: &str) -> bool {
+    normalize_finnish_reference(raw).is_ok()
+}
+
+/// Format a Finnish domestic reference number in traditional right-aligned groups of 5 digits
+/// (e.g. `"1234561"` -> `"12 34561"`).
+pub fn format_finnish_reference(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut rev_grouped = String::with_capacity(digits.len() + digits.len() / 5);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 5 == 0 {
+            rev_grouped.push(' ');
+        }
+        rev_grouped.push(ch);
+    }
+    rev_grouped.chars().rev().collect()
+}
+
+/// Streaming ISO 7064 Mod 97-10 remainder for an uppercase alphanumeric string (`A=10..Z=35`).
+fn iso7064_mod97(alnum: &str) -> Option<u32> {
+    let mut rem: u32 = 0;
+    for b in alnum.bytes() {
+        if b.is_ascii_digit() {
+            rem = (rem * 10 + u32::from(b - b'0')) % 97;
+        } else if b.is_ascii_uppercase() {
+            let val = u32::from(b - b'A') + 10;
+            rem = (rem * 100 + val) % 97;
+        } else {
+            return None;
+        }
+    }
+    Some(rem)
+}
+
+/// Compute an ISO 11649 `RF` creditor reference from a base string (1..=21 ASCII alphanumeric chars).
+pub fn compute_rf_reference(base: &str) -> Result<String, DomainError> {
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.is_empty()
+        || cleaned.len() > 21
+        || !cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(DomainError::InvalidRfReference(base.to_string()));
+    }
+    let rearranged = format!("{cleaned}RF00");
+    let rem = iso7064_mod97(&rearranged)
+        .ok_or_else(|| DomainError::InvalidRfReference(base.to_string()))?;
+    let check = 98 - rem;
+    Ok(format!("RF{check:02}{cleaned}"))
+}
+
+/// Convert a numeric base into a Finnish domestic reference number first, then wrap it in an ISO 11649 `RF` reference
+/// (standard Finnish banking practice so both domestic and SEPA systems verify the same reference).
+pub fn finnish_to_rf_reference(base: &str) -> Result<String, DomainError> {
+    let fi_ref = compute_finnish_reference(base)?;
+    compute_rf_reference(&fi_ref)
+}
+
+/// Strip spaces, uppercase, and validate an ISO 11649 `RF` creditor reference.
+pub fn normalize_rf_reference(raw: &str) -> Result<String, DomainError> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.len() < 5
+        || cleaned.len() > 25
+        || !cleaned.starts_with("RF")
+        || !cleaned.as_bytes()[2..4].iter().all(|b| b.is_ascii_digit())
+        || !cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(DomainError::InvalidRfReference(raw.to_string()));
+    }
+    let rearranged = format!("{}{}", &cleaned[4..], &cleaned[0..4]);
+    let rem = iso7064_mod97(&rearranged)
+        .ok_or_else(|| DomainError::InvalidRfReference(raw.to_string()))?;
+    if rem != 1 {
+        return Err(DomainError::InvalidRfReference(raw.to_string()));
+    }
+    Ok(cleaned)
+}
+
+/// Validate an ISO 11649 `RF` creditor reference.
+pub fn validate_rf_reference(raw: &str) -> bool {
+    normalize_rf_reference(raw).is_ok()
+}
+
+/// Format an `RF` creditor reference in left-aligned groups of 4 characters (e.g. `RF18 5390 0754 7034`).
+pub fn format_rf_reference(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    group_left(&cleaned, 4)
+}
+
+fn group_left(s: &str, group_size: usize) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / group_size);
+    for (idx, ch) in s.chars().enumerate() {
+        if idx > 0 && idx % group_size == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Generate a valid reference number from an invoice number in the requested format.
+///
+/// Invoice numbers below 100 are offset by `+ 1000` (or left-padded if >= 100) so the domestic base
+/// always satisfies the 3-digit minimum required by Finnish banks.
+pub fn generate_invoice_reference(
+    invoice_number: i64,
+    format: ReferenceFormat,
+) -> Result<String, DomainError> {
+    if invoice_number <= 0 {
+        return Err(DomainError::InvalidInvoice(
+            "invoice number must be positive".into(),
+        ));
+    }
+    let base = if invoice_number < 100 {
+        format!("{}", 1000 + invoice_number)
+    } else {
+        invoice_number.to_string()
+    };
+    match format {
+        ReferenceFormat::Finnish => compute_finnish_reference(&base),
+        ReferenceFormat::Rf => finnish_to_rf_reference(&base),
+    }
+}
+
+/// Normalize and validate a reference number according to its format (auto-detecting `RF` prefix if needed).
+pub fn normalize_reference(raw: &str, format: ReferenceFormat) -> Result<String, DomainError> {
+    match format {
+        ReferenceFormat::Finnish => normalize_finnish_reference(raw),
+        ReferenceFormat::Rf => normalize_rf_reference(raw),
+    }
+}
+
+/// Format either a Finnish domestic or ISO `RF` reference for human readability.
+pub fn format_reference_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_uppercase().starts_with("RF") {
+        format_rf_reference(trimmed)
+    } else {
+        format_finnish_reference(trimmed)
+    }
+}
+
+// =============================================================================
+// Finnish IBAN & VAT ID Helpers
+// =============================================================================
+
+/// Strip spaces, uppercase, and validate a Finnish IBAN (`FI` + 16 digits with ISO 7064 Mod-97 check).
+pub fn normalize_finnish_iban(raw: &str) -> Result<String, DomainError> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.len() != 18
+        || !cleaned.starts_with("FI")
+        || !cleaned.as_bytes()[2..].iter().all(|b| b.is_ascii_digit())
+    {
+        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+    }
+    let rearranged = format!("{}{}", &cleaned[4..], &cleaned[0..4]);
+    let rem = iso7064_mod97(&rearranged)
+        .ok_or_else(|| DomainError::InvalidFinnishIban(raw.to_string()))?;
+    if rem != 1 {
+        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+    }
+    Ok(cleaned)
+}
+
+/// Validate a Finnish IBAN.
+pub fn validate_finnish_iban(raw: &str) -> bool {
+    normalize_finnish_iban(raw).is_ok()
+}
+
+/// Format an IBAN in groups of 4 characters (e.g. `FI21 1234 5600 0007 85`).
+pub fn format_iban(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    group_left(&cleaned, 4)
+}
+
+/// Derive a Finnish EU VAT ID (`FI12345678`) from a standard Finnish Business ID (*Y-tunnus*, e.g. `1234567-8`).
+pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
+    let digits: String = business_id.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 8 {
+        Some(format!("FI{digits}"))
+    } else {
+        None
+    }
+}
+
+// =============================================================================
+// Finnish Virtual Barcode (Virtuaaliviivakoodi — Finance Finland / FKL v4 & v5)
+// =============================================================================
+
+fn format_barcode_amount(amount: Decimal) -> Result<(String, String), DomainError> {
+    let rounded = round_eur(amount);
+    if rounded.is_sign_negative() {
+        return Err(DomainError::InvalidVirtualBarcode(
+            "virtual barcode amount cannot be negative".into(),
+        ));
+    }
+    let max_supported = Decimal::new(99_999_999, 2); // 999 999.99 EUR
+    if rounded > max_supported {
+        // Per FKL Bank Bar Code Guide, amounts exceeding 999 999.99 EUR are encoded as zeros.
+        return Ok(("000000".into(), "00".into()));
+    }
+    let scaled = rounded * Decimal::from(100);
+    let total_cents: u64 = scaled
+        .trunc()
+        .to_string()
+        .parse()
+        .map_err(|_| DomainError::InvalidVirtualBarcode("invalid EUR cents".into()))?;
+    let euros = total_cents / 100;
+    let cents = total_cents % 100;
+    Ok((format!("{euros:06}"), format!("{cents:02}")))
+}
+
+fn format_barcode_due_date(due_date: Option<NaiveDate>) -> String {
+    match due_date {
+        Some(d) => format!(
+            "{:02}{:02}{:02}",
+            d.year().rem_euclid(100),
+            d.month(),
+            d.day()
+        ),
+        None => "000000".into(),
+    }
+}
+
+/// Build a 54-digit Finnish **Version 4** virtual barcode (*virtuaaliviivakoodi*) for a domestic
+/// Finnish reference number.
+///
+/// Layout (54 digits): `4` + 16-digit IBAN numeric + 6-digit euros + 2-digit cents + `000` +
+/// 20-digit zero-padded reference + 6-digit `YYMMDD` due date.
+pub fn build_virtual_barcode_v4(
+    iban: &str,
+    amount: Decimal,
+    finnish_reference: &str,
+    due_date: Option<NaiveDate>,
+) -> Result<String, DomainError> {
+    let norm_iban = normalize_finnish_iban(iban)?;
+    let norm_ref = normalize_finnish_reference(finnish_reference)?;
+    let (euros, cents) = format_barcode_amount(amount)?;
+    let date_part = format_barcode_due_date(due_date);
+
+    let code = format!(
+        "4{}{}{}000{:0>20}{}",
+        &norm_iban[2..],
+        euros,
+        cents,
+        norm_ref,
+        date_part
+    );
+    debug_assert_eq!(code.len(), 54);
+    Ok(code)
+}
+
+/// Build a 54-digit Finnish **Version 5** virtual barcode (*virtuaaliviivakoodi*) for a numeric
+/// ISO 11649 `RF` creditor reference.
+///
+/// Layout (54 digits): `5` + 16-digit IBAN numeric + 6-digit euros + 2-digit cents +
+/// 2-digit RF check digits + 21-digit zero-padded numeric RF reference + 6-digit `YYMMDD` due date.
+pub fn build_virtual_barcode_v5(
+    iban: &str,
+    amount: Decimal,
+    rf_reference: &str,
+    due_date: Option<NaiveDate>,
+) -> Result<String, DomainError> {
+    let norm_iban = normalize_finnish_iban(iban)?;
+    let norm_rf = normalize_rf_reference(rf_reference)?;
+    let rf_check = &norm_rf[2..4];
+    let rf_body = &norm_rf[4..];
+    if !rf_body.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DomainError::InvalidVirtualBarcode(
+            "Version 5 virtual barcode requires an all-numeric RF reference body".into(),
+        ));
+    }
+    if rf_body.len() > 21 {
+        return Err(DomainError::InvalidVirtualBarcode(
+            "RF reference body exceeds 21 digits".into(),
+        ));
+    }
+    let (euros, cents) = format_barcode_amount(amount)?;
+    let date_part = format_barcode_due_date(due_date);
+
+    let code = format!(
+        "5{}{}{}{}{:0>21}{}",
+        &norm_iban[2..],
+        euros,
+        cents,
+        rf_check,
+        rf_body,
+        date_part
+    );
+    debug_assert_eq!(code.len(), 54);
+    Ok(code)
+}
+
+/// Build the appropriate 54-digit Finnish virtual barcode (v4 for domestic reference, v5 for numeric RF).
+pub fn build_virtual_barcode(
+    iban: &str,
+    amount: Decimal,
+    reference: &str,
+    due_date: Option<NaiveDate>,
+) -> Result<String, DomainError> {
+    let trimmed = reference.trim();
+    if trimmed.to_ascii_uppercase().starts_with("RF") {
+        build_virtual_barcode_v5(iban, amount, trimmed, due_date)
+    } else {
+        build_virtual_barcode_v4(iban, amount, trimmed, due_date)
+    }
+}
+
+// =============================================================================
+// ISO/IEC 15417 Code 128 Set C Barcode Encoder (for 54-digit Finnish Barcodes)
+// =============================================================================
+
+/// Exact ISO/IEC 15417 Code 128 module width patterns for symbols `0..=105` (6 modules: B S B S B S, sum = 11).
+const CODE128_PATTERNS: [&[u8; 6]; 106] = [
+    b"212222", b"222122", b"222221", b"121223", b"121322", b"131222", b"122213", b"122312",
+    b"132212", b"221213", b"221312", b"231212", b"112232", b"122132", b"122231", b"113222",
+    b"123122", b"123221", b"223211", b"221132", b"221231", b"213212", b"223112", b"312131",
+    b"311222", b"321122", b"321221", b"312212", b"322112", b"322211", b"212123", b"212321",
+    b"232121", b"111323", b"131123", b"131321", b"112313", b"132113", b"132311", b"211313",
+    b"231113", b"231311", b"112133", b"112331", b"132131", b"113123", b"113321", b"133121",
+    b"313121", b"211331", b"231131", b"213113", b"213311", b"213131", b"311123", b"311321",
+    b"331121", b"312113", b"312311", b"332111", b"314111", b"221411", b"431111", b"111224",
+    b"111422", b"121124", b"121421", b"141122", b"141221", b"112214", b"112412", b"122114",
+    b"122411", b"142112", b"142211", b"241211", b"221114", b"413111", b"241112", b"134111",
+    b"111242", b"121142", b"121241", b"114212", b"124112", b"124211", b"411212", b"421112",
+    b"421211", b"212141", b"214121", b"412121", b"111143", b"111341", b"131141", b"114113",
+    b"114311", b"411113", b"411311", b"113141", b"114131", b"311141", b"411131", b"211412",
+    b"211214", b"211232",
+];
+
+/// Code 128 Stop pattern (symbol 106: B S B S B S B, sum = 13 modules).
+const CODE128_STOP_PATTERN: &[u8; 7] = b"2331112";
+const CODE128_START_C: u32 = 105;
+
+/// A single black vertical bar in a Code 128 barcode, measured in integer module units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarcodeBar {
+    /// Horizontal offset from the left edge of the quiet zone (in modules).
+    pub x_modules: u32,
+    /// Width of the black bar (in modules, `1..=4`).
+    pub width_modules: u32,
+}
+
+/// Encoded ISO/IEC 15417 Code 128 Set C vector barcode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code128Barcode {
+    pub data: String,
+    pub quiet_zone_modules: u32,
+    pub total_modules: u32,
+    pub bars: Vec<BarcodeBar>,
+}
+
+impl Code128Barcode {
+    /// Render a crisp, scalable vector SVG (100% pure black bars on white background) suitable for
+    /// desktop preview or embedding.
+    pub fn to_svg(&self, height_px: u32) -> String {
+        let mut svg = String::with_capacity(self.bars.len() * 44 + 200);
+        let _ = write!(
+            svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" preserveAspectRatio="none" role="img" aria-label="Virtuaaliviivakoodi {}">"##,
+            self.total_modules, height_px, self.data
+        );
+        let _ = write!(
+            svg,
+            r##"<rect x="0" y="0" width="{}" height="{}" fill="#ffffff"/>"##,
+            self.total_modules, height_px
+        );
+        for bar in &self.bars {
+            let _ = write!(
+                svg,
+                r##"<rect x="{}" y="0" width="{}" height="{}" fill="#000000"/>"##,
+                bar.x_modules, bar.width_modules, height_px
+            );
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+}
+
+/// Encode an even-length string of ASCII digits (such as a 54-digit Finnish virtual barcode)
+/// using ISO/IEC 15417 **Code 128 Set C** with 10-module quiet zones on both sides.
+pub fn encode_code128c(digits: &str) -> Result<Code128Barcode, DomainError> {
+    let bytes = digits.as_bytes();
+    if bytes.is_empty() || (bytes.len() & 1) != 0 || !bytes.iter().all(u8::is_ascii_digit) {
+        return Err(DomainError::InvalidBarcodeData(
+            "Code 128C requires a non-empty even-length string of ASCII digits".into(),
+        ));
+    }
+
+    let pair_count = bytes.len() / 2;
+    let mut symbols: Vec<usize> = Vec::with_capacity(pair_count + 2);
+    symbols.push(CODE128_START_C as usize);
+
+    let mut weighted_sum: u32 = CODE128_START_C;
+    for idx in 0..pair_count {
+        let val = u32::from(bytes[idx * 2] - b'0') * 10 + u32::from(bytes[idx * 2 + 1] - b'0');
+        symbols.push(val as usize);
+        weighted_sum += ((idx as u32) + 1) * val;
+    }
+    let check_symbol = (weighted_sum % 103) as usize;
+    symbols.push(check_symbol);
+
+    let quiet_zone = 10u32;
+    let mut x = quiet_zone;
+    let mut bars = Vec::with_capacity(symbols.len() * 3 + 4);
+
+    for sym in symbols {
+        let pat = CODE128_PATTERNS[sym];
+        for (i, &w_byte) in pat.iter().enumerate() {
+            let w = u32::from(w_byte - b'0');
+            if i % 2 == 0 {
+                bars.push(BarcodeBar {
+                    x_modules: x,
+                    width_modules: w,
+                });
+            }
+            x += w;
+        }
+    }
+
+    // Stop symbol (7 runs: B S B S B S B)
+    for (i, &w_byte) in CODE128_STOP_PATTERN.iter().enumerate() {
+        let w = u32::from(w_byte - b'0');
+        if i % 2 == 0 {
+            bars.push(BarcodeBar {
+                x_modules: x,
+                width_modules: w,
+            });
+        }
+        x += w;
+    }
+
+    let total_modules = x + quiet_zone;
+    Ok(Code128Barcode {
+        data: digits.to_string(),
+        quiet_zone_modules: quiet_zone,
+        total_modules,
+        bars,
+    })
+}
+
+// =============================================================================
+// Contacts & Invoices Domain Models
+// =============================================================================
+
+/// Input payload for creating or updating a saved customer/contact (*asiakas*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactInput {
+    pub name: String,
+    pub business_id: Option<String>,
+    pub street_address: Option<String>,
+    pub postal_code: Option<String>,
+    pub city: Option<String>,
+    pub country: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub reference_note: Option<String>,
+    pub payment_terms_days: Option<i64>,
+}
+
+/// Saved customer/buyer record stored in the `.kirja` ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: String,
+    pub name: String,
+    pub business_id: Option<String>,
+    pub street_address: Option<String>,
+    pub postal_code: Option<String>,
+    pub city: Option<String>,
+    pub country: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub reference_note: Option<String>,
+    pub payment_terms_days: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Input line item for creating or updating a draft invoice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceLineInput {
+    pub description: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub quantity: Decimal,
+    pub unit: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub unit_price_net: Decimal,
+    pub vat_code: Option<String>,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    pub account_code: String,
+}
+
+/// Persisted invoice line item with exact `Decimal` EUR calculations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceLine {
+    pub id: String,
+    pub line_no: i64,
+    pub description: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub quantity: Decimal,
+    pub unit: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub unit_price_net: Decimal,
+    pub vat_code: Option<String>,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    pub account_code: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub line_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub line_vat: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub line_gross: Decimal,
+}
+
+impl InvoiceLineInput {
+    /// Compute canonical exact `Decimal` `(line_net, line_vat, line_gross)` for this line item.
+    pub fn compute_amounts(&self) -> Result<(Decimal, Decimal, Decimal), DomainError> {
+        if self.description.trim().is_empty() {
+            return Err(DomainError::InvalidInvoice(
+                "invoice line description cannot be empty".into(),
+            ));
+        }
+        if self.quantity <= Decimal::ZERO {
+            return Err(DomainError::InvalidInvoice(format!(
+                "line '{}' quantity must be > 0",
+                self.description
+            )));
+        }
+        if self.unit_price_net < Decimal::ZERO {
+            return Err(DomainError::InvalidInvoice(format!(
+                "line '{}' unit price cannot be negative",
+                self.description
+            )));
+        }
+        if self.vat_rate < Decimal::ZERO || self.vat_rate > Decimal::from(100) {
+            return Err(DomainError::InvalidInvoice(format!(
+                "line '{}' has invalid VAT rate {}",
+                self.description, self.vat_rate
+            )));
+        }
+        if self.account_code.trim().is_empty() {
+            return Err(DomainError::InvalidInvoice(format!(
+                "line '{}' must specify a revenue account code",
+                self.description
+            )));
+        }
+        let raw_net = self
+            .quantity
+            .checked_mul(self.unit_price_net)
+            .ok_or(DomainError::ArithmeticOverflow)?;
+        let line_net = round_eur(raw_net);
+        let line_vat = compute_vat_from_net(line_net, self.vat_rate);
+        let line_gross = line_net
+            .checked_add(line_vat)
+            .ok_or(DomainError::ArithmeticOverflow)?;
+        Ok((line_net, line_vat, round_eur(line_gross)))
+    }
+}
+
+/// Input payload for creating or updating a mutable draft invoice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceInput {
+    pub fiscal_year_id: String,
+    /// Optional explicit invoice number; automatically assigned sequentially when `None`.
+    pub invoice_number: Option<i64>,
+    #[serde(default)]
+    pub kind: InvoiceKind,
+    pub credits_invoice_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub buyer_name: String,
+    pub buyer_business_id: Option<String>,
+    pub buyer_address: Option<String>,
+    pub buyer_postal_code: Option<String>,
+    pub buyer_city: Option<String>,
+    pub buyer_country: Option<String>,
+    pub buyer_email: Option<String>,
+    pub issue_date: NaiveDate,
+    pub due_date: NaiveDate,
+    pub delivery_date: Option<NaiveDate>,
+    pub payment_terms_days: i64,
+    pub late_interest_pct: Option<String>,
+    pub our_reference: Option<String>,
+    pub your_reference: Option<String>,
+    #[serde(default)]
+    pub reference_format: ReferenceFormat,
+    /// Optional explicit reference number; generated automatically from `invoice_number` when `None`.
+    pub reference_number: Option<String>,
+    /// Receivable or bank account debited when booking the sales voucher (e.g. `"1701"` or `"1910"`).
+    pub receivable_account_code: String,
+    pub notes: Option<String>,
+    pub lines: Vec<InvoiceLineInput>,
+}
+
+/// VAT summary row grouped by rate (for Finnish *ALV-erittely* on invoices).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceVatBreakdown {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub net_amount: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_amount: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub gross_amount: Decimal,
+}
+
+/// Persisted Finnish sales invoice or credit note (*lasku* / *hyvityslasku*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invoice {
+    pub id: String,
+    pub fiscal_year_id: String,
+    pub invoice_number: i64,
+    pub status: InvoiceStatus,
+    pub kind: InvoiceKind,
+    pub credits_invoice_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub buyer_name: String,
+    pub buyer_business_id: Option<String>,
+    pub buyer_address: Option<String>,
+    pub buyer_postal_code: Option<String>,
+    pub buyer_city: Option<String>,
+    pub buyer_country: Option<String>,
+    pub buyer_email: Option<String>,
+    pub issue_date: NaiveDate,
+    pub due_date: NaiveDate,
+    pub delivery_date: Option<NaiveDate>,
+    pub payment_terms_days: i64,
+    pub late_interest_pct: Option<String>,
+    pub our_reference: Option<String>,
+    pub your_reference: Option<String>,
+    pub reference_format: ReferenceFormat,
+    pub reference_number: String,
+    pub virtual_barcode: Option<String>,
+    pub receivable_account_code: String,
+    pub notes: Option<String>,
+    pub voucher_id: Option<String>,
+    pub staged_voucher_id: Option<String>,
+    pub receipt_id: Option<String>,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub subtotal_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_vat: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_gross: Decimal,
+    pub issued_at: Option<DateTime<Utc>>,
+    pub paid_at: Option<NaiveDate>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub lines: Vec<InvoiceLine>,
+}
+
+impl Invoice {
+    /// Human-readable display title (e.g. `"Lasku #1001"` or `"Hyvityslasku #1002"`).
+    pub fn display_title(&self) -> String {
+        match self.kind {
+            InvoiceKind::Invoice => format!("Lasku #{}", self.invoice_number),
+            InvoiceKind::CreditNote => format!("Hyvityslasku #{}", self.invoice_number),
+        }
+    }
+
+    /// Suggested canonical filename for exporting or attaching the generated invoice PDF.
+    pub fn pdf_filename(&self) -> String {
+        match self.kind {
+            InvoiceKind::Invoice => format!("lasku-{}.pdf", self.invoice_number),
+            InvoiceKind::CreditNote => format!("hyvityslasku-{}.pdf", self.invoice_number),
+        }
+    }
+
+    /// Formatted reference number ready for display on PDFs and UI.
+    pub fn formatted_reference(&self) -> String {
+        format_reference_display(&self.reference_number)
+    }
+
+    /// Group invoice line amounts by VAT rate for Finnish statutory *ALV-erittely*.
+    pub fn vat_breakdown(&self) -> Vec<InvoiceVatBreakdown> {
+        let mut by_rate: BTreeMap<Decimal, (Decimal, Decimal, Decimal)> = BTreeMap::new();
+        for line in &self.lines {
+            let rate = line.vat_rate.normalize();
+            let entry =
+                by_rate
+                    .entry(rate)
+                    .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
+            entry.0 += line.line_net;
+            entry.1 += line.line_vat;
+            entry.2 += line.line_gross;
+        }
+        by_rate
+            .into_iter()
+            .map(
+                |(vat_rate, (net_amount, vat_amount, gross_amount))| InvoiceVatBreakdown {
+                    vat_rate,
+                    net_amount: round_eur(net_amount),
+                    vat_amount: round_eur(vat_amount),
+                    gross_amount: round_eur(gross_amount),
+                },
+            )
+            .collect()
+    }
+
+    /// Build a balanced double-entry `MY` sales voucher (or reversing credit-note voucher) from this invoice.
+    ///
+    /// - Standard invoice: Debit `receivable_account_code` (`total_gross`), Credit each revenue account
+    ///   (`line_net`, tagged with `vat_code`/`vat_rate`/`vat_amount`), and Credit the VAT payable
+    ///   account (`2939` or the `vat_code`'s `vat_account_code`) for aggregated positive VAT.
+    /// - Credit note: sides are flipped cleanly (Credit `receivable_account_code`, Debit revenue & VAT).
+    pub fn build_sales_voucher_draft(
+        &self,
+        vat_codes: &HashMap<String, VatCode>,
+        default_vat_payable_account: &str,
+        series_code: &str,
+    ) -> Result<VoucherDraft, DomainError> {
+        if self.total_gross <= Decimal::ZERO {
+            return Err(DomainError::InvalidInvoice(
+                "cannot build sales voucher for a zero-total invoice".into(),
+            ));
+        }
+
+        let is_credit_note = self.kind == InvoiceKind::CreditNote;
+        let mut lines = Vec::new();
+
+        // 1. Receivable / bank line for total gross
+        let rec_desc = format!("{} — {}", self.display_title(), self.buyer_name);
+        let receivable_line = if is_credit_note {
+            VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
+                .with_description(rec_desc)
+        } else {
+            VoucherLineDraft::debit(&self.receivable_account_code, self.total_gross)
+                .with_description(rec_desc)
+        };
+        lines.push(receivable_line);
+
+        // 2. Revenue lines + aggregate VAT per VAT payable account
+        let mut vat_by_account: BTreeMap<String, Decimal> = BTreeMap::new();
+        for item in &self.lines {
+            if item.line_net <= Decimal::ZERO {
+                continue;
+            }
+            let mut rev_line = if is_credit_note {
+                VoucherLineDraft::debit(&item.account_code, item.line_net)
+            } else {
+                VoucherLineDraft::credit(&item.account_code, item.line_net)
+            }
+            .with_description(item.description.clone());
+
+            if let Some(ref vc) = item.vat_code {
+                rev_line = rev_line.with_vat(vc.clone(), item.vat_rate, item.line_vat);
+            }
+            lines.push(rev_line);
+
+            if item.line_vat > Decimal::ZERO {
+                let vat_acc = item
+                    .vat_code
+                    .as_deref()
+                    .and_then(|code| vat_codes.get(code))
+                    .and_then(|v| v.vat_account_code.clone())
+                    .unwrap_or_else(|| default_vat_payable_account.to_string());
+                *vat_by_account.entry(vat_acc).or_insert(Decimal::ZERO) += item.line_vat;
+            }
+        }
+
+        // 3. Aggregated VAT liability lines
+        for (vat_acc, vat_sum) in vat_by_account {
+            let rounded_vat = round_eur(vat_sum);
+            if rounded_vat > Decimal::ZERO {
+                let vat_desc = format!("ALV — {}", self.display_title());
+                let vat_line = if is_credit_note {
+                    VoucherLineDraft::debit(vat_acc, rounded_vat).with_description(vat_desc)
+                } else {
+                    VoucherLineDraft::credit(vat_acc, rounded_vat).with_description(vat_desc)
+                };
+                lines.push(vat_line);
+            }
+        }
+
+        Ok(VoucherDraft {
+            fiscal_year_id: self.fiscal_year_id.clone(),
+            series_code: series_code.to_string(),
+            entry_date: self.issue_date,
+            description: format!("{} — {}", self.display_title(), self.buyer_name),
+            reference: Some(self.reference_number.clone()),
+            corrects_voucher_id: None,
+            lines,
+        })
+    }
+
+    /// Build a draft [`InvoiceInput`] for a full credit note (*hyvityslasku*) reversing this invoice.
+    pub fn build_credit_note_input(
+        &self,
+        issue_date: NaiveDate,
+        notes: Option<String>,
+    ) -> InvoiceInput {
+        let default_note = format!(
+            "Hyvitys laskulle #{} (alkuperäinen viite {}).",
+            self.invoice_number,
+            self.formatted_reference()
+        );
+        InvoiceInput {
+            fiscal_year_id: self.fiscal_year_id.clone(),
+            invoice_number: None,
+            kind: InvoiceKind::CreditNote,
+            credits_invoice_id: Some(self.id.clone()),
+            contact_id: self.contact_id.clone(),
+            buyer_name: self.buyer_name.clone(),
+            buyer_business_id: self.buyer_business_id.clone(),
+            buyer_address: self.buyer_address.clone(),
+            buyer_postal_code: self.buyer_postal_code.clone(),
+            buyer_city: self.buyer_city.clone(),
+            buyer_country: self.buyer_country.clone(),
+            buyer_email: self.buyer_email.clone(),
+            issue_date,
+            due_date: issue_date,
+            delivery_date: self.delivery_date,
+            payment_terms_days: 0,
+            late_interest_pct: None,
+            our_reference: self.our_reference.clone(),
+            your_reference: self.your_reference.clone(),
+            reference_format: self.reference_format,
+            reference_number: None,
+            receivable_account_code: self.receivable_account_code.clone(),
+            notes: Some(notes.unwrap_or(default_note)),
+            lines: self
+                .lines
+                .iter()
+                .map(|l| InvoiceLineInput {
+                    description: l.description.clone(),
+                    quantity: l.quantity,
+                    unit: l.unit.clone(),
+                    unit_price_net: l.unit_price_net,
+                    vat_code: l.vat_code.clone(),
+                    vat_rate: l.vat_rate,
+                    account_code: l.account_code.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::str::FromStr;
+
+    fn dec(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn finnish_reference_number_generation_validation_and_formatting() {
+        // Known Finnish 7-3-1 test vectors
+        assert_eq!(compute_finnish_reference("123").unwrap(), "1232");
+        assert_eq!(compute_finnish_reference("1000").unwrap(), "10003");
+        assert_eq!(compute_finnish_reference("123456").unwrap(), "1234561");
+        assert_eq!(compute_finnish_reference("1001").unwrap(), "10016");
+
+        assert!(validate_finnish_reference("1232"));
+        assert!(validate_finnish_reference("12 34561"));
+        assert!(!validate_finnish_reference("1233")); // bad check digit
+        assert!(!validate_finnish_reference("0000")); // all zeros
+        assert!(!validate_finnish_reference("123")); // too short (< 4)
+
+        assert_eq!(format_finnish_reference("1234561"), "12 34561");
+        assert_eq!(format_finnish_reference("10003"), "10003");
+        assert_eq!(format_finnish_reference("12345678901"), "1 23456 78901");
+    }
+
+    #[test]
+    fn iso_11649_rf_reference_generation_and_validation() {
+        // Official ISO 11649 example
+        assert_eq!(
+            compute_rf_reference("539007547034").unwrap(),
+            "RF18539007547034"
+        );
+        assert!(validate_rf_reference("RF18 5390 0754 7034"));
+        assert!(!validate_rf_reference("RF19 5390 0754 7034"));
+        assert_eq!(
+            format_rf_reference("RF18539007547034"),
+            "RF18 5390 0754 7034"
+        );
+
+        // Finnish base -> domestic ref -> RF ref
+        let rf = finnish_to_rf_reference("123456").unwrap();
+        assert!(rf.ends_with("1234561"));
+        assert!(validate_rf_reference(&rf));
+    }
+
+    #[test]
+    fn finnish_iban_and_vat_id_validation() {
+        // Official Finance Finland (FKL) example IBANs
+        assert_eq!(
+            normalize_finnish_iban("FI21 1234 5600 0007 85").unwrap(),
+            "FI2112345600000785"
+        );
+        assert!(validate_finnish_iban("FI49 5000 9420 0287 30"));
+        assert!(!validate_finnish_iban("FI22 1234 5600 0007 85")); // bad checksum
+        assert!(!validate_finnish_iban("DE89 3704 0044 0532 0130 00")); // not FI
+
+        assert_eq!(format_iban("FI2112345600000785"), "FI21 1234 5600 0007 85");
+        assert_eq!(derive_fi_vat_id("1234567-8").as_deref(), Some("FI12345678"));
+    }
+
+    #[test]
+    fn finnish_virtual_barcode_v4_and_v5_exact_54_digits() {
+        // Version 4 (domestic Finnish reference)
+        let due = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+        let v4 = build_virtual_barcode_v4(
+            "FI21 1234 5600 0007 85",
+            dec("1255.50"),
+            "12 34561",
+            Some(due),
+        )
+        .unwrap();
+        assert_eq!(v4.len(), 54);
+        assert_eq!(v4, "421123456000007850012555000000000000000001234561260630");
+
+        // Version 5 (ISO 11649 RF numeric reference)
+        let v5 = build_virtual_barcode_v5(
+            "FI21 1234 5600 0007 85",
+            dec("482.00"),
+            "RF18 5390 0754 7034",
+            Some(due),
+        )
+        .unwrap();
+        assert_eq!(v5.len(), 54);
+        assert_eq!(v5, "521123456000007850004820018000000000539007547034260630");
+
+        // Unified dispatcher detects v4 vs v5 automatically
+        assert_eq!(
+            build_virtual_barcode("FI2112345600000785", dec("1255.50"), "1234561", Some(due))
+                .unwrap(),
+            v4
+        );
+        assert_eq!(
+            build_virtual_barcode(
+                "FI2112345600000785",
+                dec("482.00"),
+                "RF18539007547034",
+                Some(due)
+            )
+            .unwrap(),
+            v5
+        );
+    }
+
+    #[test]
+    fn code128_table_satisfies_iso15417_invariants_and_encodes_54_digits() {
+        // Verify every single one of the 106 patterns is unique, sums to 11, and has even bar parity
+        let mut seen = HashSet::new();
+        for (sym, pat) in CODE128_PATTERNS.iter().enumerate() {
+            assert!(
+                seen.insert(*pat),
+                "duplicate Code 128 pattern at symbol {sym}"
+            );
+            let widths: Vec<u32> = pat.iter().map(|b| u32::from(b - b'0')).collect();
+            assert!(
+                widths.iter().all(|&w| (1..=4).contains(&w)),
+                "invalid width in symbol {sym}"
+            );
+            assert_eq!(widths.iter().sum::<u32>(), 11, "sum != 11 in symbol {sym}");
+            let bar_sum = widths[0] + widths[2] + widths[4];
+            assert_eq!(bar_sum % 2, 0, "odd bar parity in symbol {sym}");
+        }
+        let stop_sum: u32 = CODE128_STOP_PATTERN
+            .iter()
+            .map(|b| u32::from(b - b'0'))
+            .sum();
+        assert_eq!(stop_sum, 13);
+
+        // Encode a 54-digit Finnish virtual barcode:
+        // 10 (left quiet) + 11 (Start C) + 27*11 (data) + 11 (check) + 13 (Stop) + 10 (right quiet) = 352 modules
+        let bc = encode_code128c("421123456000007850012555000000000000000001234561260630").unwrap();
+        assert_eq!(bc.total_modules, 352);
+        // 1 Start + 27 Data + 1 Check = 29 symbols * 3 bars + 4 bars in Stop = 91 bars
+        assert_eq!(bc.bars.len(), 91);
+        let svg = bc.to_svg(60);
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("viewBox=\"0 0 352 60\""));
+        assert!(svg.ends_with("</svg>"));
+    }
+
+    #[test]
+    fn invoice_line_calculations_and_sales_voucher_zero_sum() {
+        let line1 = InvoiceLineInput {
+            description: "Konsultointi".into(),
+            quantity: dec("10"),
+            unit: "h".into(),
+            unit_price_net: dec("100.00"),
+            vat_code: Some("ALV255".into()),
+            vat_rate: dec("25.5"),
+            account_code: "3000".into(),
+        };
+        let (net, vat, gross) = line1.compute_amounts().unwrap();
+        assert_eq!(net, dec("1000.00"));
+        assert_eq!(vat, dec("255.00"));
+        assert_eq!(gross, dec("1255.00"));
+
+        let inv = Invoice {
+            id: "inv-1".into(),
+            fiscal_year_id: "fy-2026".into(),
+            invoice_number: 1001,
+            status: InvoiceStatus::Issued,
+            kind: InvoiceKind::Invoice,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Asiakas Oy".into(),
+            buyer_business_id: Some("2345678-9".into()),
+            buyer_address: Some("Esimerkkikatu 1".into()),
+            buyer_postal_code: Some("00100".into()),
+            buyer_city: Some("Helsinki".into()),
+            buyer_country: Some("Suomi".into()),
+            buyer_email: None,
+            issue_date: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(2026, 4, 15).unwrap(),
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: Some("11.5".into()),
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: "10016".into(),
+            virtual_barcode: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            voucher_id: None,
+            staged_voucher_id: None,
+            receipt_id: None,
+            subtotal_net: net,
+            total_vat: vat,
+            total_gross: gross,
+            issued_at: Some(Utc::now()),
+            paid_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            lines: vec![InvoiceLine {
+                id: "il-1".into(),
+                line_no: 1,
+                description: line1.description,
+                quantity: line1.quantity,
+                unit: line1.unit,
+                unit_price_net: line1.unit_price_net,
+                vat_code: line1.vat_code,
+                vat_rate: line1.vat_rate,
+                account_code: line1.account_code,
+                line_net: net,
+                line_vat: vat,
+                line_gross: gross,
+            }],
+        };
+
+        let mut vat_codes = HashMap::new();
+        vat_codes.insert(
+            "ALV255".into(),
+            VatCode {
+                code: "ALV255".into(),
+                description: "Kotimaan myynti 25,5 %".into(),
+                rate: dec("25.5"),
+                direction: crate::VatDirection::Sales,
+                vat_account_code: Some("2939".into()),
+                is_active: true,
+            },
+        );
+
+        let voucher = inv
+            .build_sales_voucher_draft(&vat_codes, "2939", "MY")
+            .unwrap();
+        assert_eq!(voucher.lines.len(), 3);
+        let debit: Decimal = voucher
+            .lines
+            .iter()
+            .filter(|l| l.side == crate::Side::Debit)
+            .map(|l| l.amount)
+            .sum();
+        let credit: Decimal = voucher
+            .lines
+            .iter()
+            .filter(|l| l.side == crate::Side::Credit)
+            .map(|l| l.amount)
+            .sum();
+        assert_eq!(debit, dec("1255.00"));
+        assert_eq!(credit, dec("1255.00"));
+    }
+}

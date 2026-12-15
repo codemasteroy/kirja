@@ -4,11 +4,14 @@ use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_core::{
-    normalize_eur, validate_account, Account, AccountType, DomainError, FiscalYear,
-    IntegrityCheckReport, IntegrityIssue, Organization, PeriodLock, PeriodStatus, Receipt,
-    ReceiptMeta, ReceiptMimeType, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    build_virtual_barcode, derive_fi_vat_id, format_iban, generate_invoice_reference,
+    normalize_eur, normalize_finnish_iban, normalize_reference, round_eur, validate_account,
+    Account, AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport,
+    IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLine,
+    InvoiceStatus, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt,
+    ReceiptMeta, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -53,6 +56,15 @@ pub struct OpenNewFiscalYearParams {
 pub struct OpenedFiscalYear {
     pub fiscal_year: FiscalYear,
     pub opening_voucher: Option<Voucher>,
+}
+
+/// Result of finalizing a draft invoice into an immutable issued invoice.
+#[derive(Debug, Clone)]
+pub struct FinalizedInvoice {
+    pub invoice: Invoice,
+    pub voucher: Option<Voucher>,
+    pub staged_voucher: Option<StagedVoucher>,
+    pub receipt: Option<ReceiptMeta>,
 }
 
 /// Single-file `.kirja` SQLite repository enforcing Kirjanpitolaki immutability & integrity.
@@ -159,15 +171,27 @@ impl LedgerStore {
         let now = Utc::now().to_rfc3339();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+        let vat_registered = matches!(init.template, TemplateKind::Liikekirjuri);
+        let derived_vat_id = if vat_registered {
+            init.business_id.as_deref().and_then(derive_fi_vat_id)
+        } else {
+            None
+        };
+
         tx.execute(
-            "INSERT INTO organization (id, name, business_id, domicile, template_kind, currency, created_at)
-             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5)",
+            "INSERT INTO organization (
+                 id, name, business_id, domicile, template_kind, currency, created_at,
+                 vat_id, vat_registered, default_payment_terms_days, default_late_interest_pct
+             )
+             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, '11.5')",
             params![
                 init.org_name.trim(),
                 init.business_id.as_deref(),
                 init.domicile.as_deref(),
                 init.template.as_str(),
-                now
+                now,
+                derived_vat_id.as_deref(),
+                i32::from(vat_registered),
             ],
         )?;
 
@@ -226,43 +250,275 @@ impl LedgerStore {
         Ok(Self { conn })
     }
 
-    /// Read organization metadata.
+    fn has_table(&self, name: &str) -> Result<bool, StorageError> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |r| r.get(0),
+        )?;
+        Ok(exists)
+    }
+
+    fn has_column(&self, table: &str, col: &str) -> Result<bool, StorageError> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cols.iter().any(|c| c == col))
+    }
+
+    /// Read organization metadata (compatible with both v4 and read-only legacy v1–v3 `.kirja` files).
     pub fn organization(&self) -> Result<Organization, StorageError> {
-        self.conn
-            .query_row(
-                "SELECT name, business_id, domicile, template_kind, currency, created_at
-                 FROM organization WHERE id = 1",
-                [],
-                |row| {
-                    let template_str: String = row.get(3)?;
-                    let created_str: String = row.get(5)?;
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        template_str,
-                        row.get::<_, String>(4)?,
-                        created_str,
-                    ))
-                },
-            )
-            .map_err(StorageError::from)
-            .and_then(|(name, business_id, domicile, tpl, currency, created)| {
-                let template_kind = TemplateKind::parse(&tpl).ok_or_else(|| {
-                    StorageError::CorruptedData(format!("invalid template_kind: {tpl}"))
-                })?;
-                let created_at = DateTime::parse_from_rfc3339(&created)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .map_err(|e| StorageError::CorruptedData(format!("invalid created_at: {e}")))?;
-                Ok(Organization {
-                    name,
-                    business_id,
-                    domicile,
-                    template_kind,
-                    currency,
-                    created_at,
+        let has_v4 = self.has_column("organization", "iban")?;
+        if has_v4 {
+            self.conn
+                .query_row(
+                    "SELECT name, business_id, domicile, template_kind, currency, created_at,
+                            street_address, postal_code, city, iban, bic, vat_id, vat_registered,
+                            email, phone, default_payment_terms_days, default_late_interest_pct,
+                            invoice_footer
+                     FROM organization WHERE id = 1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, Option<String>>(7)?,
+                            row.get::<_, Option<String>>(8)?,
+                            row.get::<_, Option<String>>(9)?,
+                            row.get::<_, Option<String>>(10)?,
+                            row.get::<_, Option<String>>(11)?,
+                            row.get::<_, i64>(12)? != 0,
+                            row.get::<_, Option<String>>(13)?,
+                            row.get::<_, Option<String>>(14)?,
+                            row.get::<_, i64>(15)?,
+                            row.get::<_, Option<String>>(16)?,
+                            row.get::<_, Option<String>>(17)?,
+                        ))
+                    },
+                )
+                .map_err(StorageError::from)
+                .and_then(
+                    |(
+                        name,
+                        business_id,
+                        domicile,
+                        tpl,
+                        currency,
+                        created,
+                        street_address,
+                        postal_code,
+                        city,
+                        iban,
+                        bic,
+                        vat_id,
+                        vat_registered,
+                        email,
+                        phone,
+                        default_payment_terms_days,
+                        default_late_interest_pct,
+                        invoice_footer,
+                    )| {
+                        let template_kind = TemplateKind::parse(&tpl).ok_or_else(|| {
+                            StorageError::CorruptedData(format!("invalid template_kind: {tpl}"))
+                        })?;
+                        let created_at = DateTime::parse_from_rfc3339(&created)
+                            .map(|dt| dt.with_timezone(&Utc))
+                            .map_err(|e| {
+                                StorageError::CorruptedData(format!("invalid created_at: {e}"))
+                            })?;
+                        Ok(Organization {
+                            name,
+                            business_id,
+                            domicile,
+                            template_kind,
+                            currency,
+                            created_at,
+                            street_address,
+                            postal_code,
+                            city,
+                            iban,
+                            bic,
+                            vat_id,
+                            vat_registered,
+                            email,
+                            phone,
+                            default_payment_terms_days,
+                            default_late_interest_pct,
+                            invoice_footer,
+                        })
+                    },
+                )
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT name, business_id, domicile, template_kind, currency, created_at
+                     FROM organization WHERE id = 1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                        ))
+                    },
+                )
+                .map_err(StorageError::from)
+                .and_then(|(name, business_id, domicile, tpl, currency, created)| {
+                    let template_kind = TemplateKind::parse(&tpl).ok_or_else(|| {
+                        StorageError::CorruptedData(format!("invalid template_kind: {tpl}"))
+                    })?;
+                    let created_at = DateTime::parse_from_rfc3339(&created)
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .map_err(|e| {
+                            StorageError::CorruptedData(format!("invalid created_at: {e}"))
+                        })?;
+                    let vat_registered = matches!(template_kind, TemplateKind::Liikekirjuri);
+                    let vat_id = if vat_registered {
+                        business_id.as_deref().and_then(derive_fi_vat_id)
+                    } else {
+                        None
+                    };
+                    Ok(Organization {
+                        name,
+                        business_id,
+                        domicile,
+                        template_kind,
+                        currency,
+                        created_at,
+                        street_address: None,
+                        postal_code: None,
+                        city: None,
+                        iban: None,
+                        bic: None,
+                        vat_id,
+                        vat_registered,
+                        email: None,
+                        phone: None,
+                        default_payment_terms_days: 14,
+                        default_late_interest_pct: Some("11.5".into()),
+                        invoice_footer: None,
+                    })
                 })
-            })
+        }
+    }
+
+    /// Update organization profile and seller billing details (address, IBAN, BIC, VAT ID, payment terms).
+    pub fn update_organization(
+        &mut self,
+        update: &OrganizationBillingUpdate,
+    ) -> Result<Organization, StorageError> {
+        let mut org = self.organization()?;
+        if let Some(ref name) = update.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(DomainError::InvalidInvoice(
+                    "organization name cannot be empty".into(),
+                )
+                .into());
+            }
+            org.name = trimmed.to_string();
+        }
+        if let Some(ref v) = update.business_id {
+            org.business_id = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.domicile {
+            org.domicile = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.street_address {
+            org.street_address = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.postal_code {
+            org.postal_code = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.city {
+            org.city = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.iban {
+            if let Some(trimmed) = clean_opt(Some(v.as_str())) {
+                let norm = normalize_finnish_iban(&trimmed)?;
+                org.iban = Some(format_iban(&norm));
+            } else {
+                org.iban = None;
+            }
+        }
+        if let Some(ref v) = update.bic {
+            org.bic = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+        }
+        if let Some(ref v) = update.vat_id {
+            org.vat_id = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+        }
+        if let Some(v) = update.vat_registered {
+            org.vat_registered = v;
+        }
+        if let Some(ref v) = update.email {
+            org.email = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.phone {
+            org.phone = clean_opt(Some(v.as_str()));
+        }
+        if let Some(days) = update.default_payment_terms_days {
+            if !(0..=365).contains(&days) {
+                return Err(DomainError::InvalidInvoice(
+                    "default payment terms must be between 0 and 365 days".into(),
+                )
+                .into());
+            }
+            org.default_payment_terms_days = days;
+        }
+        if let Some(ref v) = update.default_late_interest_pct {
+            org.default_late_interest_pct = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.invoice_footer {
+            org.invoice_footer = clean_opt(Some(v.as_str()));
+        }
+
+        self.conn.execute(
+            "UPDATE organization SET
+                name = ?1,
+                business_id = ?2,
+                domicile = ?3,
+                street_address = ?4,
+                postal_code = ?5,
+                city = ?6,
+                iban = ?7,
+                bic = ?8,
+                vat_id = ?9,
+                vat_registered = ?10,
+                email = ?11,
+                phone = ?12,
+                default_payment_terms_days = ?13,
+                default_late_interest_pct = ?14,
+                invoice_footer = ?15
+             WHERE id = 1",
+            params![
+                org.name,
+                org.business_id,
+                org.domicile,
+                org.street_address,
+                org.postal_code,
+                org.city,
+                org.iban,
+                org.bic,
+                org.vat_id,
+                i32::from(org.vat_registered),
+                org.email,
+                org.phone,
+                org.default_payment_terms_days,
+                org.default_late_interest_pct,
+                org.invoice_footer,
+            ],
+        )?;
+
+        self.organization()
     }
 
     /// Insert or update an account in the chart of accounts (e.g. during `.tlk` import or customization).
@@ -1956,16 +2212,39 @@ impl LedgerStore {
 
         let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
 
+        let mut first_receipt_id: Option<String> = None;
         for (filename, mime, bytes) in &staged_receipts {
-            store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+            let meta = store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+            if first_receipt_id.is_none() {
+                first_receipt_id = Some(meta.id);
+            }
         }
 
+        let now_str = Utc::now().to_rfc3339();
         tx.execute(
             "UPDATE staged_vouchers
              SET status = 'committed', committed_voucher_id = ?1, updated_at = ?2
              WHERE id = ?3",
-            params![voucher.id, Utc::now().to_rfc3339(), id],
+            params![voucher.id, now_str, id],
         )?;
+
+        let has_invoices: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoices')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_invoices {
+            tx.execute(
+                "UPDATE invoices
+                 SET voucher_id = ?1,
+                     receipt_id = COALESCE(receipt_id, ?2),
+                     updated_at = ?3
+                 WHERE staged_voucher_id = ?4",
+                params![voucher.id, first_receipt_id, now_str, id],
+            )?;
+        }
 
         tx.commit()?;
         Ok(voucher)
@@ -2254,6 +2533,1152 @@ impl LedgerStore {
             issues,
         })
     }
+
+    // =========================================================================
+    // Contacts / Saved Customers (Asiakkaat)
+    // =========================================================================
+
+    /// List all saved customer contacts ordered alphabetically by name.
+    pub fn list_contacts(&self) -> Result<Vec<Contact>, StorageError> {
+        if !self.has_table("contacts")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, business_id, street_address, postal_code, city, country,
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at
+             FROM contacts
+             ORDER BY name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt
+            .query_map([], map_contact_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Fetch a single saved contact by ID.
+    pub fn get_contact(&self, id: &str) -> Result<Contact, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, name, business_id, street_address, postal_code, city, country,
+                        email, phone, reference_note, payment_terms_days, created_at, updated_at
+                 FROM contacts WHERE id = ?1",
+                [id],
+                map_contact_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(format!("contact '{id}'")))?;
+        row
+    }
+
+    /// Create a new saved customer contact.
+    pub fn create_contact(&mut self, input: &ContactInput) -> Result<Contact, StorageError> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(DomainError::InvalidInvoice("contact name cannot be empty".into()).into());
+        }
+        if let Some(days) = input.payment_terms_days {
+            if !(0..=365).contains(&days) {
+                return Err(DomainError::InvalidInvoice(
+                    "payment terms must be between 0 and 365 days".into(),
+                )
+                .into());
+            }
+        }
+        let id = format!("cust-{}", Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+        let country = clean_opt(input.country.as_deref()).unwrap_or_else(|| "Suomi".into());
+        self.conn.execute(
+            "INSERT INTO contacts (
+                id, name, business_id, street_address, postal_code, city, country,
+                email, phone, reference_note, payment_terms_days, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                id,
+                name,
+                clean_opt(input.business_id.as_deref()),
+                clean_opt(input.street_address.as_deref()),
+                clean_opt(input.postal_code.as_deref()),
+                clean_opt(input.city.as_deref()),
+                country,
+                clean_opt(input.email.as_deref()),
+                clean_opt(input.phone.as_deref()),
+                clean_opt(input.reference_note.as_deref()),
+                input.payment_terms_days,
+                now,
+                now,
+            ],
+        )?;
+        self.get_contact(&id)
+    }
+
+    /// Update an existing saved customer contact.
+    pub fn update_contact(
+        &mut self,
+        id: &str,
+        input: &ContactInput,
+    ) -> Result<Contact, StorageError> {
+        let _ = self.get_contact(id)?;
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(DomainError::InvalidInvoice("contact name cannot be empty".into()).into());
+        }
+        if let Some(days) = input.payment_terms_days {
+            if !(0..=365).contains(&days) {
+                return Err(DomainError::InvalidInvoice(
+                    "payment terms must be between 0 and 365 days".into(),
+                )
+                .into());
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let country = clean_opt(input.country.as_deref()).unwrap_or_else(|| "Suomi".into());
+        self.conn.execute(
+            "UPDATE contacts SET
+                name = ?1, business_id = ?2, street_address = ?3, postal_code = ?4,
+                city = ?5, country = ?6, email = ?7, phone = ?8, reference_note = ?9,
+                payment_terms_days = ?10, updated_at = ?11
+             WHERE id = ?12",
+            params![
+                name,
+                clean_opt(input.business_id.as_deref()),
+                clean_opt(input.street_address.as_deref()),
+                clean_opt(input.postal_code.as_deref()),
+                clean_opt(input.city.as_deref()),
+                country,
+                clean_opt(input.email.as_deref()),
+                clean_opt(input.phone.as_deref()),
+                clean_opt(input.reference_note.as_deref()),
+                input.payment_terms_days,
+                now,
+                id,
+            ],
+        )?;
+        self.get_contact(id)
+    }
+
+    /// Delete a saved customer contact (existing invoices preserve their snapshotted buyer details).
+    pub fn delete_contact(&mut self, id: &str) -> Result<(), StorageError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM contacts WHERE id = ?1", [id])?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("contact '{id}'")));
+        }
+        Ok(())
+    }
+
+    // =========================================================================
+    // Finnish Invoices & Credit Notes (Laskutus)
+    // =========================================================================
+
+    /// Return the next sequential invoice number (`max + 1`, starting at `1001`).
+    pub fn next_invoice_number(&self) -> Result<i64, StorageError> {
+        if !self.has_table("invoices")? {
+            return Ok(1001);
+        }
+        let max_num: Option<i64> =
+            self.conn
+                .query_row("SELECT MAX(invoice_number) FROM invoices", [], |r| r.get(0))?;
+        Ok(max_num.map(|n| n + 1).unwrap_or(1001))
+    }
+
+    /// Pick a sensible default receivable or bank account for sales invoices (`1701` -> `1700` -> `1910`).
+    pub fn default_receivable_account(&self) -> Result<String, StorageError> {
+        let accounts = self.list_accounts()?;
+        for preferred in ["1701", "1700", "1910"] {
+            if accounts
+                .iter()
+                .any(|a| a.code == preferred && a.is_active && !a.is_heading)
+            {
+                return Ok(preferred.to_string());
+            }
+        }
+        accounts
+            .into_iter()
+            .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Asset)
+            .map(|a| a.code)
+            .ok_or_else(|| StorageError::NotFound("no active asset account found".into()))
+    }
+
+    /// Pick a sensible default sales revenue account (`3000` -> `3010` -> first active revenue account).
+    pub fn default_sales_account(&self) -> Result<String, StorageError> {
+        let accounts = self.list_accounts()?;
+        for preferred in ["3000", "3010", "3100"] {
+            if accounts
+                .iter()
+                .any(|a| a.code == preferred && a.is_active && !a.is_heading)
+            {
+                return Ok(preferred.to_string());
+            }
+        }
+        accounts
+            .into_iter()
+            .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Revenue)
+            .map(|a| a.code)
+            .ok_or_else(|| StorageError::NotFound("no active revenue account found".into()))
+    }
+
+    /// Pick a sensible default VAT payable liability account (`2939` -> first matching liability account).
+    pub fn default_vat_payable_account(&self) -> Result<String, StorageError> {
+        let accounts = self.list_accounts()?;
+        for preferred in ["2939", "2930"] {
+            if accounts
+                .iter()
+                .any(|a| a.code == preferred && a.is_active && !a.is_heading)
+            {
+                return Ok(preferred.to_string());
+            }
+        }
+        accounts
+            .into_iter()
+            .find(|a| {
+                a.is_active
+                    && !a.is_heading
+                    && a.account_type == AccountType::Liability
+                    && (a.name.to_ascii_lowercase().contains("alv")
+                        || a.name.to_ascii_lowercase().contains("arvonlisä"))
+            })
+            .map(|a| a.code)
+            .ok_or_else(|| StorageError::NotFound("no active VAT payable account found".into()))
+    }
+
+    /// List invoices optionally filtered by fiscal year and/or status (newest invoice number first).
+    pub fn list_invoices(
+        &self,
+        fiscal_year_id: Option<&str>,
+        status: Option<InvoiceStatus>,
+    ) -> Result<Vec<Invoice>, StorageError> {
+        if !self.has_table("invoices")? {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                    contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                    buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                    payment_terms_days, late_interest_pct, our_reference, your_reference,
+                    reference_format, reference_number, virtual_barcode, receivable_account_code,
+                    notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                    total_gross, issued_at, paid_at, created_at, updated_at
+             FROM invoices WHERE 1 = 1",
+        );
+        let mut bind_vals: Vec<String> = Vec::new();
+        if let Some(fy) = fiscal_year_id {
+            bind_vals.push(fy.to_string());
+            sql.push_str(&format!(" AND fiscal_year_id = ?{}", bind_vals.len()));
+        }
+        if let Some(st) = status {
+            bind_vals.push(st.as_str().to_string());
+            sql.push_str(&format!(" AND status = ?{}", bind_vals.len()));
+        }
+        sql.push_str(" ORDER BY invoice_number DESC");
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> = bind_vals
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        let headers = stmt
+            .query_map(params_refs.as_slice(), map_invoice_header_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut invoices = Vec::with_capacity(headers.len());
+        for header in headers {
+            let mut inv = header?;
+            inv.lines = self.load_invoice_lines(&inv.id)?;
+            invoices.push(inv);
+        }
+        Ok(invoices)
+    }
+
+    /// Fetch a single invoice with all posting lines.
+    pub fn get_invoice(&self, id: &str) -> Result<Invoice, StorageError> {
+        let header = self
+            .conn
+            .query_row(
+                "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                        contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                        buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                        payment_terms_days, late_interest_pct, our_reference, your_reference,
+                        reference_format, reference_number, virtual_barcode, receivable_account_code,
+                        notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                        total_gross, issued_at, paid_at, created_at, updated_at
+                 FROM invoices WHERE id = ?1",
+                [id],
+                map_invoice_header_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
+        let mut inv = header?;
+        inv.lines = self.load_invoice_lines(&inv.id)?;
+        Ok(inv)
+    }
+
+    fn load_invoice_lines(&self, invoice_id: &str) -> Result<Vec<InvoiceLine>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, line_no, description, quantity, unit, unit_price_net,
+                    vat_code, vat_rate, account_code, line_net, line_vat, line_gross
+             FROM invoice_lines
+             WHERE invoice_id = ?1
+             ORDER BY line_no ASC",
+        )?;
+        let rows = stmt
+            .query_map([invoice_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut lines = Vec::with_capacity(rows.len());
+        for (
+            id,
+            line_no,
+            description,
+            qty_s,
+            unit,
+            price_s,
+            vat_code,
+            vat_rate_s,
+            account_code,
+            net_s,
+            vat_s,
+            gross_s,
+        ) in rows
+        {
+            lines.push(InvoiceLine {
+                id,
+                line_no,
+                description,
+                quantity: parse_dec_col(&qty_s, "quantity")?,
+                unit,
+                unit_price_net: parse_dec_col(&price_s, "unit_price_net")?,
+                vat_code,
+                vat_rate: parse_dec_col(&vat_rate_s, "vat_rate")?,
+                account_code,
+                line_net: parse_dec_col(&net_s, "line_net")?,
+                line_vat: parse_dec_col(&vat_s, "line_vat")?,
+                line_gross: parse_dec_col(&gross_s, "line_gross")?,
+            });
+        }
+        Ok(lines)
+    }
+
+    fn prepare_invoice_fields(
+        &self,
+        input: &InvoiceInput,
+        invoice_number: i64,
+    ) -> Result<PreparedInvoice, StorageError> {
+        let buyer_name = input.buyer_name.trim();
+        if buyer_name.is_empty() {
+            return Err(DomainError::InvalidInvoice("buyer name cannot be empty".into()).into());
+        }
+        if input.lines.is_empty() {
+            return Err(DomainError::InvalidInvoice(
+                "invoice must contain at least 1 line item".into(),
+            )
+            .into());
+        }
+        if input.due_date < input.issue_date {
+            return Err(DomainError::InvalidDateRange {
+                start_date: input.issue_date,
+                end_date: input.due_date,
+            }
+            .into());
+        }
+        if !(0..=365).contains(&input.payment_terms_days) {
+            return Err(DomainError::InvalidInvoice(
+                "payment terms must be between 0 and 365 days".into(),
+            )
+            .into());
+        }
+
+        // Verify fiscal year exists
+        let _fy = self.get_fiscal_year(&input.fiscal_year_id)?;
+
+        // Verify accounts & VAT codes
+        let accounts: HashMap<String, Account> = self
+            .list_accounts()?
+            .into_iter()
+            .map(|a| (a.code.clone(), a))
+            .collect();
+        let vat_codes: HashMap<String, VatCode> = self
+            .list_vat_codes()?
+            .into_iter()
+            .map(|v| (v.code.clone(), v))
+            .collect();
+
+        let rec_code = input.receivable_account_code.trim();
+        match accounts.get(rec_code) {
+            None => return Err(DomainError::UnknownAccount(rec_code.to_string()).into()),
+            Some(a) if a.is_heading => {
+                return Err(DomainError::HeadingAccountNotPostable(a.code.clone()).into())
+            }
+            Some(a) if !a.is_active => {
+                return Err(DomainError::InactiveAccount(a.code.clone()).into())
+            }
+            Some(_) => {}
+        }
+
+        let mut prepared_lines = Vec::with_capacity(input.lines.len());
+        let mut subtotal_net = Decimal::ZERO;
+        let mut total_vat = Decimal::ZERO;
+        let mut total_gross = Decimal::ZERO;
+
+        for (idx, line) in input.lines.iter().enumerate() {
+            let acc_code = line.account_code.trim();
+            match accounts.get(acc_code) {
+                None => return Err(DomainError::UnknownAccount(acc_code.to_string()).into()),
+                Some(a) if a.is_heading => {
+                    return Err(DomainError::HeadingAccountNotPostable(a.code.clone()).into())
+                }
+                Some(a) if !a.is_active => {
+                    return Err(DomainError::InactiveAccount(a.code.clone()).into())
+                }
+                Some(_) => {}
+            }
+            let norm_vat_code = clean_opt(line.vat_code.as_deref());
+            if let Some(ref vc) = norm_vat_code {
+                match vat_codes.get(vc) {
+                    None => return Err(DomainError::UnknownVatCode(vc.clone()).into()),
+                    Some(v) if !v.is_active => {
+                        return Err(DomainError::InactiveVatCode(vc.clone()).into())
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            let (line_net, line_vat, line_gross) = line.compute_amounts()?;
+            subtotal_net = subtotal_net
+                .checked_add(line_net)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            total_vat = total_vat
+                .checked_add(line_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            total_gross = total_gross
+                .checked_add(line_gross)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+
+            let unit = if line.unit.trim().is_empty() {
+                "kpl".to_string()
+            } else {
+                line.unit.trim().to_string()
+            };
+
+            prepared_lines.push(InvoiceLine {
+                id: format!("il-{}", Uuid::new_v4()),
+                line_no: (idx + 1) as i64,
+                description: line.description.trim().to_string(),
+                quantity: line.quantity.normalize(),
+                unit,
+                unit_price_net: line.unit_price_net.normalize(),
+                vat_code: norm_vat_code,
+                vat_rate: line.vat_rate.normalize(),
+                account_code: acc_code.to_string(),
+                line_net,
+                line_vat,
+                line_gross,
+            });
+        }
+
+        subtotal_net = round_eur(subtotal_net);
+        total_vat = round_eur(total_vat);
+        total_gross = round_eur(total_gross);
+
+        // Validate or auto-generate reference number
+        let reference_number = match clean_opt(input.reference_number.as_deref()) {
+            Some(raw_ref) => normalize_reference(&raw_ref, input.reference_format)?,
+            None => generate_invoice_reference(invoice_number, input.reference_format)?,
+        };
+
+        // Compute 54-digit Finnish virtual barcode automatically when seller IBAN is configured
+        // and this is a positive-amount payable invoice (credit notes have no payment barcode).
+        let org = self.organization()?;
+        let virtual_barcode = if input.kind == InvoiceKind::Invoice && total_gross > Decimal::ZERO {
+            if let Some(ref iban) = org.iban {
+                build_virtual_barcode(iban, total_gross, &reference_number, Some(input.due_date))
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(PreparedInvoice {
+            buyer_name: buyer_name.to_string(),
+            receivable_account_code: rec_code.to_string(),
+            reference_number,
+            virtual_barcode,
+            subtotal_net,
+            total_vat,
+            total_gross,
+            lines: prepared_lines,
+        })
+    }
+
+    /// Create a new mutable draft invoice (*laskuluonnos*).
+    pub fn create_invoice(&mut self, input: &InvoiceInput) -> Result<Invoice, StorageError> {
+        let invoice_number = match input.invoice_number {
+            Some(n) if n >= 1 => n,
+            Some(_) => {
+                return Err(
+                    DomainError::InvalidInvoice("invoice number must be >= 1".into()).into(),
+                )
+            }
+            None => self.next_invoice_number()?,
+        };
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM invoices WHERE invoice_number = ?1)",
+            [invoice_number],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Err(StorageError::DuplicateInvoiceNumber(invoice_number));
+        }
+
+        let prep = self.prepare_invoice_fields(input, invoice_number)?;
+        let id = format!("inv-{}", Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO invoices (
+                id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                payment_terms_days, late_interest_pct, our_reference, your_reference,
+                reference_format, reference_number, virtual_barcode, receivable_account_code,
+                notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                total_gross, issued_at, paid_at, created_at, updated_at
+             ) VALUES (
+                ?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, NULL, NULL, NULL, ?26, ?27, ?28,
+                NULL, NULL, ?29, ?30
+             )",
+            params![
+                id,
+                input.fiscal_year_id,
+                invoice_number,
+                input.kind.as_str(),
+                clean_opt(input.credits_invoice_id.as_deref()),
+                clean_opt(input.contact_id.as_deref()),
+                prep.buyer_name,
+                clean_opt(input.buyer_business_id.as_deref()),
+                clean_opt(input.buyer_address.as_deref()),
+                clean_opt(input.buyer_postal_code.as_deref()),
+                clean_opt(input.buyer_city.as_deref()),
+                clean_opt(input.buyer_country.as_deref()),
+                clean_opt(input.buyer_email.as_deref()),
+                input.issue_date.format("%Y-%m-%d").to_string(),
+                input.due_date.format("%Y-%m-%d").to_string(),
+                input
+                    .delivery_date
+                    .map(|d| d.format("%Y-%m-%d").to_string()),
+                input.payment_terms_days,
+                clean_opt(input.late_interest_pct.as_deref()),
+                clean_opt(input.our_reference.as_deref()),
+                clean_opt(input.your_reference.as_deref()),
+                input.reference_format.as_str(),
+                prep.reference_number,
+                prep.virtual_barcode,
+                prep.receivable_account_code,
+                clean_opt(input.notes.as_deref()),
+                format!("{:.2}", prep.subtotal_net),
+                format!("{:.2}", prep.total_vat),
+                format!("{:.2}", prep.total_gross),
+                now,
+                now,
+            ],
+        )?;
+
+        for line in &prep.lines {
+            tx.execute(
+                "INSERT INTO invoice_lines (
+                    id, invoice_id, line_no, description, quantity, unit, unit_price_net,
+                    vat_code, vat_rate, account_code, line_net, line_vat, line_gross
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    line.id,
+                    id,
+                    line.line_no,
+                    line.description,
+                    line.quantity.to_string(),
+                    line.unit,
+                    line.unit_price_net.to_string(),
+                    line.vat_code,
+                    line.vat_rate.to_string(),
+                    line.account_code,
+                    format!("{:.2}", line.line_net),
+                    format!("{:.2}", line.line_vat),
+                    format!("{:.2}", line.line_gross),
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        self.get_invoice(&id)
+    }
+
+    /// Update an existing draft invoice. Fails if the invoice has already been finalized.
+    pub fn update_invoice(
+        &mut self,
+        id: &str,
+        input: &InvoiceInput,
+    ) -> Result<Invoice, StorageError> {
+        let existing = self.get_invoice(id)?;
+        if existing.status != InvoiceStatus::Draft {
+            return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
+        }
+        let invoice_number = match input.invoice_number {
+            Some(n) if n >= 1 => n,
+            Some(_) => {
+                return Err(
+                    DomainError::InvalidInvoice("invoice number must be >= 1".into()).into(),
+                )
+            }
+            None => existing.invoice_number,
+        };
+        if invoice_number != existing.invoice_number {
+            let exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invoices WHERE invoice_number = ?1 AND id != ?2)",
+                params![invoice_number, id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Err(StorageError::DuplicateInvoiceNumber(invoice_number));
+            }
+        }
+
+        let prep = self.prepare_invoice_fields(input, invoice_number)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE invoices SET
+                fiscal_year_id = ?1, invoice_number = ?2, kind = ?3, credits_invoice_id = ?4,
+                contact_id = ?5, buyer_name = ?6, buyer_business_id = ?7, buyer_address = ?8,
+                buyer_postal_code = ?9, buyer_city = ?10, buyer_country = ?11, buyer_email = ?12,
+                issue_date = ?13, due_date = ?14, delivery_date = ?15, payment_terms_days = ?16,
+                late_interest_pct = ?17, our_reference = ?18, your_reference = ?19,
+                reference_format = ?20, reference_number = ?21, virtual_barcode = ?22,
+                receivable_account_code = ?23, notes = ?24, subtotal_net = ?25, total_vat = ?26,
+                total_gross = ?27, updated_at = ?28
+             WHERE id = ?29",
+            params![
+                input.fiscal_year_id,
+                invoice_number,
+                input.kind.as_str(),
+                clean_opt(input.credits_invoice_id.as_deref()),
+                clean_opt(input.contact_id.as_deref()),
+                prep.buyer_name,
+                clean_opt(input.buyer_business_id.as_deref()),
+                clean_opt(input.buyer_address.as_deref()),
+                clean_opt(input.buyer_postal_code.as_deref()),
+                clean_opt(input.buyer_city.as_deref()),
+                clean_opt(input.buyer_country.as_deref()),
+                clean_opt(input.buyer_email.as_deref()),
+                input.issue_date.format("%Y-%m-%d").to_string(),
+                input.due_date.format("%Y-%m-%d").to_string(),
+                input
+                    .delivery_date
+                    .map(|d| d.format("%Y-%m-%d").to_string()),
+                input.payment_terms_days,
+                clean_opt(input.late_interest_pct.as_deref()),
+                clean_opt(input.our_reference.as_deref()),
+                clean_opt(input.your_reference.as_deref()),
+                input.reference_format.as_str(),
+                prep.reference_number,
+                prep.virtual_barcode,
+                prep.receivable_account_code,
+                clean_opt(input.notes.as_deref()),
+                format!("{:.2}", prep.subtotal_net),
+                format!("{:.2}", prep.total_vat),
+                format!("{:.2}", prep.total_gross),
+                now,
+                id,
+            ],
+        )?;
+
+        tx.execute("DELETE FROM invoice_lines WHERE invoice_id = ?1", [id])?;
+        for line in &prep.lines {
+            tx.execute(
+                "INSERT INTO invoice_lines (
+                    id, invoice_id, line_no, description, quantity, unit, unit_price_net,
+                    vat_code, vat_rate, account_code, line_net, line_vat, line_gross
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    line.id,
+                    id,
+                    line.line_no,
+                    line.description,
+                    line.quantity.to_string(),
+                    line.unit,
+                    line.unit_price_net.to_string(),
+                    line.vat_code,
+                    line.vat_rate.to_string(),
+                    line.account_code,
+                    format!("{:.2}", line.line_net),
+                    format!("{:.2}", line.line_vat),
+                    format!("{:.2}", line.line_gross),
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        self.get_invoice(id)
+    }
+
+    /// Delete a draft invoice. Finalized invoices cannot be deleted (protected by domain check & SQLite trigger).
+    pub fn delete_invoice(&mut self, id: &str) -> Result<(), StorageError> {
+        let existing = self.get_invoice(id)?;
+        if existing.status != InvoiceStatus::Draft {
+            return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
+        }
+        self.conn
+            .execute("DELETE FROM invoices WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Return a preview copy of an invoice with refreshed virtual barcode (from current seller IBAN)
+    /// ready for offline Typst PDF rendering right before [`Self::finalize_invoice`].
+    pub fn prepare_invoice_for_pdf(&self, id: &str) -> Result<Invoice, StorageError> {
+        let mut inv = self.get_invoice(id)?;
+        if inv.status == InvoiceStatus::Draft {
+            let org = self.organization()?;
+            if inv.kind == InvoiceKind::Invoice && inv.total_gross > Decimal::ZERO {
+                if let Some(ref iban) = org.iban {
+                    inv.virtual_barcode = build_virtual_barcode(
+                        iban,
+                        inv.total_gross,
+                        &inv.reference_number,
+                        Some(inv.due_date),
+                    )
+                    .ok();
+                }
+            }
+            inv.status = InvoiceStatus::Issued;
+        }
+        Ok(inv)
+    }
+
+    /// Finalize a draft invoice (`draft` -> `issued`), optionally staging or committing the
+    /// corresponding balanced double-entry `MY` sales voucher and embedding the invoice PDF.
+    pub fn finalize_invoice(
+        &mut self,
+        id: &str,
+        booking_mode: InvoiceBookingMode,
+        pdf_bytes: Option<&[u8]>,
+    ) -> Result<FinalizedInvoice, StorageError> {
+        let mut inv = self.get_invoice(id)?;
+        if inv.status != InvoiceStatus::Draft {
+            return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
+        }
+
+        let pdf_filename = inv.pdf_filename();
+        if let Some(bytes) = pdf_bytes {
+            ReceiptMimeType::Pdf.validate_content(&pdf_filename, bytes)?;
+        }
+
+        // Refresh virtual barcode from current seller IBAN
+        let org = self.organization()?;
+        if inv.kind == InvoiceKind::Invoice && inv.total_gross > Decimal::ZERO {
+            if let Some(ref iban) = org.iban {
+                inv.virtual_barcode = build_virtual_barcode(
+                    iban,
+                    inv.total_gross,
+                    &inv.reference_number,
+                    Some(inv.due_date),
+                )
+                .ok();
+            }
+        }
+
+        // Prepare voucher draft when booking is requested
+        let prepared_voucher: Option<VoucherDraft> = match booking_mode {
+            InvoiceBookingMode::None => None,
+            InvoiceBookingMode::StageVoucher | InvoiceBookingMode::CommitVoucher => {
+                let vat_codes: HashMap<String, VatCode> = self
+                    .list_vat_codes()?
+                    .into_iter()
+                    .map(|v| (v.code.clone(), v))
+                    .collect();
+                let default_vat_acc = self
+                    .default_vat_payable_account()
+                    .unwrap_or_else(|_| "2939".to_string());
+                let series = {
+                    let all_series = self.list_voucher_series()?;
+                    if all_series.iter().any(|s| s.code == "MY") {
+                        "MY"
+                    } else {
+                        "MU"
+                    }
+                };
+                let draft = inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, series)?;
+                if booking_mode == InvoiceBookingMode::CommitVoucher {
+                    let validated = self.validate_voucher_draft_internal(&draft)?;
+                    Some(validated)
+                } else {
+                    Some(draft)
+                }
+            }
+        };
+
+        let now_dt = Utc::now();
+        let now_str = now_dt.to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let mut committed_voucher: Option<Voucher> = None;
+        let mut created_staged_id: Option<String> = None;
+        let mut stored_receipt: Option<ReceiptMeta> = None;
+
+        match (booking_mode, prepared_voucher) {
+            (InvoiceBookingMode::CommitVoucher, Some(validated)) => {
+                let v = commit_validated_voucher_in_tx(&tx, validated)?;
+                if let Some(bytes) = pdf_bytes {
+                    let meta = store_and_attach_receipt_in_tx(
+                        &tx,
+                        &v.id,
+                        &pdf_filename,
+                        ReceiptMimeType::Pdf,
+                        bytes,
+                    )?;
+                    stored_receipt = Some(meta);
+                }
+                committed_voucher = Some(v);
+            }
+            (InvoiceBookingMode::StageVoucher, Some(draft)) => {
+                let staged_id = format!("sv-{}", Uuid::new_v4());
+                let notes = format!(
+                    "Luotu laskusta {} (viite {}, eräpäivä {}).",
+                    inv.display_title(),
+                    inv.formatted_reference(),
+                    inv.due_date.format("%d.%m.%Y")
+                );
+                tx.execute(
+                    "INSERT INTO staged_vouchers
+                        (id, fiscal_year_id, series_code, entry_date, description, reference,
+                         corrects_voucher_id, source, notes, status, committed_voucher_id,
+                         created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 'invoice', ?7, 'pending', NULL, ?8, ?9)",
+                    params![
+                        staged_id,
+                        draft.fiscal_year_id,
+                        draft.series_code,
+                        draft.entry_date.format("%Y-%m-%d").to_string(),
+                        draft.description,
+                        draft.reference,
+                        notes,
+                        now_str,
+                        now_str,
+                    ],
+                )?;
+                for (idx, line) in draft.lines.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO staged_voucher_lines
+                            (id, staged_voucher_id, line_no, account_code, side, amount,
+                             description, vat_code, vat_rate, vat_amount)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![
+                            format!("svl-{}", Uuid::new_v4()),
+                            staged_id,
+                            (idx + 1) as i64,
+                            line.account_code,
+                            line.side.as_str(),
+                            format!("{:.2}", line.amount),
+                            line.description,
+                            line.vat_code,
+                            line.vat_rate.map(|r| r.normalize().to_string()),
+                            line.vat_amount.map(|a| format!("{:.2}", a)),
+                        ],
+                    )?;
+                }
+                if let Some(bytes) = pdf_bytes {
+                    let srcpt_id = format!("srcpt-{}", Uuid::new_v4());
+                    let sha = compute_sha256_hex(bytes);
+                    tx.execute(
+                        "INSERT INTO staged_voucher_receipts
+                            (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            srcpt_id,
+                            staged_id,
+                            pdf_filename,
+                            ReceiptMimeType::Pdf.as_str(),
+                            sha,
+                            bytes.len() as i64,
+                            bytes,
+                            now_str,
+                        ],
+                    )?;
+                }
+                created_staged_id = Some(staged_id);
+            }
+            _ => {}
+        }
+
+        tx.execute(
+            "UPDATE invoices SET
+                status = 'issued',
+                virtual_barcode = ?1,
+                voucher_id = ?2,
+                staged_voucher_id = ?3,
+                receipt_id = ?4,
+                issued_at = ?5,
+                updated_at = ?6
+             WHERE id = ?7",
+            params![
+                inv.virtual_barcode,
+                committed_voucher.as_ref().map(|v| v.id.as_str()),
+                created_staged_id.as_deref(),
+                stored_receipt.as_ref().map(|r| r.id.as_str()),
+                now_str,
+                now_str,
+                id,
+            ],
+        )?;
+
+        if inv.kind == InvoiceKind::CreditNote {
+            if let Some(ref orig_id) = inv.credits_invoice_id {
+                tx.execute(
+                    "UPDATE invoices SET status = 'credited', updated_at = ?1
+                     WHERE id = ?2 AND status IN ('issued', 'paid')",
+                    params![now_str, orig_id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+
+        let finalized = self.get_invoice(id)?;
+        let staged_voucher = match created_staged_id {
+            Some(sid) => Some(self.get_staged_voucher(&sid)?),
+            None => None,
+        };
+        Ok(FinalizedInvoice {
+            invoice: finalized,
+            voucher: committed_voucher,
+            staged_voucher,
+            receipt: stored_receipt,
+        })
+    }
+
+    /// Mark an issued invoice as paid on `paid_at`.
+    pub fn mark_invoice_paid(
+        &mut self,
+        id: &str,
+        paid_at: NaiveDate,
+    ) -> Result<Invoice, StorageError> {
+        let inv = self.get_invoice(id)?;
+        if inv.status != InvoiceStatus::Issued {
+            return Err(DomainError::InvalidInvoice(format!(
+                "only issued invoices can be marked paid (current status: {})",
+                inv.status.as_str()
+            ))
+            .into());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE invoices SET status = 'paid', paid_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![paid_at.format("%Y-%m-%d").to_string(), now, id],
+        )?;
+        self.get_invoice(id)
+    }
+
+    /// Create a draft credit note (*hyvityslasku*) reversing an issued or paid invoice.
+    pub fn create_credit_note_draft(
+        &mut self,
+        original_invoice_id: &str,
+        issue_date: NaiveDate,
+        notes: Option<String>,
+    ) -> Result<Invoice, StorageError> {
+        let orig = self.get_invoice(original_invoice_id)?;
+        if orig.kind != InvoiceKind::Invoice {
+            return Err(DomainError::InvalidInvoice(
+                "cannot create a credit note for another credit note".into(),
+            )
+            .into());
+        }
+        if !matches!(orig.status, InvoiceStatus::Issued | InvoiceStatus::Paid) {
+            return Err(DomainError::InvalidInvoice(format!(
+                "only issued or paid invoices can be credited (current status: {})",
+                orig.status.as_str()
+            ))
+            .into());
+        }
+        let input = orig.build_credit_note_input(issue_date, notes);
+        self.create_invoice(&input)
+    }
+}
+
+struct PreparedInvoice {
+    buyer_name: String,
+    receivable_account_code: String,
+    reference_number: String,
+    virtual_barcode: Option<String>,
+    subtotal_net: Decimal,
+    total_vat: Decimal,
+    total_gross: Decimal,
+    lines: Vec<InvoiceLine>,
+}
+
+fn clean_opt(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToString::to_string)
+}
+
+fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
+    Decimal::from_str(raw).map_err(|e| {
+        StorageError::CorruptedData(format!("invalid decimal in {label} '{raw}': {e}"))
+    })
+}
+
+fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, StorageError>> {
+    let id: String = row.get(0)?;
+    let name: String = row.get(1)?;
+    let business_id: Option<String> = row.get(2)?;
+    let street_address: Option<String> = row.get(3)?;
+    let postal_code: Option<String> = row.get(4)?;
+    let city: Option<String> = row.get(5)?;
+    let country: String = row.get(6)?;
+    let email: Option<String> = row.get(7)?;
+    let phone: Option<String> = row.get(8)?;
+    let reference_note: Option<String> = row.get(9)?;
+    let payment_terms_days: Option<i64> = row.get(10)?;
+    let created_s: String = row.get(11)?;
+    let updated_s: String = row.get(12)?;
+    Ok((|| {
+        Ok(Contact {
+            id,
+            name,
+            business_id,
+            street_address,
+            postal_code,
+            city,
+            country,
+            email,
+            phone,
+            reference_note,
+            payment_terms_days,
+            created_at: parse_dt(&created_s)?,
+            updated_at: parse_dt(&updated_s)?,
+        })
+    })())
+}
+
+fn map_invoice_header_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Result<Invoice, StorageError>> {
+    let id: String = row.get(0)?;
+    let fiscal_year_id: String = row.get(1)?;
+    let invoice_number: i64 = row.get(2)?;
+    let status_s: String = row.get(3)?;
+    let kind_s: String = row.get(4)?;
+    let credits_invoice_id: Option<String> = row.get(5)?;
+    let contact_id: Option<String> = row.get(6)?;
+    let buyer_name: String = row.get(7)?;
+    let buyer_business_id: Option<String> = row.get(8)?;
+    let buyer_address: Option<String> = row.get(9)?;
+    let buyer_postal_code: Option<String> = row.get(10)?;
+    let buyer_city: Option<String> = row.get(11)?;
+    let buyer_country: Option<String> = row.get(12)?;
+    let buyer_email: Option<String> = row.get(13)?;
+    let issue_date_s: String = row.get(14)?;
+    let due_date_s: String = row.get(15)?;
+    let delivery_date_s: Option<String> = row.get(16)?;
+    let payment_terms_days: i64 = row.get(17)?;
+    let late_interest_pct: Option<String> = row.get(18)?;
+    let our_reference: Option<String> = row.get(19)?;
+    let your_reference: Option<String> = row.get(20)?;
+    let ref_fmt_s: String = row.get(21)?;
+    let reference_number: String = row.get(22)?;
+    let virtual_barcode: Option<String> = row.get(23)?;
+    let receivable_account_code: String = row.get(24)?;
+    let notes: Option<String> = row.get(25)?;
+    let voucher_id: Option<String> = row.get(26)?;
+    let staged_voucher_id: Option<String> = row.get(27)?;
+    let receipt_id: Option<String> = row.get(28)?;
+    let subtotal_s: String = row.get(29)?;
+    let vat_s: String = row.get(30)?;
+    let gross_s: String = row.get(31)?;
+    let issued_at_s: Option<String> = row.get(32)?;
+    let paid_at_s: Option<String> = row.get(33)?;
+    let created_s: String = row.get(34)?;
+    let updated_s: String = row.get(35)?;
+
+    Ok((|| {
+        let status = InvoiceStatus::parse(&status_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid invoice status: {status_s}"))
+        })?;
+        let kind = InvoiceKind::parse(&kind_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid invoice kind: {kind_s}"))
+        })?;
+        let reference_format = ReferenceFormat::parse(&ref_fmt_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid reference_format: {ref_fmt_s}"))
+        })?;
+        Ok(Invoice {
+            id,
+            fiscal_year_id,
+            invoice_number,
+            status,
+            kind,
+            credits_invoice_id,
+            contact_id,
+            buyer_name,
+            buyer_business_id,
+            buyer_address,
+            buyer_postal_code,
+            buyer_city,
+            buyer_country,
+            buyer_email,
+            issue_date: parse_date(&issue_date_s)?,
+            due_date: parse_date(&due_date_s)?,
+            delivery_date: delivery_date_s.as_deref().map(parse_date).transpose()?,
+            payment_terms_days,
+            late_interest_pct,
+            our_reference,
+            your_reference,
+            reference_format,
+            reference_number,
+            virtual_barcode,
+            receivable_account_code,
+            notes,
+            voucher_id,
+            staged_voucher_id,
+            receipt_id,
+            subtotal_net: parse_dec_col(&subtotal_s, "subtotal_net")?,
+            total_vat: parse_dec_col(&vat_s, "total_vat")?,
+            total_gross: parse_dec_col(&gross_s, "total_gross")?,
+            issued_at: issued_at_s.as_deref().map(parse_dt).transpose()?,
+            paid_at: paid_at_s.as_deref().map(parse_date).transpose()?,
+            created_at: parse_dt(&created_s)?,
+            updated_at: parse_dt(&updated_s)?,
+            lines: Vec::new(),
+        })
+    })())
 }
 
 pub fn compute_sha256_hex(bytes: &[u8]) -> String {

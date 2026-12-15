@@ -115,6 +115,12 @@
             <span id="drafts-badge" class="nav-badge hidden">0</span>
             <span class="nav-key" aria-hidden="true">F8</span>
           </button>
+          <button class="nav-item" data-view="invoices" title="Laskutus &amp; viivakoodi (F9)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 3-2V8z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="14" y2="13"/></svg>
+            <span class="nav-label">Laskutus</span>
+            <span id="invoices-badge" class="nav-badge hidden">0</span>
+            <span class="nav-key" aria-hidden="true">F9</span>
+          </button>
         </div>
 
         <div class="sidebar-footer">
@@ -703,6 +709,200 @@
             <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
           </div>
         </section>
+
+        <!-- VIEW 8: Finnish Invoicing with Virtual Barcode & Reference Number (Laskutus) -->
+        <section id="view-invoices" class="view">
+          <div class="view-header" style="flex-wrap: wrap;">
+            <div class="view-title-block">
+              <h1>Laskutus</h1>
+              <p class="view-subtitle">Suomalaiset laskut kotimaisella viitenumerolla tai RF-viitteellä, virtuaaliviivakoodilla (Code 128C) ja offline PDF-viennillä.</p>
+            </div>
+            <div class="btn-group" style="flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary" id="btn-open-contacts">Asiakkaat</button>
+              <button type="button" class="btn btn-secondary" id="btn-open-billing">Laskutustiedot (IBAN)</button>
+              <button type="button" class="btn btn-primary" id="btn-new-invoice">+ Uusi lasku</button>
+            </div>
+          </div>
+
+          <div id="inv-iban-warning" class="draft-edit-banner hidden" style="margin-bottom: 14px;">
+            <span>Myyjän IBAN-tilinumeroa ei ole vielä asetettu — lisää IBAN saadaksesi virtuaaliviivakoodin ja skannattavan Code 128C -viivakoodin laskuille.</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-warn-open-billing">Aseta IBAN…</button>
+          </div>
+
+          <!-- Invoice Draft Editor Card -->
+          <form id="invoice-editor-card" class="card hidden" style="margin-bottom: 18px;">
+            <div class="csv-card-head" style="margin-bottom: 12px;">
+              <div>
+                <h2 id="inv-editor-title" style="margin: 0 0 2px;">Uusi lasku</h2>
+                <p class="muted" id="inv-editor-sub" style="margin: 0;">Luonnos pysyy muokattavana kunnes viimeistelet laskun.</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-close-inv-editor">Sulje</button>
+            </div>
+
+            <div class="form-row">
+              <label>
+                Tallennettu asiakas
+                <select id="inv-contact-select">
+                  <option value="">— Syötä käsin —</option>
+                </select>
+              </label>
+              <label class="grow">
+                Ostajan nimi
+                <input type="text" id="inv-buyer-name" required placeholder="esim. Asiakas Oy" />
+              </label>
+              <label>
+                Ostajan Y-tunnus
+                <input type="text" id="inv-buyer-bid" placeholder="1234567-8" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="grow">
+                Lähiosoite
+                <input type="text" id="inv-buyer-address" placeholder="Katuosoite 1" />
+              </label>
+              <label style="width: 110px;">
+                Postinumero
+                <input type="text" id="inv-buyer-postal" placeholder="00100" />
+              </label>
+              <label>
+                Postitoimipaikka
+                <input type="text" id="inv-buyer-city" placeholder="Helsinki" />
+              </label>
+              <label>
+                Sähköposti
+                <input type="email" id="inv-buyer-email" placeholder="laskut@asiakas.fi" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label style="width: 108px;">
+                Laskun nro
+                <input type="number" id="inv-number" min="1" required />
+              </label>
+              <label>
+                Päivämäärä
+                <input type="text" id="inv-issue-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+              </label>
+              <label style="width: 104px;">
+                Maksuehto (pv)
+                <input type="number" id="inv-terms" min="0" max="365" value="14" required />
+              </label>
+              <label>
+                Eräpäivä
+                <input type="text" id="inv-due-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+              </label>
+              <label>
+                Viitemuoto
+                <select id="inv-ref-format">
+                  <option value="finnish">Kotimainen viite (v4)</option>
+                  <option value="rf">ISO 11649 RF-viite (v5)</option>
+                </select>
+              </label>
+              <label>
+                Viite (valinn.)
+                <input type="text" id="inv-custom-ref" placeholder="Automaattinen" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label style="width: 140px;">
+                Saamistili / Pankki
+                <input type="text" id="inv-receivable-acc" list="account-datalist" placeholder="1701" required />
+              </label>
+              <label>
+                Viitteemme
+                <input type="text" id="inv-our-ref" placeholder="Valinnainen" />
+              </label>
+              <label>
+                Viitteenne
+                <input type="text" id="inv-your-ref" placeholder="Valinnainen" />
+              </label>
+              <label class="grow">
+                Lisätiedot laskulle
+                <input type="text" id="inv-notes" placeholder="esim. Kiitos tilauksesta!" />
+              </label>
+            </div>
+
+            <table class="entry-table" style="margin-top: 8px;">
+              <thead>
+                <tr>
+                  <th style="width: 31%">Kuvaus</th>
+                  <th style="width: 9%">Määrä</th>
+                  <th style="width: 8%">Yks.</th>
+                  <th style="width: 13%">à-hinta (0%)</th>
+                  <th style="width: 15%">ALV-koodi</th>
+                  <th style="width: 11%">Myyntitili</th>
+                  <th style="width: 10%; text-align: right;">Yhteensä €</th>
+                  <th style="width: 3%"></th>
+                </tr>
+              </thead>
+              <tbody id="inv-lines-body"></tbody>
+            </table>
+
+            <div class="inv-preview-grid">
+              <div class="inv-barcode-box">
+                <div class="inv-barcode-meta">
+                  <div>
+                    <span class="inv-meta-label">Viitenumero</span>
+                    <code id="inv-live-ref" class="inv-mono-strong">—</code>
+                  </div>
+                  <div>
+                    <span class="inv-meta-label">Virtuaaliviivakoodi (54 numeroa)</span>
+                    <code id="inv-live-vbc" class="inv-mono-code">—</code>
+                  </div>
+                </div>
+                <div id="inv-live-barcode-svg" class="inv-barcode-svg-wrap hidden"></div>
+                <div id="inv-live-barcode-warn" class="muted" style="font-size: 12px; margin-top: 4px;"></div>
+              </div>
+              <div class="inv-totals-box">
+                <div class="inv-total-row"><span>Veroton yhteensä</span><strong id="inv-sum-net">0,00 €</strong></div>
+                <div class="inv-total-row"><span>ALV yhteensä</span><strong id="inv-sum-vat">0,00 €</strong></div>
+                <div class="inv-total-row inv-total-grand"><span>Maksettava yhteensä</span><strong id="inv-sum-gross">0,00 €</strong></div>
+              </div>
+            </div>
+
+            <div class="form-footer" style="margin-top: 12px;">
+              <button type="button" class="btn btn-ghost" id="btn-inv-add-line">+ Lisää rivi</button>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary" id="btn-inv-cancel">Peruuta</button>
+                <button type="submit" class="btn btn-primary" id="btn-inv-save-draft">Tallenna luonnos</button>
+              </div>
+            </div>
+          </form>
+
+          <!-- Invoices List Card -->
+          <div class="card">
+            <div class="csv-card-head" style="margin-bottom: 10px;">
+              <div class="btn-group" id="inv-status-filters">
+                <button type="button" class="btn btn-sm btn-secondary active-filter" data-inv-filter="all">Kaikki</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="draft">Luonnokset</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="issued">Lähetetyt</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="paid">Maksetut</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="credited">Hyvitetyt</button>
+              </div>
+              <span id="inv-list-summary" class="muted" style="font-size: 12.5px;">0 laskua</span>
+            </div>
+
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 9%">Nro</th>
+                  <th style="width: 11%">Tila</th>
+                  <th style="width: 22%">Asiakas</th>
+                  <th style="width: 11%">Päiväys</th>
+                  <th style="width: 11%">Eräpäivä</th>
+                  <th style="width: 15%">Viitenumero</th>
+                  <th style="width: 11%; text-align: right;">Summa €</th>
+                  <th style="width: 10%; text-align: right;">Toiminnot</th>
+                </tr>
+              </thead>
+              <tbody id="inv-list-body">
+                <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella. Luo ensimmäinen lasku painikkeesta &ldquo;+ Uusi lasku&rdquo;.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -882,6 +1082,150 @@
       </div>
     </div>
     <div id="rp-body" class="receipt-preview-body"></div>
+  </dialog>
+
+  <!-- Modal: Seller Billing Settings (Laskutustiedot & IBAN) -->
+  <dialog id="billing-dialog" class="modal">
+    <form method="dialog" id="billing-form">
+      <h2>Yrityksen laskutustiedot (IBAN &amp; osoite)</h2>
+      <p class="muted">Tiedot tulostetaan laskujen myyjäosioon ja tilisiirtolomakkeelle. Suomalainen IBAN mahdollistaa 54-numeroisen virtuaaliviivakoodin ja Code 128C -viivakoodin.</p>
+      <div class="modal-grid-2">
+        <label>
+          Yrityksen / organisaation nimi
+          <input type="text" id="bill-name" required />
+        </label>
+        <label>
+          Y-tunnus
+          <input type="text" id="bill-bid" placeholder="1234567-8" />
+        </label>
+      </div>
+      <div class="modal-grid-2">
+        <label>
+          IBAN-tilinumero (FI…)
+          <input type="text" id="bill-iban" placeholder="FI21 1234 5600 0007 85" autocomplete="off" />
+        </label>
+        <label>
+          BIC / SWIFT
+          <input type="text" id="bill-bic" placeholder="NDEAFIHH" autocomplete="off" />
+        </label>
+      </div>
+      <div class="modal-grid-3">
+        <label>
+          Lähiosoite
+          <input type="text" id="bill-street" placeholder="Esimerkkikatu 10" />
+        </label>
+        <label>
+          Postinumero
+          <input type="text" id="bill-postal" placeholder="00100" />
+        </label>
+        <label>
+          Postitoimipaikka
+          <input type="text" id="bill-city" placeholder="Helsinki" />
+        </label>
+      </div>
+      <div class="modal-grid-2">
+        <label>
+          ALV-tunnus (esim. FI12345678)
+          <input type="text" id="bill-vat-id" placeholder="FI12345678" />
+        </label>
+        <label class="checkbox-row" style="align-self: end; padding-bottom: 8px;">
+          <input type="checkbox" id="bill-vat-reg" checked />
+          <span>ALV-rekisterissä</span>
+        </label>
+      </div>
+      <div class="modal-grid-2">
+        <label>
+          Sähköposti
+          <input type="email" id="bill-email" placeholder="laskutus@yritys.fi" />
+        </label>
+        <label>
+          Puhelin
+          <input type="text" id="bill-phone" placeholder="+358 40 123 4567" />
+        </label>
+      </div>
+      <div class="modal-grid-2">
+        <label>
+          Oletusmaksuehto (pv)
+          <input type="number" id="bill-terms" min="0" max="365" value="14" />
+        </label>
+        <label>
+          Viivästyskorko (%)
+          <input type="text" id="bill-interest" placeholder="11.5" />
+        </label>
+      </div>
+      <label>
+        Laskun alatunniste (valinnainen)
+        <input type="text" id="bill-footer" placeholder="esim. Kiitos tilauksesta!" />
+      </label>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="bill-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary">Tallenna tiedot</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Saved Contacts (Asiakkaat) -->
+  <dialog id="contacts-dialog" class="modal modal-wide">
+    <div class="receipt-preview-head" style="margin-bottom: 12px;">
+      <h2 style="margin: 0;">Tallennetut asiakkaat</h2>
+      <button type="button" class="btn btn-secondary btn-sm" id="contacts-close">Sulje</button>
+    </div>
+    <form id="contact-add-form" class="card" style="margin-bottom: 12px; padding: 12px;">
+      <div class="form-row">
+        <label class="grow">Asiakkaan nimi <input type="text" id="ct-name" required placeholder="Asiakas Oy" /></label>
+        <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-8" /></label>
+        <label>Maksuehto (pv) <input type="number" id="ct-terms" min="0" max="365" placeholder="14" style="width: 90px;" /></label>
+      </div>
+      <div class="form-row">
+        <label class="grow">Lähiosoite <input type="text" id="ct-street" placeholder="Katu 1" /></label>
+        <label style="width: 100px;">Postinro <input type="text" id="ct-postal" placeholder="00100" /></label>
+        <label>Kaupunki <input type="text" id="ct-city" placeholder="Helsinki" /></label>
+        <label>Sähköposti <input type="email" id="ct-email" placeholder="ostolaskut@asiakas.fi" /></label>
+      </div>
+      <div class="form-footer" style="margin-top: 6px;">
+        <span></span>
+        <button type="submit" class="btn btn-primary btn-sm">+ Tallenna asiakas</button>
+      </div>
+    </form>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Nimi</th>
+          <th>Y-tunnus</th>
+          <th>Osoite</th>
+          <th>Sähköposti</th>
+          <th style="text-align: right;">Toiminnot</th>
+        </tr>
+      </thead>
+      <tbody id="contacts-list-body"></tbody>
+    </table>
+  </dialog>
+
+  <!-- Modal: Finalize Invoice (Viimeistele lasku) -->
+  <dialog id="finalize-invoice-dialog" class="modal">
+    <form method="dialog" id="finalize-invoice-form">
+      <h2 id="fin-inv-title">Viimeistele lasku</h2>
+      <p class="muted" id="fin-inv-desc">Viimeistelyn jälkeen laskun rivit ja summat lukitaan muuttumattomiksi (mahdolliset korjaukset tehdään hyvityslaskulla).</p>
+      <div class="modal-section">
+        <div class="modal-section-title">Kirjanpitokirjaus</div>
+        <label class="checkbox-row" style="margin-bottom: 8px;">
+          <input type="radio" name="fin-booking" value="stage" checked />
+          <span><strong>Luo MY-tositeluonnos (F8) + liitä PDF</strong> — suositeltu suoriteperusteiseen tarkistukseen</span>
+        </label>
+        <label class="checkbox-row" style="margin-bottom: 8px;">
+          <input type="radio" name="fin-booking" value="commit" />
+          <span><strong>Kirjaa pysyvä MY-tosite heti</strong> + arkistoi lasku-PDF SHA-256-holviin</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="radio" name="fin-booking" value="none" />
+          <span><strong>Vain lasku (ei kirjausta nyt)</strong> — maksuperusteinen kirjanpito</span>
+        </label>
+      </div>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="fin-inv-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary" id="fin-inv-submit">Viimeistele lasku</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Modal: About & Release Notes (Tietoja & julkaisutiedot) -->
