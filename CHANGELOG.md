@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 - **Finnish Invoicing (`Laskutus` — `F9`):** Create, edit, finalize, mark paid, and credit Finnish sales invoices (*lasku*) and credit notes (*hyvityslasku*) directly inside `.kirja` files (schema v4, backward-compatible with v1–v3 ledgers).
 - **Finnish Reference Numbers & Virtual Barcodes (`kirja-core`):** Pure-Rust generation and validation for domestic Finnish reference numbers (*viitenumero*, 7-3-1 Mod-10), ISO 11649 `RF` creditor references (Mod-97), Finnish IBANs, 54-digit Finance Finland virtual barcodes (Version 4 & Version 5), and ISO/IEC 15417 Code 128 Set C barcodes.
