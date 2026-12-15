@@ -400,8 +400,7 @@ kbd,
 .showcase-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
+  padding: 7px 13px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -419,21 +418,6 @@ kbd,
 
 .showcase-tab[aria-selected="true"] {
   background: var(--accent);
-  color: #fff;
-}
-
-.showcase-tab kbd {
-  font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #fff;
-  border: 1px solid #c4ccd6;
-  color: #344054;
-}
-
-.showcase-tab[aria-selected="true"] kbd {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: transparent;
   color: #fff;
 }
 
