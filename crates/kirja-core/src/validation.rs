@@ -19,10 +19,10 @@ pub struct ValidationContext<'a> {
 /// - non-empty description and valid series code
 /// - open fiscal year containing `entry_date`
 /// - `entry_date` not inside any locked VAT period
-/// - >= 2 lines, every line > 0 with canonical EUR scale (2 decimals)
+/// - either 0 lines (zero-sum memo/placeholder voucher with total 0.00 EUR) OR >= 2 lines
+///   where every line > 0 with canonical EUR scale (2 decimals) and `sum(Debit) == sum(Credit) > 0`
 /// - every account exists, is active, and is not a structural heading
 /// - every VAT code (if specified) exists
-/// - `sum(Debit) == sum(Credit) > 0`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedVoucher {
     draft: VoucherDraft,
@@ -87,7 +87,7 @@ impl VoucherDraft {
             }
         }
 
-        if self.lines.len() < 2 {
+        if self.lines.len() == 1 {
             return Err(DomainError::InsufficientLines(self.lines.len()));
         }
 
@@ -155,7 +155,9 @@ impl VoucherDraft {
             });
         }
 
-        if total_debit != total_credit || total_debit <= Decimal::ZERO {
+        if !normalized_lines.is_empty()
+            && (total_debit != total_credit || total_debit <= Decimal::ZERO)
+        {
             return Err(DomainError::UnbalancedVoucher {
                 total_debit,
                 total_credit,

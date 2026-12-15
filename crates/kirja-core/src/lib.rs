@@ -167,6 +167,46 @@ mod tests {
     }
 
     #[test]
+    fn validates_zero_line_memo_voucher_and_rejects_single_line_voucher() {
+        let (fy, accounts, vat_codes, locks) = sample_context();
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+
+        let zero_line = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Tyhjä väliotsikko / mitätöity tosite".into(),
+            reference: Some("TLK-303".into()),
+            corrects_voucher_id: None,
+            lines: vec![],
+        };
+        let validated = zero_line
+            .validate(&ctx)
+            .expect("0-line memo voucher should validate");
+        assert_eq!(validated.total_amount(), Decimal::ZERO);
+        assert!(validated.draft().lines.is_empty());
+
+        let one_line = VoucherDraft {
+            fiscal_year_id: fy.id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+            description: "Yksirivinen virhe".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![VoucherLineDraft::debit("1910", dec("10.00"))],
+        };
+        assert_eq!(
+            one_line.validate(&ctx).unwrap_err(),
+            DomainError::InsufficientLines(1)
+        );
+    }
+
+    #[test]
     fn rejects_unbalanced_voucher() {
         let (fy, accounts, vat_codes, locks) = sample_context();
         let draft = VoucherDraft {

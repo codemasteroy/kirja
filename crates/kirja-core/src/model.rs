@@ -844,6 +844,9 @@ impl StagedVoucher {
     }
 
     pub fn is_balanced(&self) -> bool {
+        if self.lines.is_empty() {
+            return true;
+        }
         let debit = self.total_debit();
         debit > Decimal::ZERO && debit == self.total_credit() && self.lines.len() >= 2
     }

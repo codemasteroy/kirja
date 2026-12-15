@@ -134,7 +134,7 @@ enum Commands {
         /// Preview all parsed Tappio events (including any flagged for attention) without modifying the ledger
         #[arg(long)]
         preview: bool,
-        /// Stage non-committable events (empty, zero-euro, single-line, unbalanced) into F8 Luonnokset instead of skipping them
+        /// Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
         #[arg(long)]
         stage_invalid: bool,
     },

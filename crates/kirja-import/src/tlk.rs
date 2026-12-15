@@ -295,14 +295,7 @@ impl TlkLedger {
                 })
                 .collect();
 
-            if lines.len() < 2 {
-                let reason = if doc.lines.is_empty() {
-                    "Tyhjä tapahtuma (0 vientiriviä)".to_string()
-                } else if lines.is_empty() {
-                    format!("Vain 0,00 € vientirivejä ({} nollariviä)", doc.lines.len())
-                } else {
-                    "Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string()
-                };
+            if lines.len() == 1 {
                 skipped.push(TlkSkippedDocument {
                     original_number: doc.original_number,
                     date: doc.date,
@@ -313,7 +306,7 @@ impl TlkLedger {
                     },
                     line_count: doc.lines.len(),
                     nonzero_line_count: lines.len(),
-                    reason,
+                    reason: "Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string(),
                 });
                 continue;
             }
@@ -371,7 +364,6 @@ impl TlkLedger {
         let mut next_row_id = 1usize;
 
         let evaluate_item = |lines: &[TlkEntryLine],
-                             raw_line_count: usize,
                              entry_date: NaiveDate,
                              start_date: NaiveDate,
                              end_date: NaiveDate|
@@ -385,19 +377,6 @@ impl TlkLedger {
                 }
             }
 
-            if lines.is_empty() {
-                let msg = if raw_line_count == 0 {
-                    "Tyhjä tapahtuma (0 vientiriviä)".to_string()
-                } else {
-                    format!("Vain 0,00 € vientirivejä ({raw_line_count} nollariviä)")
-                };
-                return (
-                    total_debit,
-                    total_credit,
-                    TlkReviewStatus::NeedsAttention,
-                    Some(msg),
-                );
-            }
             if lines.len() == 1 {
                 return (
                     total_debit,
@@ -406,7 +385,7 @@ impl TlkLedger {
                     Some("Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string()),
                 );
             }
-            if total_debit != total_credit || total_debit <= Decimal::ZERO {
+            if !lines.is_empty() && (total_debit != total_credit || total_debit <= Decimal::ZERO) {
                 let diff = (total_debit - total_credit).abs();
                 return (
                     total_debit,
@@ -472,7 +451,6 @@ impl TlkLedger {
             let raw_len = opening_lines.len();
             let (total_debit, total_credit, status, issue) = evaluate_item(
                 &opening_lines,
-                raw_len,
                 self.start_date,
                 self.start_date,
                 self.end_date,
@@ -521,13 +499,8 @@ impl TlkLedger {
             let raw_line_count = doc.lines.len();
             let zero_line_count = raw_line_count.saturating_sub(positive_lines.len());
 
-            let (total_debit, total_credit, status, issue) = evaluate_item(
-                &positive_lines,
-                raw_line_count,
-                doc.date,
-                self.start_date,
-                self.end_date,
-            );
+            let (total_debit, total_credit, status, issue) =
+                evaluate_item(&positive_lines, doc.date, self.start_date, self.end_date);
             let action = match status {
                 TlkReviewStatus::Ready => TlkReviewAction::Commit,
                 TlkReviewStatus::NeedsAttention => TlkReviewAction::StageDraft,

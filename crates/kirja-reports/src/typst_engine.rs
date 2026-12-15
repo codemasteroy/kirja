@@ -200,7 +200,7 @@ fn typst_preamble(h: &ReportHeader) -> String {
     )
 }
 
-pub fn render_paivakirja_pdf(r: &PaivakirjaReport) -> Result<Vec<u8>, ReportError> {
+pub fn build_paivakirja_typst_source(r: &PaivakirjaReport) -> String {
     let mut doc = typst_preamble(&r.header);
     doc.push_str(
         r#"#table(
@@ -217,11 +217,18 @@ pub fn render_paivakirja_pdf(r: &PaivakirjaReport) -> Result<Vec<u8>, ReportErro
     for v in &r.vouchers {
         let _ = writeln!(
             doc,
-            "  table.cell(colspan: 5, fill: luma(245))[*{}* #h(8pt) {} #h(8pt) {}],",
+            "  table.cell(colspan: 5, fill: luma(245))[*{}* #h(8pt) {} #h(8pt) {} \\ #text(size: 7.5pt, fill: luma(100))[Tosite-ID: #raw(\"{}\")]],",
             esc(&v.display_number),
             v.entry_date.format("%d.%m.%Y"),
-            esc(&v.description)
+            esc(&v.description),
+            esc_typst_string(&v.voucher_id),
         );
+        if v.lines.is_empty() {
+            doc.push_str(
+                "  [], [], [#text(size: 8.5pt, fill: luma(100))[_Ei vientirivejä (0,00 €)_]], [], [],\n",
+            );
+            continue;
+        }
         for l in &v.lines {
             let deb = if l.debit.is_zero() {
                 String::new()
@@ -251,7 +258,11 @@ pub fn render_paivakirja_pdf(r: &PaivakirjaReport) -> Result<Vec<u8>, ReportErro
         esc(&format_fi_eur(r.total_credit)),
     );
 
-    compile_typst_to_pdf(doc)
+    doc
+}
+
+pub fn render_paivakirja_pdf(r: &PaivakirjaReport) -> Result<Vec<u8>, ReportError> {
+    compile_typst_to_pdf(build_paivakirja_typst_source(r))
 }
 
 pub fn render_paakirja_pdf(r: &PaakirjaReport) -> Result<Vec<u8>, ReportError> {
@@ -583,6 +594,11 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
         vid = esc_typst_string(&v.id),
     );
 
+    if v.lines.is_empty() {
+        doc.push_str(
+            "  table.cell(colspan: 5)[#text(size: 9pt, fill: luma(100))[_Ei vientirivejä (0,00 € muistiotosite)_]],\n",
+        );
+    }
     for line in &v.lines {
         let acc_name = input
             .account_names

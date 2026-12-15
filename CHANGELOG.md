@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-15
+
+### Added
+- **Zero-Line Memo & Placeholder Vouchers (`kirja-core`, `kirja-storage`, `kirja-import`, `kirja-reports`, Desktop & CLI):** Allow importing and committing 0-line zero-sum vouchers (`Debit = Credit = 0,00 €`, e.g. empty memo/separator or `0,00 €` voided placeholders from legacy Tappio `.tlk` files) directly into *Päiväkirja* with full gapless numbering, immutability, and integrity verification — while continuing to strictly reject single-line (`1`-line) and unbalanced vouchers (#33). Tappio `.tlk` imports (both CLI and Desktop `F6` review table) now commit 0-line and all-`0,00 €` events directly instead of diverting them to `F8 Luonnokset`, and 0-line vouchers are cleanly rendered in Päiväkirja UI, plain-text/Typst PDF reports, single-voucher PDFs, and `paivakirja.csv`.
+- **Database Primary Key (`Tosite-ID`) in *Päiväkirja* (`kirja-reports`, Desktop `F3`, CLI & MCP):** Display each voucher's unique database primary key (`vouchers.id`) in the Desktop *Päiväkirja* card header with a one-click **Kopioi** button and ID search filtering, and include `voucher_id` / `Tosite-ID` in `PaivakirjaReport` JSON, MCP `get_report`, plain-text *Päiväkirja*, and offline Typst *Päiväkirja* PDFs.
+
+### Fixed
+- **Tappio `.tlk` Import Card Spacing (`src-tauri` Desktop `F6`):** Fixed a CSS cascade override where `.checkbox-inline` collapsed the vertical margin on the single-series option checkbox flush against the primary action button, and improved overall form spacing and footer separation in the Tappio `.tlk` setup card.
+
 ## [0.4.3] - 2026-12-15
 
 ### Added

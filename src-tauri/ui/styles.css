@@ -705,6 +705,48 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
+.voucher-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.voucher-id-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.voucher-id-label {
+  font-weight: 500;
+}
+.voucher-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 1px 6px;
+  user-select: all;
+  word-break: break-all;
+}
+.btn-copy-id {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.btn-copy-id:hover {
+  color: var(--accent);
+  background: var(--surface-subtle);
+  border-color: var(--border-subtle);
+}
 .voucher-num { font-family: var(--mono); font-weight: 700; color: var(--accent); margin-right: 8px; }
 .heading-row td { background: var(--surface-subtle); font-weight: 600; color: var(--text-secondary); }
 
@@ -877,7 +919,25 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .journal-toolbar { align-items: center; }
 .journal-select { width: auto; min-width: 150px; }
-.tlk-option-check { margin: 4px 0 14px; font-weight: 400; color: var(--text-secondary); }
+.tlk-setup-card { padding: 22px 24px; }
+.tlk-setup-card h2 { margin: 0 0 6px; }
+.tlk-setup-lead { margin: 0 0 20px; line-height: 1.5; max-width: 72ch; }
+.tlk-setup-fields { display: flex; flex-direction: column; gap: 16px; }
+.tlk-setup-fields > label { margin-bottom: 0; gap: 6px; }
+.checkbox-inline.tlk-option-check {
+  align-self: flex-start;
+  gap: 10px;
+  margin: 2px 0 0;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.tlk-setup-actions {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.tlk-setup-actions .btn { padding: 8px 16px; }
 .tlk-report-header {
   display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
   margin-bottom: 12px;

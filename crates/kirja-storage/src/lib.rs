@@ -1204,5 +1204,43 @@ mod tests {
         assert_eq!(committed[0].voucher_number, 1);
         assert_eq!(committed[1].voucher_number, 2);
         assert!(store.verify_integrity().unwrap().ok);
+
+        // 3. 0-line memo/placeholder vouchers commit with gapless numbering, remain immutable,
+        //    and pass verify_integrity(), while 1-line vouchers are still rejected.
+        let memo = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 7, 3).unwrap(),
+                description: "Tyhjä väliotsikko".into(),
+                reference: Some("TLK-303".into()),
+                corrects_voucher_id: None,
+                lines: vec![],
+            })
+            .expect("0-line voucher should commit");
+        assert_eq!(memo.voucher_number, 3);
+        assert!(memo.lines.is_empty());
+        assert_eq!(memo.total_debit(), Decimal::ZERO);
+        assert_eq!(memo.total_credit(), Decimal::ZERO);
+        assert!(store.verify_integrity().unwrap().ok);
+
+        let reloaded = store.get_voucher(&memo.id).unwrap();
+        assert!(reloaded.lines.is_empty());
+
+        let one_line_err = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id,
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 7, 4).unwrap(),
+                description: "Yksirivinen".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![VoucherLineDraft::debit("1910", dec("10.00"))],
+            })
+            .unwrap_err();
+        assert!(matches!(
+            one_line_err,
+            StorageError::Domain(kirja_core::DomainError::InsufficientLines(1))
+        ));
     }
 }

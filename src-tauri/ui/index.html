@@ -217,7 +217,7 @@
                 <option value="date-desc">Päivämäärä (uusin ensin)</option>
                 <option value="date-asc">Päivämäärä (vanhin ensin)</option>
               </select>
-              <input type="search" id="journal-filter" class="search-input" placeholder="Suodata numerolla, viitteellä tai selitteellä…" />
+              <input type="search" id="journal-filter" class="search-input" placeholder="Suodata numerolla, ID:llä, viitteellä tai selitteellä…" />
               <div class="topbar-menu" data-dropdown="journal-export">
                 <button type="button" class="btn btn-secondary" data-dropdown-toggle aria-haspopup="menu" aria-expanded="false">
                   <span>Vie</span>
@@ -611,35 +611,37 @@
 
           <!-- Pane 3: Legacy Tappio .tlk -->
           <div class="import-pane" data-import-pane="tlk">
-            <div class="card">
+            <div class="card tlk-setup-card">
               <h2>1. Valitse vanha Tappio .tlk -tiedosto</h2>
-              <p class="muted">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja avaa kaikki tapahtumat tarkistustaulukkoon ennen kirjausta — mitään ei ohiteta hiljaisesti.</p>
-              <label>
-                Lähdetiedosto (.tlk)
-                <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-path" readonly placeholder="Valitse .tlk-tiedosto Selaa…-painikkeella" />
-                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
-                </div>
-              </label>
-              <label>
-                Kohde .kirja (tyhjä = nykyinen)
-                <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-target" readonly placeholder="Valinnainen uusi .kirja (Selaa…)" />
-                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
-                </div>
-              </label>
-              <label>
-                Tuontijärjestys
-                <select id="imp-tlk-sort">
-                  <option value="chronological" selected>Aikajärjestys (päivämäärä, sitten Tappio-numero) — suositeltu</option>
-                  <option value="original_number">Alkuperäinen Tappio-numerojärjestys (TLK-1 → N)</option>
-                </select>
-              </label>
-              <label class="checkbox-inline tlk-option-check" for="imp-tlk-single-series">
-                <input type="checkbox" id="imp-tlk-single-series" />
-                <span>Käytä yhtä tositesarjaa kaikille (MU) — älä erottele alkusaldoja TP-sarjaan</span>
-              </label>
-              <div class="btn-group">
+              <p class="muted tlk-setup-lead">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja avaa kaikki tapahtumat tarkistustaulukkoon ennen kirjausta — mitään ei ohiteta hiljaisesti.</p>
+              <div class="tlk-setup-fields">
+                <label>
+                  Lähdetiedosto (.tlk)
+                  <div class="input-with-btn">
+                    <input type="text" id="imp-tlk-path" readonly placeholder="Valitse .tlk-tiedosto Selaa…-painikkeella" />
+                    <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
+                  </div>
+                </label>
+                <label>
+                  Kohde .kirja (tyhjä = nykyinen)
+                  <div class="input-with-btn">
+                    <input type="text" id="imp-tlk-target" readonly placeholder="Valinnainen uusi .kirja (Selaa…)" />
+                    <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
+                  </div>
+                </label>
+                <label>
+                  Tuontijärjestys
+                  <select id="imp-tlk-sort">
+                    <option value="chronological" selected>Aikajärjestys (päivämäärä, sitten Tappio-numero) — suositeltu</option>
+                    <option value="original_number">Alkuperäinen Tappio-numerojärjestys (TLK-1 → N)</option>
+                  </select>
+                </label>
+                <label class="checkbox-inline tlk-option-check" for="imp-tlk-single-series">
+                  <input type="checkbox" id="imp-tlk-single-series" />
+                  <span>Käytä yhtä tositesarjaa kaikille (MU) — älä erottele alkusaldoja TP-sarjaan</span>
+                </label>
+              </div>
+              <div class="btn-group tlk-setup-actions">
                 <button type="button" class="btn btn-primary" id="btn-preview-tlk">Esikatsele tapahtumat</button>
               </div>
             </div>

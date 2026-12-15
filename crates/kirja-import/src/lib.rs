@@ -676,10 +676,12 @@ mod tests {
 
         // 1. Default chronological order: TLK-301 and TLK-317 (both 2026-06-30) are adjacent,
         // before TLK-302 (2026-07-02), so assigned MU numbers stay strictly sequential by date!
+        // 0-line (TLK-303) and 0,00 € (TLK-304) events are imported as 0-line memo vouchers;
+        // only the 1-line unbalanced event (TLK-305) is skipped.
         let chrono_plan = parsed.plan_voucher_drafts("fy-2026", "MU", TlkImportOptions::default());
         assert_eq!(chrono_plan.total_documents, 8);
-        assert_eq!(chrono_plan.drafts.len(), 5);
-        assert_eq!(chrono_plan.skipped.len(), 3);
+        assert_eq!(chrono_plan.drafts.len(), 7);
+        assert_eq!(chrono_plan.skipped.len(), 1);
         assert_eq!(chrono_plan.warnings.len(), 1);
 
         let refs: Vec<&str> = chrono_plan
@@ -689,24 +691,23 @@ mod tests {
             .collect();
         assert_eq!(
             refs,
-            vec!["TLK-0", "TLK-301", "TLK-317", "TLK-302", "TLK-310"]
+            vec!["TLK-0", "TLK-301", "TLK-317", "TLK-302", "TLK-303", "TLK-304", "TLK-310"]
         );
 
         // Event 0 -> TP, mid-year event mentioning "alkusaldo" stays in MU!
         assert_eq!(chrono_plan.drafts[0].series_code, "TP");
-        assert_eq!(chrono_plan.drafts[4].series_code, "MU");
+        assert!(chrono_plan.drafts[4].lines.is_empty());
+        assert!(chrono_plan.drafts[5].lines.is_empty());
+        assert_eq!(chrono_plan.drafts[6].series_code, "MU");
 
-        // All 3 skipped events are transparently recorded with reasons
+        // Only the 1-line event is skipped and transparently recorded with its reason
         let skipped_nums: Vec<u64> = chrono_plan
             .skipped
             .iter()
             .map(|s| s.original_number)
             .collect();
-        assert_eq!(skipped_nums, vec![303, 304, 305]);
-        assert_eq!(chrono_plan.skipped[0].line_count, 0);
-        assert_eq!(chrono_plan.skipped[1].line_count, 2);
-        assert_eq!(chrono_plan.skipped[1].nonzero_line_count, 0);
-        assert_eq!(chrono_plan.skipped[2].nonzero_line_count, 1);
+        assert_eq!(skipped_nums, vec![305]);
+        assert_eq!(chrono_plan.skipped[0].nonzero_line_count, 1);
 
         // 2. OriginalNumber order + single-series mode puts all events in MU ordered by TLK-#
         let orig_plan = parsed.plan_voucher_drafts(
@@ -724,7 +725,7 @@ mod tests {
             .collect();
         assert_eq!(
             orig_refs,
-            vec!["TLK-0", "TLK-301", "TLK-302", "TLK-310", "TLK-317"]
+            vec!["TLK-0", "TLK-301", "TLK-302", "TLK-303", "TLK-304", "TLK-310", "TLK-317"]
         );
         assert!(orig_plan.drafts.iter().all(|d| d.series_code == "MU"));
     }
@@ -756,11 +757,13 @@ mod tests {
         let parsed = parse_tlk_str(tlk).expect("parse TLK");
         let review = parsed.build_review_plan("MU", TlkImportOptions::default());
 
-        // ZERO items dropped — all 7 events appear in the review table
+        // ZERO items dropped — all 7 events appear in the review table.
+        // Events 1 (balanced), 2 (0 lines), and 3 (all 0,00 € lines) are Ready to Commit;
+        // events 4 (1 line), 5 (unbalanced), 6 (out-of-range date), 7 (unknown account) need attention.
         assert_eq!(review.total_documents, 7);
         assert_eq!(review.items.len(), 7);
-        assert_eq!(review.ready_count, 1);
-        assert_eq!(review.needs_attention_count, 6);
+        assert_eq!(review.ready_count, 3);
+        assert_eq!(review.needs_attention_count, 4);
 
         // Chronological order puts event 6 (2025-12-31) first
         assert_eq!(review.items[0].original_number, Some(6));
@@ -772,20 +775,44 @@ mod tests {
             .unwrap()
             .contains("ulkopuolella"));
 
-        // Event 1 is Ready -> default action Commit
+        // Event 1, 2 (0-line), and 3 (0,00 €) are Ready -> default action Commit
+        for num in [1u64, 2, 3] {
+            let ev = review
+                .items
+                .iter()
+                .find(|i| i.original_number == Some(num))
+                .unwrap();
+            assert_eq!(ev.status, TlkReviewStatus::Ready);
+            assert_eq!(ev.action, TlkReviewAction::Commit);
+            assert!(ev.issue.is_none());
+        }
         let ev1 = review
             .items
             .iter()
             .find(|i| i.original_number == Some(1))
             .unwrap();
-        assert_eq!(ev1.status, TlkReviewStatus::Ready);
-        assert_eq!(ev1.action, TlkReviewAction::Commit);
-        assert!(ev1.issue.is_none());
         assert_eq!(ev1.total_debit, dec("100.00"));
         assert_eq!(ev1.total_credit, dec("100.00"));
 
-        // Every other event defaults to StageDraft with a specific diagnostic reason
-        for num in [2u64, 3, 4, 5, 7] {
+        let ev2 = review
+            .items
+            .iter()
+            .find(|i| i.original_number == Some(2))
+            .unwrap();
+        assert!(ev2.lines.is_empty());
+        assert_eq!(ev2.total_debit, dec("0"));
+        assert_eq!(ev2.total_credit, dec("0"));
+
+        let ev3 = review
+            .items
+            .iter()
+            .find(|i| i.original_number == Some(3))
+            .unwrap();
+        assert!(ev3.lines.is_empty());
+        assert_eq!(ev3.zero_line_count, 2);
+
+        // Truly non-committable events (1-line, unbalanced, unknown account) default to StageDraft
+        for num in [4u64, 5, 7] {
             let item = review
                 .items
                 .iter()

@@ -28,9 +28,9 @@ pub use text::{
     render_tuloslaskelma_text,
 };
 pub use typst_engine::{
-    build_invoice_typst_source, compile_typst_to_pdf, render_alv_pdf, render_invoice_pdf,
-    render_paakirja_pdf, render_paivakirja_pdf, render_tase_pdf, render_tuloslaskelma_pdf,
-    render_voucher_pdf, SingleVoucherPdfInput,
+    build_invoice_typst_source, build_paivakirja_typst_source, compile_typst_to_pdf,
+    render_alv_pdf, render_invoice_pdf, render_paakirja_pdf, render_paivakirja_pdf,
+    render_tase_pdf, render_tuloslaskelma_pdf, render_voucher_pdf, SingleVoucherPdfInput,
 };
 
 /// Generate offline Typst PDF bytes for a stored invoice or credit note (including Finnish
@@ -262,12 +262,55 @@ mod tests {
             })
             .unwrap();
 
+        // 4. Zero-line memo voucher (e.g. legacy Tappio placeholder/voided event)
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 1, 25).unwrap(),
+                description: "Tyhjä muistiotosite".into(),
+                reference: Some("TLK-303".into()),
+                corrects_voucher_id: None,
+                lines: vec![],
+            })
+            .unwrap();
+
         (store, fy_id)
     }
 
     #[test]
     fn generates_all_five_statutory_reports_and_offline_typst_pdfs() {
         let (store, fy_id) = seeded_ledger();
+
+        let paivakirja = build_paivakirja(&store, &fy_id, None, None).unwrap();
+        let stored_vouchers = store.list_vouchers(&fy_id, None, None).unwrap();
+        assert_eq!(paivakirja.vouchers.len(), stored_vouchers.len());
+        for (row, stored) in paivakirja.vouchers.iter().zip(stored_vouchers.iter()) {
+            assert_eq!(row.voucher_id, stored.id);
+        }
+
+        let pk_text =
+            generate_report_text(&store, &fy_id, ReportKind::Paivakirja, None, None).unwrap();
+        let pk_json =
+            generate_report_json(&store, &fy_id, ReportKind::Paivakirja, None, None).unwrap();
+        let pk_typst = build_paivakirja_typst_source(&paivakirja);
+        for stored in &stored_vouchers {
+            assert!(
+                pk_text.contains(&format!("Tosite-ID: {}", stored.id)),
+                "päiväkirja text missing voucher primary key {}",
+                stored.id
+            );
+            assert!(
+                pk_json.contains(&format!("\"voucher_id\": \"{}\"", stored.id)),
+                "päiväkirja JSON missing voucher primary key {}",
+                stored.id
+            );
+            assert!(
+                pk_typst.contains(&format!("Tosite-ID: #raw(\"{}\")", stored.id)),
+                "päiväkirja Typst source missing voucher primary key {}",
+                stored.id
+            );
+        }
 
         let tulos = build_tuloslaskelma(&store, &fy_id, None, None).unwrap();
         assert_eq!(tulos.net_profit, dec("800.00"));
@@ -318,17 +361,27 @@ mod tests {
             )
             .unwrap();
 
-        // 1. Single voucher PDF
+        // 1. Single voucher PDF (both normal and 0-line memo voucher)
         let v_pdf = generate_voucher_pdf(&store, &first.id).unwrap();
         assert!(v_pdf.starts_with(b"%PDF-"));
         assert!(v_pdf.len() > 2000);
 
-        // 2. Vouchers CSV (UTF-8 BOM + semicolon delimited)
+        let memo_voucher = vouchers
+            .iter()
+            .find(|v| v.lines.is_empty())
+            .expect("seeded ledger should contain 0-line memo voucher");
+        let memo_pdf = generate_voucher_pdf(&store, &memo_voucher.id).unwrap();
+        assert!(memo_pdf.starts_with(b"%PDF-"));
+        assert!(memo_pdf.len() > 2000);
+
+        // 2. Vouchers CSV (UTF-8 BOM + semicolon delimited) includes 0-line vouchers too
         let csv = generate_vouchers_csv(&store, &fy_id, None, None).unwrap();
         assert!(csv.starts_with('\u{FEFF}'));
         assert!(csv.contains("Tosite;Päivämäärä;Tositelaji;Selite;"));
         assert!(csv.contains("1255,00"));
         assert!(csv.contains("ALV255"));
+        assert!(csv.contains(&memo_voucher.id));
+        assert!(csv.contains("Tyhjä muistiotosite"));
 
         // 3. Complete audit package ZIP
         let (zip_bytes, summary) = generate_audit_package_zip(&store, &fy_id).unwrap();

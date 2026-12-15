@@ -1219,6 +1219,14 @@ async function submitVoucher(e) {
   const lines = collectEntryFormLines();
   if (!lines) return;
 
+  if (lines.length === 0 && !editingDraftId) {
+    const ok = await invoke("ask_confirm", {
+      title: "Tallenna tyhjä muistiotosite",
+      message: "Tositteella ei ole yhtään vientiriviä (0,00 €). Tallennetaanko se muistiotositteena kirjanpitoon?",
+    });
+    if (!ok) return;
+  }
+
   try {
     const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
     const receiptPaths = pendingReceiptPaths.slice();
@@ -1674,6 +1682,7 @@ function renderJournal() {
     const lineMatch = v.lines.some((l) => l.account_code.toLowerCase().includes(q));
     return (
       code.includes(q) ||
+      v.id.toLowerCase().includes(q) ||
       v.description.toLowerCase().includes(q) ||
       ref.includes(q) ||
       v.entry_date.toLowerCase().includes(q) ||
@@ -1705,16 +1714,18 @@ function renderJournal() {
     const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
     const card = document.createElement("div");
     card.className = "card";
-    const rowsHtml = v.lines
-      .map(
-        (l) => `<tr>
+    const rowsHtml = v.lines.length
+      ? v.lines
+          .map(
+            (l) => `<tr>
           <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
           <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
           <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
           <td>${escapeHtml(l.vat_code || "")}</td>
         </tr>`
-      )
-      .join("");
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted" style="font-style: italic;">Ei vientirivejä (0,00 € muistiotosite)</td></tr>`;
     const receipts = (snapshot.voucher_receipts && snapshot.voucher_receipts[v.id]) || [];
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
@@ -1739,10 +1750,17 @@ function renderJournal() {
       : "";
     card.innerHTML = `
       <div class="voucher-card-head">
-        <div>
-          <span class="voucher-num">${escapeHtml(num)}</span>
-          <strong>${escapeHtml(v.description)}</strong>
-          <span class="muted"> · ${escapeHtml(formatDateFi(v.entry_date))}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
+        <div class="voucher-card-meta">
+          <div class="voucher-card-title">
+            <span class="voucher-num">${escapeHtml(num)}</span>
+            <strong>${escapeHtml(v.description)}</strong>
+            <span class="muted"> · ${escapeHtml(formatDateFi(v.entry_date))}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
+          </div>
+          <div class="voucher-id-row">
+            <span class="voucher-id-label">Tosite-ID:</span>
+            <code class="voucher-id" title="Tietokannan yksilöllinen pääavain (vouchers.id)">${escapeHtml(v.id)}</code>
+            <button type="button" class="btn-copy-id" data-id="${escapeHtml(v.id)}" title="Kopioi tosite-ID leikepöydälle">Kopioi</button>
+          </div>
         </div>
         <div class="btn-group">
           <button type="button" class="btn btn-ghost btn-sm btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
@@ -1756,6 +1774,15 @@ function renderJournal() {
       </table>
       ${receiptsHtml}
     `;
+    card.querySelector(".btn-copy-id").addEventListener("click", async (ev) => {
+      const id = ev.currentTarget.dataset.id;
+      try {
+        await navigator.clipboard.writeText(id);
+        showToast("Tosite-ID kopioitu leikepöydälle.");
+      } catch {
+        showToast(`Tosite-ID: ${id}`);
+      }
+    });
     card.querySelectorAll(".btn-preview-receipt").forEach((btn) => {
       btn.addEventListener("click", () => {
         const meta = receipts[Number(btn.dataset.ridx)];
@@ -1900,16 +1927,18 @@ function renderDrafts() {
     const receipts =
       (snapshot.staged_voucher_receipts && snapshot.staged_voucher_receipts[d.id]) || [];
 
-    const rowsHtml = d.lines
-      .map(
-        (l) => `<tr>
+    const rowsHtml = d.lines.length
+      ? d.lines
+          .map(
+            (l) => `<tr>
           <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
           <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
           <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
           <td>${escapeHtml(l.vat_code || "")}</td>
         </tr>`
-      )
-      .join("");
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted" style="font-style: italic;">Ei vientirivejä (0,00 € muistiotosite)</td></tr>`;
 
     const notesHtml = d.notes
       ? `<div class="draft-notes"><strong>Huomio / perustelu:</strong> ${escapeHtml(d.notes)}</div>`
@@ -3032,14 +3061,9 @@ function evaluateTlkReviewItem(item, state) {
   let issue = null;
   if (invalidAmount) {
     issue = "Virheellinen rahasumma vientirivillä";
-  } else if (positiveLines === 0) {
-    issue =
-      item.lines.length === 0 && item.raw_line_count === 0
-        ? "Tyhjä tapahtuma (0 vientiriviä)"
-        : "Vain 0,00 € vientirivejä (ei kirjattavaa summaa)";
   } else if (positiveLines === 1) {
     issue = "Vain 1 nollasta poikkeava vientirivi (vaaditaan vähintään 2)";
-  } else if (debitCents !== creditCents || debitCents <= 0) {
+  } else if (positiveLines >= 2 && (debitCents !== creditCents || debitCents <= 0)) {
     const diff = Math.abs(debitCents - creditCents);
     issue = `Epätasapainossa: Debet ${formatCentsFi(debitCents)} € ≠ Kredit ${formatCentsFi(creditCents)} € (erotus ${formatCentsFi(diff)} €)`;
   } else if (!/^\d{4}-\d{2}-\d{2}$/.test(item.entry_date)) {
@@ -3093,7 +3117,11 @@ function computeTlkProjectedNumbers(state) {
 }
 
 function summarizeTlkItemLines(item) {
-  if (!item.lines.length) return "Ei vientirivejä";
+  if (!item.lines.length) {
+    return item.zero_line_count > 0
+      ? `0,00 € (${item.zero_line_count} nollariviä)`
+      : "0,00 € (muistiotosite)";
+  }
   const parts = item.lines.slice(0, 3).map((l) => {
     const side = l.side === "debit" ? "D" : "K";
     const cents = parseEurToCentsExact(l.amount);
@@ -3128,7 +3156,7 @@ function renderTlkLineEditorHtml(item) {
     )
     .join("");
   const balanced =
-    item.debit_cents === item.credit_cents && item.debit_cents > 0;
+    item.debit_cents === item.credit_cents && (item.lines.length === 0 || item.debit_cents > 0);
   const balStyle = balanced ? "color: var(--ok);" : "color: var(--warn);";
   return `<tr class="tlk-editor-row" data-editor-for="${item.row_id}">
     <td colspan="7">
@@ -3146,7 +3174,7 @@ function renderTlkLineEditorHtml(item) {
       </div>
       <table class="tlk-line-editor-table">
         <thead><tr><th>Tili</th><th>Puoli</th><th class="num">Summa €</th><th>Riviselite</th><th></th></tr></thead>
-        <tbody>${rowsHtml || '<tr><td colspan="5" class="muted">Ei rivejä — lisää vähintään 2 riviä kirjataksesi tositteena tai jätä luonnokseksi (F8).</td></tr>'}</tbody>
+        <tbody>${rowsHtml || '<tr><td colspan="5" class="muted">Ei vientirivejä (0,00 € muistiotosite — voidaan kirjata suoraan päiväkirjaan tai lisätä rivejä).</td></tr>'}</tbody>
       </table>
     </td>
   </tr>`;
@@ -3204,7 +3232,7 @@ function renderTlkReviewTable() {
   const bulkStageBtn = $("btn-tlk-bulk-stage");
   const bulkSkipBtn = $("btn-tlk-bulk-skip");
   if (attentionCount > 0) {
-    attEl.innerHTML = `<strong>${attentionCount} tapahtumaa vaatii tarkistusta</strong> (esim. tyhjiä, 0,00 € tai yksirivisiä Tappio-merkintöjä). Oletuksena ne tallennetaan <strong>luonnoksiksi (F8)</strong>, jotta mitään ei menetetä — voit myös muokata rivejä suoraan alla tai merkitä yksittäisen tapahtuman ohitettavaksi.`;
+    attEl.innerHTML = `<strong>${attentionCount} tapahtumaa vaatii tarkistusta</strong> (esim. yksirivisiä, epätasapainoisia tai tilikauden ulkopuolisia Tappio-merkintöjä). Oletuksena ne tallennetaan <strong>luonnoksiksi (F8)</strong>, jotta mitään ei menetetä — voit myös muokata rivejä suoraan alla tai merkitä yksittäisen tapahtuman ohitettavaksi.`;
     attEl.classList.remove("hidden");
     bulkStageBtn.classList.remove("hidden");
     bulkSkipBtn.classList.remove("hidden");
