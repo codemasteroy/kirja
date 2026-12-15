@@ -153,6 +153,11 @@ Review AI-proposed or saved voucher drafts with rationale notes, live Kirjanpito
 
 ![Staging Drafts and MCP Server (Luonnokset & MCP)](docs/screenshots/05-drafts-mcp.png)
 
+#### Dark Mode (*Tumma tila*)
+Full System / Light / Dark theme support synchronized with native window chrome across all views, modals, tables, and the calendar popover:
+
+![Dark Mode (Tilikartta)](docs/screenshots/07-dark-mode.png)
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |

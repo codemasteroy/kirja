@@ -144,7 +144,7 @@ async function loadAppInfo() {
     appInfoCache = await invoke("get_app_info");
     const verLabel = $("sidebar-version-label");
     if (verLabel && appInfoCache && appInfoCache.version) {
-      verLabel.textContent = `kirja v${appInfoCache.version}`;
+      verLabel.textContent = `v${appInfoCache.version}`;
     }
     return appInfoCache;
   } catch (_) {
@@ -1632,8 +1632,8 @@ function renderJournal() {
                   <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
                 </div>
                 <div class="btn-group">
-                  <button type="button" class="btn btn-secondary btn-sm btn-preview-receipt" data-ridx="${idx}">Esikatsele</button>
-                  <button type="button" class="btn btn-secondary btn-sm btn-export-receipt" data-ridx="${idx}">Tallenna…</button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-preview-receipt" data-ridx="${idx}">Esikatsele</button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-export-receipt" data-ridx="${idx}">Tallenna…</button>
                 </div>
               </div>`
             )
@@ -1648,9 +1648,9 @@ function renderJournal() {
           <span class="muted"> · ${escapeHtml(formatDateFi(v.entry_date))}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
         </div>
         <div class="btn-group">
-          <button class="btn btn-secondary btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
-          <button class="btn btn-secondary btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
-          <button class="btn btn-secondary btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}">Luo korjaustosite</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}" title="Luo korjaustosite">Korjaa</button>
         </div>
       </div>
       <table class="data-table">
@@ -1831,8 +1831,8 @@ function renderDrafts() {
                   <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
                 </div>
                 <div class="btn-group">
-                  <button type="button" class="btn btn-secondary btn-sm btn-preview-staged-receipt" data-ridx="${idx}">Esikatsele</button>
-                  <button type="button" class="btn btn-secondary btn-sm btn-delete-staged-receipt" data-rid="${escapeHtml(r.id)}">Poista</button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-preview-staged-receipt" data-ridx="${idx}">Esikatsele</button>
+                  <button type="button" class="btn btn-ghost-danger btn-sm btn-delete-staged-receipt" data-rid="${escapeHtml(r.id)}">Poista</button>
                 </div>
               </div>`
             )
@@ -1856,10 +1856,10 @@ function renderDrafts() {
           </div>
         </div>
         <div class="btn-group draft-card-actions">
-          <button type="button" class="btn btn-primary btn-sm btn-commit-draft" ${isValid ? "" : "disabled"}>Hyväksy ja kirjaa</button>
-          <button type="button" class="btn btn-secondary btn-sm btn-edit-draft">Muokkaa syötössä</button>
-          <button type="button" class="btn btn-secondary btn-sm btn-attach-staged-receipt">Liitä kuitti</button>
-          <button type="button" class="btn btn-secondary btn-sm btn-delete-draft">Poista</button>
+          <button type="button" class="btn btn-primary btn-sm btn-commit-draft" ${isValid ? "" : "disabled"}>Hyväksy</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-edit-draft">Muokkaa</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-attach-staged-receipt">Liitä kuitti</button>
+          <button type="button" class="btn btn-ghost-danger btn-sm btn-delete-draft">Poista</button>
         </div>
       </div>
       ${notesHtml}
@@ -1946,8 +1946,10 @@ function renderMcpAllowedDirs() {
   if (!mcpAllowedDirs.length) {
     const empty = document.createElement("span");
     empty.className = "muted";
+    empty.style.margin = "0";
+    empty.style.fontSize = "12px";
     empty.textContent =
-      "Ei paikallisia kansioita — kuitit voi silti ladata suoraan MCP:llä (base64). Lisää kansio paikallisia kuitti-/CSV-/CAMT-polkuja ja PDF-vientiä varten.";
+      "Ei paikallisia kansioita — kuitit voi ladata suoraan MCP:llä (base64).";
     box.appendChild(empty);
     return;
   }
@@ -2431,6 +2433,53 @@ document.addEventListener("click", (e) => {
   if (menu && !menu.contains(e.target)) {
     closeLedgerMenu();
   }
+  document.querySelectorAll("[data-dropdown]").forEach((dd) => {
+    if (!dd.contains(e.target)) {
+      const panel = dd.querySelector("[data-dropdown-panel]");
+      const toggle = dd.querySelector("[data-dropdown-toggle]");
+      if (panel) panel.classList.add("hidden");
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+    }
+  });
+});
+
+document.querySelectorAll("[data-dropdown]").forEach((dd) => {
+  const toggle = dd.querySelector("[data-dropdown-toggle]");
+  const panel = dd.querySelector("[data-dropdown-panel]");
+  if (!toggle || !panel) return;
+  toggle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeLedgerMenu();
+    const willOpen = panel.classList.contains("hidden");
+    document.querySelectorAll("[data-dropdown]").forEach((other) => {
+      if (other !== dd) {
+        const p = other.querySelector("[data-dropdown-panel]");
+        const t = other.querySelector("[data-dropdown-toggle]");
+        if (p) p.classList.add("hidden");
+        if (t) t.setAttribute("aria-expanded", "false");
+      }
+    });
+    panel.classList.toggle("hidden", !willOpen);
+    toggle.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  });
+  panel.addEventListener("click", () => {
+    panel.classList.add("hidden");
+    toggle.setAttribute("aria-expanded", "false");
+  });
+});
+
+document.querySelectorAll("[data-import-tab]").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const key = tab.dataset.importTab;
+    document.querySelectorAll("[data-import-tab]").forEach((t) => {
+      const active = t.dataset.importTab === key;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll("[data-import-pane]").forEach((pane) => {
+      pane.classList.toggle("active", pane.dataset.importPane === key);
+    });
+  });
 });
 if ($("btn-theme-toggle")) {
   $("btn-theme-toggle").addEventListener("click", cycleThemePreference);
@@ -3091,6 +3140,15 @@ window.addEventListener("keydown", (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !document.querySelector("dialog[open]")) {
     e.preventDefault();
     openLedgerDialog();
+  } else if (e.key === "Escape" && document.querySelector("[data-dropdown-panel]:not(.hidden)")) {
+    e.preventDefault();
+    e.stopPropagation();
+    document.querySelectorAll("[data-dropdown]").forEach((dd) => {
+      const panel = dd.querySelector("[data-dropdown-panel]");
+      const toggle = dd.querySelector("[data-dropdown-toggle]");
+      if (panel) panel.classList.add("hidden");
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+    });
   } else if (e.key === "Escape" && $("ledger-menu-panel") && !$("ledger-menu-panel").classList.contains("hidden")) {
     e.preventDefault();
     e.stopPropagation();

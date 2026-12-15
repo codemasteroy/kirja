@@ -73,18 +73,51 @@
     <!-- Main Layout: Sidebar + Content -->
     <div class="workspace">
       <nav class="sidebar" aria-label="Päävalikko">
-        <button class="nav-item active" data-view="entry"><kbd>F2</kbd> Tositesyöttö</button>
-        <button class="nav-item" data-view="journal"><kbd>F3</kbd> Päiväkirja</button>
-        <button class="nav-item" data-view="accounts"><kbd>F4</kbd> Tilikartta</button>
-        <button class="nav-item" data-view="reports"><kbd>F5</kbd> Raportit &amp; PDF</button>
-        <button class="nav-item" data-view="import"><kbd>F6</kbd> Tuonti (.tlk / CAMT / CSV)</button>
-        <button class="nav-item" data-view="audit"><kbd>F7</kbd> Tarkistus &amp; Lukitus</button>
-        <button class="nav-item" data-view="drafts"><kbd>F8</kbd> Luonnokset &amp; MCP <span id="drafts-badge" class="nav-badge hidden">0</span></button>
+        <div class="nav-group">
+          <button class="nav-item active" data-view="entry" title="Tositesyöttö (F2)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            <span class="nav-label">Tositesyöttö</span>
+            <span class="nav-key" aria-hidden="true">F2</span>
+          </button>
+          <button class="nav-item" data-view="journal" title="Päiväkirja (F3)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span class="nav-label">Päiväkirja</span>
+            <span class="nav-key" aria-hidden="true">F3</span>
+          </button>
+          <button class="nav-item" data-view="accounts" title="Tilikartta (F4)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span class="nav-label">Tilikartta</span>
+            <span class="nav-key" aria-hidden="true">F4</span>
+          </button>
+          <button class="nav-item" data-view="reports" title="Raportit &amp; PDF (F5)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span class="nav-label">Raportit</span>
+            <span class="nav-key" aria-hidden="true">F5</span>
+          </button>
+        </div>
+
+        <div class="nav-sep" role="separator"></div>
+
+        <div class="nav-group">
+          <button class="nav-item" data-view="import" title="Tuonti: .tlk, CAMT.053, CSV (F6)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span class="nav-label">Tuonti</span>
+            <span class="nav-key" aria-hidden="true">F6</span>
+          </button>
+          <button class="nav-item" data-view="audit" title="Tarkistus &amp; lukitus (F7)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span class="nav-label">Tarkistus</span>
+            <span class="nav-key" aria-hidden="true">F7</span>
+          </button>
+          <button class="nav-item" data-view="drafts" title="Luonnokset &amp; MCP (F8)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span class="nav-label">Luonnokset</span>
+            <span id="drafts-badge" class="nav-badge hidden">0</span>
+            <span class="nav-key" aria-hidden="true">F8</span>
+          </button>
+        </div>
 
         <div class="sidebar-footer">
-          <div class="shortcut-hint"><kbd>Ctrl+Enter</kbd> Tallenna tosite</div>
-          <div class="shortcut-hint"><kbd>Alt+N</kbd> Lisää vientirivi</div>
-          <div class="shortcut-hint"><kbd>Alt+B</kbd> Täsmäytä erotus</div>
           <button type="button" class="sidebar-version-btn" id="btn-sidebar-version" title="Näytä versiotiedot ja julkaisutiedot">
             <span id="sidebar-version-label">kirja</span>
             <span class="sidebar-version-link">Julkaisutiedot</span>
@@ -144,18 +177,18 @@
             <datalist id="account-datalist"></datalist>
 
             <div class="receipt-draft-bar">
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-pick-draft-receipt">+ Liitä kuitti (PDF / JPEG / PNG)</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-pick-draft-receipt" title="Liitä PDF-, JPEG- tai PNG-kuitti">+ Liitä kuitti</button>
               <div id="v-receipt-chips" class="receipt-chips"></div>
             </div>
 
             <div class="form-footer">
               <div class="btn-group">
-                <button type="button" class="btn btn-secondary" id="btn-add-line">+ Lisää rivi (Alt+N)</button>
-                <button type="button" class="btn btn-secondary" id="btn-balance-line">Täsmäytä erotus (Alt+B)</button>
+                <button type="button" class="btn btn-ghost" id="btn-add-line">+ Lisää rivi <span class="btn-key">Alt+N</span></button>
+                <button type="button" class="btn btn-ghost" id="btn-balance-line">Täsmäytä erotus <span class="btn-key">Alt+B</span></button>
               </div>
               <div class="btn-group">
                 <button type="button" class="btn btn-secondary" id="btn-save-draft">Tallenna luonnoksena</button>
-                <button type="submit" class="btn btn-primary" id="btn-commit-voucher">Tallenna tosite (Ctrl+Enter)</button>
+                <button type="submit" class="btn btn-primary" id="btn-commit-voucher">Tallenna tosite <span class="btn-key">Ctrl+Enter</span></button>
               </div>
             </div>
           </form>
@@ -164,12 +197,21 @@
         <!-- VIEW 2: Journal (Päiväkirja) -->
         <section id="view-journal" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
-            <h1>Päiväkirja (Tositteet)</h1>
-            <div class="btn-group" style="flex-wrap: wrap; align-items: center;">
+            <h1>Päiväkirja</h1>
+            <div class="btn-group" style="flex-wrap: wrap;">
               <input type="search" id="journal-filter" class="search-input" placeholder="Suodata selitteellä tai tositenumerolla…" />
-              <button type="button" class="btn btn-secondary" id="btn-export-journal-csv">Vie CSV</button>
-              <button type="button" class="btn btn-secondary" id="btn-export-journal-json">Vie JSON</button>
-              <button type="button" class="btn btn-primary" id="btn-export-audit-zip-journal">Tilintarkastuspaketti (.zip)</button>
+              <div class="topbar-menu" data-dropdown="journal-export">
+                <button type="button" class="btn btn-secondary" data-dropdown-toggle aria-haspopup="menu" aria-expanded="false">
+                  <span>Vie</span>
+                  <svg class="topbar-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="topbar-menu-panel hidden" data-dropdown-panel role="menu">
+                  <button type="button" class="topbar-menu-item" id="btn-export-journal-csv" role="menuitem"><span>Vie CSV</span></button>
+                  <button type="button" class="topbar-menu-item" id="btn-export-journal-json" role="menuitem"><span>Vie JSON</span></button>
+                  <div class="topbar-menu-sep" role="separator"></div>
+                  <button type="button" class="topbar-menu-item" id="btn-export-audit-zip-journal" role="menuitem"><span>Tilintarkastuspaketti (.zip)</span></button>
+                </div>
+              </div>
             </div>
           </div>
           <div id="journal-list" class="stack"></div>
@@ -221,10 +263,10 @@
                   <div id="ad-meta" class="muted" style="margin: 4px 0 0; font-size: 12.5px;"></div>
                 </div>
                 <div class="btn-group" style="flex-wrap: wrap;">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-edit-account">Muokkaa</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-new-entry">Uusi kirjaus</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-open-paakirja">Pääkirja</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-close" title="Sulje tilinäkymä (Esc)">Sulje</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ad-edit-account">Muokkaa</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ad-new-entry">Uusi kirjaus</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ad-open-paakirja">Pääkirja</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ad-close" title="Sulje tilinäkymä (Esc)">Sulje</button>
                 </div>
               </div>
 
@@ -263,7 +305,7 @@
                   <input type="search" id="ad-entry-filter" placeholder="Tositenumero, selite tai viite…" />
                 </label>
                 <div class="btn-group align-end">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-ad-reset-dates">Koko tilikausi</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ad-reset-dates">Koko tilikausi</button>
                 </div>
               </div>
 
@@ -293,7 +335,10 @@
         <!-- VIEW 4: Reports & Offline Typst PDF -->
         <section id="view-reports" class="view">
           <div class="view-header">
-            <h1>Lakisääteiset raportit (Offline Typst PDF)</h1>
+            <div class="view-title-block">
+              <h1>Raportit</h1>
+              <p class="view-subtitle">Lakisääteiset tulosteet ja ALV-laskelma — 100 % offline Typst PDF.</p>
+            </div>
           </div>
           <div class="card">
             <div class="form-row">
@@ -308,37 +353,55 @@
                 </select>
               </label>
               <label>
-                Alkupvm (valinnainen)
+                Alkupvm
                 <input type="text" id="rep-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
               <label>
-                Loppupvm (valinnainen)
+                Loppupvm
                 <input type="text" id="rep-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
               <div class="btn-group align-end" style="flex-wrap: wrap;">
-                <button class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
-                <button class="btn btn-primary" id="btn-export-pdf">Vie PDF (Typst)</button>
-                <button class="btn btn-secondary" id="btn-export-report-json">Vie JSON</button>
-                <button class="btn btn-secondary" id="btn-export-report-txt">Vie TXT</button>
-                <button class="btn btn-secondary" id="btn-export-audit-zip">Tilintarkastuspaketti (.zip)</button>
+                <button type="button" class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
+                <button type="button" class="btn btn-primary" id="btn-export-pdf">Vie PDF</button>
+                <div class="topbar-menu" data-dropdown="report-export">
+                  <button type="button" class="btn btn-ghost" data-dropdown-toggle aria-haspopup="menu" aria-expanded="false">
+                    <span>Lisää</span>
+                    <svg class="topbar-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="topbar-menu-panel hidden" data-dropdown-panel role="menu">
+                    <button type="button" class="topbar-menu-item" id="btn-export-report-json" role="menuitem"><span>Vie JSON</span></button>
+                    <button type="button" class="topbar-menu-item" id="btn-export-report-txt" role="menuitem"><span>Vie TXT</span></button>
+                    <div class="topbar-menu-sep" role="separator"></div>
+                    <button type="button" class="topbar-menu-item" id="btn-export-audit-zip" role="menuitem"><span>Tilintarkastuspaketti (.zip)</span></button>
+                  </div>
+                </div>
               </div>
             </div>
             <pre id="report-preview" class="report-pre">Valitse raportti ja paina Esikatsele.</pre>
           </div>
         </section>
 
-        <!-- VIEW 5: Importers (CSV, .tlk & CAMT.053) -->
+        <!-- VIEW 5: Importers (CSV, CAMT.053 & .tlk) -->
         <section id="view-import" class="view">
-          <div class="view-header">
-            <h1>Tuonti — CSV-tiliote, CAMT.053 &amp; Tappio .tlk</h1>
+          <div class="view-header" style="flex-wrap: wrap;">
+            <div class="view-title-block">
+              <h1>Tuonti</h1>
+              <p class="view-subtitle">Tuo pankkitiliotteet tai siirrä vanha Tappio-kirjanpito.</p>
+            </div>
+            <div class="segmented-tabs" role="tablist" aria-label="Tuontimuoto">
+              <button type="button" class="segmented-tab active" role="tab" aria-selected="true" data-import-tab="csv">CSV-tiliote</button>
+              <button type="button" class="segmented-tab" role="tab" aria-selected="false" data-import-tab="camt">CAMT.053 XML</button>
+              <button type="button" class="segmented-tab" role="tab" aria-selected="false" data-import-tab="tlk">Tappio .tlk</button>
+            </div>
           </div>
 
-          <!-- Configurable CSV Bank Statement Importer (inspired by Tappio import-statement) -->
-          <div class="card csv-import-card" style="margin-bottom: 16px;">
+          <!-- Pane 1: Configurable CSV Bank Statement Importer -->
+          <div class="import-pane active" data-import-pane="csv">
+          <div class="card csv-import-card">
             <div class="csv-card-head">
               <div>
-                <h2>Tuo pankin CSV-tiliote</h2>
-                <p class="muted">Tukee kaikkien pankkien CSV-muotoja (OP, Nordea, S-Pankki, Danske, Holvi, Wise ym.). Valitse sarakkeet vapaasti, tarkista tapahtumat ja muokkaa tilit sekä ALV ennen kirjausta.</p>
+                <h2>Pankin CSV-tiliote</h2>
+                <p class="muted">OP, Nordea, S-Pankki, Danske, Holvi, Wise ym. Valitse sarakkeet ja tarkista viennit ennen kirjausta.</p>
               </div>
               <span id="csv-meta-badge" class="badge-light hidden"></span>
             </div>
@@ -349,7 +412,7 @@
                 <div class="input-with-btn">
                   <input type="text" id="imp-csv-path" readonly placeholder="Valitse CSV-tiliote Selaa…-painikkeella" />
                   <button type="button" class="btn btn-secondary" id="btn-browse-csv">Selaa…</button>
-                  <button type="button" class="btn btn-secondary" id="btn-inspect-csv">Lue otsikot</button>
+                  <button type="button" class="btn btn-ghost" id="btn-inspect-csv">Lue otsikot</button>
                 </div>
               </label>
               <label>
@@ -479,7 +542,7 @@
                       <th style="min-width: 150px">Tapahtuma</th>
                       <th style="width: 130px">Päivämäärä</th>
                       <th style="width: 100px">Summa €</th>
-                      <th style="width: 78px">ALV-%</th>
+                      <th style="width: 88px">ALV-%</th>
                       <th style="width: 96px">Lähdetili (K)</th>
                       <th style="width: 96px">Kohdetili (D)</th>
                       <th style="width: 92px">ALV-tili</th>
@@ -492,35 +555,17 @@
                 </table>
               </div>
               <div class="form-footer" style="margin-top: 10px;">
-                <button type="button" class="btn btn-secondary" id="btn-csv-reset">Aloita alusta</button>
+                <button type="button" class="btn btn-ghost" id="btn-csv-reset">Aloita alusta</button>
                 <button type="button" class="btn btn-primary" id="btn-csv-commit">Kirjaa tapahtumat kirjanpitoon</button>
               </div>
             </div>
           </div>
+          </div>
 
-          <div class="grid-2">
+          <!-- Pane 2: CAMT.053 XML -->
+          <div class="import-pane" data-import-pane="camt">
             <div class="card">
-              <h2>Tuo vanha Tappio .tlk -tiedosto</h2>
-              <p class="muted">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja muuntaa summat tarkaksi Decimal-muodoksi.</p>
-              <label>
-                Lähdetiedosto (.tlk)
-                <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-path" readonly placeholder="Valitse .tlk-tiedosto Selaa…-painikkeella" />
-                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
-                </div>
-              </label>
-              <label>
-                Kohde .kirja (tyhjä = nykyinen)
-                <div class="input-with-btn">
-                  <input type="text" id="imp-tlk-target" readonly placeholder="Valinnainen uusi .kirja (Selaa…)" />
-                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
-                </div>
-              </label>
-              <button class="btn btn-primary" id="btn-import-tlk">Tuo .tlk-tiedosto</button>
-            </div>
-
-            <div class="card">
-              <h2>Tuo pankin CAMT.053 XML -tiliote</h2>
+              <h2>CAMT.053 XML -tiliote</h2>
               <p class="muted">Tukee suomalaisten pankkien ISO 20022 CAMT.053 -tiliotteita (IBAN, viitenumerot, CRDT/DBIT).</p>
               <label>
                 CAMT.053 XML -polku
@@ -540,9 +585,32 @@
                 </label>
               </div>
               <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-camt-preview">Esikatsele</button>
-                <button class="btn btn-primary" id="btn-camt-commit">Kirjaa tiliote</button>
+                <button type="button" class="btn btn-secondary" id="btn-camt-preview">Esikatsele</button>
+                <button type="button" class="btn btn-primary" id="btn-camt-commit">Kirjaa tiliote</button>
               </div>
+            </div>
+          </div>
+
+          <!-- Pane 3: Legacy Tappio .tlk -->
+          <div class="import-pane" data-import-pane="tlk">
+            <div class="card">
+              <h2>Vanha Tappio .tlk -tiedosto</h2>
+              <p class="muted">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja muuntaa summat tarkaksi Decimal-muodoksi.</p>
+              <label>
+                Lähdetiedosto (.tlk)
+                <div class="input-with-btn">
+                  <input type="text" id="imp-tlk-path" readonly placeholder="Valitse .tlk-tiedosto Selaa…-painikkeella" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk">Selaa…</button>
+                </div>
+              </label>
+              <label>
+                Kohde .kirja (tyhjä = nykyinen)
+                <div class="input-with-btn">
+                  <input type="text" id="imp-tlk-target" readonly placeholder="Valinnainen uusi .kirja (Selaa…)" />
+                  <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
+                </div>
+              </label>
+              <button type="button" class="btn btn-primary" id="btn-import-tlk">Tuo .tlk-tiedosto</button>
             </div>
           </div>
           <pre id="import-output" class="report-pre hidden"></pre>
@@ -551,11 +619,14 @@
         <!-- VIEW 6: Integrity Check & Period Locking -->
         <section id="view-audit" class="view">
           <div class="view-header">
-            <h1>Kirjanpitolaki-tarkistus &amp; Kausilukitukset</h1>
-            <button class="btn btn-primary" id="btn-run-check">Suorita eheystarkistus</button>
+            <div class="view-title-block">
+              <h1>Tarkistus &amp; lukitus</h1>
+              <p class="view-subtitle">Kirjanpitolain eheystarkistus sekä ALV- ja tilikausien pysyvä lukitus.</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-run-check">Suorita eheystarkistus</button>
           </div>
           <div id="audit-result" class="card">
-            <p class="muted">Tarkistaa SQLite-eheyden, muuttumattomuustriggerit, nollasummavaatimuksen, aukottoman tositenumeroinnin ja kuittien SHA-256-tiivisteet.</p>
+            <p class="muted" style="margin: 0;">Tarkistaa SQLite-eheyden, muuttumattomuustriggerit, nollasummavaatimuksen, aukottoman tositenumeroinnin ja kuittien SHA-256-tiivisteet.</p>
           </div>
 
           <div class="grid-2" style="margin-top: 16px;">
@@ -566,41 +637,40 @@
                 <label>Alku <input type="text" id="lock-vat-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
                 <label>Loppu <input type="text" id="lock-vat-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
               </div>
-              <button class="btn btn-danger" id="btn-lock-vat">Lukitse ALV-kausi</button>
+              <button type="button" class="btn btn-danger-outline" id="btn-lock-vat">Lukitse ALV-kausi</button>
             </div>
             <div class="card">
-              <h2>Tilikausi — Lukitus &amp; Uusi tilikausi</h2>
-              <p class="muted">Tilikauden lukitus on lopullinen Kirjanpitolain muuttumattomuusvaatimuksen mukaisesti. Lukituksen jälkeen voit avata uuden tilikauden ja siirtää loppusaldot automaattisesti tilinavaukseksi.</p>
+              <h2>Tilikausi — Lukitus &amp; uusi tilikausi</h2>
+              <p class="muted">Tilikauden lukitus on lopullinen. Lukituksen jälkeen voit avata uuden tilikauden ja siirtää loppusaldot automaattisesti tilinavaukseksi.</p>
               <div class="btn-group">
-                <button class="btn btn-danger" id="btn-lock-fy">Lukitse aktiivinen tilikausi</button>
-                <button class="btn btn-primary" id="btn-audit-new-fy">Aloita uusi tilikausi</button>
+                <button type="button" class="btn btn-danger-outline" id="btn-lock-fy">Lukitse aktiivinen tilikausi</button>
+                <button type="button" class="btn btn-secondary" id="btn-audit-new-fy">Aloita uusi tilikausi</button>
               </div>
             </div>
           </div>
         </section>
+
         <!-- VIEW 7: Staging Drafts & MCP Assistant Integration -->
         <section id="view-drafts" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
-            <h1>Tositeluonnokset &amp; MCP</h1>
+            <div class="view-title-block">
+              <h1>Luonnokset &amp; MCP</h1>
+              <p class="view-subtitle">Tarkista AI-avustajan ja tuonnin ehdottamat luonnokset ennen pysyvää kirjausta.</p>
+            </div>
             <div class="btn-group" style="flex-wrap: wrap;">
-              <button type="button" class="btn btn-secondary" id="btn-refresh-drafts">Päivitä luonnokset</button>
+              <button type="button" class="btn btn-ghost" id="btn-refresh-drafts">Päivitä</button>
               <button type="button" class="btn btn-primary" id="btn-commit-all-drafts" disabled>Hyväksy kaikki valmiit</button>
             </div>
           </div>
-
-          <p class="muted" style="margin-top: 0;">
-            Luonnokset tallennetaan <code>.kirja</code>-tiedostoon varsinaisen muuttumattoman kirjanpidon ulkopuolelle.
-            AI-avustajat (MCP) ja tuontityökalut voivat ehdottaa kirjauksia ja liittää kuitteja tänne tarkistettavaksi ennen lopullista hyväksyntää.
-          </p>
 
           <div id="drafts-list" class="stack" style="margin-bottom: 18px;"></div>
 
           <div class="card mcp-config-card">
             <div class="csv-card-head">
               <div>
-                <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille (Claude Desktop, Cursor, T3 Code)</h2>
+                <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille</h2>
                 <p class="muted" style="margin: 0;">
-                  Paikallinen <code>stdio</code>-palvelin ilman pilvipalvelua. Oletustilassa AI voi lukea tarkkoja <code>Decimal</code>-raportteja ja luoda luonnoksia tänne — varsinainen kirjanpito pysyy täysin muuttumattomana, kunnes hyväksyt luonnoksen.
+                  Paikallinen <code>stdio</code>-palvelin (Claude Desktop, Cursor, T3 Code). Oletustilassa AI lukee tarkkoja <code>Decimal</code>-raportteja ja luo luonnoksia tänne — varsinainen kirjanpito pysyy muuttumattomana hyväksyntään asti.
                 </p>
               </div>
             </div>
@@ -621,13 +691,13 @@
                 </select>
               </label>
               <div class="btn-group align-end">
-                <button type="button" class="btn btn-primary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
+                <button type="button" class="btn btn-secondary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
               </div>
             </div>
             <div class="receipt-draft-bar" style="margin-top: 10px;">
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-mcp-add-allow-dir">+ Lisää sallittu kansio (--allow-dir)</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-mcp-add-allow-dir">+ Sallittu kansio (--allow-dir)</button>
               <div id="mcp-allow-dirs-chips" class="receipt-chips">
-                <span class="muted">Ei paikallisia kansioita — kuitit voi silti ladata suoraan MCP:llä (base64). Lisää kansio paikallisia kuitti-/CSV-/CAMT-polkuja ja PDF-vientiä varten.</span>
+                <span class="muted" style="margin: 0; font-size: 12px;">Ei paikallisia kansioita — kuitit voi ladata suoraan MCP:llä (base64).</span>
               </div>
             </div>
             <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
@@ -822,7 +892,7 @@
         <div>
           <div class="about-title-row">
             <h2 id="about-title">kirja</h2>
-            <span class="about-version-pill" id="about-version-pill">v0.1.6</span>
+            <span class="about-version-pill" id="about-version-pill">—</span>
           </div>
           <div class="muted about-sub">Paikallinen kaksinkertainen kirjanpito · Kirjanpitolaki 1336/1997</div>
         </div>
