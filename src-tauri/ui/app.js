@@ -4240,6 +4240,7 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-terms").value = existingInvoice.payment_terms_days;
     setDateInputIso($("inv-due-date"), existingInvoice.due_date);
     $("inv-ref-format").value = existingInvoice.reference_format || "finnish";
+    if ($("inv-language")) $("inv-language").value = existingInvoice.language || "fi";
     $("inv-custom-ref").value = existingInvoice.reference_number || "";
     $("inv-receivable-acc").value = existingInvoice.receivable_account_code || (snapshot.default_receivable_account || "1701");
     $("inv-our-ref").value = existingInvoice.our_reference || "";
@@ -4278,6 +4279,7 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-terms").value = terms;
     setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
     $("inv-ref-format").value = "finnish";
+    if ($("inv-language")) $("inv-language").value = "fi";
     $("inv-custom-ref").value = "";
     $("inv-receivable-acc").value = snapshot.default_receivable_account || "1701";
     $("inv-our-ref").value = "";
@@ -4550,6 +4552,7 @@ function openBillingDialog() {
   $("bill-bid").value = org.business_id || "";
   $("bill-iban").value = org.iban || "";
   $("bill-bic").value = org.bic || "";
+  if ($("bill-bank-name")) $("bill-bank-name").value = org.bank_name || "";
   $("bill-street").value = org.street_address || "";
   $("bill-postal").value = org.postal_code || "";
   $("bill-city").value = org.city || org.domicile || "";
@@ -4773,6 +4776,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         fiscal_year_id: fy.id,
         invoice_number: Number($("inv-number").value) || null,
         kind: editingInvoiceKind,
+        language: $("inv-language") ? $("inv-language").value || "fi" : "fi",
         credits_invoice_id: editingCreditsInvoiceId,
         contact_id: $("inv-contact-select").value || null,
         buyer_name: $("inv-buyer-name").value.trim(),
@@ -4813,6 +4817,7 @@ $("billing-form")?.addEventListener("submit", async (e) => {
         business_id: $("bill-bid").value.trim(),
         iban: $("bill-iban").value.trim(),
         bic: $("bill-bic").value.trim(),
+        bank_name: $("bill-bank-name") ? $("bill-bank-name").value.trim() : undefined,
         street_address: $("bill-street").value.trim(),
         postal_code: $("bill-postal").value.trim(),
         city: $("bill-city").value.trim(),

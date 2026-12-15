@@ -8,11 +8,11 @@ use kirja_core::{
     generate_invoice_reference, normalize_eur, normalize_finnish_iban, normalize_reference,
     round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
     FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLine, InvoiceStatus, Organization, OrganizationBillingUpdate, PeriodLock,
-    PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
-    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
-    VoucherDraft, VoucherLine, VoucherSeries,
+    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
+    OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
+    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
+    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -275,26 +275,27 @@ impl LedgerStore {
         Ok(cols.iter().any(|c| c == col))
     }
 
-    /// Read organization metadata (compatible with both v6 and read-only legacy v1–v5 `.kirja` files).
+    /// Read organization metadata (compatible with both v7 and read-only legacy v1–v6 `.kirja` files).
     pub fn organization(&self) -> Result<Organization, StorageError> {
         let has_v4 = self.has_column("organization", "iban")?;
         if has_v4 {
             let has_v6 = self.has_column("organization", "einvoice_address")?;
-            let sql = if has_v6 {
-                "SELECT name, business_id, domicile, template_kind, currency, created_at,
-                        street_address, postal_code, city, iban, bic, vat_id, vat_registered,
-                        email, phone, default_payment_terms_days, default_late_interest_pct,
-                        invoice_footer, einvoice_address, einvoice_operator
-                 FROM organization WHERE id = 1"
+            let has_v7 = self.has_column("organization", "bank_name")?;
+            let v6_cols = if has_v6 {
+                "einvoice_address, einvoice_operator"
             } else {
+                "NULL, NULL"
+            };
+            let v7_col = if has_v7 { "bank_name" } else { "NULL" };
+            let sql = format!(
                 "SELECT name, business_id, domicile, template_kind, currency, created_at,
                         street_address, postal_code, city, iban, bic, vat_id, vat_registered,
                         email, phone, default_payment_terms_days, default_late_interest_pct,
-                        invoice_footer, NULL, NULL
+                        invoice_footer, {v6_cols}, {v7_col}
                  FROM organization WHERE id = 1"
-            };
+            );
             self.conn
-                .query_row(sql, [], |row| {
+                .query_row(&sql, [], |row| {
                     let name: String = row.get(0)?;
                     let business_id: Option<String> = row.get(1)?;
                     let domicile: Option<String> = row.get(2)?;
@@ -315,6 +316,7 @@ impl LedgerStore {
                     let invoice_footer: Option<String> = row.get(17)?;
                     let einvoice_address: Option<String> = row.get(18)?;
                     let einvoice_operator: Option<String> = row.get(19)?;
+                    let bank_name: Option<String> = row.get(20)?;
                     Ok((|| -> Result<Organization, StorageError> {
                         let template_kind = TemplateKind::parse(&tpl).ok_or_else(|| {
                             StorageError::CorruptedData(format!("invalid template_kind: {tpl}"))
@@ -336,6 +338,7 @@ impl LedgerStore {
                             city,
                             iban,
                             bic,
+                            bank_name,
                             vat_id,
                             vat_registered,
                             email,
@@ -394,6 +397,7 @@ impl LedgerStore {
                         city: None,
                         iban: None,
                         bic: None,
+                        bank_name: None,
                         vat_id,
                         vat_registered,
                         email: None,
@@ -450,6 +454,9 @@ impl LedgerStore {
         if let Some(ref v) = update.bic {
             org.bic = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
         }
+        if let Some(ref v) = update.bank_name {
+            org.bank_name = clean_opt(Some(v.as_str()));
+        }
         if let Some(ref v) = update.vat_id {
             org.vat_id = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
         }
@@ -502,7 +509,8 @@ impl LedgerStore {
                 default_late_interest_pct = ?14,
                 invoice_footer = ?15,
                 einvoice_address = ?16,
-                einvoice_operator = ?17
+                einvoice_operator = ?17,
+                bank_name = ?18
              WHERE id = 1",
             params![
                 org.name,
@@ -522,6 +530,7 @@ impl LedgerStore {
                 org.invoice_footer,
                 org.einvoice_address,
                 org.einvoice_operator,
+                org.bank_name,
             ],
         )?;
 
@@ -2878,6 +2887,11 @@ impl LedgerStore {
         } else {
             "NULL AS payment_voucher_id"
         };
+        let lang_col = if self.has_column("invoices", "language")? {
+            "language"
+        } else {
+            "'fi' AS language"
+        };
         let mut sql = format!(
             "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
                     contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
@@ -2885,7 +2899,7 @@ impl LedgerStore {
                     payment_terms_days, late_interest_pct, our_reference, your_reference,
                     reference_format, reference_number, virtual_barcode, receivable_account_code,
                     notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
              FROM invoices WHERE 1 = 1",
         );
         let mut bind_vals: Vec<String> = Vec::new();
@@ -2924,6 +2938,11 @@ impl LedgerStore {
         } else {
             "NULL AS payment_voucher_id"
         };
+        let lang_col = if self.has_column("invoices", "language")? {
+            "language"
+        } else {
+            "'fi' AS language"
+        };
         let sql = format!(
             "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
                     contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
@@ -2931,7 +2950,7 @@ impl LedgerStore {
                     payment_terms_days, late_interest_pct, our_reference, your_reference,
                     reference_format, reference_number, virtual_barcode, receivable_account_code,
                     notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
              FROM invoices WHERE id = ?1"
         );
         let header = self
@@ -3187,7 +3206,7 @@ impl LedgerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO invoices (
-                id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                id, fiscal_year_id, invoice_number, status, kind, language, credits_invoice_id,
                 contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
                 buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
                 payment_terms_days, late_interest_pct, our_reference, your_reference,
@@ -3195,15 +3214,16 @@ impl LedgerStore {
                 notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
                 total_gross, issued_at, paid_at, created_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, NULL, NULL, NULL, ?26, ?27, ?28,
-                NULL, NULL, ?29, ?30
+                ?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, NULL, NULL, NULL, ?27, ?28, ?29,
+                NULL, NULL, ?30, ?31
              )",
             params![
                 id,
                 input.fiscal_year_id,
                 invoice_number,
                 input.kind.as_str(),
+                input.language.as_str(),
                 clean_opt(input.credits_invoice_id.as_deref()),
                 clean_opt(input.contact_id.as_deref()),
                 prep.buyer_name,
@@ -3301,19 +3321,20 @@ impl LedgerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE invoices SET
-                fiscal_year_id = ?1, invoice_number = ?2, kind = ?3, credits_invoice_id = ?4,
-                contact_id = ?5, buyer_name = ?6, buyer_business_id = ?7, buyer_address = ?8,
-                buyer_postal_code = ?9, buyer_city = ?10, buyer_country = ?11, buyer_email = ?12,
-                issue_date = ?13, due_date = ?14, delivery_date = ?15, payment_terms_days = ?16,
-                late_interest_pct = ?17, our_reference = ?18, your_reference = ?19,
-                reference_format = ?20, reference_number = ?21, virtual_barcode = ?22,
-                receivable_account_code = ?23, notes = ?24, subtotal_net = ?25, total_vat = ?26,
-                total_gross = ?27, updated_at = ?28
-             WHERE id = ?29",
+                fiscal_year_id = ?1, invoice_number = ?2, kind = ?3, language = ?4,
+                credits_invoice_id = ?5, contact_id = ?6, buyer_name = ?7, buyer_business_id = ?8,
+                buyer_address = ?9, buyer_postal_code = ?10, buyer_city = ?11, buyer_country = ?12,
+                buyer_email = ?13, issue_date = ?14, due_date = ?15, delivery_date = ?16,
+                payment_terms_days = ?17, late_interest_pct = ?18, our_reference = ?19,
+                your_reference = ?20, reference_format = ?21, reference_number = ?22,
+                virtual_barcode = ?23, receivable_account_code = ?24, notes = ?25,
+                subtotal_net = ?26, total_vat = ?27, total_gross = ?28, updated_at = ?29
+             WHERE id = ?30",
             params![
                 input.fiscal_year_id,
                 invoice_number,
                 input.kind.as_str(),
+                input.language.as_str(),
                 clean_opt(input.credits_invoice_id.as_deref()),
                 clean_opt(input.contact_id.as_deref()),
                 prep.buyer_name,
@@ -3938,6 +3959,7 @@ fn map_invoice_header_row(
     let created_s: String = row.get(34)?;
     let updated_s: String = row.get(35)?;
     let payment_voucher_id: Option<String> = row.get(36)?;
+    let language_s: String = row.get(37)?;
 
     Ok((|| {
         let status = InvoiceStatus::parse(&status_s).ok_or_else(|| {
@@ -3945,6 +3967,9 @@ fn map_invoice_header_row(
         })?;
         let kind = InvoiceKind::parse(&kind_s).ok_or_else(|| {
             StorageError::CorruptedData(format!("invalid invoice kind: {kind_s}"))
+        })?;
+        let language = InvoiceLanguage::parse(&language_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid invoice language: {language_s}"))
         })?;
         let reference_format = ReferenceFormat::parse(&ref_fmt_s).ok_or_else(|| {
             StorageError::CorruptedData(format!("invalid reference_format: {ref_fmt_s}"))
@@ -3955,6 +3980,7 @@ fn map_invoice_header_row(
             invoice_number,
             status,
             kind,
+            language,
             credits_invoice_id,
             contact_id,
             buyer_name,

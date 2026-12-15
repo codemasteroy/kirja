@@ -21,9 +21,10 @@ use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType,
-    ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus,
-    MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+    InvoiceStatus, MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft,
+    MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
@@ -1958,6 +1959,11 @@ impl McpServer {
                 .ok_or_else(|| anyhow!("invalid reference_format '{raw}'"))?,
             None => ReferenceFormat::Finnish,
         };
+        let language = match opt_str(args, "language") {
+            Some(raw) => InvoiceLanguage::parse(&raw)
+                .ok_or_else(|| anyhow!("invalid language '{raw}'; use fi, en, or sv"))?,
+            None => InvoiceLanguage::Fi,
+        };
         let receivable_account_code = match opt_str(args, "receivable_account_code") {
             Some(code) => code,
             None => store.default_receivable_account()?,
@@ -2041,6 +2047,7 @@ impl McpServer {
             fiscal_year_id: fy_id,
             invoice_number: args.get("invoice_number").and_then(Value::as_i64),
             kind: InvoiceKind::Invoice,
+            language,
             credits_invoice_id: None,
             contact_id: contact.as_ref().map(|c| c.id.clone()),
             buyer_name,
@@ -2632,6 +2639,7 @@ fn invoice_input_schema() -> Value {
             "our_reference": { "type": "string" },
             "your_reference": { "type": "string" },
             "reference_format": { "type": "string", "enum": ["finnish", "rf"], "description": "Default: finnish (v4 virtual barcode); rf uses ISO 11649 (v5)." },
+            "language": { "type": "string", "enum": ["fi", "en", "sv"], "description": "Invoice PDF & SEPA Credit Transfer slip language: fi (default), en, or sv." },
             "reference_number": { "type": "string", "description": "Optional explicit reference number (auto-generated if omitted)." },
             "receivable_account_code": { "type": "string", "description": "Defaults to 1701 (Myyntisaamiset) or 1910." },
             "notes": { "type": "string" },

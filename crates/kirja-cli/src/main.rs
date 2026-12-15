@@ -9,7 +9,7 @@ use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode,
-    InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus, MatchConfidence,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence,
     OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType, ReferenceFormat, ReportGroup, Side,
     StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VoucherDraft,
     VoucherLineDraft,
@@ -663,6 +663,9 @@ struct OrgUpdateArgs {
     iban: Option<String>,
     #[arg(long)]
     bic: Option<String>,
+    /// Optional bank display name on the SEPA Credit Transfer slip (auto-detected from BIC/IBAN when omitted)
+    #[arg(long)]
+    bank_name: Option<String>,
     #[arg(long)]
     vat_id: Option<String>,
     #[arg(long)]
@@ -815,6 +818,9 @@ struct InvoiceCreateArgs {
     /// Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode)
     #[arg(long, default_value = "finnish")]
     ref_format: String,
+    /// Invoice PDF & SEPA Credit Transfer slip language: fi (default), en, or sv
+    #[arg(long, default_value = "fi")]
+    language: String,
     /// Optional explicit reference number (auto-generated when omitted)
     #[arg(long = "ref")]
     reference: Option<String>,
@@ -2348,6 +2354,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     city,
                     iban,
                     bic,
+                    bank_name,
                     vat_id,
                     vat_registered,
                     email,
@@ -2368,6 +2375,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     city,
                     iban,
                     bic,
+                    bank_name,
                     vat_id,
                     vat_registered,
                     email,
@@ -2596,6 +2604,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     due,
                     terms,
                     ref_format,
+                    language,
                     reference,
                     number,
                     receivable,
@@ -2625,6 +2634,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let parsed_ref_format = ReferenceFormat::parse(&ref_format).ok_or_else(|| {
                     anyhow!("invalid --ref-format '{ref_format}'; use finnish or rf")
                 })?;
+                let parsed_language = InvoiceLanguage::parse(&language)
+                    .ok_or_else(|| anyhow!("invalid --language '{language}'; use fi, en, or sv"))?;
 
                 let vat_codes: std::collections::HashMap<String, kirja_core::VatCode> = store
                     .list_vat_codes()?
@@ -2651,6 +2662,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     fiscal_year_id: fy_id,
                     invoice_number: number,
                     kind: InvoiceKind::Invoice,
+                    language: parsed_language,
                     credits_invoice_id: None,
                     contact_id: loaded_contact.as_ref().map(|c| c.id.clone()),
                     buyer_name,

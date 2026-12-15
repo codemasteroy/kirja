@@ -72,6 +72,10 @@ pub struct Organization {
     /// Seller BIC / SWIFT code, e.g. `NDEAFIHH`.
     #[serde(default)]
     pub bic: Option<String>,
+    /// Optional explicit seller bank name printed on the SEPA Credit Transfer slip (e.g. `Aktia Bank`).
+    /// When omitted, automatically detected from Finnish BIC/IBAN when recognized.
+    #[serde(default)]
+    pub bank_name: Option<String>,
     /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345678`.
     #[serde(default)]
     pub vat_id: Option<String>,
@@ -120,6 +124,7 @@ pub struct OrganizationBillingUpdate {
     pub city: Option<String>,
     pub iban: Option<String>,
     pub bic: Option<String>,
+    pub bank_name: Option<String>,
     pub vat_id: Option<String>,
     pub vat_registered: Option<bool>,
     pub email: Option<String>,

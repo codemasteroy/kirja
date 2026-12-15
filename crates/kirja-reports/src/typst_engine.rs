@@ -659,11 +659,259 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
     compile_typst_to_pdf(doc)
 }
 
-/// Format a decimal quantity or VAT rate cleanly in Finnish style (comma decimal separator,
-/// trimming unnecessary trailing zeros while keeping at least integer precision).
-fn format_fi_number(d: rust_decimal::Decimal) -> String {
+/// Format a decimal quantity or VAT rate cleanly in the requested invoice language
+/// (comma decimal separator for Finnish/Swedish, dot for English).
+fn format_inv_number(d: rust_decimal::Decimal, lang: kirja_core::InvoiceLanguage) -> String {
     let norm = d.normalize();
-    norm.to_string().replace('.', ",")
+    let s = norm.to_string();
+    match lang {
+        kirja_core::InvoiceLanguage::En => s,
+        kirja_core::InvoiceLanguage::Fi | kirja_core::InvoiceLanguage::Sv => s.replace('.', ","),
+    }
+}
+
+/// Format an English EUR amount accurately (`1,234.56` and `-1,234.56`).
+fn format_en_eur_exact(amount: rust_decimal::Decimal) -> String {
+    let fi = format_fi_eur(amount);
+    if let Some((int_part, frac_part)) = fi.split_once(',') {
+        format!("{}.{}", int_part.replace(' ', ","), frac_part)
+    } else {
+        fi.replace(' ', ",")
+    }
+}
+
+/// Format an EUR amount in the invoice's language (`Fi`/`Sv` -> `1 234,56`, `En` -> `1,234.56`).
+fn format_localized_eur(
+    amount: rust_decimal::Decimal,
+    lang: kirja_core::InvoiceLanguage,
+) -> String {
+    match lang {
+        kirja_core::InvoiceLanguage::Fi | kirja_core::InvoiceLanguage::Sv => format_fi_eur(amount),
+        kirja_core::InvoiceLanguage::En => format_en_eur_exact(amount),
+    }
+}
+
+/// Localized labels for Finnish (`fi`), English (`en`), and Swedish (`sv`) invoices
+/// and the official Finance Finland (Finanssiala ry / FKL) SEPA Credit Transfer form.
+struct InvoiceLabels {
+    typst_lang: &'static str,
+    title_invoice: &'static str,
+    title_credit_note: &'static str,
+    draft_badge: &'static str,
+    business_id: &'static str,
+    vat_id: &'static str,
+    vat_reg_suffix: &'static str,
+    vat_registered: &'static str,
+    not_vat_registered: &'static str,
+    not_vat_note: &'static str,
+    phone_prefix: &'static str,
+    invoice_number: &'static str,
+    issue_date: &'static str,
+    due_date: &'static str,
+    payment_terms: &'static str,
+    terms_immediate: &'static str,
+    terms_days_suffix: &'static str,
+    reference_number: &'static str,
+    delivery_date: &'static str,
+    our_reference: &'static str,
+    your_reference: &'static str,
+    late_interest: &'static str,
+    billing_address: &'static str,
+    col_description: &'static str,
+    col_qty: &'static str,
+    col_unit: &'static str,
+    col_unit_price: &'static str,
+    col_vat_pct: &'static str,
+    col_net_eur: &'static str,
+    col_total_eur: &'static str,
+    notes_heading: &'static str,
+    vat_col_rate: &'static str,
+    vat_col_net: &'static str,
+    vat_col_vat: &'static str,
+    vat_col_gross: &'static str,
+    subtotal_net: &'static str,
+    total_vat: &'static str,
+    total_due: &'static str,
+    total_credit: &'static str,
+    // Official Finance Finland SEPA Credit Transfer slip labels
+    slip_vertical_title: &'static str,
+    slip_recipient_account: &'static str,
+    slip_recipient: &'static str,
+    slip_payer: &'static str,
+    slip_signature: &'static str,
+    slip_from_account: &'static str,
+    slip_ref_no: &'static str,
+    slip_due_date: &'static str,
+    slip_euro: &'static str,
+    slip_missing_iban: &'static str,
+    slip_virtual_barcode: &'static str,
+    slip_disclaimer: &'static str,
+}
+
+impl InvoiceLabels {
+    fn for_lang(lang: kirja_core::InvoiceLanguage) -> Self {
+        match lang {
+            kirja_core::InvoiceLanguage::Fi => Self {
+                typst_lang: "fi",
+                title_invoice: "LASKU",
+                title_credit_note: "HYVITYSLASKU",
+                draft_badge: "LUONNOS",
+                business_id: "Y-tunnus",
+                vat_id: "ALV-tunnus",
+                vat_reg_suffix: "(ALV-rek.)",
+                vat_registered: "ALV-rekisterissä",
+                not_vat_registered: "Ei arvonlisäverovelvollinen",
+                not_vat_note: "Myyjä ei ole arvonlisäverovelvollinen (ALV 0 %).",
+                phone_prefix: "Puh.",
+                invoice_number: "Laskun numero:",
+                issue_date: "Päivämäärä:",
+                due_date: "Eräpäivä:",
+                payment_terms: "Maksuehto:",
+                terms_immediate: "Heti",
+                terms_days_suffix: "pv netto",
+                reference_number: "Viitenumero:",
+                delivery_date: "Toimituspäivä:",
+                our_reference: "Viitteemme:",
+                your_reference: "Viitteenne:",
+                late_interest: "Viivästyskorko:",
+                billing_address: "LASKUTUSOSOITE",
+                col_description: "Kuvaus",
+                col_qty: "Määrä",
+                col_unit: "Yks.",
+                col_unit_price: "à-hinta",
+                col_vat_pct: "ALV %",
+                col_net_eur: "Veroton €",
+                col_total_eur: "Yhteensä €",
+                notes_heading: "Lisätiedot:",
+                vat_col_rate: "ALV %",
+                vat_col_net: "Veroton €",
+                vat_col_vat: "ALV €",
+                vat_col_gross: "Yhteensä €",
+                subtotal_net: "Veroton yhteensä",
+                total_vat: "ALV yhteensä",
+                total_due: "MAKSETTAVA YHTEENSÄ",
+                total_credit: "HYVITETTÄVÄ YHTEENSÄ",
+                slip_vertical_title: "TILISIIRTO",
+                slip_recipient_account: "Saajan \\ tilinumero",
+                slip_recipient: "Saaja",
+                slip_payer: "Maksajan \\ nimi ja \\ osoite",
+                slip_signature: "Allekirjoitus",
+                slip_from_account: "Tililtä \\ nro",
+                slip_ref_no: "Viitenro",
+                slip_due_date: "Eräpäivä",
+                slip_euro: "Euro",
+                slip_missing_iban: "(IBAN puuttuu — lisää yrityksen tiedoista)",
+                slip_virtual_barcode: "Virtuaaliviivakoodi:",
+                slip_disclaimer: "Maksu välitetään saajalle maksujenvälityksen yleisten ehtojen mukaisesti ja vain maksajan ilmoittaman tilinumeron perusteella.",
+            },
+            kirja_core::InvoiceLanguage::En => Self {
+                typst_lang: "en",
+                title_invoice: "INVOICE",
+                title_credit_note: "CREDIT NOTE",
+                draft_badge: "DRAFT",
+                business_id: "Business ID",
+                vat_id: "VAT ID",
+                vat_reg_suffix: "(VAT reg.)",
+                vat_registered: "VAT registered",
+                not_vat_registered: "Not VAT registered",
+                not_vat_note: "Seller is not VAT registered (VAT 0%).",
+                phone_prefix: "Tel.",
+                invoice_number: "Invoice number:",
+                issue_date: "Invoice date:",
+                due_date: "Due date:",
+                payment_terms: "Payment terms:",
+                terms_immediate: "Immediate",
+                terms_days_suffix: "days net",
+                reference_number: "Reference number:",
+                delivery_date: "Delivery date:",
+                our_reference: "Our reference:",
+                your_reference: "Your reference:",
+                late_interest: "Late payment interest:",
+                billing_address: "BILLING ADDRESS",
+                col_description: "Description",
+                col_qty: "Qty",
+                col_unit: "Unit",
+                col_unit_price: "Unit price",
+                col_vat_pct: "VAT %",
+                col_net_eur: "Net €",
+                col_total_eur: "Total €",
+                notes_heading: "Notes:",
+                vat_col_rate: "VAT %",
+                vat_col_net: "Net €",
+                vat_col_vat: "VAT €",
+                vat_col_gross: "Total €",
+                subtotal_net: "Subtotal (excl. VAT)",
+                total_vat: "VAT total",
+                total_due: "TOTAL DUE",
+                total_credit: "TOTAL CREDIT",
+                slip_vertical_title: "CREDIT TRANSFER",
+                slip_recipient_account: "Recipient's \\ account \\ number",
+                slip_recipient: "Recipient",
+                slip_payer: "Payer's \\ name and \\ address",
+                slip_signature: "Signature",
+                slip_from_account: "From account \\ no",
+                slip_ref_no: "Ref. No",
+                slip_due_date: "Due date",
+                slip_euro: "Euro",
+                slip_missing_iban: "(IBAN missing — add in organization settings)",
+                slip_virtual_barcode: "Virtual barcode:",
+                slip_disclaimer: "The payment will be cleared for the recipient in accordance with the General terms for payment transmission and only on the basis of the account number given by the payer",
+            },
+            kirja_core::InvoiceLanguage::Sv => Self {
+                typst_lang: "sv",
+                title_invoice: "FAKTURA",
+                title_credit_note: "KREDITFAKTURA",
+                draft_badge: "UTKAST",
+                business_id: "FO-nummer",
+                vat_id: "Momsnummer",
+                vat_reg_suffix: "(Momsreg.)",
+                vat_registered: "Momsregistrerad",
+                not_vat_registered: "Ej momsskyldig",
+                not_vat_note: "Säljaren är inte momsskyldig (Moms 0 %).",
+                phone_prefix: "Tel.",
+                invoice_number: "Fakturanummer:",
+                issue_date: "Fakturadatum:",
+                due_date: "Förfallodag:",
+                payment_terms: "Betalningsvillkor:",
+                terms_immediate: "Genast",
+                terms_days_suffix: "dagar netto",
+                reference_number: "Referensnummer:",
+                delivery_date: "Leveransdatum:",
+                our_reference: "Vår referens:",
+                your_reference: "Er referens:",
+                late_interest: "Dröjsmålsränta:",
+                billing_address: "FAKTURERINGSADRESS",
+                col_description: "Beskrivning",
+                col_qty: "Antal",
+                col_unit: "Enh.",
+                col_unit_price: "À-pris",
+                col_vat_pct: "Moms %",
+                col_net_eur: "Exkl. moms €",
+                col_total_eur: "Totalt €",
+                notes_heading: "Tilläggsuppgifter:",
+                vat_col_rate: "Moms %",
+                vat_col_net: "Exkl. moms €",
+                vat_col_vat: "Moms €",
+                vat_col_gross: "Totalt €",
+                subtotal_net: "Totalt exkl. moms",
+                total_vat: "Moms totalt",
+                total_due: "ATT BETALA TOTALT",
+                total_credit: "ATT KREDITERA TOTALT",
+                slip_vertical_title: "GIRERING",
+                slip_recipient_account: "Mottagarens \\ kontonummer",
+                slip_recipient: "Mottagare",
+                slip_payer: "Betalarens \\ namn och \\ adress",
+                slip_signature: "Underskrift",
+                slip_from_account: "Från konto \\ nr",
+                slip_ref_no: "Ref. nr",
+                slip_due_date: "Förfallodag",
+                slip_euro: "Euro",
+                slip_missing_iban: "(IBAN saknas — lägg till i företagets uppgifter)",
+                slip_virtual_barcode: "Virtuell streckkod:",
+                slip_disclaimer: "Betalningen förmedlas till mottagaren enligt de allmänna villkoren för betalningsförmedling och endast på basis av det kontonummer som betalaren uppgett.",
+            },
+        }
+    }
 }
 
 /// Convert integer hundredths of a millimeter (`0.01 mm`) into a millimeter string
@@ -680,38 +928,51 @@ fn format_quarter_mm(modules: u32) -> String {
     format!("{}.{:02}mm", modules / 4, (modules % 4) * 25)
 }
 
-/// Render a Finnish standard sales invoice (*Lasku*) or credit note (*Hyvityslasku*) PDF
-/// completely offline via embedded Typst, including *ALV-erittely*, *Tilisiirtolomake*,
-/// copy-pasteable 54-digit *Virtuaaliviivakoodi*, and a vector ISO/IEC 15417 Code 128 Set C barcode.
-pub fn render_invoice_pdf(
+/// Build the raw Typst markup for a Finnish/English/Swedish invoice or credit note PDF,
+/// including the official Finance Finland (Finanssiala ry / FKL) SEPA Credit Transfer form
+/// (*Tilisiirto* / *Credit Transfer* / *Girering*), EPC SEPA QR code, 54-digit virtual barcode,
+/// and ISO/IEC 15417 Code 128 Set C vector barcode.
+pub fn build_invoice_typst_source(
     org: &kirja_core::Organization,
     invoice: &kirja_core::Invoice,
-) -> Result<Vec<u8>, ReportError> {
+) -> String {
     use kirja_core::{
         build_epc_sepa_qr_payload, build_virtual_barcode, derive_fi_vat_id, encode_code128c,
-        encode_qr_matrix, format_iban, InvoiceKind, InvoiceStatus,
+        encode_qr_matrix, format_iban, resolve_bank_name, InvoiceKind, InvoiceLanguage,
+        InvoiceStatus,
     };
 
+    let lang = invoice.language;
+    let l = InvoiceLabels::for_lang(lang);
     let is_credit = invoice.kind == InvoiceKind::CreditNote;
     let sign_amount = |amt: rust_decimal::Decimal| -> String {
         if is_credit && !amt.is_zero() {
-            format_fi_eur(-amt)
+            format_localized_eur(-amt, lang)
         } else {
-            format_fi_eur(amt)
+            format_localized_eur(amt, lang)
         }
     };
 
-    let doc_title = if is_credit { "HYVITYSLASKU" } else { "LASKU" };
-    let draft_badge = if invoice.status == InvoiceStatus::Draft {
-        " #box(fill: rgb(\"#fef3c7\"), inset: (x: 5pt, y: 2pt), radius: 2pt)[#text(size: 8pt, weight: \"bold\", fill: rgb(\"#92400e\"))[LUONNOS]]"
+    let doc_title = if is_credit {
+        l.title_credit_note
     } else {
-        ""
+        l.title_invoice
+    };
+    let draft_badge = if invoice.status == InvoiceStatus::Draft {
+        format!(
+            " #box(fill: rgb(\"#fef3c7\"), inset: (x: 5pt, y: 2pt), radius: 2pt)[#text(size: 8pt, weight: \"bold\", fill: rgb(\"#92400e\"))[{}]]",
+            l.draft_badge
+        )
+    } else {
+        String::new()
     };
 
     // Build seller address & legal identifiers
     let mut seller_lines: Vec<String> = Vec::new();
+    let mut seller_slip_lines: Vec<String> = vec![esc(&org.name)];
     if let Some(ref addr) = org.street_address {
         seller_lines.push(esc(addr));
+        seller_slip_lines.push(esc(addr));
     }
     let postal_city = match (
         &org.postal_code,
@@ -722,11 +983,12 @@ pub fn render_invoice_pdf(
         (Some(pc), None) => Some(pc.clone()),
         (None, None) => None,
     };
-    if let Some(pc_city) = postal_city {
-        seller_lines.push(esc(&pc_city));
+    if let Some(ref pc_city) = postal_city {
+        seller_lines.push(esc(pc_city));
+        seller_slip_lines.push(esc(pc_city));
     }
     if let Some(ref y) = org.business_id {
-        seller_lines.push(format!("Y-tunnus: {}", esc(y)));
+        seller_lines.push(format!("{}: {}", l.business_id, esc(y)));
     }
     let effective_vat_id = org.vat_id.clone().or_else(|| {
         if org.vat_registered {
@@ -737,27 +999,29 @@ pub fn render_invoice_pdf(
     });
     if org.vat_registered {
         if let Some(ref vid) = effective_vat_id {
-            seller_lines.push(format!("ALV-tunnus: {} (ALV-rek.)", esc(vid)));
+            seller_lines.push(format!("{}: {} {}", l.vat_id, esc(vid), l.vat_reg_suffix));
         } else {
-            seller_lines.push("ALV-rekisterissä".to_string());
+            seller_lines.push(l.vat_registered.to_string());
         }
     } else {
-        seller_lines.push("Ei arvonlisäverovelvollinen".to_string());
+        seller_lines.push(l.not_vat_registered.to_string());
     }
     if let Some(ref email) = org.email {
         seller_lines.push(esc(email));
     }
     if let Some(ref phone) = org.phone {
-        seller_lines.push(format!("Puh. {}", esc(phone)));
+        seller_lines.push(format!("{} {}", l.phone_prefix, esc(phone)));
     }
 
-    // Build buyer address block
+    // Build buyer address block (for invoice header & SEPA Credit Transfer slip)
     let mut buyer_lines: Vec<String> = vec![format!("*{}*", esc(&invoice.buyer_name))];
+    let mut payer_slip_lines: Vec<String> = vec![esc(&invoice.buyer_name)];
     if let Some(ref bid) = invoice.buyer_business_id {
-        buyer_lines.push(format!("Y-tunnus: {}", esc(bid)));
+        buyer_lines.push(format!("{}: {}", l.business_id, esc(bid)));
     }
     if let Some(ref addr) = invoice.buyer_address {
         buyer_lines.push(esc(addr));
+        payer_slip_lines.push(esc(addr));
     }
     let buyer_pc_city = match (&invoice.buyer_postal_code, &invoice.buyer_city) {
         (Some(pc), Some(c)) => Some(format!("{pc} {c}")),
@@ -765,19 +1029,21 @@ pub fn render_invoice_pdf(
         (Some(pc), None) => Some(pc.clone()),
         (None, None) => None,
     };
-    if let Some(pc_city) = buyer_pc_city {
-        buyer_lines.push(esc(&pc_city));
+    if let Some(ref pc_city) = buyer_pc_city {
+        buyer_lines.push(esc(pc_city));
+        payer_slip_lines.push(esc(pc_city));
     }
     if let Some(ref country) = invoice.buyer_country {
         if !country.eq_ignore_ascii_case("suomi") && !country.eq_ignore_ascii_case("finland") {
             buyer_lines.push(esc(country));
+            payer_slip_lines.push(esc(country));
         }
     }
 
     let payment_terms_label = if invoice.payment_terms_days == 0 {
-        "Heti".to_string()
+        l.terms_immediate.to_string()
     } else {
-        format!("{} pv netto", invoice.payment_terms_days)
+        format!("{} {}", invoice.payment_terms_days, l.terms_days_suffix)
     };
     let formatted_ref = invoice.formatted_reference();
 
@@ -798,14 +1064,14 @@ pub fn render_invoice_pdf(
         None
     };
 
-    let mut doc = String::with_capacity(8192);
+    let mut doc = String::with_capacity(12288);
     let _ = writeln!(
         doc,
         r#"#set page(
   paper: "a4",
-  margin: (top: 16mm, bottom: 14mm, left: 16mm, right: 16mm),
+  margin: (top: 16mm, bottom: 12mm, left: 16mm, right: 16mm),
 )
-#set text(font: "New Computer Modern", size: 9pt, lang: "fi")
+#set text(font: "New Computer Modern", size: 9pt, lang: "{typst_lang}")
 #set par(leading: 0.55em)
 
 #grid(
@@ -824,38 +1090,59 @@ pub fn render_invoice_pdf(
       align: (right, right),
       stroke: none,
       inset: (x: 4pt, y: 2pt),
-      [*Laskun numero:*], [*{inv_no}*],
-      [*Päivämäärä:*], [{issue_date}],
-      [*Eräpäivä:*], [*{due_date}*],
-      [*Maksuehto:*], [{terms}],
-      [*Viitenumero:*], [#raw("{ref_disp}")],
+      [*{lbl_inv_no}*], [*{inv_no}*],
+      [*{lbl_issue_date}*], [{issue_date}],
+      [*{lbl_due_date}*], [*{due_date}*],
+      [*{lbl_terms}*], [{terms}],
+      [*{lbl_ref_no}*], [#raw("{ref_disp}")],
 "#,
+        typst_lang = l.typst_lang,
         seller_name = esc(&org.name),
         seller_block = seller_lines.join(" \\ "),
         doc_title = doc_title,
         draft_badge = draft_badge,
+        lbl_inv_no = l.invoice_number,
         inv_no = invoice.invoice_number,
+        lbl_issue_date = l.issue_date,
         issue_date = invoice.issue_date.format("%d.%m.%Y"),
+        lbl_due_date = l.due_date,
         due_date = invoice.due_date.format("%d.%m.%Y"),
+        lbl_terms = l.payment_terms,
         terms = esc(&payment_terms_label),
+        lbl_ref_no = l.reference_number,
         ref_disp = esc_typst_string(&formatted_ref),
     );
 
     if let Some(d) = invoice.delivery_date {
-        let _ = writeln!(doc, "      [*Toimituspäivä:*], [{}],", d.format("%d.%m.%Y"));
+        let _ = writeln!(
+            doc,
+            "      [*{}*], [{}],",
+            l.delivery_date,
+            d.format("%d.%m.%Y")
+        );
     }
     if let Some(ref our_ref) = invoice.our_reference {
-        let _ = writeln!(doc, "      [*Viitteemme:*], [{}],", esc(our_ref));
+        let _ = writeln!(doc, "      [*{}*], [{}],", l.our_reference, esc(our_ref));
     }
     if let Some(ref your_ref) = invoice.your_reference {
-        let _ = writeln!(doc, "      [*Viitteenne:*], [{}],", esc(your_ref));
+        let _ = writeln!(doc, "      [*{}*], [{}],", l.your_reference, esc(your_ref));
     }
     if let Some(ref rate) = invoice.late_interest_pct {
         if !is_credit {
+            let formatted_rate = match lang {
+                InvoiceLanguage::En => rate.replace(',', "."),
+                InvoiceLanguage::Fi | InvoiceLanguage::Sv => rate.replace('.', ","),
+            };
+            let pct_suffix = match lang {
+                InvoiceLanguage::En => "%",
+                InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
+            };
             let _ = writeln!(
                 doc,
-                "      [*Viivästyskorko:*], [{} %],",
-                esc(&rate.replace('.', ","))
+                "      [*{}*], [{}{}],",
+                l.late_interest,
+                esc(&formatted_rate),
+                pct_suffix
             );
         }
     }
@@ -868,33 +1155,47 @@ pub fn render_invoice_pdf(
 
 #v(10pt)
 #rect(width: 56%, inset: 8pt, radius: 2pt, fill: luma(250), stroke: 0.4pt + luma(210))[
-  #text(size: 7.5pt, weight: "bold", fill: luma(100))[LASKUTUSOSOITE] \
+  #text(size: 7.5pt, weight: "bold", fill: luma(100))[{lbl_billing}] \
   #v(2pt)
   {buyer_block}
 ]
 
 #v(12pt)
 #table(
-  columns: (38%, 9%, 8%, 13%, 8%, 12%, 12%),
+  columns: (34%, 8%, 7%, 13%, 10%, 15%, 13%),
   align: (left, right, left, right, right, right, right),
   stroke: (x: none, y: 0.4pt + luma(215)),
   inset: (x: 4pt, y: 5pt),
   table.header(
-    [*Kuvaus*], [*Määrä*], [*Yks.*], [*à-hinta*], [*ALV %*], [*Veroton €*], [*Yhteensä €*]
+    [*{c_desc}*], [*{c_qty}*], [*{c_unit}*], [*{c_price}*], [*{c_vat}*], [*{c_net}*], [*{c_tot}*]
   ),
 "#,
+        lbl_billing = l.billing_address,
         buyer_block = buyer_lines.join(" \\ "),
+        c_desc = l.col_description,
+        c_qty = l.col_qty,
+        c_unit = l.col_unit,
+        c_price = l.col_unit_price,
+        c_vat = l.col_vat_pct,
+        c_net = l.col_net_eur,
+        c_tot = l.col_total_eur,
     );
+
+    let pct_suffix = match lang {
+        InvoiceLanguage::En => "%",
+        InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
+    };
 
     for line in &invoice.lines {
         let _ = writeln!(
             doc,
-            "  [{}], [{}], [{}], [{}], [{} %], [{}], [{}],",
+            "  [{}], [{}], [{}], [{}], [{}{}], [{}], [{}],",
             esc(&line.description),
-            esc(&format_fi_number(line.quantity)),
+            esc(&format_inv_number(line.quantity, lang)),
             esc(&line.unit),
-            esc(&format_fi_eur(line.unit_price_net)),
-            esc(&format_fi_number(line.vat_rate)),
+            esc(&format_localized_eur(line.unit_price_net, lang)),
+            esc(&format_inv_number(line.vat_rate, lang)),
+            pct_suffix,
             esc(&sign_amount(line.line_net)),
             esc(&sign_amount(line.line_gross)),
         );
@@ -904,13 +1205,13 @@ pub fn render_invoice_pdf(
 
     let mut notes_parts: Vec<String> = Vec::new();
     if let Some(ref n) = invoice.notes {
-        notes_parts.push(format!("*Lisätiedot:* \\ {}", esc(n)));
+        notes_parts.push(format!("*{}* \\ {}", l.notes_heading, esc(n)));
     }
     if !org.vat_registered {
-        notes_parts.push(
-            "#text(size: 8pt, fill: luma(80))[Myyjä ei ole arvonlisäverovelvollinen (ALV 0 %).]"
-                .to_string(),
-        );
+        notes_parts.push(format!(
+            "#text(size: 8pt, fill: luma(80))[{}]",
+            l.not_vat_note
+        ));
     }
     if let Some(ref footer) = org.invoice_footer {
         notes_parts.push(format!("#text(size: 8pt, fill: luma(80))[{}]", esc(footer)));
@@ -918,9 +1219,9 @@ pub fn render_invoice_pdf(
 
     let breakdown = invoice.vat_breakdown();
     let total_label = if is_credit {
-        "HYVITETTÄVÄ YHTEENSÄ"
+        l.total_credit
     } else {
-        "MAKSETTAVA YHTEENSÄ"
+        l.total_due
     };
 
     let _ = writeln!(
@@ -937,16 +1238,21 @@ pub fn render_invoice_pdf(
       align: (left, right, right, right),
       stroke: (x: none, y: 0.4pt + luma(215)),
       inset: 4pt,
-      table.header([*ALV %*], [*Veroton €*], [*ALV €*], [*Yhteensä €*]),
+      table.header([*{vc_rate}*], [*{vc_net}*], [*{vc_vat}*], [*{vc_gross}*]),
 "#,
         notes_block = notes_parts.join(" \\ #v(4pt) "),
+        vc_rate = l.vat_col_rate,
+        vc_net = l.vat_col_net,
+        vc_vat = l.vat_col_vat,
+        vc_gross = l.vat_col_gross,
     );
 
     for row in &breakdown {
         let _ = writeln!(
             doc,
-            "      [{} %], [{}], [{}], [{}],",
-            esc(&format_fi_number(row.vat_rate)),
+            "      [{}{}], [{}], [{}], [{}],",
+            esc(&format_inv_number(row.vat_rate, lang)),
+            pct_suffix,
             esc(&sign_amount(row.net_amount)),
             esc(&sign_amount(row.vat_amount)),
             esc(&sign_amount(row.gross_amount)),
@@ -955,70 +1261,48 @@ pub fn render_invoice_pdf(
 
     let _ = writeln!(
         doc,
-        r#"      table.cell(colspan: 3, fill: luma(240))[*Veroton yhteensä*], table.cell(fill: luma(240))[{}],
-      table.cell(colspan: 3, fill: luma(240))[*ALV yhteensä*], table.cell(fill: luma(240))[{}],
-      table.cell(colspan: 3, fill: luma(225))[*{}*], table.cell(fill: luma(225))[*{} €*],
+        r#"      table.cell(colspan: 3, fill: luma(240))[*{lbl_sub_net}*], table.cell(fill: luma(240))[{sub_net}],
+      table.cell(colspan: 3, fill: luma(240))[*{lbl_tot_vat}*], table.cell(fill: luma(240))[{tot_vat}],
+      table.cell(colspan: 3, fill: luma(225))[*{total_label}*], table.cell(fill: luma(225))[*{tot_gross} €*],
     )
   ]
 )
 "#,
-        esc(&sign_amount(invoice.subtotal_net)),
-        esc(&sign_amount(invoice.total_vat)),
-        total_label,
-        esc(&sign_amount(invoice.total_gross)),
+        lbl_sub_net = l.subtotal_net,
+        sub_net = esc(&sign_amount(invoice.subtotal_net)),
+        lbl_tot_vat = l.total_vat,
+        tot_vat = esc(&sign_amount(invoice.total_vat)),
+        total_label = total_label,
+        tot_gross = esc(&sign_amount(invoice.total_gross)),
     );
 
-    // Bottom Payment Slip (Tilisiirtolomake) + Virtual Barcode + Code 128C Vector Barcode
+    // Official Finance Finland (Finanssiala ry / FKL) SEPA Credit Transfer form
+    // (Tilisiirto / Credit Transfer / Girering) + EPC SEPA QR + Code 128C Vector Barcode
     if !is_credit {
         let iban_disp = org
             .iban
             .as_deref()
             .map(format_iban)
-            .unwrap_or_else(|| "(IBAN puuttuu — lisää yrityksen tiedoista)".to_string());
-        let bic_disp = org.bic.as_deref().unwrap_or("—");
-
-        let _ = writeln!(
-            doc,
-            r#"#v(1fr)
-#line(length: 100%, stroke: (paint: luma(160), thickness: 0.5pt, dash: "dashed"))
-#v(6pt)
-#text(size: 8pt, weight: "bold", tracking: 0.5pt, fill: luma(70))[TILISIIRTOLOMAKE / MAKSUTIEDOT]
-#v(3pt)
-#rect(width: 100%, inset: 8pt, radius: 2pt, stroke: 0.7pt + luma(90))[
-  #grid(
-    columns: (1fr, 1fr),
-    gutter: 10pt,
-    [
-      #text(size: 7.5pt, fill: luma(90))[Saajan tilinumero (IBAN)] \
-      *#raw("{iban}")* #h(6pt) #text(size: 8pt, fill: luma(80))[BIC: {bic}] \
-      #v(4pt)
-      #text(size: 7.5pt, fill: luma(90))[Saaja] \
-      *{seller}* \
-      #v(4pt)
-      #text(size: 7.5pt, fill: luma(90))[Maksaja] \
-      {buyer}
-    ],
-    [
-      #table(
-        columns: (42%, 58%),
-        align: (left, right),
-        stroke: 0.4pt + luma(200),
-        inset: 4pt,
-        [*Viitenumero*], [*#raw("{ref_disp}")*],
-        [*Eräpäivä*], [*{due_date}*],
-        [*Maksettava €*], [*#text(size: 10.5pt)[{gross} €]*],
-      )
-    ]
-  )
-"#,
-            iban = esc_typst_string(&iban_disp),
-            bic = esc(bic_disp),
-            seller = esc(&org.name),
-            buyer = esc(&invoice.buyer_name),
-            ref_disp = esc_typst_string(&formatted_ref),
-            due_date = invoice.due_date.format("%d.%m.%Y"),
-            gross = esc(&format_fi_eur(invoice.total_gross)),
+            .unwrap_or_else(|| l.slip_missing_iban.to_string());
+        let bic_disp = org.bic.as_deref().unwrap_or("");
+        let bank_name = resolve_bank_name(
+            org.bank_name.as_deref(),
+            org.iban.as_deref(),
+            org.bic.as_deref(),
         );
+
+        let iban_cell_content = if let Some(ref bname) = bank_name {
+            format!(
+                "#text(size: 6.2pt)[IBAN] \\\n      #v(2pt)\n      #grid(columns: (auto, 1fr), column-gutter: 6pt, align: (left + horizon, right + horizon), [#text(size: 9pt)[{}]], [#text(size: 9pt)[{}]])",
+                esc(bname),
+                esc(&iban_disp),
+            )
+        } else {
+            format!(
+                "#text(size: 6.2pt)[IBAN] \\\n      #v(2pt)\n      #text(size: 9pt)[{}]",
+                esc(&iban_disp),
+            )
+        };
 
         let epc_qr = if invoice.total_gross > rust_decimal::Decimal::ZERO {
             org.iban.as_deref().and_then(|iban| {
@@ -1037,72 +1321,238 @@ pub fn render_invoice_pdf(
             None
         };
 
-        if virtual_barcode.is_some() || epc_qr.is_some() {
+        let mut qr_cell_body = String::new();
+        if let Some(ref qr) = epc_qr {
+            // Target ~23-24 mm physical QR square inside the 80mm x 35mm right-hand box.
+            let pitch_hmm = (2300 / qr.size).clamp(35, 80);
+            let quiet_modules = 2usize;
+            let total_hmm = (qr.size + 2 * quiet_modules) * pitch_hmm;
+            let total_mm = format_hundredth_mm(total_hmm);
+            let mod_h = format_hundredth_mm(pitch_hmm);
             let _ = writeln!(
-                doc,
-                "  #v(6pt)\n  #line(length: 100%, stroke: 0.4pt + luma(210))\n  #v(5pt)"
+                qr_cell_body,
+                "#align(right + horizon)[#box(inset: (right: 4mm))[#align(center)[#box(width: {total_mm}, height: {total_mm}, fill: white)["
             );
-            let _ = writeln!(
-                doc,
-                "  #grid(\n    columns: (1fr, auto),\n    gutter: 10pt,\n    align: (left + horizon, center + horizon),\n    ["
-            );
-
-            if let Some(ref vbc) = virtual_barcode {
+            for (y, x, w) in qr.dark_runs() {
+                let dx = format_hundredth_mm((x + quiet_modules) * pitch_hmm);
+                let dy = format_hundredth_mm((y + quiet_modules) * pitch_hmm);
+                let rw = format_hundredth_mm(w * pitch_hmm);
                 let _ = writeln!(
-                    doc,
-                    "      #text(size: 7.5pt, fill: luma(80))[Virtuaaliviivakoodi (kopioitava verkkopankkiin):] \\\n      #text(size: 8.2pt)[#raw(\"{vbc}\")]",
-                    vbc = esc_typst_string(vbc),
-                );
-                if let Ok(encoded) = encode_code128c(vbc) {
-                    // 0.25 mm per module -> 352 modules = 88.00 mm width (FKL max 105 mm), 13.5 mm height (FKL min 12.7 mm)
-                    let total_w = format_quarter_mm(encoded.total_modules);
-                    let _ = writeln!(
-                        doc,
-                        "      #v(5pt)\n      #box(width: {total_w}, height: 13.5mm, fill: white)["
-                    );
-                    for bar in &encoded.bars {
-                        let dx = format_quarter_mm(bar.x_modules);
-                        let bw = format_quarter_mm(bar.width_modules);
-                        let _ = writeln!(
-                            doc,
-                            "        #place(top + left, dx: {dx}, dy: 0mm)[#rect(width: {bw}, height: 13.5mm, fill: black, stroke: none)]"
-                        );
-                    }
-                    doc.push_str("      ]\n");
-                }
-            }
-            doc.push_str("    ],\n    [\n");
-
-            if let Some(ref qr) = epc_qr {
-                // Target ~23-24 mm physical QR square using exact integer hundredths of a millimeter.
-                let pitch_hmm = (2300 / qr.size).clamp(35, 80);
-                let quiet_modules = 2usize;
-                let total_hmm = (qr.size + 2 * quiet_modules) * pitch_hmm;
-                let total_mm = format_hundredth_mm(total_hmm);
-                let mod_h = format_hundredth_mm(pitch_hmm);
-                let _ = writeln!(
-                    doc,
-                    "      #align(center)[#box(width: {total_mm}, height: {total_mm}, fill: white)["
-                );
-                for (y, x, w) in qr.dark_runs() {
-                    let dx = format_hundredth_mm((x + quiet_modules) * pitch_hmm);
-                    let dy = format_hundredth_mm((y + quiet_modules) * pitch_hmm);
-                    let rw = format_hundredth_mm(w * pitch_hmm);
-                    let _ = writeln!(
-                        doc,
-                        "        #place(top + left, dx: {dx}, dy: {dy})[#rect(width: {rw}, height: {mod_h}, fill: black, stroke: none)]"
-                    );
-                }
-                doc.push_str(
-                    "      ]\\\n      #v(2pt)\n      #text(size: 6.5pt, fill: luma(90))[EPC SEPA QR]]\n",
+                    qr_cell_body,
+                    "        #place(top + left, dx: {dx}, dy: {dy})[#rect(width: {rw}, height: {mod_h}, fill: black, stroke: none)]"
                 );
             }
-
-            doc.push_str("    ]\n  )\n");
+            qr_cell_body.push_str(
+                "      ]\\\n      #v(1.5pt)\n      #text(size: 6pt, fill: luma(85))[EPC SEPA QR]]]]",
+            );
         }
 
-        doc.push_str("]\n");
+        let gross_disp = format_localized_eur(invoice.total_gross, lang);
+        let due_disp = invoice.due_date.format("%d.%m.%Y");
+        let slip_border = "0.85pt + black";
+
+        let _ = writeln!(
+            doc,
+            r#"#v(1fr)
+#block(breakable: false)[
+  #line(length: 100%, stroke: (paint: luma(110), thickness: 0.7pt, dash: (5pt, 3pt)))
+  #v(1pt)
+  #table(
+    columns: (22mm, 76mm, 15mm, 26mm, 39mm),
+    rows: (15mm, 15mm, 20.5mm, 8.5mm, 9.5mm),
+    stroke: none,
+    inset: 0pt,
+    // Row 0: Recipient's account number | IBAN + bank name | BIC
+    table.cell(
+      stroke: (right: {b}, bottom: {b}),
+      align: right + top,
+      inset: (right: 4pt, top: 2.5pt),
+    )[#set par(leading: 0.35em); #text(size: 6.2pt)[{lbl_rec_acct}]],
+    table.cell(
+      stroke: (left: {b}, right: {b}, bottom: {b}),
+      align: left + top,
+      inset: (x: 5pt, y: 2.5pt),
+    )[
+      {iban_cell}
+    ],
+    table.cell(
+      colspan: 3,
+      stroke: (left: {b}, bottom: {b}),
+      align: left + top,
+      inset: (x: 5pt, y: 2.5pt),
+    )[
+      #text(size: 6.2pt)[BIC] \
+      #v(2pt)
+      #text(size: 9pt)[{bic}]
+    ],
+    // Row 1: Recipient | Recipient name & address | Right open area (spans rows 1..=2) with EPC SEPA QR
+    table.cell(
+      stroke: (top: {b}, right: {b}, bottom: {b}),
+      align: right + horizon,
+      inset: (right: 4pt, y: 2pt),
+    )[#text(size: 6.2pt)[{lbl_rec}]],
+    table.cell(
+      stroke: (top: {b}, left: {b}, right: {b}, bottom: {b}),
+      align: left + top,
+      inset: (x: 5pt, y: 2.5pt),
+    )[#set par(leading: 0.42em); #text(size: 8.5pt)[{seller_slip}]],
+    table.cell(
+      colspan: 3,
+      rowspan: 2,
+      stroke: (top: {b}, left: {b}, bottom: {b}),
+      inset: 2pt,
+    )[
+      {qr_body}
+    ],
+    // Row 2..=3 (left): Vertical CREDIT TRANSFER / TILISIIRTO + Payer name & address + Signature line
+    table.cell(
+      colspan: 2,
+      rowspan: 2,
+      stroke: (top: {b}, right: {b}, bottom: {b}),
+      inset: 0pt,
+    )[
+      #box(width: 100%, height: 100%)[
+        #place(bottom + left, dx: 1.4mm, dy: -2mm)[
+          #rotate(-90deg, reflow: true)[#text(size: 7pt, tracking: 0.4pt)[{lbl_vert}]]
+        ]
+        #place(top + left, dx: 6mm, dy: 2.5pt)[
+          #box(width: 14.6mm)[#set par(leading: 0.35em); #align(right)[#text(size: 6.2pt)[{lbl_payer}]]]
+        ]
+        #place(top + left, dx: 23.7mm, dy: 2.5pt)[
+          #box(width: 72mm)[#set par(leading: 0.42em); #text(size: 8.5pt)[{payer_slip}]]
+        ]
+        #place(bottom + left, dx: 6mm, dy: -2.4mm)[
+          #box(width: 14.6mm)[#align(right)[#text(size: 6.2pt)[{lbl_sig}]]]
+        ]
+        #place(bottom + left, dx: 23.7mm, dy: -2.9mm)[
+          #line(length: 72.5mm, stroke: 0.45pt + luma(110))
+        ]
+      ]
+    ],
+    // Row 3 (right): Ref. No | reference value
+    table.cell(
+      stroke: (top: {b}, left: {b}, right: {b}, bottom: {b}),
+      align: left + horizon,
+      inset: (x: 3.5pt, y: 1.5pt),
+    )[#text(size: 6.2pt)[{lbl_ref}]],
+    table.cell(
+      colspan: 2,
+      stroke: (top: {b}, left: {b}, bottom: {b}),
+      align: left + horizon,
+      inset: (x: 5pt, y: 1.5pt),
+    )[#text(size: 9pt)[{ref_disp}]],
+    // Row 4: From account no | blank | Due date | due date value | Euro + amount
+    table.cell(
+      stroke: (top: {b}, right: {b}, bottom: {b}),
+      align: right + horizon,
+      inset: (right: 4pt, y: 1.5pt),
+    )[#set par(leading: 0.35em); #text(size: 6.2pt)[{lbl_from_acct}]],
+    table.cell(
+      stroke: (top: {b}, left: {b}, right: {b}, bottom: {b}),
+    )[],
+    table.cell(
+      stroke: (top: {b}, left: {b}, right: {b}, bottom: {b}),
+      align: left + horizon,
+      inset: (x: 3.5pt, y: 1.5pt),
+    )[#text(size: 6.2pt)[{lbl_due}]],
+    table.cell(
+      stroke: (top: {b}, left: {b}, right: {b}, bottom: {b}),
+      align: left + horizon,
+      inset: (x: 5pt, y: 1.5pt),
+    )[#text(size: 9pt)[{due_disp}]],
+    table.cell(
+      stroke: (top: {b}, left: {b}, bottom: {b}),
+      inset: 0pt,
+    )[
+      #box(width: 100%, height: 100%)[
+        #place(top + left, dx: 3.5pt, dy: 1.8pt)[#text(size: 6.2pt)[{lbl_euro}]]
+        #place(bottom + right, dx: -5pt, dy: -4pt)[#text(size: 9.5pt)[{gross_disp}]]
+      ]
+    ],
+  )
+"#,
+            b = slip_border,
+            lbl_rec_acct = l.slip_recipient_account,
+            iban_cell = iban_cell_content,
+            bic = esc(bic_disp),
+            lbl_rec = l.slip_recipient,
+            seller_slip = seller_slip_lines.join(" \\ "),
+            qr_body = qr_cell_body,
+            lbl_vert = l.slip_vertical_title,
+            lbl_payer = l.slip_payer,
+            payer_slip = payer_slip_lines.join(" \\ "),
+            lbl_sig = l.slip_signature,
+            lbl_ref = l.slip_ref_no,
+            ref_disp = esc(&formatted_ref),
+            lbl_from_acct = l.slip_from_account,
+            lbl_due = l.slip_due_date,
+            due_disp = due_disp,
+            lbl_euro = l.slip_euro,
+            gross_disp = esc(&gross_disp),
+        );
+
+        // Bottom strip below the credit transfer grid: Code 128C barcode + copyable 54-digit
+        // virtual barcode on the left, official Finance Finland payment disclaimer on the right.
+        let mut barcode_block = String::new();
+        if let Some(ref vbc) = virtual_barcode {
+            if let Ok(encoded) = encode_code128c(vbc) {
+                // 0.25 mm per module -> 352 modules = 88.00 mm width (FKL max 105 mm),
+                // 13.0 mm height (FKL min 12.7 mm).
+                let total_w = format_quarter_mm(encoded.total_modules);
+                let _ = writeln!(
+                    barcode_block,
+                    "      #box(width: {total_w}, height: 13.0mm, fill: white)["
+                );
+                for bar in &encoded.bars {
+                    let dx = format_quarter_mm(bar.x_modules);
+                    let bw = format_quarter_mm(bar.width_modules);
+                    let _ = writeln!(
+                        barcode_block,
+                        "        #place(top + left, dx: {dx}, dy: 0mm)[#rect(width: {bw}, height: 13.0mm, fill: black, stroke: none)]"
+                    );
+                }
+                barcode_block.push_str("      ] \\\n      #v(2.5pt)\n");
+            }
+            let _ = writeln!(
+                barcode_block,
+                "      #text(size: 6.3pt, fill: luma(70))[{lbl_vbc} #raw(\"{vbc}\")]",
+                lbl_vbc = l.slip_virtual_barcode,
+                vbc = esc_typst_string(vbc),
+            );
+        }
+
+        let _ = writeln!(
+            doc,
+            r#"  #v(6pt)
+  #grid(
+    columns: (1fr, 62mm),
+    gutter: 8pt,
+    align: (left + bottom, left + bottom),
+    [
+{barcode_block}
+    ],
+    [
+      #set par(leading: 0.45em)
+      #text(size: 6pt, fill: luma(45))[{disclaimer}]
+    ],
+  )
+]
+"#,
+            barcode_block = barcode_block,
+            disclaimer = l.slip_disclaimer,
+        );
     }
 
-    compile_typst_to_pdf(doc)
+    doc
+}
+
+/// Render a Finnish/English/Swedish sales invoice (*Lasku* / *Invoice* / *Faktura*) or credit note
+/// PDF completely offline via embedded Typst, including *ALV-erittely*, official Finance Finland
+/// SEPA Credit Transfer form (*Tilisiirtolomake*), EPC SEPA QR code, copy-pasteable 54-digit
+/// *Virtuaaliviivakoodi*, and a vector ISO/IEC 15417 Code 128 Set C barcode.
+pub fn render_invoice_pdf(
+    org: &kirja_core::Organization,
+    invoice: &kirja_core::Invoice,
+) -> Result<Vec<u8>, ReportError> {
+    compile_typst_to_pdf(build_invoice_typst_source(org, invoice))
 }

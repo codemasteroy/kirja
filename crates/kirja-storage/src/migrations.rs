@@ -649,7 +649,7 @@ fn add_column_if_missing(
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+pub const LATEST_SCHEMA_VERSION: i64 = 7;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -779,6 +779,31 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v6_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    // Schema version 7: optional seller `bank_name` override on `organization` and
+    // per-invoice PDF/payment-slip display `language` (`fi`, `en`, `sv`).
+    add_column_if_missing(conn, "organization", "bank_name", "TEXT")?;
+    add_column_if_missing(
+        conn,
+        "invoices",
+        "language",
+        "TEXT NOT NULL DEFAULT 'fi' CHECK (language IN ('fi', 'en', 'sv'))",
+    )?;
+
+    let v7_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 7)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v7_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }
