@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-15
+
 ### Changed
 - Streamlined and decluttered all desktop screens (`F2`–`F8`) with a unified calm design system: monochrome sidebar icons with borderless right-aligned `F2`–`F8` hints, ghost inline actions across *Päiväkirja*, *Tilikartta*, *Tositesyöttö*, and *Luonnokset*, compact `Vie` / `Lisää` export dropdowns, segmented tabs for *Tuonti* (`CSV-tiliote`, `CAMT.053 XML`, `Tappio .tlk`), paper-toned report previews in light mode, and outlined danger buttons in *Tarkistus & lukitus*.
 - Refreshed all 2x Retina desktop screenshots (including a new Dark Mode showcase screenshot) across `docs/screenshots/` and the website.
