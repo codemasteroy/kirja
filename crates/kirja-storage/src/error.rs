@@ -40,4 +40,12 @@ pub enum StorageError {
 
     #[error("invoice number {0} already exists")]
     DuplicateInvoiceNumber(i64),
+
+    #[error("batch voucher #{index} ({label}) failed validation: {source}")]
+    BatchVoucherValidation {
+        index: usize,
+        label: String,
+        #[source]
+        source: Box<StorageError>,
+    },
 }

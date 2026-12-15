@@ -21,7 +21,7 @@ use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
     CamtMappingRule, CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection,
-    CsvSkippedRow, CsvStagingEvent,
+    CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkSkippedDocument, TlkSortOrder,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -229,8 +229,15 @@ pub struct CreateLedgerRequest {
 pub struct ImportTlkSummary {
     pub target_path: String,
     pub title: String,
+    pub sort_order: TlkSortOrder,
+    pub separate_opening_series: bool,
     pub accounts_imported: usize,
+    pub documents_in_file: usize,
     pub vouchers_committed: usize,
+    pub vouchers_by_series: BTreeMap<String, usize>,
+    pub documents_skipped: usize,
+    pub skipped_documents: Vec<TlkSkippedDocument>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1195,6 +1202,8 @@ fn import_tlk_file(
     state: State<'_, AppState>,
     tlk_path: String,
     target_kirja_path: Option<String>,
+    sort_order: Option<TlkSortOrder>,
+    separate_opening_series: Option<bool>,
 ) -> Result<ImportTlkSummary, String> {
     let tlk_pb = require_approved_read_path(&state, &tlk_path)?;
     let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
@@ -1246,18 +1255,33 @@ fn import_tlk_file(
         .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
         .map_err(|e| e.to_string())?;
 
-    let drafts = tlk.to_voucher_drafts(&fy.id, "MU");
-    let mut committed = 0usize;
-    for d in drafts {
-        store.commit_voucher(d).map_err(|e| e.to_string())?;
-        committed += 1;
+    let options = TlkImportOptions {
+        sort_order: sort_order.unwrap_or_default(),
+        separate_opening_series: separate_opening_series.unwrap_or(true),
+    };
+    let plan = tlk.plan_voucher_drafts(&fy.id, "MU", options);
+    let committed_vouchers = store
+        .commit_vouchers_batch(plan.drafts)
+        .map_err(|e| e.to_string())?;
+    set_current_fy_id(&state, Some(fy.id.clone()));
+
+    let mut vouchers_by_series: BTreeMap<String, usize> = BTreeMap::new();
+    for v in &committed_vouchers {
+        *vouchers_by_series.entry(v.series_code.clone()).or_insert(0) += 1;
     }
 
     Ok(ImportTlkSummary {
         target_path: target_pb.display().to_string(),
         title: tlk.title,
+        sort_order: plan.sort_order,
+        separate_opening_series: options.separate_opening_series,
         accounts_imported: accounts.len(),
-        vouchers_committed: committed,
+        documents_in_file: plan.total_documents,
+        vouchers_committed: committed_vouchers.len(),
+        vouchers_by_series,
+        documents_skipped: plan.skipped.len(),
+        skipped_documents: plan.skipped,
+        warnings: plan.warnings,
     })
 }
 
