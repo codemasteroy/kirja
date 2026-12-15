@@ -90,8 +90,9 @@ In **GitHub → Settings → Secrets and variables → Actions**:
 
 ### What CI Does Automatically
 1. Builds `kirja.exe` and `kirja-desktop.exe` and signs both in place via `azure/artifact-signing-action@v2` (`SHA256` + `http://timestamp.acs.microsoft.com`), verifying `Get-AuthenticodeSignature` returns `Valid`.
-2. Packs the signed executables into `kirja-windows-x86_64.zip` and bundles the already-signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI).
+2. Packs the executables into `kirja-windows-x86_64.zip` and bundles `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI).
 3. Signs both installers via `azure/artifact-signing-action@v2` and verifies both return `Valid`.
+4. **Fallback on signing failure:** If Azure authentication, Microsoft Artifact Signing, or signature verification fails, the workflow emits GitHub Actions warnings (and a job summary warning) instead of failing the job, so the unsigned Windows artifacts are still uploaded to the GitHub Release.
 
 ### Testing Before a Tag Release
 1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to verify both macOS and Windows signing end-to-end.

@@ -186,7 +186,9 @@ jobs:
           }
 
       - name: Authenticate to Azure via OIDC
+        id: azure_login
         if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        continue-on-error: true
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -197,7 +199,9 @@ jobs:
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
       - name: Sign Windows executables (Microsoft Artifact Signing via OIDC)
-        if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        id: sign_exe_oidc
+        if: steps.azure_signing.outputs.auth_mode == 'oidc' && steps.azure_login.outcome == 'success'
+        continue-on-error: true
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -211,7 +215,9 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Sign Windows executables (Microsoft Artifact Signing via Client Secret)
+        id: sign_exe_secret
         if: steps.azure_signing.outputs.auth_mode == 'secret'
+        continue-on-error: true
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -228,16 +234,34 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Verify signed Windows executables
+        id: verify_exe_sig
         if: steps.azure_signing.outputs.enabled == 'true'
         shell: pwsh
+        env:
+          AUTH_MODE: ${{ steps.azure_signing.outputs.auth_mode }}
+          LOGIN_OUTCOME: ${{ steps.azure_login.outcome }}
+          SIGN_OIDC_OUTCOME: ${{ steps.sign_exe_oidc.outcome }}
+          SIGN_SECRET_OUTCOME: ${{ steps.sign_exe_secret.outcome }}
         run: |
-          foreach ($bin in @("target/release/kirja.exe", "target/release/kirja-desktop.exe")) {
-            $sig = Get-AuthenticodeSignature -FilePath $bin
-            Write-Host "$bin -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
-            if ($sig.Status -ne "Valid") {
-              throw "Expected Valid Authenticode signature for $bin, got $($sig.Status)"
+          $exeSigned = $false
+          if ($env:AUTH_MODE -eq "oidc" -and $env:LOGIN_OUTCOME -ne "success") {
+            Write-Host "::warning::Azure OIDC authentication failed (outcome=$($env:LOGIN_OUTCOME)). Continuing with unsigned Windows build."
+          } elseif (($env:AUTH_MODE -eq "oidc" -and $env:SIGN_OIDC_OUTCOME -ne "success") -or ($env:AUTH_MODE -eq "secret" -and $env:SIGN_SECRET_OUTCOME -ne "success")) {
+            Write-Host "::warning::Windows executable signing failed. Continuing with unsigned Windows build."
+          } else {
+            $allValid = $true
+            foreach ($bin in @("target/release/kirja.exe", "target/release/kirja-desktop.exe")) {
+              $sig = Get-AuthenticodeSignature -FilePath $bin
+              $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
+              Write-Host "$bin -> Status=$($sig.Status), Subject=$subject"
+              if ($sig.Status -ne "Valid") {
+                Write-Host "::warning::Expected Valid Authenticode signature for $bin, got $($sig.Status). Continuing with release upload."
+                $allValid = $false
+              }
             }
+            $exeSigned = $allValid
           }
+          "signed=$($exeSigned.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Package Windows portable zip archive (CLI + Desktop)
         shell: pwsh
@@ -252,7 +276,8 @@ jobs:
       - name: Build Windows NSIS & MSI installers (Tauri v2)
         shell: pwsh
         run: |
-          tauri bundle --bundles nsis,msi
+          tauri bundle --bundles 'nsis,msi'
+          if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed with exit code $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
           $msi = Get-ChildItem target/release/bundle/msi -Filter "*.msi" | Select-Object -First 1
@@ -262,7 +287,9 @@ jobs:
           Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
 
       - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via OIDC)
-        if: steps.azure_signing.outputs.auth_mode == 'oidc'
+        id: sign_inst_oidc
+        if: steps.azure_signing.outputs.auth_mode == 'oidc' && steps.verify_exe_sig.outputs.signed == 'true'
+        continue-on-error: true
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -276,7 +303,9 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via Client Secret)
-        if: steps.azure_signing.outputs.auth_mode == 'secret'
+        id: sign_inst_secret
+        if: steps.azure_signing.outputs.auth_mode == 'secret' && steps.verify_exe_sig.outputs.signed == 'true'
+        continue-on-error: true
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -296,14 +325,32 @@ jobs:
         shell: pwsh
         env:
           SIGNING_ENABLED: ${{ steps.azure_signing.outputs.enabled }}
+          AUTH_MODE: ${{ steps.azure_signing.outputs.auth_mode }}
+          EXE_SIGNED: ${{ steps.verify_exe_sig.outputs.signed }}
+          SIGN_INST_OIDC_OUTCOME: ${{ steps.sign_inst_oidc.outcome }}
+          SIGN_INST_SECRET_OUTCOME: ${{ steps.sign_inst_secret.outcome }}
         run: |
           if ($env:SIGNING_ENABLED -eq "true") {
-            foreach ($inst in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {
-              $sig = Get-AuthenticodeSignature -FilePath $inst
-              Write-Host "$inst -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
-              if ($sig.Status -ne "Valid") {
-                throw "Expected Valid Authenticode signature for $inst, got $($sig.Status)"
+            $allValid = $true
+            if ($env:EXE_SIGNED -ne "true") {
+              Write-Host "::warning::Windows signing failed earlier; uploading unsigned Windows artifacts to the release."
+              $allValid = $false
+            } elseif (($env:AUTH_MODE -eq "oidc" -and $env:SIGN_INST_OIDC_OUTCOME -ne "success") -or ($env:AUTH_MODE -eq "secret" -and $env:SIGN_INST_SECRET_OUTCOME -ne "success")) {
+              Write-Host "::warning::Windows installer signing failed; uploading Windows artifacts without signed installers."
+              $allValid = $false
+            } else {
+              foreach ($inst in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {
+                $sig = Get-AuthenticodeSignature -FilePath $inst
+                $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
+                Write-Host "$inst -> Status=$($sig.Status), Subject=$subject"
+                if ($sig.Status -ne "Valid") {
+                  Write-Host "::warning::Expected Valid Authenticode signature for $inst, got $($sig.Status). Uploading Windows artifacts anyway."
+                  $allValid = $false
+                }
               }
+            }
+            if (-not $allValid -and $env:GITHUB_STEP_SUMMARY) {
+              "> **Warning:** Windows code signing failed or produced an invalid signature; Windows release artifacts were uploaded without full Authenticode signatures." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
             }
           }
           Get-ChildItem dist/kirja-windows-x86_64* | Format-Table Name, Length
