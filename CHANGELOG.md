@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-15
+
+### Fixed
+- Fixed Windows NSIS & MSI installer bundling in release CI by quoting `--bundles 'nsis,msi'` for PowerShell.
+- Cleaned up website showcase tab badges and added cache busting for static website assets.
+
+### Changed
+- Made Windows code signing (Azure OIDC login, Microsoft Artifact Signing, and Authenticode verification) non-blocking in release CI so unsigned Windows artifacts are still uploaded to the GitHub Release with warnings if signing fails.
+
 ## [0.1.8] - 2026-12-15
 
 ### Changed
