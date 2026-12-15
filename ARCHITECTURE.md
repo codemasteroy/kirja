@@ -69,11 +69,11 @@ flowchart TD
 
 | Crate | Path | Responsibility | Internal Dependencies |
 |---|---|---|---|
-| `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C encoding, receivables aging | *(none)* |
+| `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v5), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v6), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
-| `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C barcode) | `kirja-core`, `kirja-storage` |
+| `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | `crates/kirja-cli` | Full-featured CLI (`kirja`) for scripting, automation, imports, invoicing, drafts, MCP, integrity checks, and report generation | all library crates |
 | `kirja-desktop` | `src-tauri` | Tauri v2 desktop backend IPC commands, headless `kirja-desktop mcp`, & keyboard-first vanilla HTML/CSS/JS frontend | all library crates |
@@ -114,8 +114,8 @@ Every `.kirja` file is configured on open/create with:
 - `PRAGMA synchronous = FULL`
 
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v5`).
-- `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), and seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer).
+- `schema_migrations` — tracks applied schema versions (currently `v6`).
+- `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
 - `fiscal_years` — financial periods with `status` (`open` | `locked`) and `locked_at`.
@@ -124,7 +124,7 @@ Every `.kirja` file is configured on open/create with:
 - `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
 - `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed.
-- `contacts`, `invoices` & `invoice_lines` (v4–v5) — saved customer contacts, Finnish sales invoices and credit notes with reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
+- `contacts`, `invoices` & `invoice_lines` (v4–v6) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
 
 ### Atomic Voucher Commits & Gapless Numbering
 `LedgerStore::commit_voucher`:
@@ -233,7 +233,7 @@ All 5 statutory reports compute directly from committed vouchers in `LedgerStore
 ## 8. CLI, MCP & Desktop Interfaces
 
 ### CLI (`crates/kirja-cli`)
-Built with `clap` derive subcommands: `init`, `voucher {add, reverse, list, pdf}`, `draft {add, list, show, commit, delete}`, `mcp`, `accounts`, `account {list, add, update}`, `receipt {attach, list, export}`, `org {show, update}`, `contact {list, add, delete}`, `invoice {list, show, create, finalize, pdf, mark-paid, pay, receivables, credit, delete}`, `ref`, `import-csv`, `import-camt`, `import-tlk`, `new-period`, `lock-period`, `lock-vat`, `check`, `report`, and `export-audit`.
+Built with `clap` derive subcommands: `init`, `voucher {add, reverse, list, pdf}`, `draft {add, list, show, commit, delete}`, `mcp`, `accounts`, `account {list, add, update}`, `receipt {attach, list, export}`, `org {show, update}`, `contact {list, add, update, delete}`, `invoice {list, show, create, finalize, pdf, finvoice, mark-paid, pay, receivables, credit, delete}`, `ref`, `import-csv`, `import-camt`, `import-tlk`, `new-period`, `lock-period`, `lock-vat`, `check`, `report`, and `export-audit`.
 
 ### Local MCP Server (`crates/kirja-mcp`)
 100% local `stdio` JSON-RPC server (`kirja mcp` / `kirja-desktop mcp`) with three permission modes: default staging-drafts mode (immutable statutory ledger is read-only; AI assistants can query exact `Decimal` reports and create staging voucher/invoice drafts), `--read-only` (opens SQLite with `query_only = ON`), and opt-in `--allow-direct-commit`. Irreversible period locks are never exposed over MCP.

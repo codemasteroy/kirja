@@ -5,20 +5,22 @@ pub mod error;
 pub mod invoice;
 pub mod model;
 pub mod money;
+pub mod qr;
 pub mod validation;
 
 pub use error::DomainError;
 pub use invoice::{
-    build_virtual_barcode, build_virtual_barcode_v4, build_virtual_barcode_v5,
-    canonical_reference_keys, compute_finnish_reference, compute_receivables_summary,
-    compute_rf_reference, derive_fi_vat_id, encode_code128c, finnish_to_rf_reference,
-    format_finnish_reference, format_iban, format_reference_display, format_rf_reference,
-    generate_invoice_reference, match_reference_to_open_invoice, normalize_finnish_iban,
-    normalize_finnish_reference, normalize_reference, normalize_rf_reference, references_match,
-    validate_finnish_iban, validate_finnish_reference, validate_rf_reference, BarcodeBar,
-    Code128Barcode, Contact, ContactInput, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind,
-    InvoiceLine, InvoiceLineInput, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown,
-    MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
+    build_epc_sepa_qr_payload, build_virtual_barcode, build_virtual_barcode_v4,
+    build_virtual_barcode_v5, canonical_reference_keys, compute_finnish_reference,
+    compute_receivables_summary, compute_rf_reference, derive_fi_vat_id, encode_code128c,
+    finnish_to_rf_reference, format_finnish_reference, format_iban, format_reference_display,
+    format_rf_reference, generate_invoice_reference, match_reference_to_open_invoice,
+    normalize_finnish_iban, normalize_finnish_reference, normalize_reference,
+    normalize_rf_reference, references_match, validate_finnish_iban, validate_finnish_reference,
+    validate_rf_reference, BarcodeBar, Code128Barcode, Contact, ContactInput, Invoice,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLine, InvoiceLineInput,
+    InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown, MatchConfidence, OpenReceivableItem,
+    ReceivablesAging, ReceivablesSummary, ReferenceFormat,
 };
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,
@@ -31,6 +33,7 @@ pub use money::{
     compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
     split_gross_to_net_and_vat,
 };
+pub use qr::{encode_qr_matrix, QrMatrix};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 
 #[cfg(test)]

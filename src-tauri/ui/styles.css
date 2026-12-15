@@ -1740,8 +1740,15 @@ input.fi-date.invalid-date {
   word-break: break-all;
   user-select: all;
 }
-.inv-barcode-svg-wrap {
+.inv-codes-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
   margin-top: 8px;
+}
+.inv-barcode-svg-wrap {
+  flex: 1 1 240px;
   padding: 10px 14px;
   background: #ffffff;
   border: 1px solid var(--border);
@@ -1752,9 +1759,36 @@ input.fi-date.invalid-date {
 }
 .inv-barcode-svg-wrap svg {
   width: 100%;
-  max-width: 360px;
+  max-width: 340px;
   height: 54px;
   display: block;
+}
+.inv-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.inv-qr-svg-wrap {
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  line-height: 0;
+}
+.inv-qr-svg-wrap svg {
+  width: 78px;
+  height: 78px;
+  display: block;
+}
+.inv-qr-caption {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ct-row-editing td {
+  background: var(--accent-soft);
 }
 .inv-totals-box {
   display: flex;

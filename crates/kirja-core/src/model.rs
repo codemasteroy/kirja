@@ -93,6 +93,12 @@ pub struct Organization {
     /// Optional default footer note printed on invoices.
     #[serde(default)]
     pub invoice_footer: Option<String>,
+    /// Optional Finnish e-invoice address (*Verkkolaskuosoite* / OVT-tunnus / IBAN) for Finvoice 3.0.
+    #[serde(default)]
+    pub einvoice_address: Option<String>,
+    /// Optional Finnish e-invoice operator / intermediator code (*Välittäjätunnus* / BIC) for Finvoice 3.0.
+    #[serde(default)]
+    pub einvoice_operator: Option<String>,
 }
 
 fn default_vat_registered() -> bool {
@@ -121,6 +127,8 @@ pub struct OrganizationBillingUpdate {
     pub default_payment_terms_days: Option<i64>,
     pub default_late_interest_pct: Option<String>,
     pub invoice_footer: Option<String>,
+    pub einvoice_address: Option<String>,
+    pub einvoice_operator: Option<String>,
 }
 
 /// Fundamental double-entry account class.

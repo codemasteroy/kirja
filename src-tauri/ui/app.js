@@ -20,6 +20,7 @@ let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
 let editingInvoiceId = null;
+let editingContactId = null;
 let editingInvoiceKind = "invoice";
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
@@ -3390,6 +3391,17 @@ async function refreshInvoicePaymentPreview(grandCents) {
       svgWrap.innerHTML = "";
       svgWrap.classList.add("hidden");
     }
+    const qrWrap = $("inv-live-qr-wrap");
+    const qrSvg = $("inv-live-qr-svg");
+    if (qrWrap && qrSvg) {
+      if (res.epc_qr_svg) {
+        qrSvg.innerHTML = res.epc_qr_svg;
+        qrWrap.classList.remove("hidden");
+      } else {
+        qrSvg.innerHTML = "";
+        qrWrap.classList.add("hidden");
+      }
+    }
     $("inv-live-barcode-warn").textContent = res.warning || "";
   } catch (err) {
     if (seq !== invPreviewRequestSeq) return;
@@ -3397,6 +3409,8 @@ async function refreshInvoicePaymentPreview(grandCents) {
     $("inv-live-vbc").textContent = "—";
     $("inv-live-barcode-svg").innerHTML = "";
     $("inv-live-barcode-svg").classList.add("hidden");
+    if ($("inv-live-qr-svg")) $("inv-live-qr-svg").innerHTML = "";
+    if ($("inv-live-qr-wrap")) $("inv-live-qr-wrap").classList.add("hidden");
     $("inv-live-barcode-warn").textContent = String(err);
   }
 }
@@ -3589,7 +3603,8 @@ function renderInvoices() {
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
 
-    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna offline PDF (viivakoodi + viitenumero)">PDF</button>`;
+    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna offline PDF (Code 128C + EPC SEPA QR)">PDF</button>`;
+    actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-xml" title="Vie Finvoice 3.0 XML -verkkolasku">XML</button>`;
     if (inv.virtual_barcode) {
       actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-copy-bc" title="Kopioi 54-numeroinen virtuaaliviivakoodi">Viivakoodi</button>`;
     }
@@ -3623,6 +3638,7 @@ function renderInvoices() {
     `;
 
     tr.querySelector(".inv-act-pdf")?.addEventListener("click", () => exportInvoicePdfInteractive(inv));
+    tr.querySelector(".inv-act-xml")?.addEventListener("click", () => exportInvoiceFinvoiceInteractive(inv));
     tr.querySelector(".inv-act-copy-bc")?.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(inv.virtual_barcode);
@@ -3695,6 +3711,28 @@ async function exportInvoicePdfInteractive(inv) {
   }
 }
 
+async function exportInvoiceFinvoiceInteractive(inv) {
+  try {
+    const defaultName = inv.kind === "credit_note"
+      ? `hyvityslasku-${inv.invoice_number}-finvoice3.xml`
+      : `lasku-${inv.invoice_number}-finvoice3.xml`;
+    const chosen = await invoke("pick_save_file", {
+      title: "Tallenna Finvoice 3.0 XML -verkkolasku",
+      defaultName,
+      filterName: "Finvoice XML",
+      extensions: ["xml"],
+    });
+    if (!chosen) return;
+    const res = await invoke("export_invoice_finvoice_cmd", {
+      invoiceId: inv.id,
+      outputPath: chosen,
+    });
+    showToast(`Finvoice 3.0 XML tallennettu (${formatByteSize(res.byte_size)}): ${fileBasename(res.output_path)}`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
 function openFinalizeInvoiceModal(inv) {
   pendingFinalizeInvoiceId = inv.id;
   const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
@@ -3744,8 +3782,39 @@ function openBillingDialog() {
   $("bill-phone").value = org.phone || "";
   $("bill-terms").value = org.default_payment_terms_days ?? 14;
   $("bill-interest").value = org.default_late_interest_pct || "11.5";
+  if ($("bill-einvoice-addr")) $("bill-einvoice-addr").value = org.einvoice_address || "";
+  if ($("bill-einvoice-op")) $("bill-einvoice-op").value = org.einvoice_operator || "";
   $("bill-footer").value = org.invoice_footer || "";
   $("billing-dialog").showModal();
+}
+
+function resetContactForm() {
+  editingContactId = null;
+  $("contact-add-form")?.reset();
+  if ($("ct-form-title")) $("ct-form-title").textContent = "Lisää uusi asiakas";
+  if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "+ Tallenna asiakas";
+  $("ct-cancel-edit")?.classList.add("hidden");
+  renderContactsModalList();
+}
+
+function startEditingContact(c) {
+  editingContactId = c.id;
+  $("ct-name").value = c.name || "";
+  $("ct-bid").value = c.business_id || "";
+  $("ct-terms").value = Number.isInteger(c.payment_terms_days) ? String(c.payment_terms_days) : "";
+  $("ct-street").value = c.street_address || "";
+  $("ct-postal").value = c.postal_code || "";
+  $("ct-city").value = c.city || "";
+  $("ct-email").value = c.email || "";
+  if ($("ct-phone")) $("ct-phone").value = c.phone || "";
+  if ($("ct-ref-note")) $("ct-ref-note").value = c.reference_note || "";
+  if ($("ct-einvoice-addr")) $("ct-einvoice-addr").value = c.einvoice_address || "";
+  if ($("ct-einvoice-op")) $("ct-einvoice-op").value = c.einvoice_operator || "";
+  if ($("ct-form-title")) $("ct-form-title").textContent = `Muokkaa asiakasta: ${c.name}`;
+  if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "Tallenna muutokset";
+  $("ct-cancel-edit")?.classList.remove("hidden");
+  renderContactsModalList();
+  $("ct-name")?.focus();
 }
 
 function renderContactsModalList() {
@@ -3762,17 +3831,35 @@ function renderContactsModalList() {
     const addr = [c.street_address, [c.postal_code, c.city].filter(Boolean).join(" ")]
       .filter(Boolean)
       .join(", ");
+    const contactInfoParts = [];
+    if (c.email) contactInfoParts.push(escapeHtml(c.email));
+    if (c.einvoice_address) {
+      const opSuffix = c.einvoice_operator ? ` (${escapeHtml(c.einvoice_operator)})` : "";
+      contactInfoParts.push(`<span class="mono" style="font-size: 11.5px; color: var(--muted);">OVT: ${escapeHtml(c.einvoice_address)}${opSuffix}</span>`);
+    }
     const tr = document.createElement("tr");
+    if (editingContactId === c.id) tr.classList.add("ct-row-editing");
     tr.innerHTML = `
-      <td><strong>${escapeHtml(c.name)}</strong></td>
+      <td><strong>${escapeHtml(c.name)}</strong>${Number.isInteger(c.payment_terms_days) ? `<div class="muted" style="font-size: 11.5px;">${c.payment_terms_days} pv netto</div>` : ""}</td>
       <td style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</td>
       <td>${escapeHtml(addr || "—")}</td>
-      <td>${escapeHtml(c.email || "—")}</td>
-      <td style="text-align: right;"><button type="button" class="btn btn-ghost btn-sm ct-del-btn">Poista</button></td>
+      <td>${contactInfoParts.length ? contactInfoParts.join("<br>") : "—"}</td>
+      <td style="text-align: right; white-space: nowrap;">
+        <button type="button" class="btn btn-ghost btn-sm ct-edit-btn">Muokkaa</button>
+        <button type="button" class="btn btn-ghost btn-sm ct-del-btn">Poista</button>
+      </td>
     `;
+    tr.querySelector(".ct-edit-btn").addEventListener("click", () => startEditingContact(c));
     tr.querySelector(".ct-del-btn").addEventListener("click", async () => {
       try {
         const snap = await invoke("delete_contact", { contactId: c.id });
+        if (editingContactId === c.id) {
+          editingContactId = null;
+          $("contact-add-form")?.reset();
+          if ($("ct-form-title")) $("ct-form-title").textContent = "Lisää uusi asiakas";
+          if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "+ Tallenna asiakas";
+          $("ct-cancel-edit")?.classList.add("hidden");
+        }
         applySnapshot(snap, { preserveEntryForm: true });
         renderContactsModalList();
         showToast(`Asiakas '${c.name}' poistettu.`);
@@ -3797,10 +3884,14 @@ $("btn-open-contacts")?.addEventListener("click", () => {
     showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
     return;
   }
-  renderContactsModalList();
+  resetContactForm();
   $("contacts-dialog").showModal();
 });
-$("contacts-close")?.addEventListener("click", () => $("contacts-dialog").close());
+$("contacts-close")?.addEventListener("click", () => {
+  resetContactForm();
+  $("contacts-dialog").close();
+});
+$("ct-cancel-edit")?.addEventListener("click", () => resetContactForm());
 $("fin-inv-cancel")?.addEventListener("click", () => $("finalize-invoice-dialog").close());
 $("pay-inv-cancel")?.addEventListener("click", () => $("pay-invoice-dialog").close());
 
@@ -3955,6 +4046,8 @@ $("billing-form")?.addEventListener("submit", async (e) => {
         default_payment_terms_days: Number($("bill-terms").value) || 14,
         default_late_interest_pct: $("bill-interest").value.trim(),
         invoice_footer: $("bill-footer").value.trim(),
+        einvoice_address: $("bill-einvoice-addr") ? $("bill-einvoice-addr").value.trim() : undefined,
+        einvoice_operator: $("bill-einvoice-op") ? $("bill-einvoice-op").value.trim() : undefined,
       },
     });
     $("billing-dialog").close();
@@ -3970,8 +4063,9 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     const termsVal = $("ct-terms").value.trim();
+    const isEdit = Boolean(editingContactId);
     const snap = await invoke("save_contact", {
-      id: null,
+      id: editingContactId,
       input: {
         name: $("ct-name").value.trim(),
         business_id: $("ct-bid").value.trim() || null,
@@ -3980,15 +4074,16 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         city: $("ct-city").value.trim() || null,
         country: "Suomi",
         email: $("ct-email").value.trim() || null,
-        phone: null,
-        reference_note: null,
+        phone: $("ct-phone")?.value.trim() || null,
+        reference_note: $("ct-ref-note")?.value.trim() || null,
         payment_terms_days: termsVal ? Number(termsVal) : null,
+        einvoice_address: $("ct-einvoice-addr")?.value.trim() || null,
+        einvoice_operator: $("ct-einvoice-op")?.value.trim() || null,
       },
     });
-    $("contact-add-form").reset();
     applySnapshot(snap, { preserveEntryForm: true });
-    renderContactsModalList();
-    showToast("Asiakas tallennettu.");
+    resetContactForm();
+    showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
   }

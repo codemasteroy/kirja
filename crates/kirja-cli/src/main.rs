@@ -6,12 +6,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_core::{
-    build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
-    finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
-    parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind,
-    InvoiceLineInput, InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
-    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus,
-    TemplateKind, ValidationContext, VoucherDraft, VoucherLineDraft,
+    build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
+    compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
+    format_rf_reference, parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode,
+    InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus, MatchConfidence,
+    OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType, ReferenceFormat, ReportGroup, Side,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VoucherDraft,
+    VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
@@ -21,8 +22,8 @@ use kirja_import::{
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
-    generate_voucher_pdf, generate_vouchers_csv, ReportKind,
+    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
 use rust_decimal::Decimal;
@@ -207,7 +208,7 @@ enum Commands {
         action: InvoiceCommands,
     },
 
-    /// Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, and 54-digit virtual barcodes
+    /// Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, 54-digit virtual barcodes, and EPC SEPA QR payloads
     Ref {
         /// Numeric base (e.g. 1001 or 123456)
         base: String,
@@ -217,12 +218,18 @@ enum Commands {
         /// Optional Finnish IBAN (e.g. FI2112345600000785) to compute the 54-digit virtual barcode
         #[arg(long)]
         iban: Option<String>,
-        /// Optional EUR amount (e.g. 125.50) for virtual barcode
+        /// Optional EUR amount (e.g. 125.50) for virtual barcode / EPC SEPA QR
         #[arg(long)]
         amount: Option<String>,
         /// Optional due date (YYYY-MM-DD) for virtual barcode
         #[arg(long)]
         due: Option<NaiveDate>,
+        /// Optional beneficiary name to also emit an EPC069-12 v002 SEPA QR payload
+        #[arg(long)]
+        epc_name: Option<String>,
+        /// Optional BIC/SWIFT code (e.g. NDEAFIHH) for EPC SEPA QR payload
+        #[arg(long)]
+        bic: Option<String>,
     },
 
     /// Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
@@ -641,6 +648,12 @@ struct OrgUpdateArgs {
     late_interest: Option<String>,
     #[arg(long)]
     invoice_footer: Option<String>,
+    /// Seller Finnish e-invoice address (Verkkolaskuosoite / OVT-tunnus) for Finvoice 3.0
+    #[arg(long)]
+    einvoice_address: Option<String>,
+    /// Seller e-invoice operator / intermediator code (Välittäjätunnus / BIC) for Finvoice 3.0
+    #[arg(long)]
+    einvoice_operator: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -678,6 +691,44 @@ struct ContactAddArgs {
     reference_note: Option<String>,
     #[arg(long)]
     payment_terms: Option<i64>,
+    /// Buyer e-invoice address (Verkkolaskuosoite / OVT-tunnus) for Finvoice 3.0
+    #[arg(long)]
+    einvoice_address: Option<String>,
+    /// Buyer e-invoice operator / intermediator code (Välittäjätunnus / BIC) for Finvoice 3.0
+    #[arg(long)]
+    einvoice_operator: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct ContactUpdateArgs {
+    file: PathBuf,
+    /// Saved contact ID to edit (e.g. cust-...)
+    #[arg(long)]
+    id: String,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    business_id: Option<String>,
+    #[arg(long)]
+    street: Option<String>,
+    #[arg(long)]
+    postal_code: Option<String>,
+    #[arg(long)]
+    city: Option<String>,
+    #[arg(long)]
+    country: Option<String>,
+    #[arg(long)]
+    email: Option<String>,
+    #[arg(long)]
+    phone: Option<String>,
+    #[arg(long)]
+    reference_note: Option<String>,
+    #[arg(long)]
+    payment_terms: Option<i64>,
+    #[arg(long)]
+    einvoice_address: Option<String>,
+    #[arg(long)]
+    einvoice_operator: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -690,6 +741,8 @@ enum ContactCommands {
     },
     /// Add a saved customer contact
     Add(Box<ContactAddArgs>),
+    /// Edit an existing saved customer contact in place (unspecified fields are preserved)
+    Update(Box<ContactUpdateArgs>),
     /// Delete a saved customer contact
     Delete {
         file: PathBuf,
@@ -788,8 +841,16 @@ enum InvoiceCommands {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
-    /// Export an invoice or credit note as an offline Typst PDF with Finnish barcode & reference number
+    /// Export an invoice or credit note as an offline Typst PDF with Finnish barcode & EPC SEPA QR code
     Pdf {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long, short)]
+        output: PathBuf,
+    },
+    /// Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
+    Finvoice {
         file: PathBuf,
         #[arg(long)]
         id: String,
@@ -2086,6 +2147,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     if let Some(ref li) = org.default_late_interest_pct {
                         println!("Late int.:    {li} %");
                     }
+                    if let Some(ref ea) = org.einvoice_address {
+                        println!("E-invoice:    {ea}");
+                    }
+                    if let Some(ref eo) = org.einvoice_operator {
+                        println!("Operator:     {eo}");
+                    }
                 }
             }
             OrgCommands::Update(args) => {
@@ -2106,6 +2173,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     payment_terms,
                     late_interest,
                     invoice_footer,
+                    einvoice_address,
+                    einvoice_operator,
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
                 let updated = store.update_organization(&OrganizationBillingUpdate {
@@ -2124,6 +2193,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     default_payment_terms_days: payment_terms,
                     default_late_interest_pct: late_interest,
                     invoice_footer,
+                    einvoice_address,
+                    einvoice_operator,
                 })?;
                 println!(
                     "Updated organization '{}' (IBAN: {}, terms: {} d)",
@@ -2167,6 +2238,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     phone,
                     reference_note,
                     payment_terms,
+                    einvoice_address,
+                    einvoice_operator,
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
                 let c = store.create_contact(&ContactInput {
@@ -2180,8 +2253,48 @@ fn run_cli(cli: Cli) -> Result<()> {
                     phone,
                     reference_note,
                     payment_terms_days: payment_terms,
+                    einvoice_address,
+                    einvoice_operator,
                 })?;
                 println!("Created contact '{}' [id={}]", c.name, c.id);
+            }
+            ContactCommands::Update(args) => {
+                let ContactUpdateArgs {
+                    file,
+                    id,
+                    name,
+                    business_id,
+                    street,
+                    postal_code,
+                    city,
+                    country,
+                    email,
+                    phone,
+                    reference_note,
+                    payment_terms,
+                    einvoice_address,
+                    einvoice_operator,
+                } = *args;
+                let mut store = LedgerStore::open(&file)?;
+                let existing = store.get_contact(&id)?;
+                let c = store.update_contact(
+                    &id,
+                    &ContactInput {
+                        name: name.unwrap_or(existing.name),
+                        business_id: business_id.or(existing.business_id),
+                        street_address: street.or(existing.street_address),
+                        postal_code: postal_code.or(existing.postal_code),
+                        city: city.or(existing.city),
+                        country: country.or(Some(existing.country)),
+                        email: email.or(existing.email),
+                        phone: phone.or(existing.phone),
+                        reference_note: reference_note.or(existing.reference_note),
+                        payment_terms_days: payment_terms.or(existing.payment_terms_days),
+                        einvoice_address: einvoice_address.or(existing.einvoice_address),
+                        einvoice_operator: einvoice_operator.or(existing.einvoice_operator),
+                    },
+                )?;
+                println!("Updated contact '{}' [id={}]", c.name, c.id);
             }
             ContactCommands::Delete { file, id } => {
                 let mut store = LedgerStore::open(&file)?;
@@ -2229,6 +2342,23 @@ fn run_cli(cli: Cli) -> Result<()> {
             InvoiceCommands::Show { file, id, json } => {
                 let store = LedgerStore::open(&file)?;
                 let inv = store.get_invoice(&id)?;
+                let org = store.organization()?;
+                let epc_qr =
+                    if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
+                        org.iban.as_deref().and_then(|iban| {
+                            build_epc_sepa_qr_payload(
+                                &org.name,
+                                iban,
+                                org.bic.as_deref(),
+                                inv.total_gross,
+                                Some(&inv.reference_number),
+                                None,
+                            )
+                            .ok()
+                        })
+                    } else {
+                        None
+                    };
                 if json {
                     println!("{}", serde_json::to_string_pretty(&inv)?);
                 } else {
@@ -2242,6 +2372,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
                         println!("Barcode:    {bc}");
+                    }
+                    if let Some(ref qr) = epc_qr {
+                        println!("EPC QR:     {}", qr.replace('\n', " | "));
                     }
                     println!(
                         "Totals:     net {} EUR + VAT {} EUR = {} EUR",
@@ -2430,6 +2563,17 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
             }
 
+            InvoiceCommands::Finvoice { file, id, output } => {
+                let store = LedgerStore::open(&file)?;
+                let xml = generate_invoice_finvoice_xml(&store, &id)?;
+                std::fs::write(&output, xml.as_bytes())?;
+                println!(
+                    "Wrote offline Finvoice 3.0 XML ({} bytes) -> {}",
+                    xml.len(),
+                    output.display()
+                );
+            }
+
             InvoiceCommands::MarkPaid { file, id, date } => {
                 let mut store = LedgerStore::open(&file)?;
                 let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
@@ -2547,6 +2691,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             iban,
             amount,
             due,
+            epc_name,
+            bic,
         } => {
             let fi_ref = compute_finnish_reference(&base)?;
             let rf_ref = finnish_to_rf_reference(&base)?;
@@ -2557,6 +2703,17 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let active_ref = if rf { &rf_ref } else { &fi_ref };
                 let bc = build_virtual_barcode(iban_raw, eur, active_ref, due)?;
                 println!("Virtual barcode: {bc} (v{})", if rf { 5 } else { 4 });
+                if let Some(name) = epc_name.as_deref() {
+                    let qr = build_epc_sepa_qr_payload(
+                        name,
+                        iban_raw,
+                        bic.as_deref(),
+                        eur,
+                        Some(active_ref),
+                        None,
+                    )?;
+                    println!("EPC SEPA QR:\n{qr}");
+                }
             }
         }
     }

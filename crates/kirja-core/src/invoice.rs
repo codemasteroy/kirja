@@ -524,6 +524,131 @@ pub fn build_virtual_barcode(
 }
 
 // =============================================================================
+// EPC SEPA Credit Transfer QR Payload (EPC069-12 Version 002)
+// =============================================================================
+
+/// Build an **EPC069-12 v002** SEPA Credit Transfer QR Code payload string (LF-delimited, UTF-8).
+///
+/// - Converts Finnish domestic reference numbers (*kotimainen viitenumero*) automatically to their
+///   equivalent ISO 11649 `RF` creditor reference for structured remittance Line 10 so both Finnish
+///   and European banking apps recognize the exact reference number.
+/// - Omits Line 8 (`EUR...`) when `amount` is zero.
+/// - Validates the EPC069-12 331-byte maximum payload size (QR Code EC Level M, max Version 13).
+pub fn build_epc_sepa_qr_payload(
+    beneficiary_name: &str,
+    iban: &str,
+    bic: Option<&str>,
+    amount: Decimal,
+    reference: Option<&str>,
+    unstructured_remittance: Option<&str>,
+) -> Result<String, DomainError> {
+    let name: String = beneficiary_name
+        .trim()
+        .replace(['\r', '\n'], " ")
+        .chars()
+        .take(70)
+        .collect();
+    if name.is_empty() {
+        return Err(DomainError::InvalidInvoice(
+            "EPC SEPA QR requires a non-empty beneficiary name".into(),
+        ));
+    }
+
+    let norm_iban = normalize_finnish_iban(iban)?;
+
+    let bic_clean: String = bic
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if !bic_clean.is_empty()
+        && !(bic_clean.len() == 8 || bic_clean.len() == 11)
+        && !bic_clean.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(DomainError::InvalidInvoice(format!(
+            "invalid BIC '{bic_clean}' for EPC SEPA QR"
+        )));
+    }
+
+    let rounded = round_eur(amount);
+    if rounded.is_sign_negative() {
+        return Err(DomainError::InvalidInvoice(
+            "EPC SEPA QR amount cannot be negative".into(),
+        ));
+    }
+    let max_epc = Decimal::new(99_999_999_999, 2); // 999 999 999.99 EUR
+    if rounded > max_epc {
+        return Err(DomainError::InvalidInvoice(
+            "EPC SEPA QR amount exceeds 999 999 999.99 EUR".into(),
+        ));
+    }
+    let amount_line = if rounded.is_zero() {
+        String::new()
+    } else {
+        let mut s = rounded;
+        s.rescale(2);
+        format!("EUR{s}")
+    };
+
+    // Line 10 (Structured ISO 11649 RF) and Line 11 (Unstructured) are mutually exclusive per EPC069-12.
+    let mut structured_ref = String::new();
+    let mut unstructured = String::new();
+
+    if let Some(raw_ref) = reference.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(rf) = normalize_rf_reference(raw_ref) {
+            structured_ref = rf;
+        } else if let Ok(fi) = normalize_finnish_reference(raw_ref) {
+            if let Ok(rf) = compute_rf_reference(&fi) {
+                structured_ref = rf;
+            }
+        } else {
+            unstructured = raw_ref
+                .replace(['\r', '\n'], " ")
+                .chars()
+                .take(140)
+                .collect();
+        }
+    }
+    if structured_ref.is_empty() && unstructured.is_empty() {
+        if let Some(msg) = unstructured_remittance
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            unstructured = msg.replace(['\r', '\n'], " ").chars().take(140).collect();
+        }
+    }
+
+    let mut lines = vec![
+        "BCD".to_string(), // 1. Service Tag
+        "002".to_string(), // 2. Version (002 allows optional BIC within EEA)
+        "1".to_string(),   // 3. Character set (1 = UTF-8)
+        "SCT".to_string(), // 4. Identification
+        bic_clean,         // 5. BIC (optional in v002)
+        name,              // 6. Beneficiary name (max 70 chars)
+        norm_iban,         // 7. Beneficiary IBAN
+        amount_line,       // 8. Amount (EURxx.yy)
+        String::new(),     // 9. Purpose (empty)
+        structured_ref,    // 10. Structured Creditor Reference (ISO 11649 RF)
+        unstructured,      // 11. Unstructured Remittance Information
+    ];
+
+    // Per EPC069-12, omit trailing empty lines
+    while lines.len() > 7 && lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+
+    let payload = lines.join("\n");
+    if payload.len() > 331 {
+        return Err(DomainError::InvalidInvoice(format!(
+            "EPC SEPA QR payload exceeds 331 bytes ({} bytes)",
+            payload.len()
+        )));
+    }
+    Ok(payload)
+}
+
+// =============================================================================
 // ISO/IEC 15417 Code 128 Set C Barcode Encoder (for 54-digit Finnish Barcodes)
 // =============================================================================
 
@@ -673,6 +798,12 @@ pub struct ContactInput {
     pub phone: Option<String>,
     pub reference_note: Option<String>,
     pub payment_terms_days: Option<i64>,
+    /// Optional buyer e-invoice address (*Verkkolaskuosoite* / OVT-tunnus / IBAN) for Finvoice 3.0.
+    #[serde(default)]
+    pub einvoice_address: Option<String>,
+    /// Optional buyer e-invoice operator / intermediator code (*Välittäjätunnus* / BIC) for Finvoice 3.0.
+    #[serde(default)]
+    pub einvoice_operator: Option<String>,
 }
 
 /// Saved customer/buyer record stored in the `.kirja` ledger.
@@ -689,6 +820,10 @@ pub struct Contact {
     pub phone: Option<String>,
     pub reference_note: Option<String>,
     pub payment_terms_days: Option<i64>,
+    #[serde(default)]
+    pub einvoice_address: Option<String>,
+    #[serde(default)]
+    pub einvoice_operator: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1848,5 +1983,56 @@ mod tests {
         assert_eq!(cash_pay.lines[0].account_code, "1910");
         assert_eq!(cash_pay.lines[1].account_code, "3000");
         assert_eq!(cash_pay.lines[2].account_code, "2939");
+    }
+
+    #[test]
+    fn builds_epc_sepa_qr_payload_converting_finnish_ref_to_rf() {
+        let payload = build_epc_sepa_qr_payload(
+            "Koodipaja Oy",
+            "FI21 1234 5600 0007 85",
+            Some("NDEAFIHH"),
+            dec("125.5"),
+            Some("1234561"),
+            None,
+        )
+        .expect("valid EPC QR");
+        let lines: Vec<&str> = payload.split('\n').collect();
+        assert_eq!(lines[0], "BCD");
+        assert_eq!(lines[1], "002");
+        assert_eq!(lines[2], "1");
+        assert_eq!(lines[3], "SCT");
+        assert_eq!(lines[4], "NDEAFIHH");
+        assert_eq!(lines[5], "Koodipaja Oy");
+        assert_eq!(lines[6], "FI2112345600000785");
+        assert_eq!(lines[7], "EUR125.50");
+        assert_eq!(lines[8], "");
+        // 1234561 (already has Finnish check digit 1) -> compute_rf_reference("1234561")
+        assert_eq!(lines[9], compute_rf_reference("1234561").unwrap());
+        assert!(lines[9].ends_with("1234561"));
+        assert!(references_match("1234561", lines[9]));
+        assert_eq!(lines.len(), 10);
+
+        // Also supports direct RF reference and omitted BIC
+        let rf_payload = build_epc_sepa_qr_payload(
+            "Koodipaja Oy",
+            "FI2112345600000785",
+            None,
+            dec("50.00"),
+            Some("RF18 5390 0754 7034"),
+            None,
+        )
+        .unwrap();
+        assert!(rf_payload.contains("\nEUR50.00\n\nRF18539007547034"));
+
+        // Rejects negative amounts
+        assert!(build_epc_sepa_qr_payload(
+            "Koodipaja Oy",
+            "FI2112345600000785",
+            None,
+            dec("-10.00"),
+            Some("1234561"),
+            None,
+        )
+        .is_err());
     }
 }

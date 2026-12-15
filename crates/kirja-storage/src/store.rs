@@ -275,63 +275,47 @@ impl LedgerStore {
         Ok(cols.iter().any(|c| c == col))
     }
 
-    /// Read organization metadata (compatible with both v4 and read-only legacy v1–v3 `.kirja` files).
+    /// Read organization metadata (compatible with both v6 and read-only legacy v1–v5 `.kirja` files).
     pub fn organization(&self) -> Result<Organization, StorageError> {
         let has_v4 = self.has_column("organization", "iban")?;
         if has_v4 {
+            let has_v6 = self.has_column("organization", "einvoice_address")?;
+            let sql = if has_v6 {
+                "SELECT name, business_id, domicile, template_kind, currency, created_at,
+                        street_address, postal_code, city, iban, bic, vat_id, vat_registered,
+                        email, phone, default_payment_terms_days, default_late_interest_pct,
+                        invoice_footer, einvoice_address, einvoice_operator
+                 FROM organization WHERE id = 1"
+            } else {
+                "SELECT name, business_id, domicile, template_kind, currency, created_at,
+                        street_address, postal_code, city, iban, bic, vat_id, vat_registered,
+                        email, phone, default_payment_terms_days, default_late_interest_pct,
+                        invoice_footer, NULL, NULL
+                 FROM organization WHERE id = 1"
+            };
             self.conn
-                .query_row(
-                    "SELECT name, business_id, domicile, template_kind, currency, created_at,
-                            street_address, postal_code, city, iban, bic, vat_id, vat_registered,
-                            email, phone, default_payment_terms_days, default_late_interest_pct,
-                            invoice_footer
-                     FROM organization WHERE id = 1",
-                    [],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, String>(5)?,
-                            row.get::<_, Option<String>>(6)?,
-                            row.get::<_, Option<String>>(7)?,
-                            row.get::<_, Option<String>>(8)?,
-                            row.get::<_, Option<String>>(9)?,
-                            row.get::<_, Option<String>>(10)?,
-                            row.get::<_, Option<String>>(11)?,
-                            row.get::<_, i64>(12)? != 0,
-                            row.get::<_, Option<String>>(13)?,
-                            row.get::<_, Option<String>>(14)?,
-                            row.get::<_, i64>(15)?,
-                            row.get::<_, Option<String>>(16)?,
-                            row.get::<_, Option<String>>(17)?,
-                        ))
-                    },
-                )
-                .map_err(StorageError::from)
-                .and_then(
-                    |(
-                        name,
-                        business_id,
-                        domicile,
-                        tpl,
-                        currency,
-                        created,
-                        street_address,
-                        postal_code,
-                        city,
-                        iban,
-                        bic,
-                        vat_id,
-                        vat_registered,
-                        email,
-                        phone,
-                        default_payment_terms_days,
-                        default_late_interest_pct,
-                        invoice_footer,
-                    )| {
+                .query_row(sql, [], |row| {
+                    let name: String = row.get(0)?;
+                    let business_id: Option<String> = row.get(1)?;
+                    let domicile: Option<String> = row.get(2)?;
+                    let tpl: String = row.get(3)?;
+                    let currency: String = row.get(4)?;
+                    let created: String = row.get(5)?;
+                    let street_address: Option<String> = row.get(6)?;
+                    let postal_code: Option<String> = row.get(7)?;
+                    let city: Option<String> = row.get(8)?;
+                    let iban: Option<String> = row.get(9)?;
+                    let bic: Option<String> = row.get(10)?;
+                    let vat_id: Option<String> = row.get(11)?;
+                    let vat_registered: bool = row.get::<_, i64>(12)? != 0;
+                    let email: Option<String> = row.get(13)?;
+                    let phone: Option<String> = row.get(14)?;
+                    let default_payment_terms_days: i64 = row.get(15)?;
+                    let default_late_interest_pct: Option<String> = row.get(16)?;
+                    let invoice_footer: Option<String> = row.get(17)?;
+                    let einvoice_address: Option<String> = row.get(18)?;
+                    let einvoice_operator: Option<String> = row.get(19)?;
+                    Ok((|| -> Result<Organization, StorageError> {
                         let template_kind = TemplateKind::parse(&tpl).ok_or_else(|| {
                             StorageError::CorruptedData(format!("invalid template_kind: {tpl}"))
                         })?;
@@ -359,9 +343,12 @@ impl LedgerStore {
                             default_payment_terms_days,
                             default_late_interest_pct,
                             invoice_footer,
+                            einvoice_address,
+                            einvoice_operator,
                         })
-                    },
-                )
+                    })())
+                })
+                .map_err(StorageError::from)?
         } else {
             self.conn
                 .query_row(
@@ -414,6 +401,8 @@ impl LedgerStore {
                         default_payment_terms_days: 14,
                         default_late_interest_pct: Some("11.5".into()),
                         invoice_footer: None,
+                        einvoice_address: None,
+                        einvoice_operator: None,
                     })
                 })
         }
@@ -488,6 +477,12 @@ impl LedgerStore {
         if let Some(ref v) = update.invoice_footer {
             org.invoice_footer = clean_opt(Some(v.as_str()));
         }
+        if let Some(ref v) = update.einvoice_address {
+            org.einvoice_address = clean_opt(Some(v.as_str()));
+        }
+        if let Some(ref v) = update.einvoice_operator {
+            org.einvoice_operator = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+        }
 
         self.conn.execute(
             "UPDATE organization SET
@@ -505,7 +500,9 @@ impl LedgerStore {
                 phone = ?12,
                 default_payment_terms_days = ?13,
                 default_late_interest_pct = ?14,
-                invoice_footer = ?15
+                invoice_footer = ?15,
+                einvoice_address = ?16,
+                einvoice_operator = ?17
              WHERE id = 1",
             params![
                 org.name,
@@ -523,6 +520,8 @@ impl LedgerStore {
                 org.default_payment_terms_days,
                 org.default_late_interest_pct,
                 org.invoice_footer,
+                org.einvoice_address,
+                org.einvoice_operator,
             ],
         )?;
 
@@ -2551,12 +2550,21 @@ impl LedgerStore {
         if !self.has_table("contacts")? {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let has_v6 = self.has_column("contacts", "einvoice_address")?;
+        let sql = if has_v6 {
             "SELECT id, name, business_id, street_address, postal_code, city, country,
-                    email, phone, reference_note, payment_terms_days, created_at, updated_at
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
+                    einvoice_address, einvoice_operator
              FROM contacts
-             ORDER BY name COLLATE NOCASE ASC",
-        )?;
+             ORDER BY name COLLATE NOCASE ASC"
+        } else {
+            "SELECT id, name, business_id, street_address, postal_code, city, country,
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
+                    NULL, NULL
+             FROM contacts
+             ORDER BY name COLLATE NOCASE ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt
             .query_map([], map_contact_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2569,15 +2577,21 @@ impl LedgerStore {
 
     /// Fetch a single saved contact by ID.
     pub fn get_contact(&self, id: &str) -> Result<Contact, StorageError> {
+        let has_v6 = self.has_column("contacts", "einvoice_address")?;
+        let sql = if has_v6 {
+            "SELECT id, name, business_id, street_address, postal_code, city, country,
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
+                    einvoice_address, einvoice_operator
+             FROM contacts WHERE id = ?1"
+        } else {
+            "SELECT id, name, business_id, street_address, postal_code, city, country,
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
+                    NULL, NULL
+             FROM contacts WHERE id = ?1"
+        };
         let row = self
             .conn
-            .query_row(
-                "SELECT id, name, business_id, street_address, postal_code, city, country,
-                        email, phone, reference_note, payment_terms_days, created_at, updated_at
-                 FROM contacts WHERE id = ?1",
-                [id],
-                map_contact_row,
-            )
+            .query_row(sql, [id], map_contact_row)
             .optional()?
             .ok_or_else(|| StorageError::NotFound(format!("contact '{id}'")))?;
         row
@@ -2603,8 +2617,9 @@ impl LedgerStore {
         self.conn.execute(
             "INSERT INTO contacts (
                 id, name, business_id, street_address, postal_code, city, country,
-                email, phone, reference_note, payment_terms_days, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                email, phone, reference_note, payment_terms_days, einvoice_address,
+                einvoice_operator, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 id,
                 name,
@@ -2617,6 +2632,8 @@ impl LedgerStore {
                 clean_opt(input.phone.as_deref()),
                 clean_opt(input.reference_note.as_deref()),
                 input.payment_terms_days,
+                clean_opt(input.einvoice_address.as_deref()),
+                clean_opt(input.einvoice_operator.as_deref()).map(|s| s.to_ascii_uppercase()),
                 now,
                 now,
             ],
@@ -2649,8 +2666,9 @@ impl LedgerStore {
             "UPDATE contacts SET
                 name = ?1, business_id = ?2, street_address = ?3, postal_code = ?4,
                 city = ?5, country = ?6, email = ?7, phone = ?8, reference_note = ?9,
-                payment_terms_days = ?10, updated_at = ?11
-             WHERE id = ?12",
+                payment_terms_days = ?10, einvoice_address = ?11, einvoice_operator = ?12,
+                updated_at = ?13
+             WHERE id = ?14",
             params![
                 name,
                 clean_opt(input.business_id.as_deref()),
@@ -2662,6 +2680,8 @@ impl LedgerStore {
                 clean_opt(input.phone.as_deref()),
                 clean_opt(input.reference_note.as_deref()),
                 input.payment_terms_days,
+                clean_opt(input.einvoice_address.as_deref()),
+                clean_opt(input.einvoice_operator.as_deref()).map(|s| s.to_ascii_uppercase()),
                 now,
                 id,
             ],
@@ -3766,6 +3786,8 @@ fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, 
     let payment_terms_days: Option<i64> = row.get(10)?;
     let created_s: String = row.get(11)?;
     let updated_s: String = row.get(12)?;
+    let einvoice_address: Option<String> = row.get(13)?;
+    let einvoice_operator: Option<String> = row.get(14)?;
     Ok((|| {
         Ok(Contact {
             id,
@@ -3779,6 +3801,8 @@ fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, 
             phone,
             reference_note,
             payment_terms_days,
+            einvoice_address,
+            einvoice_operator,
             created_at: parse_dt(&created_s)?,
             updated_at: parse_dt(&updated_s)?,
         })

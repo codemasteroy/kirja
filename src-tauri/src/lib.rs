@@ -8,13 +8,14 @@ use std::str::FromStr;
 
 use chrono::{NaiveDate, Utc};
 use kirja_core::{
-    build_virtual_barcode, encode_code128c, format_reference_display, generate_invoice_reference,
-    normalize_reference, parse_eur, Account, AccountType, Contact, ContactInput, FiscalYear,
-    IntegrityCheckReport, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
-    MatchConfidence, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VatCode, Voucher, VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
+    build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
+    format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
+    AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, MatchConfidence, Organization,
+    OrganizationBillingUpdate, PeriodLock, PeriodStatus, ReceiptMeta, ReceiptMimeType,
+    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
+    VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
@@ -24,8 +25,9 @@ use kirja_import::{
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
-    generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary, ReportKind,
+    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
+    ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
 use rust_decimal::Decimal;
@@ -2074,6 +2076,8 @@ pub struct PreviewPaymentCodesResponse {
     pub formatted_reference: String,
     pub virtual_barcode: Option<String>,
     pub barcode_svg: Option<String>,
+    pub epc_qr_payload: Option<String>,
+    pub epc_qr_svg: Option<String>,
     pub warning: Option<String>,
 }
 
@@ -2320,6 +2324,23 @@ fn export_invoice_pdf_cmd(
 }
 
 #[tauri::command]
+fn export_invoice_finvoice_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
+    let (_path, store) = open_active(&state)?;
+    let xml = generate_invoice_finvoice_xml(&store, &invoice_id).map_err(|e| e.to_string())?;
+    std::fs::write(&dest, xml.as_bytes())
+        .map_err(|e| format!("Finvoice XML -tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path: dest.display().to_string(),
+        byte_size: xml.len(),
+    })
+}
+
+#[tauri::command]
 fn preview_invoice_payment_codes(
     state: State<'_, AppState>,
     req: PreviewPaymentCodesRequest,
@@ -2353,7 +2374,9 @@ fn preview_invoice_payment_codes(
             formatted_reference,
             virtual_barcode: None,
             barcode_svg: None,
-            warning: Some("Hyvityslaskulle ei muodosteta maksuviivakoodia.".into()),
+            epc_qr_payload: None,
+            epc_qr_svg: None,
+            warning: Some("Hyvityslaskulle ei muodosteta maksuviivakoodia tai QR-koodia.".into()),
         });
     }
 
@@ -2364,8 +2387,10 @@ fn preview_invoice_payment_codes(
             formatted_reference,
             virtual_barcode: None,
             barcode_svg: None,
+            epc_qr_payload: None,
+            epc_qr_svg: None,
             warning: Some(
-                "Lisää yrityksen IBAN-tilinumero laskutustiedoista virtuaaliviivakoodia varten."
+                "Lisää yrityksen IBAN-tilinumero laskutustiedoista virtuaaliviivakoodia ja EPC SEPA QR -koodia varten."
                     .into(),
             ),
         });
@@ -2377,9 +2402,25 @@ fn preview_invoice_payment_codes(
             formatted_reference,
             virtual_barcode: None,
             barcode_svg: None,
+            epc_qr_payload: None,
+            epc_qr_svg: None,
             warning: None,
         });
     }
+
+    let epc_qr_payload = build_epc_sepa_qr_payload(
+        &org.name,
+        iban,
+        org.bic.as_deref(),
+        gross,
+        Some(&reference_number),
+        None,
+    )
+    .ok();
+    let epc_qr_svg = epc_qr_payload
+        .as_deref()
+        .and_then(|p| encode_qr_matrix(p.as_bytes()).ok())
+        .map(|qr| qr.to_svg(2));
 
     match build_virtual_barcode(iban, gross, &reference_number, req.due_date) {
         Ok(vbc) => {
@@ -2389,6 +2430,8 @@ fn preview_invoice_payment_codes(
                 formatted_reference,
                 virtual_barcode: Some(vbc),
                 barcode_svg: svg,
+                epc_qr_payload,
+                epc_qr_svg,
                 warning: None,
             })
         }
@@ -2397,6 +2440,8 @@ fn preview_invoice_payment_codes(
             formatted_reference,
             virtual_barcode: None,
             barcode_svg: None,
+            epc_qr_payload,
+            epc_qr_svg,
             warning: Some(e.to_string()),
         }),
     }
@@ -2487,6 +2532,7 @@ pub fn run() {
             record_invoice_payment_cmd,
             create_credit_note_cmd,
             export_invoice_pdf_cmd,
+            export_invoice_finvoice_cmd,
             preview_invoice_payment_codes,
         ])
         .run(tauri::generate_context!())

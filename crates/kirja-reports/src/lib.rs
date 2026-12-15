@@ -4,6 +4,7 @@
 pub mod calc;
 pub mod error;
 pub mod export;
+pub mod finvoice;
 pub mod text;
 pub mod typst_engine;
 
@@ -21,6 +22,7 @@ pub use error::ReportError;
 pub use export::{
     generate_audit_package_zip, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
 };
+pub use finvoice::generate_finvoice_xml;
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,
@@ -32,11 +34,25 @@ pub use typst_engine::{
 };
 
 /// Generate offline Typst PDF bytes for a stored invoice or credit note (including Finnish
-/// virtual barcode & scannable vector Code 128 Set C barcode).
+/// virtual barcode, scannable vector Code 128 Set C barcode, and EPC SEPA QR code).
 pub fn generate_invoice_pdf(store: &LedgerStore, invoice_id: &str) -> Result<Vec<u8>, ReportError> {
     let org = store.organization()?;
     let invoice = store.get_invoice(invoice_id)?;
     render_invoice_pdf(&org, &invoice)
+}
+
+/// Generate an offline **Finvoice 3.0** XML document for a stored invoice or credit note.
+pub fn generate_invoice_finvoice_xml(
+    store: &LedgerStore,
+    invoice_id: &str,
+) -> Result<String, ReportError> {
+    let org = store.organization()?;
+    let invoice = store.get_invoice(invoice_id)?;
+    let buyer_contact = invoice
+        .contact_id
+        .as_deref()
+        .and_then(|cid| store.get_contact(cid).ok());
+    generate_finvoice_xml(&org, &invoice, buyer_contact.as_ref())
 }
 
 /// Render the finalized offline Typst PDF for a draft invoice and atomically finalize it
@@ -500,7 +516,25 @@ mod tests {
         assert!(pdf_v5.starts_with(b"%PDF-"));
         assert!(pdf_v5.len() > 3000);
 
-        // 3. Credit note PDF
+        // 3. Finvoice 3.0 XML export for both standard domestic invoice & RF invoice
+        let xml_fi = generate_invoice_finvoice_xml(&store, &inv_fi.id).unwrap();
+        assert!(xml_fi.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(xml_fi.contains("<Finvoice Version=\"3.0\""));
+        assert!(xml_fi
+            .contains("<InvoiceTypeCode CodeListAgencyIdentifier=\"SPY\">INV01</InvoiceTypeCode>"));
+        assert!(xml_fi.contains("IdentificationSchemeName=\"SPY\""));
+        assert!(xml_fi.contains(
+            "<EpiAccountID IdentificationSchemeName=\"IBAN\">FI2112345600000785</EpiAccountID>"
+        ));
+        assert!(xml_fi.contains("<ImplementationCode>FINVOICE3.0</ImplementationCode>"));
+        assert!(xml_fi.contains("</Finvoice>"));
+
+        let xml_rf = generate_invoice_finvoice_xml(&store, &inv_rf.id).unwrap();
+        assert!(xml_rf.contains("IdentificationSchemeName=\"ISO\""));
+        assert!(xml_rf.contains("<CountryCode>SE</CountryCode>"));
+        assert!(xml_rf.contains("500,00"));
+
+        // 4. Credit note PDF & Finvoice 3.0 XML (INV02 with negative amounts)
         let cn = store
             .create_credit_note_draft(
                 &inv_fi.id,
@@ -510,6 +544,13 @@ mod tests {
             .unwrap();
         let pdf_cn = generate_invoice_pdf(&store, &cn.id).unwrap();
         assert!(pdf_cn.starts_with(b"%PDF-"));
+        let xml_cn = generate_invoice_finvoice_xml(&store, &cn.id).unwrap();
+        assert!(xml_cn
+            .contains("<InvoiceTypeCode CodeListAgencyIdentifier=\"SPY\">INV02</InvoiceTypeCode>"));
+        assert!(xml_cn.contains("<InvoiceTypeText>HYVITYSLASKU</InvoiceTypeText>"));
+        assert!(
+            xml_cn.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">-")
+        );
 
         assert!(store.verify_integrity().unwrap().ok);
     }

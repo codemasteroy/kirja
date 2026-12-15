@@ -1132,3 +1132,203 @@ fn e2e_phase2_receivables_and_bank_csv_camt_auto_reconciliation() {
         .status
         .success());
 }
+
+#[test]
+fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("phase3.kirja");
+
+    assert!(kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "Koodipaja Oy",
+            "--business-id",
+            "1234567-8",
+            "--domicile",
+            "Helsinki",
+            "--template",
+            "liikekirjuri",
+            "--fy-name",
+            "Tilikausi 2026",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    // 1. Update seller billing profile including Finvoice 3.0 e-invoice routing
+    assert!(kirja_bin()
+        .args([
+            "org",
+            "update",
+            db.to_str().unwrap(),
+            "--iban",
+            "FI21 1234 5600 0007 85",
+            "--bic",
+            "NDEAFIHH",
+            "--street",
+            "Esimerkkikatu 10",
+            "--postal-code",
+            "00100",
+            "--city",
+            "Helsinki",
+            "--einvoice-address",
+            "003712345678",
+            "--einvoice-operator",
+            "003721291126",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    // 2. Add customer contact, then edit it in place with `contact update`
+    let add_out = kirja_bin()
+        .args([
+            "contact",
+            "add",
+            db.to_str().unwrap(),
+            "--name",
+            "Asiakas Oy",
+            "--business-id",
+            "2345678-9",
+            "--street",
+            "Vanha tie 1",
+            "--postal-code",
+            "00100",
+            "--city",
+            "Helsinki",
+            "--email",
+            "vanha@asiakas.fi",
+            "--payment-terms",
+            "14",
+        ])
+        .output()
+        .unwrap();
+    assert!(add_out.status.success());
+    let add_stdout = String::from_utf8_lossy(&add_out.stdout);
+    let contact_id = add_stdout
+        .split("[id=")
+        .nth(1)
+        .and_then(|s| s.split(']').next())
+        .expect("contact id in output")
+        .to_string();
+
+    let upd_out = kirja_bin()
+        .args([
+            "contact",
+            "update",
+            db.to_str().unwrap(),
+            "--id",
+            &contact_id,
+            "--street",
+            "Uusikatu 42",
+            "--email",
+            "ostolaskut@asiakas.fi",
+            "--payment-terms",
+            "21",
+            "--einvoice-address",
+            "003723456789",
+            "--einvoice-operator",
+            "003723327487",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        upd_out.status.success(),
+        "contact update failed: {}",
+        String::from_utf8_lossy(&upd_out.stderr)
+    );
+
+    let list_out = kirja_bin()
+        .args(["contact", "list", db.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let contacts: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(contacts.as_array().unwrap().len(), 1);
+    assert_eq!(contacts[0]["name"], "Asiakas Oy"); // preserved
+    assert_eq!(contacts[0]["street_address"], "Uusikatu 42"); // updated
+    assert_eq!(contacts[0]["payment_terms_days"], 21); // updated
+    assert_eq!(contacts[0]["einvoice_address"], "003723456789");
+    assert_eq!(contacts[0]["einvoice_operator"], "003723327487");
+
+    // 3. Create invoice referencing edited contact, export Finvoice 3.0 XML & check EPC SEPA QR
+    let inv_out = kirja_bin()
+        .args([
+            "invoice",
+            "create",
+            db.to_str().unwrap(),
+            "--contact",
+            &contact_id,
+            "--date",
+            "2026-05-01",
+            "--line",
+            "Ohjelmistokehitys|10|h|100.00|ALV255|3000",
+        ])
+        .output()
+        .unwrap();
+    assert!(inv_out.status.success());
+    let inv_stdout = String::from_utf8_lossy(&inv_out.stdout);
+    let inv_id = inv_stdout
+        .split("[id=")
+        .nth(1)
+        .and_then(|s| s.split(']').next())
+        .expect("invoice id")
+        .to_string();
+
+    let xml_path = dir.path().join("lasku-1001.xml");
+    let finvoice_out = kirja_bin()
+        .args([
+            "invoice",
+            "finvoice",
+            db.to_str().unwrap(),
+            "--id",
+            &inv_id,
+            "--output",
+            xml_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        finvoice_out.status.success(),
+        "finvoice export failed: {}",
+        String::from_utf8_lossy(&finvoice_out.stderr)
+    );
+    let xml = std::fs::read_to_string(&xml_path).unwrap();
+    assert!(xml.contains("<Finvoice Version=\"3.0\""));
+    assert!(xml.contains("<FromIdentifier SchemeID=\"0037\">003712345678</FromIdentifier>"));
+    assert!(xml.contains("<ToIdentifier SchemeID=\"0037\">003723456789</ToIdentifier>"));
+    assert!(xml.contains("<ToIntermediator>003723327487</ToIntermediator>"));
+    assert!(xml.contains("<BuyerStreetName>Uusikatu 42</BuyerStreetName>"));
+    assert!(xml.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">1255,00</InvoiceTotalVatIncludedAmount>"));
+
+    // 4. Verify `kirja ref --epc-name` offline EPC SEPA QR payload output
+    let ref_out = kirja_bin()
+        .args([
+            "ref",
+            "1001",
+            "--iban",
+            "FI2112345600000785",
+            "--amount",
+            "1255.00",
+            "--due",
+            "2026-05-22",
+            "--epc-name",
+            "Koodipaja Oy",
+            "--bic",
+            "NDEAFIHH",
+        ])
+        .output()
+        .unwrap();
+    assert!(ref_out.status.success());
+    let ref_stdout = String::from_utf8_lossy(&ref_out.stdout);
+    assert!(ref_stdout.contains("EPC SEPA QR:"));
+    assert!(ref_stdout
+        .contains("BCD\n002\n1\nSCT\nNDEAFIHH\nKoodipaja Oy\nFI2112345600000785\nEUR1255.00"));
+}
