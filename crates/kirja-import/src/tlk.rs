@@ -238,10 +238,7 @@ impl TlkLedger {
                 let reason = if doc.lines.is_empty() {
                     "Tyhjä tapahtuma (0 vientiriviä)".to_string()
                 } else if lines.is_empty() {
-                    format!(
-                        "Vain 0,00 € vientirivejä ({} nollariviä)",
-                        doc.lines.len()
-                    )
+                    format!("Vain 0,00 € vientirivejä ({} nollariviä)", doc.lines.len())
                 } else {
                     "Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string()
                 };

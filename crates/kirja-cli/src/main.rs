@@ -1029,10 +1029,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             for v in &committed {
                 *by_series.entry(v.series_code.clone()).or_insert(0) += 1;
             }
-            let series_summary: Vec<String> = by_series
-                .iter()
-                .map(|(s, n)| format!("{s}: {n}"))
-                .collect();
+            let series_summary: Vec<String> =
+                by_series.iter().map(|(s, n)| format!("{s}: {n}")).collect();
 
             println!(
                 "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {}/{} documents committed [{}], {} skipped, order: {}) into fiscal year '{}'",

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Fixed
+- **Sequential Tappio `.tlk` Import Ordering & Diagnostics (`kirja-import`, CLI & Desktop `F6`):** Sort imported Tappio `.tlk` documents chronologically by `(date, original_number)` by default (with an option to preserve original `TLK-1..N` order) so assigned `MU` voucher numbers stay strictly sequential in both *Päiväkirja* and statutory PDF reports; restrict automatic `TP` opening-balance routing to event `0` or `start_date` `"alkusaldo"` entries; and surface a complete import report/log listing total parsed events, per-series counts, warnings, and every skipped empty/zero-euro/single-line event with its exact reason instead of skipping silently (#33).
+- **Atomic Batch Commits (`kirja-storage`):** Validate all `.tlk` voucher drafts upfront (reporting any failing voucher reference) and commit them atomically in a single `BEGIN IMMEDIATE` SQLite transaction, while switching the active desktop fiscal year to the imported period.
+
+### Added
+- **Journal Sorting, Series Filter & Reference Search (*Päiväkirja* — `F3`):** Added a persistent sort selector (`Tositenumero` newest/oldest first and `Päivämäärä` newest/oldest first, defaulting to sequential voucher-number order per series), a per-series filter with live counts and summary breakdown, and expanded search matching voucher references (`TLK-#`), dates, and account codes (#33, #35).
+- **Single-Series Tappio Import Option:** Added an optional single-series mode in Desktop `F6` and `kirja import-tlk --single-series` (plus `--sort-by chronological|original-number`) for users who prefer Tappio-style unified `MU` numbering (#35).
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
