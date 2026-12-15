@@ -895,6 +895,42 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .tlk-stat-value.warn { color: var(--warn); }
 .tlk-skipped-scroll { max-height: 280px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: 6px; }
 .tlk-skipped-scroll .data-table { margin: 0; }
+.tlk-review-toolbar {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.tlk-filter-pills { flex-wrap: wrap; gap: 4px; }
+.tlk-filter-pills .btn.active {
+  background: var(--surface-muted); color: var(--text); border-color: var(--input-border); font-weight: 600;
+}
+.tlk-review-scroll {
+  max-height: 520px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 8px;
+}
+.tlk-review-table { margin: 0; font-size: 12.5px; }
+.tlk-review-table thead th {
+  position: sticky; top: 0; background: var(--surface-subtle); z-index: 2;
+}
+.tlk-review-row.row-attention { background: var(--warn-bg); }
+.tlk-review-row.row-skipped { opacity: 0.58; }
+.tlk-review-table input, .tlk-review-table select { padding: 4px 6px; font-size: 12.5px; }
+.tlk-lines-cell { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tlk-lines-summary { font-family: var(--mono); font-size: 11.5px; color: var(--text-secondary); }
+.tlk-status-pill {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  white-space: nowrap;
+}
+.tlk-status-pill.ready { background: var(--ok-bg); color: var(--ok); }
+.tlk-status-pill.attention { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+.tlk-issue-text { display: block; font-size: 11.5px; color: var(--warn); margin-top: 3px; line-height: 1.3; }
+.tlk-editor-row td { background: var(--surface-subtle); padding: 10px 12px; }
+.tlk-line-editor-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.tlk-line-editor-table { width: 100%; border-collapse: collapse; margin: 0 0 8px; }
+.tlk-line-editor-table th, .tlk-line-editor-table td {
+  padding: 4px 6px; border-bottom: 1px solid var(--border-subtle);
+}
 
 /* Receipts (F2 pending attachments, F3 list, & preview modal) */
 .btn-sm { padding: 4px 9px; font-size: 12px; }

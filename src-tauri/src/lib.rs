@@ -15,13 +15,14 @@ use kirja_core::{
     OrganizationBillingUpdate, PeriodLock, PeriodStatus, ReceiptMeta, ReceiptMimeType,
     ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher,
     StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
-    VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
+    VoucherDraft, VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
     CamtMappingRule, CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection,
-    CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkSkippedDocument, TlkSortOrder,
+    CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan,
+    TlkSkippedDocument, TlkSortOrder,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -234,10 +235,40 @@ pub struct ImportTlkSummary {
     pub accounts_imported: usize,
     pub documents_in_file: usize,
     pub vouchers_committed: usize,
+    pub vouchers_staged: usize,
     pub vouchers_by_series: BTreeMap<String, usize>,
     pub documents_skipped: usize,
     pub skipped_documents: Vec<TlkSkippedDocument>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TlkReviewLineInput {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TlkReviewCommitItem {
+    pub original_number: Option<u64>,
+    pub reference: Option<String>,
+    pub series_code: String,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub action: TlkReviewAction,
+    pub issue: Option<String>,
+    pub lines: Vec<TlkReviewLineInput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitTlkReviewRequest {
+    pub tlk_path: String,
+    pub target_kirja_path: Option<String>,
+    pub sort_order: Option<TlkSortOrder>,
+    pub separate_opening_series: Option<bool>,
+    pub items: Vec<TlkReviewCommitItem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1198,6 +1229,235 @@ fn export_receipt_file(
 }
 
 #[tauri::command]
+fn preview_tlk_file(
+    state: State<'_, AppState>,
+    tlk_path: String,
+    sort_order: Option<TlkSortOrder>,
+    separate_opening_series: Option<bool>,
+) -> Result<TlkReviewPlan, String> {
+    let tlk_pb = require_approved_read_path(&state, &tlk_path)?;
+    let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
+    let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
+    let options = TlkImportOptions {
+        sort_order: sort_order.unwrap_or_default(),
+        separate_opening_series: separate_opening_series.unwrap_or(true),
+    };
+    Ok(tlk.build_review_plan("MU", options))
+}
+
+#[tauri::command]
+fn commit_tlk_review(
+    state: State<'_, AppState>,
+    req: CommitTlkReviewRequest,
+) -> Result<ImportTlkSummary, String> {
+    let tlk_pb = require_approved_read_path(&state, &req.tlk_path)?;
+    let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
+    let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
+
+    let (target_pb, mut store) = if let Some(target) = req.target_kirja_path {
+        let pb = require_approved_write_path(&state, &target)?;
+        let store = if pb.exists() {
+            LedgerStore::open(&pb).map_err(|e| e.to_string())?
+        } else {
+            LedgerStore::create(
+                &pb,
+                InitLedgerParams {
+                    org_name: tlk.title.clone(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Custom,
+                    fiscal_year_name: tlk.title.clone(),
+                    fiscal_year_start: tlk.start_date,
+                    fiscal_year_end: tlk.end_date,
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
+        approve_read_path(&state, &pb);
+        {
+            let mut guard = state
+                .active_path
+                .lock()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            *guard = Some(pb.clone());
+        }
+        (pb, store)
+    } else {
+        open_active(&state)?
+    };
+
+    let accounts = tlk.to_kirja_accounts();
+    for acc in &accounts {
+        store.upsert_account(acc).map_err(|e| e.to_string())?;
+    }
+
+    let fy = store
+        .list_fiscal_years()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|f| f.start_date <= tlk.start_date && f.end_date >= tlk.end_date)
+        .map(Ok)
+        .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
+        .map_err(|e| e.to_string())?;
+
+    let mut commit_drafts: Vec<VoucherDraft> = Vec::new();
+    let mut stage_inputs: Vec<StagedVoucherInput> = Vec::new();
+    let mut skipped_documents: Vec<TlkSkippedDocument> = Vec::new();
+
+    for item in req.items {
+        let ref_label = item
+            .reference
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item.original_number.map(|n| format!("TLK-{n}")));
+        let desc = if item.description.trim().is_empty() {
+            match item.original_number {
+                Some(n) => format!("Tappio tosite #{n}"),
+                None => format!("Tilikauden avaus ({})", tlk.title),
+            }
+        } else {
+            item.description.trim().to_string()
+        };
+        let series = if item.series_code.trim().is_empty() {
+            "MU".to_string()
+        } else {
+            item.series_code.trim().to_ascii_uppercase()
+        };
+
+        match item.action {
+            TlkReviewAction::Commit => {
+                let mut lines = Vec::with_capacity(item.lines.len());
+                for (l_idx, l) in item.lines.iter().enumerate() {
+                    let amt = parse_eur(&l.amount).map_err(|e| {
+                        format!(
+                            "Virheellinen summa rivillä {} ({}): {e}",
+                            l_idx + 1,
+                            ref_label.as_deref().unwrap_or(&desc)
+                        )
+                    })?;
+                    if amt <= Decimal::ZERO {
+                        continue;
+                    }
+                    lines.push(VoucherLineDraft {
+                        account_code: l.account_code.trim().to_string(),
+                        side: l.side,
+                        amount: amt,
+                        description: l
+                            .description
+                            .as_ref()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        vat_code: None,
+                        vat_rate: None,
+                        vat_amount: None,
+                    });
+                }
+                commit_drafts.push(VoucherDraft {
+                    fiscal_year_id: fy.id.clone(),
+                    series_code: series,
+                    entry_date: item.entry_date,
+                    description: desc,
+                    reference: ref_label,
+                    corrects_voucher_id: None,
+                    lines,
+                });
+            }
+            TlkReviewAction::StageDraft => {
+                let mut lines = Vec::new();
+                for l in &item.lines {
+                    if let Ok(amt) = parse_eur(&l.amount) {
+                        if amt > Decimal::ZERO {
+                            lines.push(VoucherLineDraft {
+                                account_code: l.account_code.trim().to_string(),
+                                side: l.side,
+                                amount: amt,
+                                description: l
+                                    .description
+                                    .as_ref()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty()),
+                                vat_code: None,
+                                vat_rate: None,
+                                vat_amount: None,
+                            });
+                        }
+                    }
+                }
+                let note = match (&ref_label, &item.issue) {
+                    (Some(r), Some(iss)) => format!("Tappio {r}: {iss}"),
+                    (None, Some(iss)) => format!("Tappio-tuonti: {iss}"),
+                    (Some(r), None) => {
+                        format!("Tappio {r} — siirretty luonnoksiin tarkistettavaksi")
+                    }
+                    (None, None) => "Tappio-tuonti — siirretty luonnoksiin tarkistettavaksi".into(),
+                };
+                stage_inputs.push(StagedVoucherInput {
+                    fiscal_year_id: fy.id.clone(),
+                    series_code: series,
+                    entry_date: item.entry_date,
+                    description: desc,
+                    reference: ref_label,
+                    corrects_voucher_id: None,
+                    source: Some("tappio-tlk".into()),
+                    notes: Some(note),
+                    lines,
+                });
+            }
+            TlkReviewAction::Skip => {
+                let nonzero = item
+                    .lines
+                    .iter()
+                    .filter(|l| parse_eur(&l.amount).is_ok_and(|a| a > Decimal::ZERO))
+                    .count();
+                skipped_documents.push(TlkSkippedDocument {
+                    original_number: item.original_number.unwrap_or(0),
+                    date: item.entry_date,
+                    description: desc,
+                    line_count: item.lines.len(),
+                    nonzero_line_count: nonzero,
+                    reason: item
+                        .issue
+                        .unwrap_or_else(|| "Ohitettu tarkistustaulukossa".into()),
+                });
+            }
+        }
+    }
+
+    let committed_vouchers = store
+        .commit_vouchers_batch(commit_drafts)
+        .map_err(|e| e.to_string())?;
+    let mut staged_count = 0usize;
+    for staged_in in stage_inputs {
+        store
+            .create_staged_voucher(staged_in)
+            .map_err(|e| e.to_string())?;
+        staged_count += 1;
+    }
+
+    set_current_fy_id(&state, Some(fy.id.clone()));
+
+    let mut vouchers_by_series: BTreeMap<String, usize> = BTreeMap::new();
+    for v in &committed_vouchers {
+        *vouchers_by_series.entry(v.series_code.clone()).or_insert(0) += 1;
+    }
+
+    Ok(ImportTlkSummary {
+        target_path: target_pb.display().to_string(),
+        title: tlk.title,
+        sort_order: req.sort_order.unwrap_or_default(),
+        separate_opening_series: req.separate_opening_series.unwrap_or(true),
+        accounts_imported: accounts.len(),
+        documents_in_file: tlk.documents.len(),
+        vouchers_committed: committed_vouchers.len(),
+        vouchers_staged: staged_count,
+        vouchers_by_series,
+        documents_skipped: skipped_documents.len(),
+        skipped_documents,
+        warnings: tlk.warnings,
+    })
+}
+
+#[tauri::command]
 fn import_tlk_file(
     state: State<'_, AppState>,
     tlk_path: String,
@@ -1278,6 +1538,7 @@ fn import_tlk_file(
         accounts_imported: accounts.len(),
         documents_in_file: plan.total_documents,
         vouchers_committed: committed_vouchers.len(),
+        vouchers_staged: 0,
         vouchers_by_series,
         documents_skipped: plan.skipped.len(),
         skipped_documents: plan.skipped,
@@ -2529,6 +2790,8 @@ pub fn run() {
             list_voucher_receipts,
             get_receipt_preview,
             export_receipt_file,
+            preview_tlk_file,
+            commit_tlk_review,
             import_tlk_file,
             import_camt_file,
             inspect_csv_statement,

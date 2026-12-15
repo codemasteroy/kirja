@@ -103,6 +103,67 @@ pub struct TlkDraftPlan {
     pub sort_order: TlkSortOrder,
 }
 
+/// Validation status of a single Tappio `.tlk` event in the pre-import review table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlkReviewStatus {
+    /// Balanced double-entry event ready to commit directly to the immutable ledger.
+    Ready,
+    /// Cannot be committed as-is (e.g., empty, zero-euro, 1-line, unbalanced, or invalid date/account);
+    /// can be edited inline, staged into `F8 Luonnokset`, or explicitly skipped.
+    NeedsAttention,
+}
+
+/// Action chosen for a Tappio `.tlk` review row during import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlkReviewAction {
+    /// Commit directly to the immutable statutory ledger.
+    Commit,
+    /// Stage as a mutable pending draft in `F8 Luonnokset` for later completion/review.
+    StageDraft,
+    /// Explicitly skip this event during import.
+    Skip,
+}
+
+/// Single editable event row for the Tappio `.tlk` pre-import review table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkReviewItem {
+    pub row_id: usize,
+    pub original_number: Option<u64>,
+    pub reference: Option<String>,
+    pub series_code: String,
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub lines: Vec<TlkEntryLine>,
+    pub raw_line_count: usize,
+    pub zero_line_count: usize,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_debit: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_credit: Decimal,
+    pub status: TlkReviewStatus,
+    pub issue: Option<String>,
+    pub action: TlkReviewAction,
+}
+
+/// Complete pre-import review plan containing EVERY event in a Tappio `.tlk` file (zero silent drops).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkReviewPlan {
+    pub title: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub sort_order: TlkSortOrder,
+    pub separate_opening_series: bool,
+    pub accounts_count: usize,
+    pub accounts: Vec<TlkAccount>,
+    pub total_documents: usize,
+    pub ready_count: usize,
+    pub needs_attention_count: usize,
+    pub items: Vec<TlkReviewItem>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlkAccount {
     pub code: String,
@@ -289,6 +350,241 @@ impl TlkLedger {
             skipped,
             warnings,
             sort_order: options.sort_order,
+        }
+    }
+
+    /// Build a complete, non-lossy pre-import review plan containing every event from the `.tlk`
+    /// file (including empty, zero-euro, single-line, unbalanced, or out-of-range events) so the
+    /// user can inspect, edit, stage into `F8 Luonnokset`, or explicitly skip items before import.
+    pub fn build_review_plan(&self, series_code: &str, options: TlkImportOptions) -> TlkReviewPlan {
+        use std::collections::HashMap;
+
+        let account_map: HashMap<&str, &TlkAccount> =
+            self.accounts.iter().map(|a| (a.code.as_str(), a)).collect();
+        let opening_series = if options.separate_opening_series {
+            "TP"
+        } else {
+            series_code
+        };
+
+        let mut items = Vec::with_capacity(self.documents.len() + 1);
+        let mut next_row_id = 1usize;
+
+        let evaluate_item = |lines: &[TlkEntryLine],
+                             raw_line_count: usize,
+                             entry_date: NaiveDate,
+                             start_date: NaiveDate,
+                             end_date: NaiveDate|
+         -> (Decimal, Decimal, TlkReviewStatus, Option<String>) {
+            let mut total_debit = Decimal::ZERO;
+            let mut total_credit = Decimal::ZERO;
+            for l in lines {
+                match l.side {
+                    Side::Debit => total_debit += l.amount,
+                    Side::Credit => total_credit += l.amount,
+                }
+            }
+
+            if lines.is_empty() {
+                let msg = if raw_line_count == 0 {
+                    "Tyhjä tapahtuma (0 vientiriviä)".to_string()
+                } else {
+                    format!("Vain 0,00 € vientirivejä ({raw_line_count} nollariviä)")
+                };
+                return (
+                    total_debit,
+                    total_credit,
+                    TlkReviewStatus::NeedsAttention,
+                    Some(msg),
+                );
+            }
+            if lines.len() == 1 {
+                return (
+                    total_debit,
+                    total_credit,
+                    TlkReviewStatus::NeedsAttention,
+                    Some("Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string()),
+                );
+            }
+            if total_debit != total_credit || total_debit <= Decimal::ZERO {
+                let diff = (total_debit - total_credit).abs();
+                return (
+                    total_debit,
+                    total_credit,
+                    TlkReviewStatus::NeedsAttention,
+                    Some(format!(
+                        "Epätasapainossa: Debet {total_debit:.2} € ≠ Kredit {total_credit:.2} € (erotus {diff:.2} €)"
+                    )),
+                );
+            }
+            if entry_date < start_date || entry_date > end_date {
+                return (
+                    total_debit,
+                    total_credit,
+                    TlkReviewStatus::NeedsAttention,
+                    Some(format!(
+                        "Päivämäärä {entry_date} on tilikauden {start_date}–{end_date} ulkopuolella"
+                    )),
+                );
+            }
+            for l in lines {
+                match account_map.get(l.account_code.as_str()) {
+                    None => {
+                        return (
+                            total_debit,
+                            total_credit,
+                            TlkReviewStatus::NeedsAttention,
+                            Some(format!("Tuntematon tili: {}", l.account_code)),
+                        );
+                    }
+                    Some(acc) if acc.is_heading => {
+                        return (
+                            total_debit,
+                            total_credit,
+                            TlkReviewStatus::NeedsAttention,
+                            Some(format!("Otsikkotiliä ei voi kirjata: {}", l.account_code)),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+            (total_debit, total_credit, TlkReviewStatus::Ready, None)
+        };
+
+        // Optional inline account opening balances
+        let opening_lines: Vec<TlkEntryLine> = self
+            .accounts
+            .iter()
+            .filter(|a| !a.is_heading && !a.opening_balance.is_zero())
+            .map(|a| TlkEntryLine {
+                account_code: a.code.clone(),
+                side: if a.opening_balance.is_sign_positive() {
+                    Side::Debit
+                } else {
+                    Side::Credit
+                },
+                amount: a.opening_balance.abs(),
+                description: None,
+            })
+            .collect();
+
+        if !opening_lines.is_empty() {
+            let raw_len = opening_lines.len();
+            let (total_debit, total_credit, status, issue) = evaluate_item(
+                &opening_lines,
+                raw_len,
+                self.start_date,
+                self.start_date,
+                self.end_date,
+            );
+            let action = match status {
+                TlkReviewStatus::Ready => TlkReviewAction::Commit,
+                TlkReviewStatus::NeedsAttention => TlkReviewAction::StageDraft,
+            };
+            items.push(TlkReviewItem {
+                row_id: next_row_id,
+                original_number: None,
+                reference: None,
+                series_code: opening_series.to_string(),
+                entry_date: self.start_date,
+                description: format!("Tilikauden avaus ({})", self.title),
+                lines: opening_lines,
+                raw_line_count: raw_len,
+                zero_line_count: 0,
+                total_debit,
+                total_credit,
+                status,
+                issue,
+                action,
+            });
+            next_row_id += 1;
+        }
+
+        let mut indexed_docs: Vec<(usize, &TlkDocument)> =
+            self.documents.iter().enumerate().collect();
+        match options.sort_order {
+            TlkSortOrder::Chronological => {
+                indexed_docs.sort_by_key(|(idx, doc)| (doc.date, doc.original_number, *idx));
+            }
+            TlkSortOrder::OriginalNumber => {
+                indexed_docs.sort_by_key(|(idx, doc)| (doc.original_number, *idx));
+            }
+        }
+
+        for (_, doc) in indexed_docs {
+            let positive_lines: Vec<TlkEntryLine> = doc
+                .lines
+                .iter()
+                .filter(|l| l.amount > Decimal::ZERO)
+                .cloned()
+                .collect();
+            let raw_line_count = doc.lines.len();
+            let zero_line_count = raw_line_count.saturating_sub(positive_lines.len());
+
+            let (total_debit, total_credit, status, issue) = evaluate_item(
+                &positive_lines,
+                raw_line_count,
+                doc.date,
+                self.start_date,
+                self.end_date,
+            );
+            let action = match status {
+                TlkReviewStatus::Ready => TlkReviewAction::Commit,
+                TlkReviewStatus::NeedsAttention => TlkReviewAction::StageDraft,
+            };
+            let target_series = if options.separate_opening_series
+                && (doc.original_number == 0
+                    || (doc.date == self.start_date
+                        && doc.description.to_ascii_lowercase().contains("alkusaldo")))
+            {
+                "TP"
+            } else {
+                series_code
+            };
+            let description = if doc.description.trim().is_empty() {
+                format!("Tappio tosite #{}", doc.original_number)
+            } else {
+                doc.description.clone()
+            };
+
+            items.push(TlkReviewItem {
+                row_id: next_row_id,
+                original_number: Some(doc.original_number),
+                reference: Some(format!("TLK-{}", doc.original_number)),
+                series_code: target_series.to_string(),
+                entry_date: doc.date,
+                description,
+                lines: positive_lines,
+                raw_line_count,
+                zero_line_count,
+                total_debit,
+                total_credit,
+                status,
+                issue,
+                action,
+            });
+            next_row_id += 1;
+        }
+
+        let ready_count = items
+            .iter()
+            .filter(|i| i.status == TlkReviewStatus::Ready)
+            .count();
+        let needs_attention_count = items.len().saturating_sub(ready_count);
+
+        TlkReviewPlan {
+            title: self.title.clone(),
+            start_date: self.start_date,
+            end_date: self.end_date,
+            sort_order: options.sort_order,
+            separate_opening_series: options.separate_opening_series,
+            accounts_count: self.accounts.len(),
+            accounts: self.accounts.clone(),
+            total_documents: self.documents.len(),
+            ready_count,
+            needs_attention_count,
+            items,
+            warnings: self.warnings.clone(),
         }
     }
 }

@@ -20,7 +20,8 @@ pub use csv_stmt::{
 pub use error::ImportError;
 pub use tlk::{
     decode_tlk_bytes, parse_tlk_bytes, parse_tlk_str, TlkAccount, TlkDocument, TlkDraftPlan,
-    TlkEntryLine, TlkImportOptions, TlkLedger, TlkSkippedDocument, TlkSortOrder,
+    TlkEntryLine, TlkImportOptions, TlkLedger, TlkReviewAction, TlkReviewItem, TlkReviewPlan,
+    TlkReviewStatus, TlkSkippedDocument, TlkSortOrder,
 };
 
 #[cfg(test)]
@@ -725,5 +726,76 @@ mod tests {
             vec!["TLK-0", "TLK-301", "TLK-302", "TLK-310", "TLK-317"]
         );
         assert!(orig_plan.drafts.iter().all(|d| d.series_code == "MU"));
+    }
+
+    #[test]
+    fn tlk_review_plan_includes_every_event_and_flags_non_committable_for_staging() {
+        let tlk = r#"
+(identity "Tappio" version "versio 0.22" finances
+  (fiscal-year "Review Test 2026" (date 2026 1 1) (date 2026 12 31)
+    (account-map
+      (account -1 "Vastaavaa" (
+        (account -1 "Rahat ja pankkisaamiset" ((account 1910 "Pankkitili" ())))
+      ))
+      (account -1 "TULOS" (
+        (account -1 "Materiaalit ja palvelut" ((account 4000 "Ostot" ())))
+      ))
+    )
+    (
+      (event 1 (date 2026 2 10) "Valmis kirjaus" ((4000 (money 10000)) (1910 (money -10000))))
+      (event 2 (date 2026 2 11) "Tyhjä otsikko" ())
+      (event 3 (date 2026 2 12) "Nollatosite" ((4000 (money 0)) (1910 (money 0))))
+      (event 4 (date 2026 2 13) "Yksirivinen" ((4000 (money 500))))
+      (event 5 (date 2026 2 14) "Epätasapaino" ((4000 (money 1000)) (1910 (money -900))))
+      (event 6 (date 2025 12 31) "Väärä tilikausi" ((4000 (money 1000)) (1910 (money -1000))))
+      (event 7 (date 2026 2 15) "Tuntematon tili" ((9999 (money 1000)) (1910 (money -1000))))
+    )
+  ))
+"#;
+        let parsed = parse_tlk_str(tlk).expect("parse TLK");
+        let review = parsed.build_review_plan("MU", TlkImportOptions::default());
+
+        // ZERO items dropped — all 7 events appear in the review table
+        assert_eq!(review.total_documents, 7);
+        assert_eq!(review.items.len(), 7);
+        assert_eq!(review.ready_count, 1);
+        assert_eq!(review.needs_attention_count, 6);
+
+        // Chronological order puts event 6 (2025-12-31) first
+        assert_eq!(review.items[0].original_number, Some(6));
+        assert_eq!(review.items[0].status, TlkReviewStatus::NeedsAttention);
+        assert_eq!(review.items[0].action, TlkReviewAction::StageDraft);
+        assert!(review.items[0]
+            .issue
+            .as_deref()
+            .unwrap()
+            .contains("ulkopuolella"));
+
+        // Event 1 is Ready -> default action Commit
+        let ev1 = review
+            .items
+            .iter()
+            .find(|i| i.original_number == Some(1))
+            .unwrap();
+        assert_eq!(ev1.status, TlkReviewStatus::Ready);
+        assert_eq!(ev1.action, TlkReviewAction::Commit);
+        assert!(ev1.issue.is_none());
+        assert_eq!(ev1.total_debit, dec("100.00"));
+        assert_eq!(ev1.total_credit, dec("100.00"));
+
+        // Every other event defaults to StageDraft with a specific diagnostic reason
+        for num in [2u64, 3, 4, 5, 7] {
+            let item = review
+                .items
+                .iter()
+                .find(|i| i.original_number == Some(num))
+                .unwrap();
+            assert_eq!(item.status, TlkReviewStatus::NeedsAttention);
+            assert_eq!(item.action, TlkReviewAction::StageDraft);
+            assert!(
+                item.issue.is_some(),
+                "event {num} should have diagnostic issue"
+            );
+        }
     }
 }

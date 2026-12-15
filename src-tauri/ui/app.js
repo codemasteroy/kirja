@@ -2791,7 +2791,10 @@ $("btn-browse-tlk").addEventListener("click", async () => {
       filterName: "Tappio-tilikausi",
       extensions: ["tlk"],
     });
-    if (picked) $("imp-tlk-path").value = picked;
+    if (picked) {
+      $("imp-tlk-path").value = picked;
+      await loadTlkPreview();
+    }
   } catch (err) {
     showToast(String(err), true);
   }
@@ -2806,7 +2809,12 @@ $("btn-browse-tlk-target").addEventListener("click", async () => {
       extensions: ["kirja"],
     });
     if (picked) {
-      $("imp-tlk-target").value = picked.endsWith(".kirja") ? picked : `${picked}.kirja`;
+      const targetPath = picked.endsWith(".kirja") ? picked : `${picked}.kirja`;
+      $("imp-tlk-target").value = targetPath;
+      if (tlkReviewState) {
+        tlkReviewState.target_kirja_path = targetPath;
+        renderTlkReviewTable();
+      }
     }
   } catch (err) {
     showToast(String(err), true);
@@ -2835,6 +2843,7 @@ function formatTlkImportLogText(res) {
     `Tilejä tuotu: ${res.accounts_imported}`,
     `Tapahtumia .tlk-tiedostossa: ${res.documents_in_file}`,
     `Kirjattu tositteiksi: ${res.vouchers_committed}`,
+    `Tallennettu luonnoksiksi (F8): ${res.vouchers_staged || 0}`,
   ];
   const seriesEntries = Object.entries(res.vouchers_by_series || {});
   if (seriesEntries.length) {
@@ -2869,6 +2878,7 @@ function renderTlkImportReport(res) {
       : "Aikajärjestys (päivämäärä, Tappio-numero)";
   const warnings = res.warnings || [];
   const skipped = res.skipped_documents || [];
+  const staged = Number(res.vouchers_staged || 0);
 
   const warningsHtml = warnings.length
     ? `<div class="csv-warning"><strong>Huomautukset:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
@@ -2876,9 +2886,13 @@ function renderTlkImportReport(res) {
         .join("")}</ul></div>`
     : "";
 
+  const stagedHtml = staged > 0
+    ? `<div class="csv-warning"><strong>${staged} tapahtumaa tallennettiin luonnoksiksi (F8 Luonnokset)</strong>, jotta voit täydentää ja kirjata tai poistaa ne turvallisesti myöhemmin.</div>`
+    : "";
+
   const skippedHtml = skipped.length
     ? `<div class="csv-warning">
-        <strong>${skipped.length} Tappio-tapahtumaa ohitettiin tuonnissa</strong> (esim. tyhjiä, 0,00 € tai yksirivisiä tapahtumia, joita ei voi kirjata kahdenkertaiseen kirjanpitoon).
+        <strong>${skipped.length} Tappio-tapahtumaa ohitettiin tuonnissa</strong>.
       </div>
       <div class="tlk-skipped-scroll">
         <table class="data-table">
@@ -2898,7 +2912,11 @@ function renderTlkImportReport(res) {
           </tbody>
         </table>
       </div>`
-    : `<p class="muted" style="margin: 0;">Kaikki ${Number(res.documents_in_file)} tapahtumaa tuotiin ilman ohituksia.</p>`;
+    : `<p class="muted" style="margin: 0;">Yhtään tapahtumaa ei ohitettu.</p>`;
+
+  const openDraftsBtn = staged > 0
+    ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-open-imported-drafts">Avaa luonnokset (${staged})</button>`
+    : "";
 
   container.innerHTML = `
     <div class="tlk-report-header">
@@ -2908,16 +2926,19 @@ function renderTlkImportReport(res) {
       </div>
       <div class="btn-group">
         <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-tlk-log">Kopioi loki</button>
+        ${openDraftsBtn}
         <button type="button" class="btn btn-primary btn-sm" id="btn-open-imported-journal">Avaa päiväkirja</button>
       </div>
     </div>
     <div class="tlk-report-stats">
       <div class="tlk-stat"><span class="tlk-stat-label">Tapahtumia .tlk:ssa</span><span class="tlk-stat-value">${Number(res.documents_in_file)}</span></div>
       <div class="tlk-stat"><span class="tlk-stat-label">Kirjattu tositteiksi</span><span class="tlk-stat-value">${Number(res.vouchers_committed)}</span></div>
+      <div class="tlk-stat"><span class="tlk-stat-label">Luonnoksiin (F8)</span><span class="tlk-stat-value ${staged ? "warn" : ""}">${staged}</span></div>
       <div class="tlk-stat"><span class="tlk-stat-label">Ohitettu</span><span class="tlk-stat-value ${skipped.length ? "warn" : ""}">${Number(res.documents_skipped || 0)}</span></div>
       <div class="tlk-stat"><span class="tlk-stat-label">Tilejä tuotu</span><span class="tlk-stat-value">${Number(res.accounts_imported)}</span></div>
     </div>
     ${warningsHtml}
+    ${stagedHtml}
     ${skippedHtml}
   `;
   container.classList.remove("hidden");
@@ -2925,6 +2946,12 @@ function renderTlkImportReport(res) {
   $("btn-open-imported-journal").addEventListener("click", () => {
     switchView("journal");
   });
+  const draftsBtn = $("btn-open-imported-drafts");
+  if (draftsBtn) {
+    draftsBtn.addEventListener("click", () => {
+      switchView("drafts");
+    });
+  }
   $("btn-copy-tlk-log").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(formatTlkImportLogText(res));
@@ -2935,29 +2962,559 @@ function renderTlkImportReport(res) {
   });
 }
 
-$("btn-import-tlk").addEventListener("click", async () => {
+// =========================================================================
+// Tappio .tlk Pre-Import Interactive Review Table
+// =========================================================================
+
+let tlkReviewState = null;
+
+function parseEurToCentsExact(raw) {
+  const cleaned = String(raw == null ? "" : raw)
+    .replace(/\s+/g, "")
+    .replace(/€/g, "")
+    .replace(",", ".");
+  if (!cleaned) return null;
+  const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
+  if (!m) return null;
+  const sign = m[1] === "-" ? -1 : 1;
+  const whole = parseInt(m[2], 10);
+  const fracRaw = m[3] || "";
+  if (fracRaw.length > 2) {
+    const firstTwo = parseInt(fracRaw.slice(0, 2), 10);
+    const third = parseInt(fracRaw[2], 10);
+    const rounded = third >= 5 ? firstTwo + 1 : firstTwo;
+    return sign * (whole * 100 + rounded);
+  }
+  const frac = parseInt(fracRaw.padEnd(2, "0"), 10);
+  return sign * (whole * 100 + frac);
+}
+
+function formatCentsFi(cents) {
+  const neg = cents < 0 ? "-" : "";
+  const abs = Math.abs(cents);
+  const euros = Math.floor(abs / 100);
+  const rem = String(abs % 100).padStart(2, "0");
+  return `${neg}${euros},${rem}`;
+}
+
+function evaluateTlkReviewItem(item, state) {
+  const prevStatus = item.status;
+  let debitCents = 0;
+  let creditCents = 0;
+  let positiveLines = 0;
+  let invalidAmount = false;
+  let unknownAccount = null;
+  let headingAccount = null;
+
+  for (const l of item.lines) {
+    const cents = parseEurToCentsExact(l.amount);
+    if (cents === null || cents < 0) {
+      invalidAmount = true;
+      continue;
+    }
+    if (cents === 0) continue;
+    positiveLines += 1;
+    if (l.side === "debit") debitCents += cents;
+    else creditCents += cents;
+
+    const code = (l.account_code || "").trim();
+    const acc = state.accountMap.get(code);
+    if (!acc) {
+      if (!unknownAccount) unknownAccount = code || "(tyhjä)";
+    } else if (acc.is_heading) {
+      if (!headingAccount) headingAccount = code;
+    }
+  }
+
+  item.debit_cents = debitCents;
+  item.credit_cents = creditCents;
+
+  let issue = null;
+  if (invalidAmount) {
+    issue = "Virheellinen rahasumma vientirivillä";
+  } else if (positiveLines === 0) {
+    issue =
+      item.lines.length === 0 && item.raw_line_count === 0
+        ? "Tyhjä tapahtuma (0 vientiriviä)"
+        : "Vain 0,00 € vientirivejä (ei kirjattavaa summaa)";
+  } else if (positiveLines === 1) {
+    issue = "Vain 1 nollasta poikkeava vientirivi (vaaditaan vähintään 2)";
+  } else if (debitCents !== creditCents || debitCents <= 0) {
+    const diff = Math.abs(debitCents - creditCents);
+    issue = `Epätasapainossa: Debet ${formatCentsFi(debitCents)} € ≠ Kredit ${formatCentsFi(creditCents)} € (erotus ${formatCentsFi(diff)} €)`;
+  } else if (!/^\d{4}-\d{2}-\d{2}$/.test(item.entry_date)) {
+    issue = "Virheellinen päivämäärä";
+  } else if (item.entry_date < state.start_date || item.entry_date > state.end_date) {
+    issue = `Päivämäärä ${item.entry_date} on tilikauden ${state.start_date}–${state.end_date} ulkopuolella`;
+  } else if (unknownAccount) {
+    issue = `Tuntematon tili: ${unknownAccount}`;
+  } else if (headingAccount) {
+    issue = `Otsikkotiliä ei voi kirjata: ${headingAccount}`;
+  }
+
+  item.status = issue ? "needs_attention" : "ready";
+  item.issue = issue;
+
+  if (item.status === "needs_attention" && item.action === "commit") {
+    item.action = "stage_draft";
+  } else if (prevStatus === "needs_attention" && item.status === "ready" && item.action === "stage_draft") {
+    item.action = "commit";
+  }
+}
+
+function computeTlkProjectedNumbers(state) {
+  const counters = new Map();
+  // If importing into the currently open .kirja file and same fiscal year, start after existing numbers
+  if (!state.target_kirja_path && snapshot && snapshot.vouchers) {
+    const matchingFy = (snapshot.fiscal_years || []).find(
+      (f) => f.start_date <= state.start_date && f.end_date >= state.end_date
+    );
+    if (matchingFy && matchingFy.id === snapshot.active_fiscal_year_id) {
+      for (const v of snapshot.vouchers) {
+        const cur = counters.get(v.series_code) || 0;
+        if (v.voucher_number > cur) counters.set(v.series_code, v.voucher_number);
+      }
+    }
+  }
+  const projected = new Map();
+  for (const item of state.items) {
+    if (item.action === "commit") {
+      const series = (item.series_code || "MU").trim().toUpperCase();
+      const next = (counters.get(series) || 0) + 1;
+      counters.set(series, next);
+      projected.set(item.row_id, `${series}-${String(next).padStart(4, "0")}`);
+    } else if (item.action === "stage_draft") {
+      projected.set(item.row_id, "Luonnos");
+    } else {
+      projected.set(item.row_id, "—");
+    }
+  }
+  return projected;
+}
+
+function summarizeTlkItemLines(item) {
+  if (!item.lines.length) return "Ei vientirivejä";
+  const parts = item.lines.slice(0, 3).map((l) => {
+    const side = l.side === "debit" ? "D" : "K";
+    const cents = parseEurToCentsExact(l.amount);
+    const amt = cents !== null ? `${formatCentsFi(cents)} €` : l.amount;
+    return `${l.account_code || "?"} ${side} ${amt}`;
+  });
+  if (item.lines.length > 3) parts.push(`+${item.lines.length - 3} riviä`);
+  return parts.join(" · ");
+}
+
+function renderTlkLineEditorHtml(item) {
+  const seriesOptions = ["MU", "TP", "PA", "MY", "OS", "KA", "KO"]
+    .map(
+      (s) =>
+        `<option value="${s}" ${item.series_code === s ? "selected" : ""}>${s}</option>`
+    )
+    .join("");
+  const rowsHtml = item.lines
+    .map(
+      (l, idx) => `<tr>
+        <td style="width: 120px;"><input type="text" list="tlk-accounts-datalist" class="tlk-line-acc" data-row="${item.row_id}" data-lidx="${idx}" value="${escapeHtml(l.account_code)}" placeholder="Tili" /></td>
+        <td style="width: 105px;">
+          <select class="tlk-line-side" data-row="${item.row_id}" data-lidx="${idx}">
+            <option value="debit" ${l.side === "debit" ? "selected" : ""}>Debet</option>
+            <option value="credit" ${l.side === "credit" ? "selected" : ""}>Kredit</option>
+          </select>
+        </td>
+        <td style="width: 120px;"><input type="text" class="tlk-line-amt num" data-row="${item.row_id}" data-lidx="${idx}" value="${escapeHtml(String(l.amount).replace(".", ","))}" placeholder="0,00" /></td>
+        <td><input type="text" class="tlk-line-desc" data-row="${item.row_id}" data-lidx="${idx}" value="${escapeHtml(l.description || "")}" placeholder="Riviselite (valinnainen)" /></td>
+        <td style="width: 34px;"><button type="button" class="btn-icon-del tlk-line-del" data-row="${item.row_id}" data-lidx="${idx}" title="Poista rivi">×</button></td>
+      </tr>`
+    )
+    .join("");
+  const balanced =
+    item.debit_cents === item.credit_cents && item.debit_cents > 0;
+  const balStyle = balanced ? "color: var(--ok);" : "color: var(--warn);";
+  return `<tr class="tlk-editor-row" data-editor-for="${item.row_id}">
+    <td colspan="7">
+      <div class="tlk-line-editor-head">
+        <div class="btn-group">
+          <label class="checkbox-inline" style="gap: 6px; margin: 0;">
+            <span>Tositesarja:</span>
+            <select class="tlk-item-series" data-row="${item.row_id}" style="width: auto;">${seriesOptions}</select>
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm tlk-line-add" data-row="${item.row_id}">+ Lisää rivi</button>
+        </div>
+        <span style="font-family: var(--mono); font-size: 12px; ${balStyle}">
+          Debet: ${formatCentsFi(item.debit_cents || 0)} € · Kredit: ${formatCentsFi(item.credit_cents || 0)} €
+        </span>
+      </div>
+      <table class="tlk-line-editor-table">
+        <thead><tr><th>Tili</th><th>Puoli</th><th class="num">Summa €</th><th>Riviselite</th><th></th></tr></thead>
+        <tbody>${rowsHtml || '<tr><td colspan="5" class="muted">Ei rivejä — lisää vähintään 2 riviä kirjataksesi tositteena tai jätä luonnokseksi (F8).</td></tr>'}</tbody>
+      </table>
+    </td>
+  </tr>`;
+}
+
+function renderTlkReviewTable() {
+  const state = tlkReviewState;
+  if (!state) return;
+
+  const projected = computeTlkProjectedNumbers(state);
+  let readyCount = 0;
+  let attentionCount = 0;
+  let commitCount = 0;
+  let stageCount = 0;
+  let skipCount = 0;
+  for (const it of state.items) {
+    if (it.status === "ready") readyCount += 1;
+    else attentionCount += 1;
+    if (it.action === "commit") commitCount += 1;
+    else if (it.action === "stage_draft") stageCount += 1;
+    else skipCount += 1;
+  }
+
+  $("tlk-review-meta").textContent = `${state.title} (${formatDateFi(state.start_date)}–${formatDateFi(state.end_date)}) · ${state.accounts_count} tiliä · ${state.items.length} tapahtumaa`;
+  $("tlk-review-summary").textContent = `Kirjataan: ${commitCount} · Luonnoksiin (F8): ${stageCount} · Ohitetaan: ${skipCount}`;
+
+  // Update filter pill counts & active state
+  const pillLabels = {
+    all: `Kaikki (${state.items.length})`,
+    attention: `Tarkistettavat (${attentionCount})`,
+    ready: `Valmiit (${readyCount})`,
+    stage_draft: `Luonnoksiin (${stageCount})`,
+    skip: `Ohitettavat (${skipCount})`,
+  };
+  document.querySelectorAll("#tlk-filter-pills button[data-tlk-filter]").forEach((btn) => {
+    const key = btn.dataset.tlkFilter;
+    btn.textContent = pillLabels[key] || key;
+    const isActive = state.filter === key;
+    btn.classList.toggle("active", isActive);
+    btn.classList.toggle("btn-secondary", isActive);
+    btn.classList.toggle("btn-ghost", !isActive);
+  });
+
+  const warnEl = $("tlk-review-warnings");
+  if (state.warnings.length) {
+    warnEl.innerHTML = `<strong>Tiedoston huomautukset:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${state.warnings
+      .map((w) => `<li>${escapeHtml(w)}</li>`)
+      .join("")}</ul>`;
+    warnEl.classList.remove("hidden");
+  } else {
+    warnEl.classList.add("hidden");
+  }
+
+  const attEl = $("tlk-review-attention-banner");
+  const bulkStageBtn = $("btn-tlk-bulk-stage");
+  const bulkSkipBtn = $("btn-tlk-bulk-skip");
+  if (attentionCount > 0) {
+    attEl.innerHTML = `<strong>${attentionCount} tapahtumaa vaatii tarkistusta</strong> (esim. tyhjiä, 0,00 € tai yksirivisiä Tappio-merkintöjä). Oletuksena ne tallennetaan <strong>luonnoksiksi (F8)</strong>, jotta mitään ei menetetä — voit myös muokata rivejä suoraan alla tai merkitä yksittäisen tapahtuman ohitettavaksi.`;
+    attEl.classList.remove("hidden");
+    bulkStageBtn.classList.remove("hidden");
+    bulkSkipBtn.classList.remove("hidden");
+  } else {
+    attEl.classList.add("hidden");
+    bulkStageBtn.classList.add("hidden");
+    bulkSkipBtn.classList.add("hidden");
+  }
+
+  const q = ($("tlk-review-search").value || "").trim().toLowerCase();
+  const visible = state.items.filter((it) => {
+    if (state.filter === "attention" && it.status !== "needs_attention") return false;
+    if (state.filter === "ready" && it.status !== "ready") return false;
+    if (state.filter === "stage_draft" && it.action !== "stage_draft") return false;
+    if (state.filter === "skip" && it.action !== "skip") return false;
+    if (!q) return true;
+    const proj = (projected.get(it.row_id) || "").toLowerCase();
+    const ref = (it.reference || "avaus").toLowerCase();
+    const dateFi = formatDateFi(it.entry_date).toLowerCase();
+    const lineMatch = it.lines.some((l) => (l.account_code || "").toLowerCase().includes(q));
+    return (
+      proj.includes(q) ||
+      ref.includes(q) ||
+      it.description.toLowerCase().includes(q) ||
+      it.entry_date.toLowerCase().includes(q) ||
+      dateFi.includes(q) ||
+      (it.issue || "").toLowerCase().includes(q) ||
+      lineMatch
+    );
+  });
+
+  const tbody = $("tlk-review-tbody");
+  if (!visible.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted" style="padding: 14px;">Ei suodatusta vastaavia tapahtumia.</td></tr>';
+  } else {
+    const chunks = [];
+    for (const it of visible) {
+      const proj = projected.get(it.row_id) || "—";
+      const rowCls = [
+        "tlk-review-row",
+        it.status === "needs_attention" ? "row-attention" : "",
+        it.action === "skip" ? "row-skipped" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const expanded = state.expandedRows.has(it.row_id);
+      const statusHtml =
+        it.status === "ready"
+          ? `<span class="tlk-status-pill ready">Valmis</span>`
+          : `<span class="tlk-status-pill attention">Tarkista</span><span class="tlk-issue-text">${escapeHtml(it.issue || "")}</span>`;
+      chunks.push(`<tr class="${rowCls}" data-row-id="${it.row_id}">
+        <td>
+          <select class="tlk-item-action" data-row="${it.row_id}">
+            <option value="commit" ${it.action === "commit" ? "selected" : ""} ${it.status !== "ready" ? "disabled" : ""}>Kirjaa</option>
+            <option value="stage_draft" ${it.action === "stage_draft" ? "selected" : ""}>Luonnos (F8)</option>
+            <option value="skip" ${it.action === "skip" ? "selected" : ""}>Ohita</option>
+          </select>
+        </td>
+        <td><code>${escapeHtml(proj)}</code></td>
+        <td><code>${escapeHtml(it.reference || "AVAUS")}</code></td>
+        <td><input type="date" class="tlk-item-date" data-row="${it.row_id}" value="${escapeHtml(it.entry_date)}" /></td>
+        <td><input type="text" class="tlk-item-desc" data-row="${it.row_id}" value="${escapeHtml(it.description)}" /></td>
+        <td>
+          <div class="tlk-lines-cell">
+            <span class="tlk-lines-summary">${escapeHtml(summarizeTlkItemLines(it))}</span>
+            <button type="button" class="btn btn-ghost btn-sm tlk-toggle-lines" data-row="${it.row_id}">${expanded ? "Piilota" : `Muokkaa (${it.lines.length})`}</button>
+          </div>
+        </td>
+        <td>${statusHtml}</td>
+      </tr>`);
+      if (expanded) {
+        chunks.push(renderTlkLineEditorHtml(it));
+      }
+    }
+    tbody.innerHTML = chunks.join("");
+  }
+
+  const commitBtn = $("btn-tlk-review-commit");
+  const totalImported = commitCount + stageCount;
+  if (stageCount > 0) {
+    commitBtn.textContent = `Tuo kirjanpitoon (${commitCount} kirjausta, ${stageCount} luonnosta)`;
+  } else {
+    commitBtn.textContent = `Tuo kirjanpitoon (${commitCount} kirjausta)`;
+  }
+  commitBtn.disabled = totalImported === 0;
+}
+
+async function loadTlkPreview() {
   const tlkPath = $("imp-tlk-path").value.trim();
   const target = $("imp-tlk-target").value.trim() || null;
   const sortOrder = $("imp-tlk-sort") ? $("imp-tlk-sort").value : "chronological";
   const separateOpeningSeries = !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
-  if (!tlkPath) return showToast("Syötä .tlk-tiedoston polku.", true);
+  if (!tlkPath) return showToast("Valitse ensin .tlk-tiedosto.", true);
   try {
-    const res = await invoke("import_tlk_file", {
+    const plan = await invoke("preview_tlk_file", {
       tlkPath,
-      targetKirjaPath: target,
       sortOrder,
       separateOpeningSeries,
     });
+    const accountMap = new Map();
+    if (snapshot && snapshot.accounts) {
+      for (const a of snapshot.accounts) accountMap.set(a.code, a);
+    }
+    for (const a of plan.accounts || []) accountMap.set(a.code, a);
+
+    const dl = $("tlk-accounts-datalist");
+    if (dl) {
+      dl.innerHTML = Array.from(accountMap.values())
+        .filter((a) => !a.is_heading)
+        .map((a) => `<option value="${escapeHtml(a.code)}">${escapeHtml(`${a.code} ${a.name}`)}</option>`)
+        .join("");
+    }
+
+    tlkReviewState = {
+      tlk_path: tlkPath,
+      target_kirja_path: target,
+      title: plan.title,
+      start_date: plan.start_date,
+      end_date: plan.end_date,
+      sort_order: plan.sort_order,
+      separate_opening_series: plan.separate_opening_series,
+      accounts_count: plan.accounts_count,
+      accountMap,
+      warnings: plan.warnings || [],
+      items: (plan.items || []).map((it) => ({
+        ...it,
+        lines: (it.lines || []).map((l) => ({
+          account_code: l.account_code,
+          side: l.side,
+          amount: String(l.amount),
+          description: l.description || "",
+        })),
+      })),
+      filter: "all",
+      expandedRows: new Set(),
+    };
+    for (const it of tlkReviewState.items) {
+      evaluateTlkReviewItem(it, tlkReviewState);
+    }
+
+    $("import-output").classList.add("hidden");
+    $("tlk-import-report").classList.add("hidden");
+    $("tlk-review-search").value = "";
+    $("tlk-review-section").classList.remove("hidden");
+    renderTlkReviewTable();
+
+    if (plan.needs_attention_count > 0) {
+      showToast(
+        `Esikatselu valmis: ${plan.ready_count} valmista, ${plan.needs_attention_count} tarkistettavaa (oletuksena luonnoksiin F8).`
+      );
+    } else {
+      showToast(`Esikatselu valmis: kaikki ${plan.ready_count} tapahtumaa valmiina kirjanpitoon.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+$("btn-preview-tlk").addEventListener("click", loadTlkPreview);
+$("imp-tlk-sort").addEventListener("change", () => {
+  if (tlkReviewState && $("imp-tlk-path").value.trim()) loadTlkPreview();
+});
+$("imp-tlk-single-series").addEventListener("change", () => {
+  if (tlkReviewState && $("imp-tlk-path").value.trim()) loadTlkPreview();
+});
+$("tlk-review-search").addEventListener("input", renderTlkReviewTable);
+
+document.querySelectorAll("#tlk-filter-pills button[data-tlk-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!tlkReviewState) return;
+    tlkReviewState.filter = btn.dataset.tlkFilter;
+    renderTlkReviewTable();
+  });
+});
+
+$("btn-tlk-bulk-stage").addEventListener("click", () => {
+  if (!tlkReviewState) return;
+  for (const it of tlkReviewState.items) {
+    if (it.status === "needs_attention") it.action = "stage_draft";
+  }
+  renderTlkReviewTable();
+});
+
+$("btn-tlk-bulk-skip").addEventListener("click", () => {
+  if (!tlkReviewState) return;
+  for (const it of tlkReviewState.items) {
+    if (it.status === "needs_attention") it.action = "skip";
+  }
+  renderTlkReviewTable();
+});
+
+$("btn-tlk-review-cancel").addEventListener("click", () => {
+  tlkReviewState = null;
+  $("tlk-review-section").classList.add("hidden");
+});
+
+$("tlk-review-tbody").addEventListener("click", (ev) => {
+  if (!tlkReviewState) return;
+  const toggleBtn = ev.target.closest(".tlk-toggle-lines");
+  if (toggleBtn) {
+    const rowId = Number(toggleBtn.dataset.row);
+    if (tlkReviewState.expandedRows.has(rowId)) tlkReviewState.expandedRows.delete(rowId);
+    else tlkReviewState.expandedRows.add(rowId);
+    renderTlkReviewTable();
+    return;
+  }
+  const addBtn = ev.target.closest(".tlk-line-add");
+  if (addBtn) {
+    const rowId = Number(addBtn.dataset.row);
+    const it = tlkReviewState.items.find((x) => x.row_id === rowId);
+    if (!it) return;
+    const defaultSide = it.debit_cents > it.credit_cents ? "credit" : "debit";
+    const diffCents = Math.abs((it.debit_cents || 0) - (it.credit_cents || 0));
+    it.lines.push({
+      account_code: "",
+      side: defaultSide,
+      amount: diffCents > 0 ? formatCentsFi(diffCents) : "0,00",
+      description: "",
+    });
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+    return;
+  }
+  const delBtn = ev.target.closest(".tlk-line-del");
+  if (delBtn) {
+    const rowId = Number(delBtn.dataset.row);
+    const lidx = Number(delBtn.dataset.lidx);
+    const it = tlkReviewState.items.find((x) => x.row_id === rowId);
+    if (!it) return;
+    it.lines.splice(lidx, 1);
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+  }
+});
+
+$("tlk-review-tbody").addEventListener("change", (ev) => {
+  if (!tlkReviewState) return;
+  const target = ev.target;
+  const rowId = Number(target.dataset.row);
+  const it = tlkReviewState.items.find((x) => x.row_id === rowId);
+  if (!it) return;
+
+  if (target.classList.contains("tlk-item-action")) {
+    it.action = target.value;
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-item-date")) {
+    it.entry_date = target.value;
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-item-desc")) {
+    it.description = target.value;
+  } else if (target.classList.contains("tlk-item-series")) {
+    it.series_code = target.value;
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-line-acc")) {
+    const lidx = Number(target.dataset.lidx);
+    if (it.lines[lidx]) it.lines[lidx].account_code = target.value.trim();
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-line-side")) {
+    const lidx = Number(target.dataset.lidx);
+    if (it.lines[lidx]) it.lines[lidx].side = target.value;
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-line-amt")) {
+    const lidx = Number(target.dataset.lidx);
+    if (it.lines[lidx]) it.lines[lidx].amount = target.value.trim();
+    evaluateTlkReviewItem(it, tlkReviewState);
+    renderTlkReviewTable();
+  } else if (target.classList.contains("tlk-line-desc")) {
+    const lidx = Number(target.dataset.lidx);
+    if (it.lines[lidx]) it.lines[lidx].description = target.value;
+  }
+});
+
+$("btn-tlk-review-commit").addEventListener("click", async () => {
+  if (!tlkReviewState) return;
+  const target = $("imp-tlk-target").value.trim() || null;
+  try {
+    const req = {
+      tlk_path: tlkReviewState.tlk_path,
+      target_kirja_path: target,
+      sort_order: tlkReviewState.sort_order,
+      separate_opening_series: tlkReviewState.separate_opening_series,
+      items: tlkReviewState.items.map((it) => ({
+        original_number: it.original_number,
+        reference: it.reference,
+        series_code: it.series_code,
+        entry_date: it.entry_date,
+        description: it.description,
+        action: it.action,
+        issue: it.issue,
+        lines: it.lines.map((l) => ({
+          account_code: l.account_code,
+          side: l.side,
+          amount: String(l.amount),
+          description: l.description || null,
+        })),
+      })),
+    };
+    const res = await invoke("commit_tlk_review", { req });
+    tlkReviewState = null;
+    $("tlk-review-section").classList.add("hidden");
     $("import-output").classList.add("hidden");
     renderTlkImportReport(res);
     applySnapshot(await invoke("get_ledger_snapshot"));
-    if (res.documents_skipped > 0) {
-      showToast(
-        `Tuotiin ${res.vouchers_committed} / ${res.documents_in_file} tositetta (${res.documents_skipped} ohitettu — katso tuontiraportti).`
-      );
-    } else {
-      showToast(`Tuotiin ${res.vouchers_committed} tositetta Tappio-tiedostosta.`);
-    }
+    const parts = [`${res.vouchers_committed} kirjattu`];
+    if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
+    if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
+    showToast(`Tappio-tuonti valmis: ${parts.join(", ")}.`);
   } catch (err) {
     showToast(String(err), true);
   }

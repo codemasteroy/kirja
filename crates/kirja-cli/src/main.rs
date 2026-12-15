@@ -17,7 +17,7 @@ use kirja_core::{
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkSortOrder,
+    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -131,6 +131,12 @@ enum Commands {
         /// Put all imported vouchers (including opening balances) into a single series instead of separating TP
         #[arg(long)]
         single_series: bool,
+        /// Preview all parsed Tappio events (including any flagged for attention) without modifying the ledger
+        #[arg(long)]
+        preview: bool,
+        /// Stage non-committable events (empty, zero-euro, single-line, unbalanced) into F8 Luonnokset instead of skipping them
+        #[arg(long)]
+        stage_invalid: bool,
     },
 
     /// Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
@@ -981,10 +987,55 @@ fn run_cli(cli: Cli) -> Result<()> {
             series,
             sort_by,
             single_series,
+            preview,
+            stage_invalid,
         } => {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
             let tlk = parse_tlk_bytes(&bytes)?;
+            let options = TlkImportOptions {
+                sort_order: sort_by.into(),
+                separate_opening_series: !single_series,
+            };
+
+            if preview {
+                let review = tlk.build_review_plan(&series, options);
+                println!(
+                    "Tappio .tlk preview '{}' ({}..={}): {} accounts, {} documents ({} ready, {} need attention, order: {})",
+                    review.title,
+                    review.start_date,
+                    review.end_date,
+                    review.accounts_count,
+                    review.total_documents,
+                    review.ready_count,
+                    review.needs_attention_count,
+                    review.sort_order.as_str()
+                );
+                for w in &review.warnings {
+                    eprintln!("  warning: {w}");
+                }
+                for item in &review.items {
+                    let tag = item.reference.as_deref().unwrap_or("AVAUS");
+                    let status = match item.status {
+                        TlkReviewStatus::Ready => "READY",
+                        TlkReviewStatus::NeedsAttention => "CHECK",
+                    };
+                    let note = item
+                        .issue
+                        .as_deref()
+                        .map(|s| format!(" — {s}"))
+                        .unwrap_or_default();
+                    println!(
+                        "  [{status}] {series_code:<2} {tag:<9} {date} | D {debit:>10.2} / K {credit:>10.2} | {desc}{note}",
+                        series_code = item.series_code,
+                        date = item.entry_date,
+                        debit = item.total_debit,
+                        credit = item.total_credit,
+                        desc = item.description
+                    );
+                }
+                return Ok(());
+            }
 
             let mut store = if create && !file.exists() {
                 LedgerStore::create(
@@ -1017,10 +1068,86 @@ fn run_cli(cli: Cli) -> Result<()> {
                     store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date)
                 })?;
 
-            let options = TlkImportOptions {
-                sort_order: sort_by.into(),
-                separate_opening_series: !single_series,
-            };
+            if stage_invalid {
+                let review = tlk.build_review_plan(&series, options);
+                let mut commit_drafts = Vec::new();
+                let mut stage_inputs = Vec::new();
+                for item in review.items {
+                    let lines: Vec<VoucherLineDraft> = item
+                        .lines
+                        .into_iter()
+                        .map(|l| VoucherLineDraft {
+                            account_code: l.account_code,
+                            side: l.side,
+                            amount: l.amount,
+                            description: l.description,
+                            vat_code: None,
+                            vat_rate: None,
+                            vat_amount: None,
+                        })
+                        .collect();
+                    match item.status {
+                        TlkReviewStatus::Ready => {
+                            commit_drafts.push(VoucherDraft {
+                                fiscal_year_id: fy.id.clone(),
+                                series_code: item.series_code,
+                                entry_date: item.entry_date,
+                                description: item.description,
+                                reference: item.reference,
+                                corrects_voucher_id: None,
+                                lines,
+                            });
+                        }
+                        TlkReviewStatus::NeedsAttention => {
+                            let note = match (&item.reference, &item.issue) {
+                                (Some(r), Some(iss)) => format!("Tappio {r}: {iss}"),
+                                (None, Some(iss)) => format!("Tappio-tuonti: {iss}"),
+                                _ => "Tappio-tuonti — tarkistettava luonnos".into(),
+                            };
+                            stage_inputs.push(StagedVoucherInput {
+                                fiscal_year_id: fy.id.clone(),
+                                series_code: item.series_code,
+                                entry_date: item.entry_date,
+                                description: item.description,
+                                reference: item.reference,
+                                corrects_voucher_id: None,
+                                source: Some("tappio-tlk".into()),
+                                notes: Some(note),
+                                lines,
+                            });
+                        }
+                    }
+                }
+                let committed = store.commit_vouchers_batch(commit_drafts)?;
+                let mut staged = 0usize;
+                for s in stage_inputs {
+                    store.create_staged_voucher(s)?;
+                    staged += 1;
+                }
+                let mut by_series: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                for v in &committed {
+                    *by_series.entry(v.series_code.clone()).or_insert(0) += 1;
+                }
+                let series_summary: Vec<String> =
+                    by_series.iter().map(|(s, n)| format!("{s}: {n}")).collect();
+                println!(
+                    "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {} committed [{}], {} staged to drafts, 0 skipped, order: {}) into fiscal year '{}'",
+                    input.display(),
+                    file.display(),
+                    accounts.len(),
+                    committed.len(),
+                    series_summary.join(", "),
+                    staged,
+                    review.sort_order.as_str(),
+                    fy.name
+                );
+                for w in &review.warnings {
+                    eprintln!("  warning: {w}");
+                }
+                return Ok(());
+            }
+
             let plan = tlk.plan_voucher_drafts(&fy.id, &series, options);
             let committed = store.commit_vouchers_batch(plan.drafts)?;
 
