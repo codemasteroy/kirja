@@ -109,6 +109,36 @@ pub fn generate_vouchers_csv(
         let num = v.display_number();
         let date = v.entry_date.format("%Y-%m-%d").to_string();
         let reference = v.reference.as_deref().unwrap_or("");
+        if v.lines.is_empty() {
+            let fields: [(&str, bool); 14] = [
+                (num.as_str(), true),
+                (date.as_str(), true),
+                (v.series_code.as_str(), true),
+                (v.description.as_str(), true),
+                (reference, true),
+                ("", true),
+                ("", true),
+                ("", false),
+                ("", false),
+                ("", true),
+                ("", false),
+                ("", false),
+                ("", true),
+                (v.id.as_str(), true),
+            ];
+            for (idx, (field, is_text)) in fields.iter().enumerate() {
+                if idx > 0 {
+                    out.push(';');
+                }
+                if *is_text {
+                    out.push_str(&csv_escape_text_field(field));
+                } else {
+                    out.push_str(&csv_escape_semicolon(field));
+                }
+            }
+            out.push_str("\r\n");
+            continue;
+        }
         for line in &v.lines {
             let acc_name = accounts
                 .get(&line.account_code)

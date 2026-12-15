@@ -12,8 +12,9 @@ This repository implements **`kirja`**, an open-source, local-first Finnish doub
    - Monetary values persisted to SQLite MUST be stored as canonical decimal `TEXT` (never `REAL`), with EUR amounts normalized to 2 decimal places using `MidpointAwayFromZero`.
 
 2. **Double-Entry Zero-Sum Guarantee**
-   - Every committed voucher (*tosite*) MUST contain at least 2 lines, have strictly positive line amounts (`> 0`), and satisfy:
+   - Every committed voucher (*tosite*) MUST contain either **0 lines** (a zero-sum memo/voided/placeholder voucher with $\sum \text{Debit} = \sum \text{Credit} = 0$, e.g. imported from legacy Tappio `.tlk` files) OR **at least 2 lines** with strictly positive line amounts (`> 0`) satisfying:
      $$\sum \text{Debit} = \sum \text{Credit} > 0$$
+   - Single-line (`1` line) committed vouchers are strictly forbidden.
    - Every line MUST reference an active, non-heading account in `accounts`.
    - Every voucher `entry_date` MUST fall within `[start_date, end_date]` of an `Open` `fiscal_years` row, and MUST NOT fall within any `Locked` `vat_periods` row.
 

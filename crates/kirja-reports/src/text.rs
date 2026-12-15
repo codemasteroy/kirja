@@ -50,6 +50,11 @@ pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
             v.entry_date.format("%d.%m.%Y"),
             v.description
         );
+        let _ = writeln!(out, "  Tosite-ID: {}", v.voucher_id);
+        if v.lines.is_empty() {
+            let _ = writeln!(out, "  (Ei vientirivejä — 0,00 €)");
+            continue;
+        }
         for l in &v.lines {
             let label = format!("{} {}", l.account_code, l.account_name);
             let deb = if l.debit.is_zero() {

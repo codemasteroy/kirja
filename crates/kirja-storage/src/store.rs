@@ -2461,13 +2461,12 @@ impl LedgerStore {
                     .or_default()
                     .push(v.voucher_number);
 
-                if v.lines.len() < 2 {
+                if v.lines.len() == 1 {
                     issues.push(IntegrityIssue {
                         check: "voucher_lines".into(),
                         message: format!(
-                            "voucher {} has fewer than 2 lines ({})",
-                            v.display_number(),
-                            v.lines.len()
+                            "voucher {} has 1 line (must be 0 lines or at least 2 lines)",
+                            v.display_number()
                         ),
                     });
                 }
@@ -2535,7 +2534,7 @@ impl LedgerStore {
 
                 match (v.checked_total_debit(), v.checked_total_credit()) {
                     (Some(debit), Some(credit)) => {
-                        if debit != credit || debit <= Decimal::ZERO {
+                        if debit != credit || (!v.lines.is_empty() && debit <= Decimal::ZERO) {
                             issues.push(IntegrityIssue {
                                 check: "double_entry_zero_sum".into(),
                                 message: format!(

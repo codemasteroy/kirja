@@ -76,6 +76,7 @@ pub struct JournalLineRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalVoucherRow {
+    pub voucher_id: String,
     pub display_number: String,
     pub entry_date: NaiveDate,
     pub description: String,
@@ -327,6 +328,7 @@ pub fn build_paivakirja(
             });
         }
         rows.push(JournalVoucherRow {
+            voucher_id: v.id.clone(),
             display_number: v.display_number(),
             entry_date: v.entry_date,
             description: v.description.clone(),

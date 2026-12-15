@@ -11,7 +11,7 @@ pub enum DomainError {
     #[error("voucher series code cannot be empty or invalid: '{0}'")]
     InvalidSeriesCode(String),
 
-    #[error("voucher must contain at least 2 lines, got {0}")]
+    #[error("voucher must contain 0 lines (memo/placeholder) or at least 2 lines, got {0}")]
     InsufficientLines(usize),
 
     #[error("line {line_no} has non-positive amount {amount}; all line amounts must be > 0")]
