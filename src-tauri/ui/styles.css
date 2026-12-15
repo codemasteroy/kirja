@@ -875,6 +875,27 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   padding: 8px 12px; margin-bottom: 10px; font-size: 12.5px;
 }
 
+.journal-toolbar { align-items: center; }
+.journal-select { width: auto; min-width: 150px; }
+.tlk-option-check { margin: 4px 0 14px; font-weight: 400; color: var(--text-secondary); }
+.tlk-report-header {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.tlk-report-stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px;
+  margin-bottom: 14px;
+}
+.tlk-stat {
+  background: var(--surface-subtle); border: 1px solid var(--border-subtle); border-radius: 8px;
+  padding: 10px 12px;
+}
+.tlk-stat-label { font-size: 11.5px; color: var(--muted); display: block; margin-bottom: 2px; }
+.tlk-stat-value { font-size: 18px; font-weight: 600; font-family: var(--mono); color: var(--text); }
+.tlk-stat-value.warn { color: var(--warn); }
+.tlk-skipped-scroll { max-height: 280px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: 6px; }
+.tlk-skipped-scroll .data-table { margin: 0; }
+
 /* Receipts (F2 pending attachments, F3 list, & preview modal) */
 .btn-sm { padding: 4px 9px; font-size: 12px; }
 .receipt-draft-bar {

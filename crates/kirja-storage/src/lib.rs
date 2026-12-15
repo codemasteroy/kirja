@@ -1124,4 +1124,77 @@ mod tests {
 
         assert!(store.verify_integrity().unwrap().ok);
     }
+
+    #[test]
+    fn commit_vouchers_batch_is_atomic_and_numbers_sequentially() {
+        let (mut store, fy_id) = test_ledger();
+
+        // 1. A batch with one invalid voucher fails before inserting anything (0 committed)
+        let bad_batch = vec![
+            VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
+                description: "Valid #1".into(),
+                reference: Some("TLK-1".into()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("100.00")),
+                    VoucherLineDraft::credit("3000", dec("100.00")),
+                ],
+            },
+            VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
+                description: "Unbalanced #2".into(),
+                reference: Some("TLK-2".into()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("100.00")),
+                    VoucherLineDraft::credit("3000", dec("99.00")),
+                ],
+            },
+        ];
+        let err = store.commit_vouchers_batch(bad_batch).unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::BatchVoucherValidation { index: 2, .. }
+        ));
+        assert!(err.to_string().contains("TLK-2"));
+        assert!(store.list_vouchers(&fy_id, None, None).unwrap().is_empty());
+
+        // 2. Valid batch commits all vouchers sequentially with gapless numbering
+        let good_batch = vec![
+            VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
+                description: "Ronja".into(),
+                reference: Some("TLK-301".into()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("50.00")),
+                    VoucherLineDraft::credit("3000", dec("50.00")),
+                ],
+            },
+            VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
+                description: "KAP lasku Dafne".into(),
+                reference: Some("TLK-317".into()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("75.00")),
+                    VoucherLineDraft::credit("3000", dec("75.00")),
+                ],
+            },
+        ];
+        let committed = store.commit_vouchers_batch(good_batch).unwrap();
+        assert_eq!(committed.len(), 2);
+        assert_eq!(committed[0].voucher_number, 1);
+        assert_eq!(committed[1].voucher_number, 2);
+        assert!(store.verify_integrity().unwrap().ok);
+    }
 }

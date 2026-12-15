@@ -1366,6 +1366,8 @@ async function loadAccountLedger(opts = {}) {
 function jumpToVoucherInJournal(voucherNumber) {
   const filter = $("journal-filter");
   if (filter) filter.value = voucherNumber;
+  const seriesSel = $("journal-series-filter");
+  if (seriesSel) seriesSel.value = "";
   renderJournal();
   switchView("journal");
 }
@@ -1596,25 +1598,110 @@ function renderAccounts() {
   }
 }
 
+function compareVouchersForJournal(a, b, sortMode) {
+  switch (sortMode) {
+    case "number-asc":
+      return (
+        a.series_code.localeCompare(b.series_code) ||
+        a.voucher_number - b.voucher_number ||
+        a.entry_date.localeCompare(b.entry_date)
+      );
+    case "number-desc":
+      return (
+        a.series_code.localeCompare(b.series_code) ||
+        b.voucher_number - a.voucher_number ||
+        b.entry_date.localeCompare(a.entry_date)
+      );
+    case "date-asc":
+      return (
+        a.entry_date.localeCompare(b.entry_date) ||
+        a.series_code.localeCompare(b.series_code) ||
+        a.voucher_number - b.voucher_number
+      );
+    case "date-desc":
+    default:
+      return (
+        b.entry_date.localeCompare(a.entry_date) ||
+        b.series_code.localeCompare(a.series_code) ||
+        b.voucher_number - a.voucher_number
+      );
+  }
+}
+
 function renderJournal() {
   if (!snapshot) return;
   const q = $("journal-filter").value.trim().toLowerCase();
+  const seriesSel = $("journal-series-filter");
+  const sortSel = $("journal-sort");
+  const summaryEl = $("journal-summary");
   const list = $("journal-list");
   list.innerHTML = "";
   const accMap = new Map(snapshot.accounts.map((a) => [a.code, a.name]));
 
+  // Populate series filter with live counts while preserving selection
+  const seriesCounts = new Map();
+  for (const v of snapshot.vouchers) {
+    seriesCounts.set(v.series_code, (seriesCounts.get(v.series_code) || 0) + 1);
+  }
+  const seriesNames = new Map((snapshot.voucher_series || []).map((s) => [s.code, s.name]));
+  const prevSeries = seriesSel ? seriesSel.value : "";
+  if (seriesSel) {
+    const codes = Array.from(seriesCounts.keys()).sort();
+    seriesSel.innerHTML =
+      `<option value="">Kaikki sarjat (${snapshot.vouchers.length})</option>` +
+      codes
+        .map((c) => {
+          const nm = seriesNames.get(c);
+          const label = nm ? `${c} — ${nm} (${seriesCounts.get(c)})` : `${c} (${seriesCounts.get(c)})`;
+          return `<option value="${escapeHtml(c)}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
+    if (prevSeries && seriesCounts.has(prevSeries)) {
+      seriesSel.value = prevSeries;
+    } else {
+      seriesSel.value = "";
+    }
+  }
+  const selectedSeries = seriesSel ? seriesSel.value : "";
+  const sortMode = sortSel ? sortSel.value : "number-desc";
+
   const filtered = snapshot.vouchers.filter((v) => {
+    if (selectedSeries && v.series_code !== selectedSeries) return false;
     if (!q) return true;
     const code = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`.toLowerCase();
-    return code.includes(q) || v.description.toLowerCase().includes(q);
+    const ref = (v.reference || "").toLowerCase();
+    const dateFi = formatDateFi(v.entry_date).toLowerCase();
+    const lineMatch = v.lines.some((l) => l.account_code.toLowerCase().includes(q));
+    return (
+      code.includes(q) ||
+      v.description.toLowerCase().includes(q) ||
+      ref.includes(q) ||
+      v.entry_date.toLowerCase().includes(q) ||
+      dateFi.includes(q) ||
+      lineMatch
+    );
   });
+
+  if (summaryEl) {
+    const total = snapshot.vouchers.length;
+    const seriesParts = Array.from(seriesCounts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([c, n]) => `${c}: ${n}`);
+    const breakdown = seriesParts.length ? ` · ${seriesParts.join(", ")}` : "";
+    if (filtered.length !== total) {
+      summaryEl.textContent = `Näytetään ${filtered.length} / ${total} tositetta${breakdown}`;
+    } else {
+      summaryEl.textContent = `${total} tositetta${breakdown}`;
+    }
+  }
 
   if (!filtered.length) {
     list.innerHTML = '<div class="card muted">Ei kirjattuja tositteita.</div>';
     return;
   }
 
-  for (const v of filtered.slice().reverse()) {
+  const ordered = filtered.slice().sort((a, b) => compareVouchersForJournal(a, b, sortMode));
+  for (const v of ordered) {
     const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
     const card = document.createElement("div");
     card.className = "card";
@@ -2148,6 +2235,17 @@ $("btn-ad-new-entry").addEventListener("click", () => {
   switchView("entry");
 });
 $("journal-filter").addEventListener("input", renderJournal);
+$("journal-series-filter").addEventListener("change", renderJournal);
+{
+  const savedSort = localStorage.getItem("kirja.journalSort");
+  if (savedSort && ["number-desc", "number-asc", "date-desc", "date-asc"].includes(savedSort)) {
+    $("journal-sort").value = savedSort;
+  }
+  $("journal-sort").addEventListener("change", () => {
+    localStorage.setItem("kirja.journalSort", $("journal-sort").value);
+    renderJournal();
+  });
+}
 renderPendingReceipts();
 
 $("fy-select").addEventListener("change", async (e) => {
@@ -2728,16 +2826,138 @@ $("btn-browse-camt").addEventListener("click", async () => {
   }
 });
 
+function formatTlkImportLogText(res) {
+  const lines = [
+    `Tappio .tlk -tuontiraportti`,
+    `Tilikausi: ${res.title}`,
+    `Kohdetiedosto: ${res.target_path}`,
+    `Järjestys: ${res.sort_order === "original_number" ? "Alkuperäinen Tappio-numerojärjestys" : "Aikajärjestys (päivämäärä, Tappio-numero)"}`,
+    `Tilejä tuotu: ${res.accounts_imported}`,
+    `Tapahtumia .tlk-tiedostossa: ${res.documents_in_file}`,
+    `Kirjattu tositteiksi: ${res.vouchers_committed}`,
+  ];
+  const seriesEntries = Object.entries(res.vouchers_by_series || {});
+  if (seriesEntries.length) {
+    lines.push(`Tositesarjat: ${seriesEntries.map(([s, n]) => `${s}: ${n}`).join(", ")}`);
+  }
+  lines.push(`Ohitettuja tapahtumia: ${res.documents_skipped || 0}`);
+  if ((res.warnings || []).length) {
+    lines.push("", "Varoitukset:");
+    for (const w of res.warnings) lines.push(`- ${w}`);
+  }
+  if ((res.skipped_documents || []).length) {
+    lines.push("", "Ohitetut tapahtumat:");
+    for (const s of res.skipped_documents) {
+      lines.push(
+        `- TLK-${s.original_number} | ${formatDateFi(s.date)} | ${s.description} | rivit: ${s.line_count} (nollasta poikkeavia: ${s.nonzero_line_count}) | ${s.reason}`
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+function renderTlkImportReport(res) {
+  const container = $("tlk-import-report");
+  if (!container) return;
+  const seriesEntries = Object.entries(res.vouchers_by_series || {});
+  const seriesText = seriesEntries.length
+    ? seriesEntries.map(([s, n]) => `${s}: ${n}`).join(", ")
+    : "—";
+  const orderLabel =
+    res.sort_order === "original_number"
+      ? "Alkuperäinen Tappio-numerojärjestys"
+      : "Aikajärjestys (päivämäärä, Tappio-numero)";
+  const warnings = res.warnings || [];
+  const skipped = res.skipped_documents || [];
+
+  const warningsHtml = warnings.length
+    ? `<div class="csv-warning"><strong>Huomautukset:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
+        .map((w) => `<li>${escapeHtml(w)}</li>`)
+        .join("")}</ul></div>`
+    : "";
+
+  const skippedHtml = skipped.length
+    ? `<div class="csv-warning">
+        <strong>${skipped.length} Tappio-tapahtumaa ohitettiin tuonnissa</strong> (esim. tyhjiä, 0,00 € tai yksirivisiä tapahtumia, joita ei voi kirjata kahdenkertaiseen kirjanpitoon).
+      </div>
+      <div class="tlk-skipped-scroll">
+        <table class="data-table">
+          <thead><tr><th>Tappio #</th><th>Päiväys</th><th>Selite</th><th class="num">Rivit</th><th>Syy</th></tr></thead>
+          <tbody>
+            ${skipped
+              .map(
+                (s) => `<tr>
+                  <td><code>TLK-${escapeHtml(String(s.original_number))}</code></td>
+                  <td>${escapeHtml(formatDateFi(s.date))}</td>
+                  <td>${escapeHtml(s.description)}</td>
+                  <td class="num">${Number(s.nonzero_line_count)} / ${Number(s.line_count)}</td>
+                  <td>${escapeHtml(s.reason)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`
+    : `<p class="muted" style="margin: 0;">Kaikki ${Number(res.documents_in_file)} tapahtumaa tuotiin ilman ohituksia.</p>`;
+
+  container.innerHTML = `
+    <div class="tlk-report-header">
+      <div>
+        <h3 style="margin: 0 0 2px;">Tuontiraportti — ${escapeHtml(res.title)}</h3>
+        <p class="muted" style="margin: 0; font-size: 12.5px;">Järjestys: ${escapeHtml(orderLabel)} · Sarjat: ${escapeHtml(seriesText)}</p>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-tlk-log">Kopioi loki</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-imported-journal">Avaa päiväkirja</button>
+      </div>
+    </div>
+    <div class="tlk-report-stats">
+      <div class="tlk-stat"><span class="tlk-stat-label">Tapahtumia .tlk:ssa</span><span class="tlk-stat-value">${Number(res.documents_in_file)}</span></div>
+      <div class="tlk-stat"><span class="tlk-stat-label">Kirjattu tositteiksi</span><span class="tlk-stat-value">${Number(res.vouchers_committed)}</span></div>
+      <div class="tlk-stat"><span class="tlk-stat-label">Ohitettu</span><span class="tlk-stat-value ${skipped.length ? "warn" : ""}">${Number(res.documents_skipped || 0)}</span></div>
+      <div class="tlk-stat"><span class="tlk-stat-label">Tilejä tuotu</span><span class="tlk-stat-value">${Number(res.accounts_imported)}</span></div>
+    </div>
+    ${warningsHtml}
+    ${skippedHtml}
+  `;
+  container.classList.remove("hidden");
+
+  $("btn-open-imported-journal").addEventListener("click", () => {
+    switchView("journal");
+  });
+  $("btn-copy-tlk-log").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(formatTlkImportLogText(res));
+      showToast("Tuontiloki kopioitu leikepöydälle.");
+    } catch {
+      showToast("Kopiointi epäonnistui.", true);
+    }
+  });
+}
+
 $("btn-import-tlk").addEventListener("click", async () => {
   const tlkPath = $("imp-tlk-path").value.trim();
   const target = $("imp-tlk-target").value.trim() || null;
+  const sortOrder = $("imp-tlk-sort") ? $("imp-tlk-sort").value : "chronological";
+  const separateOpeningSeries = !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
   if (!tlkPath) return showToast("Syötä .tlk-tiedoston polku.", true);
   try {
-    const res = await invoke("import_tlk_file", { tlkPath, targetKirjaPath: target });
-    $("import-output").classList.remove("hidden");
-    $("import-output").textContent = JSON.stringify(res, null, 2);
+    const res = await invoke("import_tlk_file", {
+      tlkPath,
+      targetKirjaPath: target,
+      sortOrder,
+      separateOpeningSeries,
+    });
+    $("import-output").classList.add("hidden");
+    renderTlkImportReport(res);
     applySnapshot(await invoke("get_ledger_snapshot"));
-    showToast(`Tuotiin ${res.vouchers_committed} tositetta Tappio-tiedostosta.`);
+    if (res.documents_skipped > 0) {
+      showToast(
+        `Tuotiin ${res.vouchers_committed} / ${res.documents_in_file} tositetta (${res.documents_skipped} ohitettu — katso tuontiraportti).`
+      );
+    } else {
+      showToast(`Tuotiin ${res.vouchers_committed} tositetta Tappio-tiedostosta.`);
+    }
   } catch (err) {
     showToast(String(err), true);
   }

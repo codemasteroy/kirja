@@ -1200,6 +1200,95 @@ impl LedgerStore {
         Ok(voucher)
     }
 
+    /// Atomically validate and commit multiple vouchers inside a single `BEGIN IMMEDIATE`
+    /// SQLite transaction. All drafts are validated upfront before any row is inserted so a
+    /// validation failure leaves the ledger completely untouched.
+    pub fn commit_vouchers_batch(
+        &mut self,
+        drafts: Vec<VoucherDraft>,
+    ) -> Result<Vec<Voucher>, StorageError> {
+        if drafts.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let accounts_map: HashMap<String, Account> = self
+            .list_accounts()?
+            .into_iter()
+            .map(|a| (a.code.clone(), a))
+            .collect();
+        let vat_map: HashMap<String, VatCode> = self
+            .list_vat_codes()?
+            .into_iter()
+            .map(|v| (v.code.clone(), v))
+            .collect();
+        let series_set: std::collections::HashSet<String> = self
+            .list_voucher_series()?
+            .into_iter()
+            .map(|s| s.code)
+            .collect();
+
+        let mut fy_cache: HashMap<String, (FiscalYear, Vec<PeriodLock>)> = HashMap::new();
+        let mut validated = Vec::with_capacity(drafts.len());
+
+        for (idx, draft) in drafts.into_iter().enumerate() {
+            let label = match &draft.reference {
+                Some(r) if !r.trim().is_empty() => format!("{r}, {}", draft.entry_date),
+                _ => format!("{} '{}'", draft.entry_date, draft.description),
+            };
+            let wrap = |err: StorageError| StorageError::BatchVoucherValidation {
+                index: idx + 1,
+                label: label.clone(),
+                source: Box::new(err),
+            };
+
+            if !fy_cache.contains_key(&draft.fiscal_year_id) {
+                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(&wrap)?;
+                let vat_periods = self
+                    .list_vat_periods(&draft.fiscal_year_id)
+                    .map_err(&wrap)?;
+                fy_cache.insert(draft.fiscal_year_id.clone(), (fy, vat_periods));
+            }
+            let (fy, vat_periods) = &fy_cache[&draft.fiscal_year_id];
+            let ctx = ValidationContext {
+                fiscal_year: fy,
+                accounts: &accounts_map,
+                vat_codes: &vat_map,
+                vat_periods,
+            };
+            let v = draft
+                .validate(&ctx)
+                .map_err(|e| wrap(StorageError::Domain(e)))?
+                .into_draft();
+
+            if !series_set.contains(&v.series_code) {
+                return Err(wrap(StorageError::UnknownSeries(v.series_code)));
+            }
+            if let Some(ref orig_id) = v.corrects_voucher_id {
+                let orig_exists: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
+                    [orig_id],
+                    |r| r.get(0),
+                )?;
+                if !orig_exists {
+                    return Err(wrap(StorageError::NotFound(format!(
+                        "corrects_voucher_id '{orig_id}'"
+                    ))));
+                }
+            }
+            validated.push(v);
+        }
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut committed = Vec::with_capacity(validated.len());
+        for v in validated {
+            committed.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        tx.commit()?;
+        Ok(committed)
+    }
+
     /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
     /// inside a single `BEGIN IMMEDIATE` SQLite transaction.
     pub fn commit_voucher_with_receipts(

@@ -17,7 +17,7 @@ use kirja_core::{
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults,
+    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -37,6 +37,23 @@ use rust_decimal::Decimal;
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliTlkSortOrder {
+    /// Sort chronologically by (date, Tappio number) so voucher numbers stay sequential in date order
+    Chronological,
+    /// Preserve original Tappio document number order
+    OriginalNumber,
+}
+
+impl From<CliTlkSortOrder> for TlkSortOrder {
+    fn from(value: CliTlkSortOrder) -> Self {
+        match value {
+            CliTlkSortOrder::Chronological => TlkSortOrder::Chronological,
+            CliTlkSortOrder::OriginalNumber => TlkSortOrder::OriginalNumber,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -108,6 +125,12 @@ enum Commands {
         /// Voucher series code assigned to imported documents
         #[arg(long, default_value = "MU")]
         series: String,
+        /// Ordering of imported Tappio documents before assigning voucher numbers
+        #[arg(long, value_enum, default_value_t = CliTlkSortOrder::Chronological)]
+        sort_by: CliTlkSortOrder,
+        /// Put all imported vouchers (including opening balances) into a single series instead of separating TP
+        #[arg(long)]
+        single_series: bool,
     },
 
     /// Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
@@ -956,6 +979,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             input,
             create,
             series,
+            sort_by,
+            single_series,
         } => {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
@@ -992,20 +1017,50 @@ fn run_cli(cli: Cli) -> Result<()> {
                     store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date)
                 })?;
 
-            let drafts = tlk.to_voucher_drafts(&fy.id, &series);
-            let mut committed = 0usize;
-            for draft in drafts {
-                store.commit_voucher(draft)?;
-                committed += 1;
+            let options = TlkImportOptions {
+                sort_order: sort_by.into(),
+                separate_opening_series: !single_series,
+            };
+            let plan = tlk.plan_voucher_drafts(&fy.id, &series, options);
+            let committed = store.commit_vouchers_batch(plan.drafts)?;
+
+            let mut by_series: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for v in &committed {
+                *by_series.entry(v.series_code.clone()).or_insert(0) += 1;
             }
+            let series_summary: Vec<String> =
+                by_series.iter().map(|(s, n)| format!("{s}: {n}")).collect();
+
             println!(
-                "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {} vouchers committed into fiscal year '{}')",
+                "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {}/{} documents committed [{}], {} skipped, order: {}) into fiscal year '{}'",
                 input.display(),
                 file.display(),
                 accounts.len(),
-                committed,
+                committed.len(),
+                plan.total_documents,
+                series_summary.join(", "),
+                plan.skipped.len(),
+                plan.sort_order.as_str(),
                 fy.name
             );
+            for w in &plan.warnings {
+                eprintln!("  warning: {w}");
+            }
+            if !plan.skipped.is_empty() {
+                eprintln!("Skipped {} Tappio document(s):", plan.skipped.len());
+                for s in &plan.skipped {
+                    eprintln!(
+                        "  - TLK-{} ({}) \"{}\" [{} lines, {} non-zero]: {}",
+                        s.original_number,
+                        s.date,
+                        s.description,
+                        s.line_count,
+                        s.nonzero_line_count,
+                        s.reason
+                    );
+                }
+            }
         }
 
         Commands::ImportCamt {

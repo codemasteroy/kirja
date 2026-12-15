@@ -203,9 +203,21 @@
         <!-- VIEW 2: Journal (Päiväkirja) -->
         <section id="view-journal" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
-            <h1>Päiväkirja</h1>
-            <div class="btn-group" style="flex-wrap: wrap;">
-              <input type="search" id="journal-filter" class="search-input" placeholder="Suodata selitteellä tai tositenumerolla…" />
+            <div class="view-title-block">
+              <h1>Päiväkirja</h1>
+              <p id="journal-summary" class="view-subtitle"></p>
+            </div>
+            <div class="btn-group journal-toolbar" style="flex-wrap: wrap;">
+              <select id="journal-series-filter" class="journal-select" aria-label="Suodata tositesarjalla" title="Suodata tositesarjalla">
+                <option value="">Kaikki sarjat</option>
+              </select>
+              <select id="journal-sort" class="journal-select" aria-label="Järjestys" title="Päiväkirjan järjestys">
+                <option value="number-desc">Tositenumero (uusin ensin)</option>
+                <option value="number-asc">Tositenumero (1 → N)</option>
+                <option value="date-desc">Päivämäärä (uusin ensin)</option>
+                <option value="date-asc">Päivämäärä (vanhin ensin)</option>
+              </select>
+              <input type="search" id="journal-filter" class="search-input" placeholder="Suodata numerolla, viitteellä tai selitteellä…" />
               <div class="topbar-menu" data-dropdown="journal-export">
                 <button type="button" class="btn btn-secondary" data-dropdown-toggle aria-haspopup="menu" aria-expanded="false">
                   <span>Vie</span>
@@ -616,8 +628,20 @@
                   <button type="button" class="btn btn-secondary" id="btn-browse-tlk-target">Selaa…</button>
                 </div>
               </label>
+              <label>
+                Tuontijärjestys
+                <select id="imp-tlk-sort">
+                  <option value="chronological" selected>Aikajärjestys (päivämäärä, sitten Tappio-numero) — suositeltu</option>
+                  <option value="original_number">Alkuperäinen Tappio-numerojärjestys (TLK-1 → N)</option>
+                </select>
+              </label>
+              <label class="checkbox-inline tlk-option-check" for="imp-tlk-single-series">
+                <input type="checkbox" id="imp-tlk-single-series" />
+                <span>Käytä yhtä tositesarjaa kaikille (MU) — älä erottele alkusaldoja TP-sarjaan</span>
+              </label>
               <button type="button" class="btn btn-primary" id="btn-import-tlk">Tuo .tlk-tiedosto</button>
             </div>
+            <div id="tlk-import-report" class="card hidden" style="margin-top: 16px;"></div>
           </div>
           <pre id="import-output" class="report-pre hidden"></pre>
         </section>

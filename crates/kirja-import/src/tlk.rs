@@ -18,6 +18,89 @@ pub struct TlkLedger {
     pub end_date: NaiveDate,
     pub accounts: Vec<TlkAccount>,
     pub documents: Vec<TlkDocument>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Ordering strategy when converting Tappio `.tlk` documents into sequential `kirja` vouchers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlkSortOrder {
+    /// Sort chronologically by `(date ASC, original_number ASC)` so assigned `kirja`
+    /// voucher numbers (`MU-0001..N`) are strictly sequential in chronological views and
+    /// statutory *Päiväkirja* reports.
+    #[default]
+    Chronological,
+    /// Sort by original Tappio document number (`original_number ASC`) to mirror Tappio's
+    /// own numbering order 1:1.
+    OriginalNumber,
+}
+
+impl TlkSortOrder {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chronological" | "date" | "aikajarjestys" | "aikajärjestys" => {
+                Some(Self::Chronological)
+            }
+            "original_number" | "original-number" | "number" | "tlk" | "numerojarjestys"
+            | "numerojärjestys" => Some(Self::OriginalNumber),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Chronological => "chronological",
+            Self::OriginalNumber => "original_number",
+        }
+    }
+}
+
+/// A Tappio `.tlk` document that could not be converted into a double-entry ledger voucher
+/// (e.g., an empty memo/separator event or a zero-euro voided placeholder).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkSkippedDocument {
+    pub original_number: u64,
+    pub date: NaiveDate,
+    pub description: String,
+    pub line_count: usize,
+    pub nonzero_line_count: usize,
+    pub reason: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Options controlling how Tappio `.tlk` documents are ordered and assigned to voucher series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlkImportOptions {
+    #[serde(default)]
+    pub sort_order: TlkSortOrder,
+    /// When `true` (default), opening balances (inline account balances, event 0, or
+    /// `start_date` events containing `"alkusaldo"`) are assigned to series `"TP"`.
+    /// When `false`, all imported vouchers use the single target series for unified numbering.
+    #[serde(default = "default_true")]
+    pub separate_opening_series: bool,
+}
+
+impl Default for TlkImportOptions {
+    fn default() -> Self {
+        Self {
+            sort_order: TlkSortOrder::Chronological,
+            separate_opening_series: true,
+        }
+    }
+}
+
+/// Result of converting a [`TlkLedger`] into ordered [`VoucherDraft`]s with full diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlkDraftPlan {
+    pub drafts: Vec<VoucherDraft>,
+    pub total_documents: usize,
+    pub skipped: Vec<TlkSkippedDocument>,
+    pub warnings: Vec<String>,
+    pub sort_order: TlkSortOrder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,9 +152,29 @@ impl TlkLedger {
             .collect()
     }
 
-    /// Convert parsed Tappio documents (plus optional account-level opening balance voucher) into `VoucherDraft`s.
+    /// Convert parsed Tappio documents (plus optional account-level opening balance voucher) into
+    /// ordered `VoucherDraft`s in default chronological order.
     pub fn to_voucher_drafts(&self, fiscal_year_id: &str, series_code: &str) -> Vec<VoucherDraft> {
+        self.plan_voucher_drafts(fiscal_year_id, series_code, TlkImportOptions::default())
+            .drafts
+    }
+
+    /// Convert parsed Tappio documents into ordered `VoucherDraft`s and capture full diagnostics
+    /// (skipped events and parser warnings) so nothing is ever silently dropped.
+    pub fn plan_voucher_drafts(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        options: TlkImportOptions,
+    ) -> TlkDraftPlan {
         let mut drafts = Vec::new();
+        let mut skipped = Vec::new();
+        let mut warnings = self.warnings.clone();
+        let opening_series = if options.separate_opening_series {
+            "TP"
+        } else {
+            series_code
+        };
 
         // If any accounts carry non-zero inline opening balances, emit an opening balance voucher.
         let opening_lines: Vec<VoucherLineDraft> = self
@@ -90,16 +193,32 @@ impl TlkLedger {
         if opening_lines.len() >= 2 {
             drafts.push(VoucherDraft {
                 fiscal_year_id: fiscal_year_id.to_string(),
-                series_code: "TP".into(),
+                series_code: opening_series.to_string(),
                 entry_date: self.start_date,
                 description: format!("Tilikauden avaus ({})", self.title),
                 reference: None,
                 corrects_voucher_id: None,
                 lines: opening_lines,
             });
+        } else if opening_lines.len() == 1 {
+            warnings.push(format!(
+                "Tilin {} alkusaldo ({:.2} €) ohitettiin, koska vain yhdellä tilillä oli alkusaldo.",
+                opening_lines[0].account_code, opening_lines[0].amount
+            ));
         }
 
-        for doc in &self.documents {
+        let mut indexed_docs: Vec<(usize, &TlkDocument)> =
+            self.documents.iter().enumerate().collect();
+        match options.sort_order {
+            TlkSortOrder::Chronological => {
+                indexed_docs.sort_by_key(|(idx, doc)| (doc.date, doc.original_number, *idx));
+            }
+            TlkSortOrder::OriginalNumber => {
+                indexed_docs.sort_by_key(|(idx, doc)| (doc.original_number, *idx));
+            }
+        }
+
+        for (_, doc) in indexed_docs {
             let lines: Vec<VoucherLineDraft> = doc
                 .lines
                 .iter()
@@ -116,12 +235,33 @@ impl TlkLedger {
                 .collect();
 
             if lines.len() < 2 {
+                let reason = if doc.lines.is_empty() {
+                    "Tyhjä tapahtuma (0 vientiriviä)".to_string()
+                } else if lines.is_empty() {
+                    format!("Vain 0,00 € vientirivejä ({} nollariviä)", doc.lines.len())
+                } else {
+                    "Vain 1 nollasta poikkeava vientirivi (kahdenkertainen kirjanpito vaatii vähintään 2)".to_string()
+                };
+                skipped.push(TlkSkippedDocument {
+                    original_number: doc.original_number,
+                    date: doc.date,
+                    description: if doc.description.trim().is_empty() {
+                        format!("Tappio tosite #{}", doc.original_number)
+                    } else {
+                        doc.description.clone()
+                    },
+                    line_count: doc.lines.len(),
+                    nonzero_line_count: lines.len(),
+                    reason,
+                });
                 continue;
             }
 
-            // In Tappio, event 0 is typically "alkusaldot" (opening balances) -> assign TP series.
-            let target_series = if doc.original_number == 0
-                || doc.description.to_ascii_lowercase().contains("alkusaldo")
+            // In Tappio, event 0 (or an "alkusaldo" event on fiscal year start_date) is opening balances.
+            let target_series = if options.separate_opening_series
+                && (doc.original_number == 0
+                    || (doc.date == self.start_date
+                        && doc.description.to_ascii_lowercase().contains("alkusaldo")))
             {
                 "TP"
             } else {
@@ -143,7 +283,13 @@ impl TlkLedger {
             });
         }
 
-        drafts
+        TlkDraftPlan {
+            drafts,
+            total_documents: self.documents.len(),
+            skipped,
+            warnings,
+            sort_order: options.sort_order,
+        }
     }
 }
 
@@ -445,10 +591,21 @@ fn parse_fiscal_year_node(
     }
 
     let mut documents = Vec::new();
+    let mut warnings = Vec::new();
     let mut fallback_doc_no = 1u64;
-    for node in journal_raw {
+    for (idx, node) in journal_raw.iter().enumerate() {
         if let Some(doc) = parse_document_node(node, &mut fallback_doc_no)? {
             documents.push(doc);
+        } else if let Some(list) = node.as_list() {
+            let tag = list
+                .first()
+                .and_then(Sexp::as_str)
+                .unwrap_or("<tuntematon>");
+            warnings.push(format!(
+                "Päiväkirjalohkon kohde #{} ('{}') ei ole tunnettu tapahtumatyyppi ja ohitettiin.",
+                idx + 1,
+                tag
+            ));
         }
     }
 
@@ -460,6 +617,7 @@ fn parse_fiscal_year_node(
         end_date,
         accounts,
         documents,
+        warnings,
     })
 }
 

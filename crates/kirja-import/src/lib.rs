@@ -19,8 +19,8 @@ pub use csv_stmt::{
 };
 pub use error::ImportError;
 pub use tlk::{
-    decode_tlk_bytes, parse_tlk_bytes, parse_tlk_str, TlkAccount, TlkDocument, TlkEntryLine,
-    TlkLedger,
+    decode_tlk_bytes, parse_tlk_bytes, parse_tlk_str, TlkAccount, TlkDocument, TlkDraftPlan,
+    TlkEntryLine, TlkImportOptions, TlkLedger, TlkSkippedDocument, TlkSortOrder,
 };
 
 #[cfg(test)]
@@ -636,5 +636,94 @@ mod tests {
         assert_eq!(m.invoice_id, "inv-1001");
         assert_eq!(reconciled[0].draft.lines[0].account_code, "1910");
         assert_eq!(reconciled[0].draft.lines[1].account_code, "1701");
+    }
+
+    #[test]
+    fn tlk_plan_sorts_chronologically_and_reports_skipped_events_and_warnings() {
+        let tlk = r#"
+(identity "Tappio" version "versio 0.22" finances
+  (fiscal-year "Kiila ry 2026" (date 2026 1 1) (date 2026 12 31)
+    (account-map
+      (account -1 "Vastaavaa" (
+        (account -1 "Rahat ja pankkisaamiset" ((account 1910 "Pankkitili" ())))
+      ))
+      (account -1 "Vastattavaa" (
+        (account -1 "Oma pääoma" ((account 2010 "Oma pääoma" ())))
+        (account -1 "Lyhytaikainen vieras pääoma" ((account 2871 "Ostovelat 1" ())))
+      ))
+      (account -1 "TULOS" (
+        (account -1 "Materiaalit ja palvelut" ((account 4036 "Kiilan äänipäivät -kulut" ())))
+      ))
+    )
+    (
+      (event 0 (date 2026 1 1) "alkusaldot" ((1910 (money 50000)) (2010 (money -50000))))
+      (event 301 (date 2026 6 30) "Ronja suurkuvatuloste" ((4036 (money 12000)) (1910 (money -12000))))
+      (event 302 (date 2026 7 2) "Heinäkuun kulu" ((4036 (money 3000)) (1910 (money -3000))))
+      (event 303 (date 2026 7 3) "Tyhjä väliotsikko" ())
+      (event 304 (date 2026 7 4) "Mitätöity nollatosite" ((4036 (money 0)) (1910 (money 0))))
+      (event 305 (date 2026 7 5) "Yksirivinen luonnos" ((4036 (money 500))))
+      (event 310 (date 2026 7 6) "Korjaus alkusaldoon keskellä vuotta" ((4036 (money 1000)) (1910 (money -1000))))
+      (event 317 (date 2026 6 30) "KAP lasku Dafne" ((4036 (money 25000)) (2871 (money -25000))))
+      (note "Tuntematon merkintä")
+    )
+  ))
+"#;
+        let parsed = parse_tlk_str(tlk).expect("parse TLK");
+        assert_eq!(parsed.documents.len(), 8);
+        assert_eq!(parsed.warnings.len(), 1);
+
+        // 1. Default chronological order: TLK-301 and TLK-317 (both 2026-06-30) are adjacent,
+        // before TLK-302 (2026-07-02), so assigned MU numbers stay strictly sequential by date!
+        let chrono_plan = parsed.plan_voucher_drafts("fy-2026", "MU", TlkImportOptions::default());
+        assert_eq!(chrono_plan.total_documents, 8);
+        assert_eq!(chrono_plan.drafts.len(), 5);
+        assert_eq!(chrono_plan.skipped.len(), 3);
+        assert_eq!(chrono_plan.warnings.len(), 1);
+
+        let refs: Vec<&str> = chrono_plan
+            .drafts
+            .iter()
+            .map(|d| d.reference.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            refs,
+            vec!["TLK-0", "TLK-301", "TLK-317", "TLK-302", "TLK-310"]
+        );
+
+        // Event 0 -> TP, mid-year event mentioning "alkusaldo" stays in MU!
+        assert_eq!(chrono_plan.drafts[0].series_code, "TP");
+        assert_eq!(chrono_plan.drafts[4].series_code, "MU");
+
+        // All 3 skipped events are transparently recorded with reasons
+        let skipped_nums: Vec<u64> = chrono_plan
+            .skipped
+            .iter()
+            .map(|s| s.original_number)
+            .collect();
+        assert_eq!(skipped_nums, vec![303, 304, 305]);
+        assert_eq!(chrono_plan.skipped[0].line_count, 0);
+        assert_eq!(chrono_plan.skipped[1].line_count, 2);
+        assert_eq!(chrono_plan.skipped[1].nonzero_line_count, 0);
+        assert_eq!(chrono_plan.skipped[2].nonzero_line_count, 1);
+
+        // 2. OriginalNumber order + single-series mode puts all events in MU ordered by TLK-#
+        let orig_plan = parsed.plan_voucher_drafts(
+            "fy-2026",
+            "MU",
+            TlkImportOptions {
+                sort_order: TlkSortOrder::OriginalNumber,
+                separate_opening_series: false,
+            },
+        );
+        let orig_refs: Vec<&str> = orig_plan
+            .drafts
+            .iter()
+            .map(|d| d.reference.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            orig_refs,
+            vec!["TLK-0", "TLK-301", "TLK-302", "TLK-310", "TLK-317"]
+        );
+        assert!(orig_plan.drafts.iter().all(|d| d.series_code == "MU"));
     }
 }
