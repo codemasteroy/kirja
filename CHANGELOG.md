@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-15
+
 ### Added
 - Full dark mode support (`System`, `Light`, and `Dark`) across all desktop views, modals, tables, and the calendar popover, with native Tauri window theme syncing and zero-flash startup.
 - In-app **About & Release Notes** dialog (`Tietoja & julkaisutiedot`) accessible from the sidebar footer version badge and the `Tiedosto` menu, displaying the installed version, `.kirja` schema version, and offline release notes.
