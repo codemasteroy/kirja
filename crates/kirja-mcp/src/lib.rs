@@ -16,17 +16,23 @@ use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate, Utc};
 use kirja_core::{
-    compute_vat_from_net, format_fi_eur, normalize_eur, parse_eur, split_gross_to_net_and_vat,
-    AccountType, PeriodStatus, ReceiptMimeType, Side, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
+    finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
+    normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType, ContactInput,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus, PeriodStatus,
+    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
     resolve_column_spec, CamtMappingRule, CsvImportDefaults,
 };
-use kirja_reports::{generate_report_json, generate_report_pdf, generate_report_text, ReportKind};
+use kirja_reports::{
+    finalize_invoice_with_pdf, generate_invoice_pdf, generate_report_json, generate_report_pdf,
+    generate_report_text, ReportKind,
+};
 use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -493,6 +499,55 @@ impl McpServer {
                     "additionalProperties": false
                 }),
             ),
+            tool_def(
+                "compute_finnish_reference",
+                "Compute a valid Finnish domestic reference number (viitenumero, 7-3-1 check digit), ISO 11649 RF creditor reference (Mod-97), and optional 54-digit Finnish virtual barcode (v4/v5).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "base": { "type": "string", "description": "Numeric base string (3-19 digits, e.g. \"1001\")." },
+                        "format": { "type": "string", "enum": ["finnish", "rf"], "description": "Reference format for virtual barcode (default: finnish)." },
+                        "iban": { "type": "string", "description": "Optional Finnish IBAN (e.g. \"FI2112345600000785\") to compute the 54-digit virtual barcode." },
+                        "amount": { "type": "string", "description": "Optional EUR amount (e.g. \"125.50\") for virtual barcode." },
+                        "due_date": { "type": "string", "description": "Optional due date (YYYY-MM-DD) for virtual barcode." }
+                    },
+                    "required": ["base"],
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "list_contacts",
+                "List saved customer contacts (asiakkaat) stored in the ledger.",
+                json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "list_invoices",
+                "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fiscal_year_id": { "type": "string" },
+                        "status": { "type": "string", "enum": ["draft", "issued", "paid", "credited"] }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "get_invoice",
+                "Fetch a single invoice with all line items, VAT breakdown, formatted Finnish/RF reference number, and 54-digit virtual barcode.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "invoice_id": { "type": "string" }
+                    },
+                    "required": ["invoice_id"],
+                    "additionalProperties": false
+                }),
+            ),
         ];
 
         if self.config.has_allowed_dirs() {
@@ -630,30 +685,96 @@ impl McpServer {
                         "additionalProperties": false
                     }),
                 ),
-            ]);
-            if allow_paths {
-                tools.push(tool_def(
-                    "export_report_pdf",
-                    "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
+                tool_def(
+                    "create_contact",
+                    "Save a reusable customer contact (asiakas) in the ledger for invoicing.",
                     json!({
                         "type": "object",
                         "properties": {
-                            "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
-                            "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." },
-                            "fiscal_year_id": { "type": "string" },
-                            "start_date": { "type": "string" },
-                            "end_date": { "type": "string" }
+                            "name": { "type": "string" },
+                            "business_id": { "type": "string" },
+                            "street_address": { "type": "string" },
+                            "postal_code": { "type": "string" },
+                            "city": { "type": "string" },
+                            "country": { "type": "string" },
+                            "email": { "type": "string" },
+                            "phone": { "type": "string" },
+                            "reference_note": { "type": "string" },
+                            "payment_terms_days": { "type": "integer" }
                         },
-                        "required": ["report_type", "output_path"],
+                        "required": ["name"],
                         "additionalProperties": false
                     }),
-                ));
+                ),
+                tool_def(
+                    "create_invoice_draft",
+                    "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI.",
+                    invoice_input_schema(),
+                ),
+                tool_def(
+                    "delete_invoice_draft",
+                    "Discard and delete a mutable draft invoice. Finalized invoices cannot be deleted.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "invoice_id": { "type": "string" }
+                        },
+                        "required": ["invoice_id"],
+                        "additionalProperties": false
+                    }),
+                ),
+            ]);
+            if allow_paths {
+                tools.extend([
+                    tool_def(
+                        "export_report_pdf",
+                        "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
+                                "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." },
+                                "fiscal_year_id": { "type": "string" },
+                                "start_date": { "type": "string" },
+                                "end_date": { "type": "string" }
+                            },
+                            "required": ["report_type", "output_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                    tool_def(
+                        "export_invoice_pdf",
+                        "Compile a Finnish invoice or credit note (with virtual barcode & vector Code 128C barcode) to an offline Typst PDF inside an --allow-dir root.",
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "invoice_id": { "type": "string" },
+                                "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." }
+                            },
+                            "required": ["invoice_id", "output_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                ]);
             }
         }
 
         if self.config.can_direct_commit() {
             let allow_paths = self.config.has_allowed_dirs();
             tools.extend([
+                tool_def(
+                    "finalize_invoice",
+                    "Finalize a draft invoice (draft -> issued), render its offline PDF with Finnish barcode, and optionally stage or commit the MY sales voucher. Requires --allow-direct-commit.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "invoice_id": { "type": "string" },
+                            "booking_mode": { "type": "string", "enum": ["stage", "commit", "none"], "description": "Default: stage" }
+                        },
+                        "required": ["invoice_id"],
+                        "additionalProperties": false
+                    }),
+                ),
                 tool_def(
                     "commit_staged_voucher",
                     "Atomically validate and promote a pending staging voucher draft (and its staged receipts) into an immutable committed voucher in the statutory ledger. Requires --allow-direct-commit.",
@@ -737,6 +858,10 @@ impl McpServer {
             "validate_voucher" => self.tool_validate_voucher(args),
             "list_staged_vouchers" => self.tool_list_staged_vouchers(args),
             "get_staged_voucher" => self.tool_get_staged_voucher(args),
+            "compute_finnish_reference" => self.tool_compute_finnish_reference(args),
+            "list_contacts" => self.tool_list_contacts(),
+            "list_invoices" => self.tool_list_invoices(args),
+            "get_invoice" => self.tool_get_invoice(args),
             "inspect_csv_statement" => self.tool_inspect_csv(args),
             "preview_csv_statement" => self.tool_preview_csv(args),
             "preview_camt053" => self.tool_preview_camt(args),
@@ -762,12 +887,32 @@ impl McpServer {
                 self.require_staging_write(name)?;
                 self.tool_delete_staged_receipt(args)
             }
+            "create_contact" => {
+                self.require_staging_write(name)?;
+                self.tool_create_contact(args)
+            }
+            "create_invoice_draft" => {
+                self.require_staging_write(name)?;
+                self.tool_create_invoice_draft(args)
+            }
+            "delete_invoice_draft" => {
+                self.require_staging_write(name)?;
+                self.tool_delete_invoice_draft(args)
+            }
             "export_report_pdf" => {
                 self.require_staging_write(name)?;
                 self.tool_export_report_pdf(args)
             }
+            "export_invoice_pdf" => {
+                self.require_staging_write(name)?;
+                self.tool_export_invoice_pdf(args)
+            }
 
             // Direct ledger commit tools
+            "finalize_invoice" => {
+                self.require_direct_commit(name)?;
+                self.tool_finalize_invoice(args)
+            }
             "commit_staged_voucher" => {
                 self.require_direct_commit(name)?;
                 self.tool_commit_staged_voucher(args)
@@ -1556,6 +1701,284 @@ impl McpServer {
         Ok(serde_json::to_value(meta)?)
     }
 
+    fn tool_compute_finnish_reference(&self, args: &Value) -> Result<Value> {
+        let base = required_str(args, "base")?;
+        let fmt_raw = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("finnish");
+        let fmt = ReferenceFormat::parse(fmt_raw)
+            .ok_or_else(|| anyhow!("invalid reference format '{fmt_raw}'; use finnish or rf"))?;
+        let fi_ref = compute_finnish_reference(base)?;
+        let rf_ref = finnish_to_rf_reference(base)?;
+        let virtual_barcode = match (opt_str(args, "iban"), opt_str(args, "amount")) {
+            (Some(iban), Some(amt_raw)) => {
+                let amt = parse_eur(&amt_raw)?;
+                let due = parse_opt_date(args, "due_date")?;
+                let active_ref = match fmt {
+                    ReferenceFormat::Finnish => fi_ref.as_str(),
+                    ReferenceFormat::Rf => rf_ref.as_str(),
+                };
+                Some(build_virtual_barcode(&iban, amt, active_ref, due)?)
+            }
+            _ => None,
+        };
+        Ok(json!({
+            "finnish_reference": fi_ref,
+            "finnish_reference_formatted": format_finnish_reference(&fi_ref),
+            "rf_reference": rf_ref,
+            "rf_reference_formatted": format_rf_reference(&rf_ref),
+            "virtual_barcode": virtual_barcode,
+            "barcode_version": virtual_barcode.as_ref().map(|_| if fmt == ReferenceFormat::Rf { 5 } else { 4 }),
+        }))
+    }
+
+    fn tool_list_contacts(&self) -> Result<Value> {
+        let store = self.open_store()?;
+        let contacts = store.list_contacts()?;
+        Ok(json!({
+            "count": contacts.len(),
+            "contacts": contacts,
+        }))
+    }
+
+    fn tool_create_contact(&self, args: &Value) -> Result<Value> {
+        let mut store = self.open_store()?;
+        let input = ContactInput {
+            name: required_str(args, "name")?.to_string(),
+            business_id: opt_str(args, "business_id"),
+            street_address: opt_str(args, "street_address"),
+            postal_code: opt_str(args, "postal_code"),
+            city: opt_str(args, "city"),
+            country: opt_str(args, "country"),
+            email: opt_str(args, "email"),
+            phone: opt_str(args, "phone"),
+            reference_note: opt_str(args, "reference_note"),
+            payment_terms_days: args.get("payment_terms_days").and_then(Value::as_i64),
+        };
+        let contact = store.create_contact(&input)?;
+        Ok(serde_json::to_value(contact)?)
+    }
+
+    fn tool_list_invoices(&self, args: &Value) -> Result<Value> {
+        let store = self.open_store()?;
+        let fy_id = opt_str(args, "fiscal_year_id");
+        let status = match opt_str(args, "status") {
+            Some(raw) => {
+                Some(InvoiceStatus::parse(&raw).ok_or_else(|| anyhow!("invalid status '{raw}'"))?)
+            }
+            None => None,
+        };
+        let invoices = store.list_invoices(fy_id.as_deref(), status)?;
+        Ok(json!({
+            "count": invoices.len(),
+            "invoices": invoices,
+        }))
+    }
+
+    fn tool_get_invoice(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let store = self.open_store()?;
+        let inv = store.get_invoice(id)?;
+        Ok(json!({
+            "formatted_reference": inv.formatted_reference(),
+            "vat_breakdown": inv.vat_breakdown(),
+            "invoice": inv,
+        }))
+    }
+
+    fn tool_create_invoice_draft(&self, args: &Value) -> Result<Value> {
+        let mut store = self.open_store()?;
+        let fys = store.list_fiscal_years()?;
+        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let org = store.organization()?;
+        let contact = match opt_str(args, "contact_id") {
+            Some(cid) => Some(store.get_contact(&cid)?),
+            None => None,
+        };
+        let buyer_name = opt_str(args, "buyer_name")
+            .or_else(|| contact.as_ref().map(|c| c.name.clone()))
+            .ok_or_else(|| anyhow!("missing 'buyer_name' (or valid 'contact_id')"))?;
+        let payment_terms_days = args
+            .get("payment_terms_days")
+            .and_then(Value::as_i64)
+            .or_else(|| contact.as_ref().and_then(|c| c.payment_terms_days))
+            .unwrap_or(org.default_payment_terms_days);
+        let issue_date =
+            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Utc::now().date_naive());
+        let due_date = parse_opt_date(args, "due_date")?
+            .unwrap_or_else(|| issue_date + Duration::days(payment_terms_days));
+        let ref_fmt = match opt_str(args, "reference_format") {
+            Some(raw) => ReferenceFormat::parse(&raw)
+                .ok_or_else(|| anyhow!("invalid reference_format '{raw}'"))?,
+            None => ReferenceFormat::Finnish,
+        };
+        let receivable_account_code = match opt_str(args, "receivable_account_code") {
+            Some(code) => code,
+            None => store.default_receivable_account()?,
+        };
+        let default_sales_acc = store.default_sales_account()?;
+        let vat_codes: std::collections::HashMap<String, kirja_core::VatCode> = store
+            .list_vat_codes()?
+            .into_iter()
+            .map(|v| (v.code.clone(), v))
+            .collect();
+
+        let raw_lines = args
+            .get("lines")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("missing required array 'lines'"))?;
+        let mut lines = Vec::with_capacity(raw_lines.len());
+        for (idx, item) in raw_lines.iter().enumerate() {
+            let desc = item
+                .get("description")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("line {} missing 'description'", idx + 1))?
+                .to_string();
+            let qty_s = item
+                .get("quantity")
+                .and_then(Value::as_str)
+                .unwrap_or("1")
+                .replace(',', ".");
+            let quantity = Decimal::from_str(&qty_s)
+                .map_err(|_| anyhow!("invalid quantity '{qty_s}' on line {}", idx + 1))?;
+            let unit = item
+                .get("unit")
+                .and_then(Value::as_str)
+                .unwrap_or("kpl")
+                .to_string();
+            let price_s = item
+                .get("unit_price_net")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("line {} missing 'unit_price_net'", idx + 1))?;
+            let unit_price_net = parse_eur(price_s)?;
+            let vat_code_opt = item
+                .get("vat_code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let vat_rate = match item
+                .get("vat_rate")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(r) => Decimal::from_str(&r.replace(',', "."))
+                    .map_err(|_| anyhow!("invalid vat_rate '{r}' on line {}", idx + 1))?,
+                None => match vat_code_opt.as_deref() {
+                    Some(vc) => vat_codes
+                        .get(vc)
+                        .map(|v| v.rate)
+                        .ok_or_else(|| anyhow!("unknown vat_code '{vc}'"))?,
+                    None => Decimal::ZERO,
+                },
+            };
+            let account_code = item
+                .get("account_code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_sales_acc)
+                .to_string();
+            lines.push(InvoiceLineInput {
+                description: desc,
+                quantity,
+                unit,
+                unit_price_net,
+                vat_code: vat_code_opt,
+                vat_rate,
+                account_code,
+            });
+        }
+
+        let inv = store.create_invoice(&InvoiceInput {
+            fiscal_year_id: fy_id,
+            invoice_number: args.get("invoice_number").and_then(Value::as_i64),
+            kind: InvoiceKind::Invoice,
+            credits_invoice_id: None,
+            contact_id: contact.as_ref().map(|c| c.id.clone()),
+            buyer_name,
+            buyer_business_id: opt_str(args, "buyer_business_id")
+                .or_else(|| contact.as_ref().and_then(|c| c.business_id.clone())),
+            buyer_address: opt_str(args, "buyer_address")
+                .or_else(|| contact.as_ref().and_then(|c| c.street_address.clone())),
+            buyer_postal_code: opt_str(args, "buyer_postal_code")
+                .or_else(|| contact.as_ref().and_then(|c| c.postal_code.clone())),
+            buyer_city: opt_str(args, "buyer_city")
+                .or_else(|| contact.as_ref().and_then(|c| c.city.clone())),
+            buyer_country: opt_str(args, "buyer_country")
+                .or_else(|| contact.as_ref().map(|c| c.country.clone())),
+            buyer_email: opt_str(args, "buyer_email")
+                .or_else(|| contact.as_ref().and_then(|c| c.email.clone())),
+            issue_date,
+            due_date,
+            delivery_date: parse_opt_date(args, "delivery_date")?,
+            payment_terms_days,
+            late_interest_pct: opt_str(args, "late_interest_pct")
+                .or_else(|| org.default_late_interest_pct.clone()),
+            our_reference: opt_str(args, "our_reference"),
+            your_reference: opt_str(args, "your_reference")
+                .or_else(|| contact.as_ref().and_then(|c| c.reference_note.clone())),
+            reference_format: ref_fmt,
+            reference_number: opt_str(args, "reference_number"),
+            receivable_account_code,
+            notes: opt_str(args, "notes"),
+            lines,
+        })?;
+        Ok(json!({
+            "formatted_reference": inv.formatted_reference(),
+            "invoice": inv,
+        }))
+    }
+
+    fn tool_delete_invoice_draft(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let mut store = self.open_store()?;
+        store.delete_invoice(id)?;
+        Ok(json!({ "deleted": true, "invoice_id": id }))
+    }
+
+    fn tool_export_invoice_pdf(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let output_raw = required_str(args, "output_path")?;
+        let output_path = self.resolve_allowed_pdf_output(output_raw)?;
+        let store = self.open_store()?;
+        let pdf_bytes = generate_invoice_pdf(&store, id)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)
+            .with_context(|| format!("failed to create PDF file '{}'", output_path.display()))?;
+        file.write_all(&pdf_bytes)?;
+        Ok(json!({
+            "invoice_id": id,
+            "output_path": output_path.display().to_string(),
+            "byte_size": pdf_bytes.len(),
+        }))
+    }
+
+    fn tool_finalize_invoice(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let booking_raw = args
+            .get("booking_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("stage");
+        let mode = InvoiceBookingMode::parse(booking_raw).ok_or_else(|| {
+            anyhow!("invalid booking_mode '{booking_raw}'; use stage, commit, or none")
+        })?;
+        let mut store = self.open_store()?;
+        let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, id, mode)?;
+        Ok(json!({
+            "formatted_reference": fin.invoice.formatted_reference(),
+            "pdf_byte_size": pdf_bytes.len(),
+            "invoice": fin.invoice,
+            "voucher": fin.voucher,
+            "staged_voucher": fin.staged_voucher,
+            "receipt": fin.receipt,
+        }))
+    }
+
     fn tool_inspect_csv(&self, args: &Value) -> Result<Value> {
         let (_canon, bytes) =
             self.read_allowed_file(required_str(args, "csv_path")?, MAX_IMPORT_FILE_BYTES)?;
@@ -1956,6 +2379,55 @@ fn canonical_receipt_extension(mime: ReceiptMimeType) -> &'static str {
         ReceiptMimeType::Jpeg => ".jpg",
         ReceiptMimeType::Png => ".png",
     }
+}
+
+fn invoice_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fiscal_year_id": { "type": "string" },
+            "invoice_number": { "type": "integer", "description": "Optional explicit sequential invoice number." },
+            "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
+            "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
+            "buyer_business_id": { "type": "string" },
+            "buyer_address": { "type": "string" },
+            "buyer_postal_code": { "type": "string" },
+            "buyer_city": { "type": "string" },
+            "buyer_country": { "type": "string" },
+            "buyer_email": { "type": "string" },
+            "issue_date": { "type": "string", "description": "YYYY-MM-DD (defaults to today)." },
+            "due_date": { "type": "string", "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days)." },
+            "delivery_date": { "type": "string" },
+            "payment_terms_days": { "type": "integer" },
+            "late_interest_pct": { "type": "string" },
+            "our_reference": { "type": "string" },
+            "your_reference": { "type": "string" },
+            "reference_format": { "type": "string", "enum": ["finnish", "rf"], "description": "Default: finnish (v4 virtual barcode); rf uses ISO 11649 (v5)." },
+            "reference_number": { "type": "string", "description": "Optional explicit reference number (auto-generated if omitted)." },
+            "receivable_account_code": { "type": "string", "description": "Defaults to 1701 (Myyntisaamiset) or 1910." },
+            "notes": { "type": "string" },
+            "lines": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "description": { "type": "string" },
+                        "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
+                        "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
+                        "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
+                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV14\", \"ALV0\")." },
+                        "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
+                        "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
+                    },
+                    "required": ["description", "unit_price_net"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["lines"],
+        "additionalProperties": false
+    })
 }
 
 fn sanitize_inline_filename(raw: &str, mime: ReceiptMimeType) -> Result<String> {
@@ -2953,5 +3425,104 @@ mod tests {
         assert_eq!(integrity["isError"], false);
         assert_eq!(integrity["structuredContent"]["ok"], true);
         assert_eq!(integrity["structuredContent"]["receipts_checked"], 3);
+    }
+
+    #[test]
+    fn mcp_invoicing_reference_draft_and_finalize_lifecycle() {
+        let (_dir, db) = create_test_ledger();
+        {
+            let mut store = LedgerStore::open(&db).unwrap();
+            store
+                .update_organization(&kirja_core::OrganizationBillingUpdate {
+                    iban: Some("FI21 1234 5600 0007 85".into()),
+                    bic: Some("NDEAFIHH".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: Vec::new(),
+        });
+
+        let calc = call_tool(
+            &mut server,
+            1,
+            "compute_finnish_reference",
+            json!({
+                "base": "123456",
+                "format": "finnish",
+                "iban": "FI21 1234 5600 0007 85",
+                "amount": "1255.50",
+                "due_date": "2026-06-30"
+            }),
+        );
+        assert_eq!(calc["isError"], false);
+        assert_eq!(calc["structuredContent"]["finnish_reference"], "1234561");
+        assert_eq!(
+            calc["structuredContent"]["virtual_barcode"],
+            "421123456000007850012555000000000000000001234561260630"
+        );
+
+        let created = call_tool(
+            &mut server,
+            2,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "issue_date": "2026-05-01",
+                "due_date": "2026-05-15",
+                "lines": [
+                    {
+                        "description": "Konsultointi",
+                        "quantity": "5",
+                        "unit": "h",
+                        "unit_price_net": "100.00",
+                        "vat_code": "ALV255"
+                    }
+                ]
+            }),
+        );
+        assert_eq!(
+            created["isError"], false,
+            "create_invoice_draft failed: {created}"
+        );
+        let inv_id = created["structuredContent"]["invoice"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // finalize_invoice is blocked without --allow-direct-commit
+        let blocked = call_tool(
+            &mut server,
+            3,
+            "finalize_invoice",
+            json!({ "invoice_id": inv_id }),
+        );
+        assert_eq!(blocked["isError"], true);
+
+        // Allowed with --allow-direct-commit
+        let mut commit_server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: Vec::new(),
+        });
+        let finalized = call_tool(
+            &mut commit_server,
+            4,
+            "finalize_invoice",
+            json!({ "invoice_id": inv_id, "booking_mode": "commit" }),
+        );
+        assert_eq!(finalized["isError"], false, "finalize failed: {finalized}");
+        assert_eq!(
+            finalized["structuredContent"]["invoice"]["status"],
+            "issued"
+        );
+        assert!(finalized["structuredContent"]["voucher"].is_object());
+        assert!(finalized["structuredContent"]["receipt"].is_object());
     }
 }

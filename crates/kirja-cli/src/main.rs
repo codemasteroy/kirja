@@ -1,11 +1,16 @@
 use std::path::{Path, PathBuf};
 
+use std::str::FromStr;
+
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_core::{
-    compute_vat_from_net, format_fi_eur, parse_eur, Account, AccountType, PeriodStatus,
-    ReceiptMimeType, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
+    finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
+    parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind,
+    InvoiceLineInput, InvoiceStatus, OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType,
+    ReferenceFormat, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
     ValidationContext, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
@@ -14,10 +19,12 @@ use kirja_import::{
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    build_alv_laskelma, generate_audit_package_zip, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
+    build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
+use rust_decimal::Decimal;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -179,6 +186,42 @@ enum Commands {
     Receipt {
         #[command(subcommand)]
         action: ReceiptCommands,
+    },
+
+    /// Show or update organization profile & seller billing details (IBAN, BIC, address, VAT ID)
+    Org {
+        #[command(subcommand)]
+        action: OrgCommands,
+    },
+
+    /// Manage saved customer contacts (asiakkaat) for invoicing
+    Contact {
+        #[command(subcommand)]
+        action: ContactCommands,
+    },
+
+    /// Create, finalize, export PDF, mark paid, or credit Finnish invoices with virtual barcode & reference number
+    Invoice {
+        #[command(subcommand)]
+        action: InvoiceCommands,
+    },
+
+    /// Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, and 54-digit virtual barcodes
+    Ref {
+        /// Numeric base (e.g. 1001 or 123456)
+        base: String,
+        /// Generate ISO 11649 RF creditor reference (v5 virtual barcode)
+        #[arg(long)]
+        rf: bool,
+        /// Optional Finnish IBAN (e.g. FI2112345600000785) to compute the 54-digit virtual barcode
+        #[arg(long)]
+        iban: Option<String>,
+        /// Optional EUR amount (e.g. 125.50) for virtual barcode
+        #[arg(long)]
+        amount: Option<String>,
+        /// Optional due date (YYYY-MM-DD) for virtual barcode
+        #[arg(long)]
+        due: Option<NaiveDate>,
     },
 
     /// Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
@@ -561,6 +604,221 @@ enum ReceiptCommands {
         id: String,
         #[arg(long)]
         output: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct OrgUpdateArgs {
+    file: PathBuf,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    business_id: Option<String>,
+    #[arg(long)]
+    domicile: Option<String>,
+    #[arg(long)]
+    street: Option<String>,
+    #[arg(long)]
+    postal_code: Option<String>,
+    #[arg(long)]
+    city: Option<String>,
+    #[arg(long)]
+    iban: Option<String>,
+    #[arg(long)]
+    bic: Option<String>,
+    #[arg(long)]
+    vat_id: Option<String>,
+    #[arg(long)]
+    vat_registered: Option<bool>,
+    #[arg(long)]
+    email: Option<String>,
+    #[arg(long)]
+    phone: Option<String>,
+    #[arg(long)]
+    payment_terms: Option<i64>,
+    #[arg(long)]
+    late_interest: Option<String>,
+    #[arg(long)]
+    invoice_footer: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum OrgCommands {
+    /// Display organization metadata and seller billing profile
+    Show {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update organization profile and seller billing details (address, IBAN, BIC, VAT ID)
+    Update(Box<OrgUpdateArgs>),
+}
+
+#[derive(Debug, Args)]
+struct ContactAddArgs {
+    file: PathBuf,
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    business_id: Option<String>,
+    #[arg(long)]
+    street: Option<String>,
+    #[arg(long)]
+    postal_code: Option<String>,
+    #[arg(long)]
+    city: Option<String>,
+    #[arg(long)]
+    country: Option<String>,
+    #[arg(long)]
+    email: Option<String>,
+    #[arg(long)]
+    phone: Option<String>,
+    #[arg(long)]
+    reference_note: Option<String>,
+    #[arg(long)]
+    payment_terms: Option<i64>,
+}
+
+#[derive(Debug, Subcommand)]
+enum ContactCommands {
+    /// List saved customer contacts
+    List {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a saved customer contact
+    Add(Box<ContactAddArgs>),
+    /// Delete a saved customer contact
+    Delete {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
+}
+
+#[derive(Debug, Args)]
+struct InvoiceCreateArgs {
+    file: PathBuf,
+    #[arg(long)]
+    fy: Option<String>,
+    /// Optional saved contact ID (populates buyer details automatically)
+    #[arg(long)]
+    contact: Option<String>,
+    /// Buyer name (required unless --contact is given)
+    #[arg(long)]
+    buyer: Option<String>,
+    #[arg(long)]
+    buyer_id: Option<String>,
+    #[arg(long)]
+    buyer_address: Option<String>,
+    #[arg(long)]
+    buyer_postal_code: Option<String>,
+    #[arg(long)]
+    buyer_city: Option<String>,
+    #[arg(long)]
+    buyer_country: Option<String>,
+    #[arg(long)]
+    buyer_email: Option<String>,
+    /// Issue date (YYYY-MM-DD, defaults to today)
+    #[arg(long)]
+    date: Option<NaiveDate>,
+    /// Due date (YYYY-MM-DD, defaults to date + payment terms)
+    #[arg(long)]
+    due: Option<NaiveDate>,
+    /// Payment terms in days (defaults to organization default, e.g. 14)
+    #[arg(long)]
+    terms: Option<i64>,
+    /// Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode)
+    #[arg(long, default_value = "finnish")]
+    ref_format: String,
+    /// Optional explicit reference number (auto-generated when omitted)
+    #[arg(long = "ref")]
+    reference: Option<String>,
+    /// Optional explicit invoice number (sequential when omitted)
+    #[arg(long)]
+    number: Option<i64>,
+    /// Receivable/bank account code (defaults to 1701 or 1910)
+    #[arg(long)]
+    receivable: Option<String>,
+    #[arg(long)]
+    our_ref: Option<String>,
+    #[arg(long)]
+    your_ref: Option<String>,
+    #[arg(long)]
+    notes: Option<String>,
+    /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+    #[arg(long = "line", required = true)]
+    lines: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum InvoiceCommands {
+    /// List invoices (optionally filtered by fiscal year or status)
+    List {
+        file: PathBuf,
+        #[arg(long)]
+        fy: Option<String>,
+        /// Filter by status: draft, issued, paid, credited
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show detailed invoice information including reference number & 54-digit virtual barcode
+    Show {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new mutable draft invoice (laskuluonnos)
+    Create(Box<InvoiceCreateArgs>),
+    /// Finalize a draft invoice (draft -> issued), render offline PDF with barcode, and optionally stage/commit MY voucher
+    Finalize {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// Bookkeeping mode: stage (default), commit, or none (PDF only)
+        #[arg(long, default_value = "stage")]
+        booking: String,
+        /// Optional path to write the rendered offline Typst PDF
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Export an invoice or credit note as an offline Typst PDF with Finnish barcode & reference number
+    Pdf {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long, short)]
+        output: PathBuf,
+    },
+    /// Mark an issued invoice as paid
+    MarkPaid {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// Payment date (YYYY-MM-DD, defaults to today)
+        #[arg(long)]
+        date: Option<NaiveDate>,
+    },
+    /// Create a draft credit note (hyvityslasku) reversing an issued or paid invoice
+    Credit {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        date: Option<NaiveDate>,
+        #[arg(long)]
+        notes: Option<String>,
+    },
+    /// Delete a draft invoice (finalized invoices cannot be deleted)
+    Delete {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
     },
 }
 
@@ -1688,6 +1946,442 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })?;
             }
         }
+
+        Commands::Org { action } => match action {
+            OrgCommands::Show { file, json } => {
+                let store = LedgerStore::open(&file)?;
+                let org = store.organization()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&org)?);
+                } else {
+                    println!("Organization: {}", org.name);
+                    if let Some(ref y) = org.business_id {
+                        println!("Y-tunnus:     {y}");
+                    }
+                    if let Some(ref v) = org.vat_id {
+                        println!("ALV-tunnus:   {v}");
+                    }
+                    println!(
+                        "ALV-rek.:     {}",
+                        if org.vat_registered { "Kyllä" } else { "Ei" }
+                    );
+                    if let Some(ref s) = org.street_address {
+                        println!("Address:      {s}");
+                    }
+                    if org.postal_code.is_some() || org.city.is_some() || org.domicile.is_some() {
+                        println!(
+                            "City:         {} {}",
+                            org.postal_code.as_deref().unwrap_or(""),
+                            org.city
+                                .as_deref()
+                                .or(org.domicile.as_deref())
+                                .unwrap_or("")
+                        );
+                    }
+                    println!(
+                        "IBAN:         {}",
+                        org.iban.as_deref().unwrap_or("(not set)")
+                    );
+                    if let Some(ref bic) = org.bic {
+                        println!("BIC:          {bic}");
+                    }
+                    println!("Terms:        {} days", org.default_payment_terms_days);
+                    if let Some(ref li) = org.default_late_interest_pct {
+                        println!("Late int.:    {li} %");
+                    }
+                }
+            }
+            OrgCommands::Update(args) => {
+                let OrgUpdateArgs {
+                    file,
+                    name,
+                    business_id,
+                    domicile,
+                    street,
+                    postal_code,
+                    city,
+                    iban,
+                    bic,
+                    vat_id,
+                    vat_registered,
+                    email,
+                    phone,
+                    payment_terms,
+                    late_interest,
+                    invoice_footer,
+                } = *args;
+                let mut store = LedgerStore::open(&file)?;
+                let updated = store.update_organization(&OrganizationBillingUpdate {
+                    name,
+                    business_id,
+                    domicile,
+                    street_address: street,
+                    postal_code,
+                    city,
+                    iban,
+                    bic,
+                    vat_id,
+                    vat_registered,
+                    email,
+                    phone,
+                    default_payment_terms_days: payment_terms,
+                    default_late_interest_pct: late_interest,
+                    invoice_footer,
+                })?;
+                println!(
+                    "Updated organization '{}' (IBAN: {}, terms: {} d)",
+                    updated.name,
+                    updated.iban.as_deref().unwrap_or("—"),
+                    updated.default_payment_terms_days
+                );
+            }
+        },
+
+        Commands::Contact { action } => match action {
+            ContactCommands::List { file, json } => {
+                let store = LedgerStore::open(&file)?;
+                let contacts = store.list_contacts()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&contacts)?);
+                } else if contacts.is_empty() {
+                    println!("No saved contacts.");
+                } else {
+                    for c in contacts {
+                        println!(
+                            "{}  {:<28} {:<12} {}",
+                            c.id,
+                            c.name,
+                            c.business_id.as_deref().unwrap_or("—"),
+                            c.city.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+            }
+            ContactCommands::Add(args) => {
+                let ContactAddArgs {
+                    file,
+                    name,
+                    business_id,
+                    street,
+                    postal_code,
+                    city,
+                    country,
+                    email,
+                    phone,
+                    reference_note,
+                    payment_terms,
+                } = *args;
+                let mut store = LedgerStore::open(&file)?;
+                let c = store.create_contact(&ContactInput {
+                    name,
+                    business_id,
+                    street_address: street,
+                    postal_code,
+                    city,
+                    country,
+                    email,
+                    phone,
+                    reference_note,
+                    payment_terms_days: payment_terms,
+                })?;
+                println!("Created contact '{}' [id={}]", c.name, c.id);
+            }
+            ContactCommands::Delete { file, id } => {
+                let mut store = LedgerStore::open(&file)?;
+                store.delete_contact(&id)?;
+                println!("Deleted contact '{id}'.");
+            }
+        },
+
+        Commands::Invoice { action } => match action {
+            InvoiceCommands::List {
+                file,
+                fy,
+                status,
+                json,
+            } => {
+                let store = LedgerStore::open(&file)?;
+                let st = match status.as_deref() {
+                    Some(raw) => Some(InvoiceStatus::parse(raw).ok_or_else(|| {
+                        anyhow!("unknown invoice status '{raw}'; use draft|issued|paid|credited")
+                    })?),
+                    None => None,
+                };
+                let invoices = store.list_invoices(fy.as_deref(), st)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&invoices)?);
+                } else if invoices.is_empty() {
+                    println!("No invoices found.");
+                } else {
+                    for inv in invoices {
+                        println!(
+                            "#{:<5} [{:<8}] {} -> {}  {:<24} {:>11} EUR  ref={}  [id={}]",
+                            inv.invoice_number,
+                            inv.status.as_str(),
+                            inv.issue_date,
+                            inv.due_date,
+                            inv.buyer_name,
+                            format_fi_eur(inv.total_gross),
+                            inv.formatted_reference(),
+                            inv.id
+                        );
+                    }
+                }
+            }
+
+            InvoiceCommands::Show { file, id, json } => {
+                let store = LedgerStore::open(&file)?;
+                let inv = store.get_invoice(&id)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&inv)?);
+                } else {
+                    println!("{} [{}]", inv.display_title(), inv.status.as_str());
+                    println!("ID:         {}", inv.id);
+                    println!("Buyer:      {}", inv.buyer_name);
+                    println!(
+                        "Dates:      {} -> {} ({} d)",
+                        inv.issue_date, inv.due_date, inv.payment_terms_days
+                    );
+                    println!("Reference:  {}", inv.formatted_reference());
+                    if let Some(ref bc) = inv.virtual_barcode {
+                        println!("Barcode:    {bc}");
+                    }
+                    println!(
+                        "Totals:     net {} EUR + VAT {} EUR = {} EUR",
+                        format_fi_eur(inv.subtotal_net),
+                        format_fi_eur(inv.total_vat),
+                        format_fi_eur(inv.total_gross)
+                    );
+                    for l in &inv.lines {
+                        println!(
+                            "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]",
+                            l.line_no,
+                            l.description,
+                            l.quantity,
+                            l.unit,
+                            format_fi_eur(l.unit_price_net),
+                            l.vat_rate,
+                            format_fi_eur(l.line_gross),
+                            l.account_code
+                        );
+                    }
+                }
+            }
+
+            InvoiceCommands::Create(args) => {
+                let InvoiceCreateArgs {
+                    file,
+                    fy,
+                    contact,
+                    buyer,
+                    buyer_id,
+                    buyer_address,
+                    buyer_postal_code,
+                    buyer_city,
+                    buyer_country,
+                    buyer_email,
+                    date,
+                    due,
+                    terms,
+                    ref_format,
+                    reference,
+                    number,
+                    receivable,
+                    our_ref,
+                    your_ref,
+                    notes,
+                    lines,
+                } = *args;
+                let mut store = LedgerStore::open(&file)?;
+                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let org = store.organization()?;
+                let loaded_contact = match contact.as_deref() {
+                    Some(cid) => Some(store.get_contact(cid)?),
+                    None => None,
+                };
+
+                let buyer_name = buyer
+                    .or_else(|| loaded_contact.as_ref().map(|c| c.name.clone()))
+                    .ok_or_else(|| anyhow!("specify --buyer <NAME> or --contact <ID>"))?;
+
+                let payment_terms_days = terms
+                    .or_else(|| loaded_contact.as_ref().and_then(|c| c.payment_terms_days))
+                    .unwrap_or(org.default_payment_terms_days);
+                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let due_date =
+                    due.unwrap_or_else(|| issue_date + Duration::days(payment_terms_days));
+                let parsed_ref_format = ReferenceFormat::parse(&ref_format).ok_or_else(|| {
+                    anyhow!("invalid --ref-format '{ref_format}'; use finnish or rf")
+                })?;
+
+                let vat_codes: std::collections::HashMap<String, kirja_core::VatCode> = store
+                    .list_vat_codes()?
+                    .into_iter()
+                    .map(|v| (v.code.clone(), v))
+                    .collect();
+                let default_sales_acc = store.default_sales_account()?;
+                let receivable_account_code = match receivable {
+                    Some(code) => code,
+                    None => store.default_receivable_account()?,
+                };
+
+                let mut parsed_lines = Vec::with_capacity(lines.len());
+                for raw in &lines {
+                    parsed_lines.push(parse_invoice_line_arg(
+                        raw,
+                        &vat_codes,
+                        &default_sales_acc,
+                        org.vat_registered,
+                    )?);
+                }
+
+                let inv = store.create_invoice(&InvoiceInput {
+                    fiscal_year_id: fy_id,
+                    invoice_number: number,
+                    kind: InvoiceKind::Invoice,
+                    credits_invoice_id: None,
+                    contact_id: loaded_contact.as_ref().map(|c| c.id.clone()),
+                    buyer_name,
+                    buyer_business_id: buyer_id
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.business_id.clone())),
+                    buyer_address: buyer_address.or_else(|| {
+                        loaded_contact
+                            .as_ref()
+                            .and_then(|c| c.street_address.clone())
+                    }),
+                    buyer_postal_code: buyer_postal_code
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.postal_code.clone())),
+                    buyer_city: buyer_city
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.city.clone())),
+                    buyer_country: buyer_country
+                        .or_else(|| loaded_contact.as_ref().map(|c| c.country.clone())),
+                    buyer_email: buyer_email
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.email.clone())),
+                    issue_date,
+                    due_date,
+                    delivery_date: Some(issue_date),
+                    payment_terms_days,
+                    late_interest_pct: org.default_late_interest_pct.clone(),
+                    our_reference: our_ref,
+                    your_reference: your_ref.or_else(|| {
+                        loaded_contact
+                            .as_ref()
+                            .and_then(|c| c.reference_note.clone())
+                    }),
+                    reference_format: parsed_ref_format,
+                    reference_number: reference,
+                    receivable_account_code,
+                    notes,
+                    lines: parsed_lines,
+                })?;
+                println!(
+                    "Created draft {} for {} — total {} EUR, ref {} [id={}]",
+                    inv.display_title(),
+                    inv.buyer_name,
+                    format_fi_eur(inv.total_gross),
+                    inv.formatted_reference(),
+                    inv.id
+                );
+                if let Some(ref bc) = inv.virtual_barcode {
+                    println!("Virtual barcode: {bc}");
+                }
+            }
+
+            InvoiceCommands::Finalize {
+                file,
+                id,
+                booking,
+                output,
+            } => {
+                let mode = InvoiceBookingMode::parse(&booking).ok_or_else(|| {
+                    anyhow!("invalid --booking '{booking}'; use stage, commit, or none")
+                })?;
+                let mut store = LedgerStore::open(&file)?;
+                let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
+                if let Some(out_path) = output {
+                    std::fs::write(&out_path, &pdf_bytes)?;
+                    println!(
+                        "Wrote invoice PDF ({} bytes) -> {}",
+                        pdf_bytes.len(),
+                        out_path.display()
+                    );
+                }
+                println!(
+                    "Finalized {} (ref {}, total {} EUR)",
+                    fin.invoice.display_title(),
+                    fin.invoice.formatted_reference(),
+                    format_fi_eur(fin.invoice.total_gross)
+                );
+                if let Some(ref v) = fin.voucher {
+                    println!("Committed voucher {} [id={}]", v.display_number(), v.id);
+                } else if let Some(ref sv) = fin.staged_voucher {
+                    println!(
+                        "Created pending staging draft ({}) [id={}]",
+                        sv.series_code, sv.id
+                    );
+                }
+            }
+
+            InvoiceCommands::Pdf { file, id, output } => {
+                let store = LedgerStore::open(&file)?;
+                let pdf = generate_invoice_pdf(&store, &id)?;
+                std::fs::write(&output, &pdf)?;
+                println!(
+                    "Wrote offline invoice PDF ({} bytes) -> {}",
+                    pdf.len(),
+                    output.display()
+                );
+            }
+
+            InvoiceCommands::MarkPaid { file, id, date } => {
+                let mut store = LedgerStore::open(&file)?;
+                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let inv = store.mark_invoice_paid(&id, paid_at)?;
+                println!("Marked {} paid on {}.", inv.display_title(), paid_at);
+            }
+
+            InvoiceCommands::Credit {
+                file,
+                id,
+                date,
+                notes,
+            } => {
+                let mut store = LedgerStore::open(&file)?;
+                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let cn = store.create_credit_note_draft(&id, issue_date, notes)?;
+                println!(
+                    "Created draft {} reversing '{}' [id={}]",
+                    cn.display_title(),
+                    id,
+                    cn.id
+                );
+            }
+
+            InvoiceCommands::Delete { file, id } => {
+                let mut store = LedgerStore::open(&file)?;
+                store.delete_invoice(&id)?;
+                println!("Deleted draft invoice '{id}'.");
+            }
+        },
+
+        Commands::Ref {
+            base,
+            rf,
+            iban,
+            amount,
+            due,
+        } => {
+            let fi_ref = compute_finnish_reference(&base)?;
+            let rf_ref = finnish_to_rf_reference(&base)?;
+            println!("Finnish ref:     {}", format_finnish_reference(&fi_ref));
+            println!("ISO 11649 RF:    {}", format_rf_reference(&rf_ref));
+            if let (Some(iban_raw), Some(amt_raw)) = (iban.as_deref(), amount.as_deref()) {
+                let eur = parse_eur(amt_raw)?;
+                let active_ref = if rf { &rf_ref } else { &fi_ref };
+                let bc = build_virtual_barcode(iban_raw, eur, active_ref, due)?;
+                println!("Virtual barcode: {bc} (v{})", if rf { 5 } else { 4 });
+            }
+        }
     }
     Ok(())
 }
@@ -1744,6 +2438,67 @@ fn parse_line_spec(
     }
 
     Ok(line)
+}
+
+fn parse_invoice_line_arg(
+    raw: &str,
+    vat_codes: &std::collections::HashMap<String, kirja_core::VatCode>,
+    default_sales_acc: &str,
+    vat_registered: bool,
+) -> Result<InvoiceLineInput> {
+    // Format: DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]
+    let parts: Vec<&str> = raw.split('|').collect();
+    if parts.len() < 4 || parts.len() > 6 {
+        bail!(
+            "invalid --line '{raw}'; expected DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]"
+        );
+    }
+    let description = parts[0].trim().to_string();
+    let qty_clean = parts[1].trim().replace(',', ".");
+    let quantity = Decimal::from_str(&qty_clean)
+        .map_err(|_| anyhow!("invalid quantity '{}' in --line '{raw}'", parts[1]))?;
+    let unit = parts[2].trim().to_string();
+    let unit_price_net = parse_eur(parts[3])?;
+
+    let (vat_code, vat_rate) = match parts.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(vc_raw) => {
+            if let Some(vc) = vat_codes.get(vc_raw) {
+                (Some(vc.code.clone()), vc.rate)
+            } else {
+                let rate_clean = vc_raw.trim_end_matches('%').trim().replace(',', ".");
+                let parsed_rate = Decimal::from_str(&rate_clean).map_err(|_| {
+                    anyhow!("unknown VAT code or rate '{vc_raw}' in --line '{raw}'")
+                })?;
+                (None, parsed_rate)
+            }
+        }
+        None => {
+            if vat_registered && vat_codes.contains_key("ALV255") {
+                (Some("ALV255".to_string()), vat_codes["ALV255"].rate)
+            } else if vat_codes.contains_key("VEROTON") {
+                (Some("VEROTON".to_string()), Decimal::ZERO)
+            } else {
+                (None, Decimal::ZERO)
+            }
+        }
+    };
+
+    let account_code = parts
+        .get(5)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_sales_acc)
+        .to_string();
+
+    Ok(InvoiceLineInput {
+        description,
+        quantity,
+        unit,
+        unit_price_net,
+        vat_code,
+        vat_rate,
+        account_code,
+    })
 }
 
 fn read_receipt_for_cli(path: &Path) -> Result<(String, ReceiptMimeType, Vec<u8>)> {

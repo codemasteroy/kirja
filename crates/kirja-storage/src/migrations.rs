@@ -478,7 +478,178 @@ BEGIN
 END;
 "#;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+/// Schema version 4: seller billing profile fields on `organization`, saved `contacts`,
+/// and Finnish invoicing tables (`invoices`, `invoice_lines`) with immutability guards
+/// protecting finalized invoices.
+const MIGRATION_V4_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    business_id TEXT,
+    street_address TEXT,
+    postal_code TEXT,
+    city TEXT,
+    country TEXT NOT NULL DEFAULT 'Suomi',
+    email TEXT,
+    phone TEXT,
+    reference_note TEXT,
+    payment_terms_days INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts (name);
+
+CREATE TABLE IF NOT EXISTS invoices (
+    id TEXT PRIMARY KEY,
+    fiscal_year_id TEXT NOT NULL REFERENCES fiscal_years(id),
+    invoice_number INTEGER NOT NULL UNIQUE CHECK (invoice_number >= 1),
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'issued', 'paid', 'credited')),
+    kind TEXT NOT NULL DEFAULT 'invoice' CHECK (kind IN ('invoice', 'credit_note')),
+    credits_invoice_id TEXT REFERENCES invoices(id),
+    contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+    buyer_name TEXT NOT NULL,
+    buyer_business_id TEXT,
+    buyer_address TEXT,
+    buyer_postal_code TEXT,
+    buyer_city TEXT,
+    buyer_country TEXT,
+    buyer_email TEXT,
+    issue_date TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    delivery_date TEXT,
+    payment_terms_days INTEGER NOT NULL DEFAULT 14,
+    late_interest_pct TEXT,
+    our_reference TEXT,
+    your_reference TEXT,
+    reference_format TEXT NOT NULL DEFAULT 'finnish' CHECK (reference_format IN ('finnish', 'rf')),
+    reference_number TEXT NOT NULL,
+    virtual_barcode TEXT,
+    receivable_account_code TEXT NOT NULL,
+    notes TEXT,
+    voucher_id TEXT REFERENCES vouchers(id),
+    staged_voucher_id TEXT REFERENCES staged_vouchers(id) ON DELETE SET NULL,
+    receipt_id TEXT REFERENCES receipts(id),
+    subtotal_net TEXT NOT NULL,
+    total_vat TEXT NOT NULL,
+    total_gross TEXT NOT NULL,
+    issued_at TEXT,
+    paid_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoices_fy_status
+    ON invoices (fiscal_year_id, status, issue_date);
+
+CREATE INDEX IF NOT EXISTS idx_invoices_reference
+    ON invoices (reference_number);
+
+CREATE TABLE IF NOT EXISTS invoice_lines (
+    id TEXT PRIMARY KEY,
+    invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL CHECK (line_no >= 1),
+    description TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    unit_price_net TEXT NOT NULL,
+    vat_code TEXT REFERENCES vat_codes(code),
+    vat_rate TEXT NOT NULL,
+    account_code TEXT NOT NULL REFERENCES accounts(code),
+    line_net TEXT NOT NULL,
+    line_vat TEXT NOT NULL,
+    line_gross TEXT NOT NULL,
+    UNIQUE (invoice_id, line_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoice_lines_inv
+    ON invoice_lines (invoice_id, line_no);
+
+CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_no_delete
+BEFORE DELETE ON invoices
+WHEN OLD.status != 'draft'
+BEGIN
+    SELECT RAISE(ABORT, 'Finalized invoices cannot be deleted; create a credit note instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_no_mutate
+BEFORE UPDATE ON invoices
+WHEN OLD.status != 'draft'
+ AND (
+    OLD.invoice_number != NEW.invoice_number
+    OR OLD.kind != NEW.kind
+    OR OLD.buyer_name != NEW.buyer_name
+    OR OLD.issue_date != NEW.issue_date
+    OR OLD.due_date != NEW.due_date
+    OR OLD.reference_number != NEW.reference_number
+    OR OLD.subtotal_net != NEW.subtotal_net
+    OR OLD.total_vat != NEW.total_vat
+    OR OLD.total_gross != NEW.total_gross
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_issued_no_insert
+BEFORE INSERT ON invoice_lines
+WHEN EXISTS (SELECT 1 FROM invoices WHERE id = NEW.invoice_id AND status != 'draft')
+BEGIN
+    SELECT RAISE(ABORT, 'Lines cannot be added to a finalized invoice');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_issued_no_update
+BEFORE UPDATE ON invoice_lines
+WHEN EXISTS (SELECT 1 FROM invoices WHERE id = OLD.invoice_id AND status != 'draft')
+BEGIN
+    SELECT RAISE(ABORT, 'Lines of a finalized invoice are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_issued_no_delete
+BEFORE DELETE ON invoice_lines
+WHEN EXISTS (SELECT 1 FROM invoices WHERE id = OLD.invoice_id AND status != 'draft')
+BEGIN
+    SELECT RAISE(ABORT, 'Lines of a finalized invoice cannot be deleted');
+END;
+"#;
+
+const ORG_V4_COLUMNS: &[(&str, &str)] = &[
+    ("street_address", "TEXT"),
+    ("postal_code", "TEXT"),
+    ("city", "TEXT"),
+    ("iban", "TEXT"),
+    ("bic", "TEXT"),
+    ("vat_id", "TEXT"),
+    (
+        "vat_registered",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (vat_registered IN (0, 1))",
+    ),
+    ("email", "TEXT"),
+    ("phone", "TEXT"),
+    ("default_payment_terms_days", "INTEGER NOT NULL DEFAULT 14"),
+    ("default_late_interest_pct", "TEXT"),
+    ("invoice_footer", "TEXT"),
+];
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    col_name: &str,
+    col_def: &str,
+) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let existing: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !existing.iter().any(|c| c == col_name) {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -544,6 +715,26 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v3_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    for &(col_name, col_def) in ORG_V4_COLUMNS {
+        add_column_if_missing(conn, "organization", col_name, col_def)?;
+    }
+    conn.execute_batch(MIGRATION_V4_TABLES)?;
+
+    let v4_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v4_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }

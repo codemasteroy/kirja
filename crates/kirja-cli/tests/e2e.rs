@@ -787,3 +787,164 @@ fn cli_rental_template_and_account_add_update_workflow() {
         .unwrap();
     assert!(check_out.status.success());
 }
+
+#[test]
+fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("invoicing.kirja");
+
+    // 1. Offline reference & virtual barcode calculator
+    let ref_out = kirja_bin()
+        .args([
+            "ref",
+            "123456",
+            "--iban",
+            "FI21 1234 5600 0007 85",
+            "--amount",
+            "1255.50",
+            "--due",
+            "2026-06-30",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ref_out.status.success(),
+        "ref failed: {}",
+        String::from_utf8_lossy(&ref_out.stderr)
+    );
+    let ref_stdout = String::from_utf8_lossy(&ref_out.stdout);
+    assert!(ref_stdout.contains("12 34561"));
+    assert!(ref_stdout.contains("421123456000007850012555000000000000000001234561260630"));
+
+    // 2. Init ledger + configure seller IBAN/address
+    let init_out = kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "Laskutus Oy",
+            "--business-id",
+            "1234567-8",
+            "--domicile",
+            "Helsinki",
+            "--template",
+            "liikekirjuri",
+            "--fy-name",
+            "Tilikausi 2026",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap();
+    assert!(init_out.status.success());
+
+    let org_out = kirja_bin()
+        .args([
+            "org",
+            "update",
+            db.to_str().unwrap(),
+            "--iban",
+            "FI21 1234 5600 0007 85",
+            "--bic",
+            "NDEAFIHH",
+            "--street",
+            "Esimerkkikatu 10",
+            "--postal-code",
+            "00100",
+            "--city",
+            "Helsinki",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        org_out.status.success(),
+        "org update failed: {}",
+        String::from_utf8_lossy(&org_out.stderr)
+    );
+
+    // 3. Create draft invoice
+    let create_out = kirja_bin()
+        .args([
+            "invoice",
+            "create",
+            db.to_str().unwrap(),
+            "--buyer",
+            "Asiakas Oy",
+            "--buyer-id",
+            "2345678-9",
+            "--date",
+            "2026-05-01",
+            "--due",
+            "2026-05-15",
+            "--line",
+            "Konsultointi|10|h|100.00|ALV255|3000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create_out.status.success(),
+        "invoice create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+    let create_stdout = String::from_utf8_lossy(&create_out.stdout);
+    assert!(create_stdout.contains("10016"));
+    assert!(create_stdout.contains("1 255,00"));
+    let inv_id = create_stdout
+        .split("[id=")
+        .nth(1)
+        .and_then(|s| s.split(']').next())
+        .expect("invoice id in output")
+        .to_string();
+
+    // 4. Finalize invoice -> commit MY voucher + export offline PDF with barcode
+    let pdf_path = dir.path().join("lasku-1001.pdf");
+    let fin_out = kirja_bin()
+        .args([
+            "invoice",
+            "finalize",
+            db.to_str().unwrap(),
+            "--id",
+            &inv_id,
+            "--booking",
+            "commit",
+            "--output",
+            pdf_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fin_out.status.success(),
+        "invoice finalize failed: {}",
+        String::from_utf8_lossy(&fin_out.stderr)
+    );
+    let pdf_bytes = std::fs::read(&pdf_path).unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-"));
+    assert!(pdf_bytes.len() > 3000);
+
+    // 5. Mark paid & check full Kirjanpitolaki integrity
+    let paid_out = kirja_bin()
+        .args([
+            "invoice",
+            "mark-paid",
+            db.to_str().unwrap(),
+            "--id",
+            &inv_id,
+            "--date",
+            "2026-05-10",
+        ])
+        .output()
+        .unwrap();
+    assert!(paid_out.status.success());
+
+    let check_out = kirja_bin()
+        .args(["check", db.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        check_out.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+}

@@ -658,3 +658,393 @@ pub fn render_voucher_pdf(input: &SingleVoucherPdfInput<'_>) -> Result<Vec<u8>, 
 
     compile_typst_to_pdf(doc)
 }
+
+/// Format a decimal quantity or VAT rate cleanly in Finnish style (comma decimal separator,
+/// trimming unnecessary trailing zeros while keeping at least integer precision).
+fn format_fi_number(d: rust_decimal::Decimal) -> String {
+    let norm = d.normalize();
+    norm.to_string().replace('.', ",")
+}
+
+/// Convert integer barcode modules at exact `0.25 mm` per module into a millimeter string
+/// using pure integer arithmetic (zero floating-point).
+fn format_quarter_mm(modules: u32) -> String {
+    format!("{}.{:02}mm", modules / 4, (modules % 4) * 25)
+}
+
+/// Render a Finnish standard sales invoice (*Lasku*) or credit note (*Hyvityslasku*) PDF
+/// completely offline via embedded Typst, including *ALV-erittely*, *Tilisiirtolomake*,
+/// copy-pasteable 54-digit *Virtuaaliviivakoodi*, and a vector ISO/IEC 15417 Code 128 Set C barcode.
+pub fn render_invoice_pdf(
+    org: &kirja_core::Organization,
+    invoice: &kirja_core::Invoice,
+) -> Result<Vec<u8>, ReportError> {
+    use kirja_core::{
+        build_virtual_barcode, derive_fi_vat_id, encode_code128c, format_iban, InvoiceKind,
+        InvoiceStatus,
+    };
+
+    let is_credit = invoice.kind == InvoiceKind::CreditNote;
+    let sign_amount = |amt: rust_decimal::Decimal| -> String {
+        if is_credit && !amt.is_zero() {
+            format_fi_eur(-amt)
+        } else {
+            format_fi_eur(amt)
+        }
+    };
+
+    let doc_title = if is_credit { "HYVITYSLASKU" } else { "LASKU" };
+    let draft_badge = if invoice.status == InvoiceStatus::Draft {
+        " #box(fill: rgb(\"#fef3c7\"), inset: (x: 5pt, y: 2pt), radius: 2pt)[#text(size: 8pt, weight: \"bold\", fill: rgb(\"#92400e\"))[LUONNOS]]"
+    } else {
+        ""
+    };
+
+    // Build seller address & legal identifiers
+    let mut seller_lines: Vec<String> = Vec::new();
+    if let Some(ref addr) = org.street_address {
+        seller_lines.push(esc(addr));
+    }
+    let postal_city = match (
+        &org.postal_code,
+        org.city.as_ref().or(org.domicile.as_ref()),
+    ) {
+        (Some(pc), Some(c)) => Some(format!("{pc} {c}")),
+        (None, Some(c)) => Some(c.clone()),
+        (Some(pc), None) => Some(pc.clone()),
+        (None, None) => None,
+    };
+    if let Some(pc_city) = postal_city {
+        seller_lines.push(esc(&pc_city));
+    }
+    if let Some(ref y) = org.business_id {
+        seller_lines.push(format!("Y-tunnus: {}", esc(y)));
+    }
+    let effective_vat_id = org.vat_id.clone().or_else(|| {
+        if org.vat_registered {
+            org.business_id.as_deref().and_then(derive_fi_vat_id)
+        } else {
+            None
+        }
+    });
+    if org.vat_registered {
+        if let Some(ref vid) = effective_vat_id {
+            seller_lines.push(format!("ALV-tunnus: {} (ALV-rek.)", esc(vid)));
+        } else {
+            seller_lines.push("ALV-rekisterissä".to_string());
+        }
+    } else {
+        seller_lines.push("Ei arvonlisäverovelvollinen".to_string());
+    }
+    if let Some(ref email) = org.email {
+        seller_lines.push(esc(email));
+    }
+    if let Some(ref phone) = org.phone {
+        seller_lines.push(format!("Puh. {}", esc(phone)));
+    }
+
+    // Build buyer address block
+    let mut buyer_lines: Vec<String> = vec![format!("*{}*", esc(&invoice.buyer_name))];
+    if let Some(ref bid) = invoice.buyer_business_id {
+        buyer_lines.push(format!("Y-tunnus: {}", esc(bid)));
+    }
+    if let Some(ref addr) = invoice.buyer_address {
+        buyer_lines.push(esc(addr));
+    }
+    let buyer_pc_city = match (&invoice.buyer_postal_code, &invoice.buyer_city) {
+        (Some(pc), Some(c)) => Some(format!("{pc} {c}")),
+        (None, Some(c)) => Some(c.clone()),
+        (Some(pc), None) => Some(pc.clone()),
+        (None, None) => None,
+    };
+    if let Some(pc_city) = buyer_pc_city {
+        buyer_lines.push(esc(&pc_city));
+    }
+    if let Some(ref country) = invoice.buyer_country {
+        if !country.eq_ignore_ascii_case("suomi") && !country.eq_ignore_ascii_case("finland") {
+            buyer_lines.push(esc(country));
+        }
+    }
+
+    let payment_terms_label = if invoice.payment_terms_days == 0 {
+        "Heti".to_string()
+    } else {
+        format!("{} pv netto", invoice.payment_terms_days)
+    };
+    let formatted_ref = invoice.formatted_reference();
+
+    // Compute or reuse virtual barcode for payable invoices
+    let virtual_barcode = if !is_credit && invoice.total_gross > rust_decimal::Decimal::ZERO {
+        invoice.virtual_barcode.clone().or_else(|| {
+            org.iban.as_deref().and_then(|iban| {
+                build_virtual_barcode(
+                    iban,
+                    invoice.total_gross,
+                    &invoice.reference_number,
+                    Some(invoice.due_date),
+                )
+                .ok()
+            })
+        })
+    } else {
+        None
+    };
+
+    let mut doc = String::with_capacity(8192);
+    let _ = writeln!(
+        doc,
+        r#"#set page(
+  paper: "a4",
+  margin: (top: 16mm, bottom: 14mm, left: 16mm, right: 16mm),
+)
+#set text(font: "New Computer Modern", size: 9pt, lang: "fi")
+#set par(leading: 0.55em)
+
+#grid(
+  columns: (1fr, 1fr),
+  gutter: 14pt,
+  [
+    #text(size: 14pt, weight: "bold")[{seller_name}] \
+    #v(2pt)
+    #text(size: 8.5pt, fill: luma(65))[{seller_block}]
+  ],
+  align(right)[
+    #text(size: 16pt, weight: "bold", tracking: 0.5pt)[{doc_title}]{draft_badge} \
+    #v(4pt)
+    #table(
+      columns: (auto, auto),
+      align: (right, right),
+      stroke: none,
+      inset: (x: 4pt, y: 2pt),
+      [*Laskun numero:*], [*{inv_no}*],
+      [*Päivämäärä:*], [{issue_date}],
+      [*Eräpäivä:*], [*{due_date}*],
+      [*Maksuehto:*], [{terms}],
+      [*Viitenumero:*], [#raw("{ref_disp}")],
+"#,
+        seller_name = esc(&org.name),
+        seller_block = seller_lines.join(" \\ "),
+        doc_title = doc_title,
+        draft_badge = draft_badge,
+        inv_no = invoice.invoice_number,
+        issue_date = invoice.issue_date.format("%d.%m.%Y"),
+        due_date = invoice.due_date.format("%d.%m.%Y"),
+        terms = esc(&payment_terms_label),
+        ref_disp = esc_typst_string(&formatted_ref),
+    );
+
+    if let Some(d) = invoice.delivery_date {
+        let _ = writeln!(doc, "      [*Toimituspäivä:*], [{}],", d.format("%d.%m.%Y"));
+    }
+    if let Some(ref our_ref) = invoice.our_reference {
+        let _ = writeln!(doc, "      [*Viitteemme:*], [{}],", esc(our_ref));
+    }
+    if let Some(ref your_ref) = invoice.your_reference {
+        let _ = writeln!(doc, "      [*Viitteenne:*], [{}],", esc(your_ref));
+    }
+    if let Some(ref rate) = invoice.late_interest_pct {
+        if !is_credit {
+            let _ = writeln!(
+                doc,
+                "      [*Viivästyskorko:*], [{} %],",
+                esc(&rate.replace('.', ","))
+            );
+        }
+    }
+
+    let _ = writeln!(
+        doc,
+        r#"    )
+  ]
+)
+
+#v(10pt)
+#rect(width: 56%, inset: 8pt, radius: 2pt, fill: luma(250), stroke: 0.4pt + luma(210))[
+  #text(size: 7.5pt, weight: "bold", fill: luma(100))[LASKUTUSOSOITE] \
+  #v(2pt)
+  {buyer_block}
+]
+
+#v(12pt)
+#table(
+  columns: (38%, 9%, 8%, 13%, 8%, 12%, 12%),
+  align: (left, right, left, right, right, right, right),
+  stroke: (x: none, y: 0.4pt + luma(215)),
+  inset: (x: 4pt, y: 5pt),
+  table.header(
+    [*Kuvaus*], [*Määrä*], [*Yks.*], [*à-hinta*], [*ALV %*], [*Veroton €*], [*Yhteensä €*]
+  ),
+"#,
+        buyer_block = buyer_lines.join(" \\ "),
+    );
+
+    for line in &invoice.lines {
+        let _ = writeln!(
+            doc,
+            "  [{}], [{}], [{}], [{}], [{} %], [{}], [{}],",
+            esc(&line.description),
+            esc(&format_fi_number(line.quantity)),
+            esc(&line.unit),
+            esc(&format_fi_eur(line.unit_price_net)),
+            esc(&format_fi_number(line.vat_rate)),
+            esc(&sign_amount(line.line_net)),
+            esc(&sign_amount(line.line_gross)),
+        );
+    }
+
+    doc.push_str(")\n#v(10pt)\n");
+
+    let mut notes_parts: Vec<String> = Vec::new();
+    if let Some(ref n) = invoice.notes {
+        notes_parts.push(format!("*Lisätiedot:* \\ {}", esc(n)));
+    }
+    if !org.vat_registered {
+        notes_parts.push(
+            "#text(size: 8pt, fill: luma(80))[Myyjä ei ole arvonlisäverovelvollinen (ALV 0 %).]"
+                .to_string(),
+        );
+    }
+    if let Some(ref footer) = org.invoice_footer {
+        notes_parts.push(format!("#text(size: 8pt, fill: luma(80))[{}]", esc(footer)));
+    }
+
+    let breakdown = invoice.vat_breakdown();
+    let total_label = if is_credit {
+        "HYVITETTÄVÄ YHTEENSÄ"
+    } else {
+        "MAKSETTAVA YHTEENSÄ"
+    };
+
+    let _ = writeln!(
+        doc,
+        r#"#grid(
+  columns: (1fr, 78mm),
+  gutter: 12pt,
+  [
+    {notes_block}
+  ],
+  [
+    #table(
+      columns: (22%, 26%, 24%, 28%),
+      align: (left, right, right, right),
+      stroke: (x: none, y: 0.4pt + luma(215)),
+      inset: 4pt,
+      table.header([*ALV %*], [*Veroton €*], [*ALV €*], [*Yhteensä €*]),
+"#,
+        notes_block = notes_parts.join(" \\ #v(4pt) "),
+    );
+
+    for row in &breakdown {
+        let _ = writeln!(
+            doc,
+            "      [{} %], [{}], [{}], [{}],",
+            esc(&format_fi_number(row.vat_rate)),
+            esc(&sign_amount(row.net_amount)),
+            esc(&sign_amount(row.vat_amount)),
+            esc(&sign_amount(row.gross_amount)),
+        );
+    }
+
+    let _ = writeln!(
+        doc,
+        r#"      table.cell(colspan: 3, fill: luma(240))[*Veroton yhteensä*], table.cell(fill: luma(240))[{}],
+      table.cell(colspan: 3, fill: luma(240))[*ALV yhteensä*], table.cell(fill: luma(240))[{}],
+      table.cell(colspan: 3, fill: luma(225))[*{}*], table.cell(fill: luma(225))[*{} €*],
+    )
+  ]
+)
+"#,
+        esc(&sign_amount(invoice.subtotal_net)),
+        esc(&sign_amount(invoice.total_vat)),
+        total_label,
+        esc(&sign_amount(invoice.total_gross)),
+    );
+
+    // Bottom Payment Slip (Tilisiirtolomake) + Virtual Barcode + Code 128C Vector Barcode
+    if !is_credit {
+        let iban_disp = org
+            .iban
+            .as_deref()
+            .map(format_iban)
+            .unwrap_or_else(|| "(IBAN puuttuu — lisää yrityksen tiedoista)".to_string());
+        let bic_disp = org.bic.as_deref().unwrap_or("—");
+
+        let _ = writeln!(
+            doc,
+            r#"#v(1fr)
+#line(length: 100%, stroke: (paint: luma(160), thickness: 0.5pt, dash: "dashed"))
+#v(6pt)
+#text(size: 8pt, weight: "bold", tracking: 0.5pt, fill: luma(70))[TILISIIRTOLOMAKE / MAKSUTIEDOT]
+#v(3pt)
+#rect(width: 100%, inset: 8pt, radius: 2pt, stroke: 0.7pt + luma(90))[
+  #grid(
+    columns: (1fr, 1fr),
+    gutter: 10pt,
+    [
+      #text(size: 7.5pt, fill: luma(90))[Saajan tilinumero (IBAN)] \
+      *#raw("{iban}")* #h(6pt) #text(size: 8pt, fill: luma(80))[BIC: {bic}] \
+      #v(4pt)
+      #text(size: 7.5pt, fill: luma(90))[Saaja] \
+      *{seller}* \
+      #v(4pt)
+      #text(size: 7.5pt, fill: luma(90))[Maksaja] \
+      {buyer}
+    ],
+    [
+      #table(
+        columns: (42%, 58%),
+        align: (left, right),
+        stroke: 0.4pt + luma(200),
+        inset: 4pt,
+        [*Viitenumero*], [*#raw("{ref_disp}")*],
+        [*Eräpäivä*], [*{due_date}*],
+        [*Maksettava €*], [*#text(size: 10.5pt)[{gross} €]*],
+      )
+    ]
+  )
+"#,
+            iban = esc_typst_string(&iban_disp),
+            bic = esc(bic_disp),
+            seller = esc(&org.name),
+            buyer = esc(&invoice.buyer_name),
+            ref_disp = esc_typst_string(&formatted_ref),
+            due_date = invoice.due_date.format("%d.%m.%Y"),
+            gross = esc(&format_fi_eur(invoice.total_gross)),
+        );
+
+        if let Some(ref vbc) = virtual_barcode {
+            let _ = writeln!(
+                doc,
+                r#"  #v(6pt)
+  #line(length: 100%, stroke: 0.4pt + luma(210))
+  #v(4pt)
+  #text(size: 7.5pt, fill: luma(80))[Virtuaaliviivakoodi (kopioitava verkkopankkiin):] \
+  #text(size: 8.5pt)[#raw("{vbc}")]
+"#,
+                vbc = esc_typst_string(vbc),
+            );
+
+            if let Ok(encoded) = encode_code128c(vbc) {
+                // 0.25 mm per module -> 352 modules = 88.00 mm width (FKL max 105 mm), 13.5 mm height (FKL min 12.7 mm)
+                let total_w = format_quarter_mm(encoded.total_modules);
+                let _ = writeln!(
+                    doc,
+                    "  #v(5pt)\n  #align(center)[#box(width: {total_w}, height: 13.5mm, fill: white)["
+                );
+                for bar in &encoded.bars {
+                    let dx = format_quarter_mm(bar.x_modules);
+                    let bw = format_quarter_mm(bar.width_modules);
+                    let _ = writeln!(
+                        doc,
+                        "    #place(top + left, dx: {dx}, dy: 0mm)[#rect(width: {bw}, height: 13.5mm, fill: black, stroke: none)]"
+                    );
+                }
+                doc.push_str("  ]]\n");
+            }
+        }
+
+        doc.push_str("]\n");
+    }
+
+    compile_typst_to_pdf(doc)
+}

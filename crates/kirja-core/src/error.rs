@@ -113,4 +113,22 @@ pub enum DomainError {
         account_type: String,
         report_group: String,
     },
+
+    #[error("invalid Finnish reference number '{0}'")]
+    InvalidFinnishReference(String),
+
+    #[error("invalid ISO 11649 RF creditor reference '{0}'")]
+    InvalidRfReference(String),
+
+    #[error("invalid Finnish IBAN '{0}' (expected 'FI' + 16 digits with valid Mod-97 checksum)")]
+    InvalidFinnishIban(String),
+
+    #[error("cannot build Finnish virtual barcode: {0}")]
+    InvalidVirtualBarcode(String),
+
+    #[error("cannot encode Code 128C barcode: {0}")]
+    InvalidBarcodeData(String),
+
+    #[error("invoice validation failed: {0}")]
+    InvalidInvoice(String),
 }

@@ -34,4 +34,10 @@ pub enum StorageError {
 
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
+
+    #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
+    InvoiceAlreadyFinalized(String),
+
+    #[error("invoice number {0} already exists")]
+    DuplicateInvoiceNumber(i64),
 }

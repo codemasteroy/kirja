@@ -4,12 +4,17 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use std::str::FromStr;
+
 use chrono::NaiveDate;
 use kirja_core::{
-    parse_eur, Account, AccountType, FiscalYear, IntegrityCheckReport, Organization, PeriodLock,
-    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReportGroup, Side, StagedReceiptMeta,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
-    VatCode, Voucher, VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
+    build_virtual_barcode, encode_code128c, format_reference_display, generate_invoice_reference,
+    normalize_reference, parse_eur, Account, AccountType, Contact, ContactInput, FiscalYear,
+    IntegrityCheckReport, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
+    Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus, ReceiptMeta,
+    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
+    VoucherDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     inspect_csv_bytes, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
@@ -17,9 +22,9 @@ use kirja_import::{
     CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
 };
 use kirja_reports::{
-    build_alv_laskelma, generate_audit_package_zip, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
-    ReportKind,
+    build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary, ReportKind,
 };
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
 use rust_decimal::Decimal;
@@ -181,6 +186,11 @@ pub struct LedgerSnapshot {
     pub staged_vouchers: Vec<StagedVoucherSnapshotItem>,
     pub staged_voucher_receipts: BTreeMap<String, Vec<StagedReceiptMeta>>,
     pub vat_periods: Vec<PeriodLock>,
+    pub contacts: Vec<Contact>,
+    pub invoices: Vec<Invoice>,
+    pub next_invoice_number: i64,
+    pub default_receivable_account: Option<String>,
+    pub default_sales_account: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -569,6 +579,13 @@ fn build_snapshot(
     };
 
     let account_summaries = compute_account_summaries(&accounts, &vouchers)?;
+    let contacts = store.list_contacts().map_err(|e| e.to_string())?;
+    let invoices = store
+        .list_invoices(active_fiscal_year_id.as_deref(), None)
+        .map_err(|e| e.to_string())?;
+    let next_invoice_number = store.next_invoice_number().unwrap_or(1001);
+    let default_receivable_account = store.default_receivable_account().ok();
+    let default_sales_account = store.default_sales_account().ok();
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -584,6 +601,11 @@ fn build_snapshot(
         staged_vouchers,
         staged_voucher_receipts,
         vat_periods,
+        contacts,
+        invoices,
+        next_invoice_number,
+        default_receivable_account,
+        default_sales_account,
     })
 }
 
@@ -1911,6 +1933,371 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Resu
         .map_err(|e| format!("Ikkunan teeman vaihto epäonnistui: {e}"))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct InvoiceLineDto {
+    pub description: String,
+    pub quantity: String,
+    pub unit: String,
+    pub unit_price_net: String,
+    pub vat_code: Option<String>,
+    pub vat_rate: String,
+    pub account_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveInvoiceDraftRequest {
+    pub invoice_id: Option<String>,
+    pub fiscal_year_id: String,
+    pub invoice_number: Option<i64>,
+    pub kind: Option<String>,
+    pub credits_invoice_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub buyer_name: String,
+    pub buyer_business_id: Option<String>,
+    pub buyer_address: Option<String>,
+    pub buyer_postal_code: Option<String>,
+    pub buyer_city: Option<String>,
+    pub buyer_country: Option<String>,
+    pub buyer_email: Option<String>,
+    pub issue_date: NaiveDate,
+    pub due_date: NaiveDate,
+    pub delivery_date: Option<NaiveDate>,
+    pub payment_terms_days: i64,
+    pub late_interest_pct: Option<String>,
+    pub our_reference: Option<String>,
+    pub your_reference: Option<String>,
+    pub reference_format: String,
+    pub reference_number: Option<String>,
+    pub receivable_account_code: String,
+    pub notes: Option<String>,
+    pub lines: Vec<InvoiceLineDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SaveInvoiceDraftResponse {
+    pub invoice: Invoice,
+    pub snapshot: LedgerSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FinalizeInvoiceResponse {
+    pub invoice: Invoice,
+    pub voucher_number: Option<String>,
+    pub staged_voucher_id: Option<String>,
+    pub snapshot: LedgerSnapshot,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreviewPaymentCodesRequest {
+    pub invoice_number: i64,
+    pub reference_format: String,
+    pub custom_reference: Option<String>,
+    pub total_gross: String,
+    pub due_date: Option<NaiveDate>,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewPaymentCodesResponse {
+    pub reference_number: String,
+    pub formatted_reference: String,
+    pub virtual_barcode: Option<String>,
+    pub barcode_svg: Option<String>,
+    pub warning: Option<String>,
+}
+
+#[tauri::command]
+fn update_organization_billing(
+    state: State<'_, AppState>,
+    update: OrganizationBillingUpdate,
+) -> Result<LedgerSnapshot, String> {
+    let (path, mut store) = open_active(&state)?;
+    store
+        .update_organization(&update)
+        .map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn save_contact(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    input: ContactInput,
+) -> Result<LedgerSnapshot, String> {
+    let (path, mut store) = open_active(&state)?;
+    match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existing_id) => {
+            store
+                .update_contact(existing_id, &input)
+                .map_err(|e| e.to_string())?;
+        }
+        None => {
+            store.create_contact(&input).map_err(|e| e.to_string())?;
+        }
+    }
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn delete_contact(
+    state: State<'_, AppState>,
+    contact_id: String,
+) -> Result<LedgerSnapshot, String> {
+    let (path, mut store) = open_active(&state)?;
+    store
+        .delete_contact(&contact_id)
+        .map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn save_invoice_draft(
+    state: State<'_, AppState>,
+    req: SaveInvoiceDraftRequest,
+) -> Result<SaveInvoiceDraftResponse, String> {
+    let (path, mut store) = open_active(&state)?;
+    let kind = match req.kind.as_deref() {
+        Some(raw) => {
+            InvoiceKind::parse(raw).ok_or_else(|| format!("Tuntematon laskutyyppi: {raw}"))?
+        }
+        None => InvoiceKind::Invoice,
+    };
+    let reference_format = ReferenceFormat::parse(&req.reference_format)
+        .ok_or_else(|| format!("Tuntematon viitemuoto: {}", req.reference_format))?;
+
+    let mut lines = Vec::with_capacity(req.lines.len());
+    for (idx, l) in req.lines.into_iter().enumerate() {
+        let qty = Decimal::from_str(&l.quantity.trim().replace(',', "."))
+            .map_err(|_| format!("Rivin {} määrä '{}' on virheellinen.", idx + 1, l.quantity))?;
+        let unit_price_net = parse_eur(&l.unit_price_net).map_err(|_| {
+            format!(
+                "Rivin {} à-hinta '{}' on virheellinen.",
+                idx + 1,
+                l.unit_price_net
+            )
+        })?;
+        let vat_rate = Decimal::from_str(&l.vat_rate.trim().replace(',', "."))
+            .map_err(|_| format!("Rivin {} ALV-% '{}' on virheellinen.", idx + 1, l.vat_rate))?;
+        lines.push(InvoiceLineInput {
+            description: l.description,
+            quantity: qty,
+            unit: l.unit,
+            unit_price_net,
+            vat_code: l.vat_code.filter(|s| !s.trim().is_empty()),
+            vat_rate,
+            account_code: l.account_code,
+        });
+    }
+
+    let input = InvoiceInput {
+        fiscal_year_id: req.fiscal_year_id,
+        invoice_number: req.invoice_number,
+        kind,
+        credits_invoice_id: req.credits_invoice_id,
+        contact_id: req.contact_id,
+        buyer_name: req.buyer_name,
+        buyer_business_id: req.buyer_business_id,
+        buyer_address: req.buyer_address,
+        buyer_postal_code: req.buyer_postal_code,
+        buyer_city: req.buyer_city,
+        buyer_country: req.buyer_country,
+        buyer_email: req.buyer_email,
+        issue_date: req.issue_date,
+        due_date: req.due_date,
+        delivery_date: req.delivery_date,
+        payment_terms_days: req.payment_terms_days,
+        late_interest_pct: req.late_interest_pct,
+        our_reference: req.our_reference,
+        your_reference: req.your_reference,
+        reference_format,
+        reference_number: req.reference_number,
+        receivable_account_code: req.receivable_account_code,
+        notes: req.notes,
+        lines,
+    };
+
+    let invoice = match req
+        .invoice_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => store
+            .update_invoice(id, &input)
+            .map_err(|e| e.to_string())?,
+        None => store.create_invoice(&input).map_err(|e| e.to_string())?,
+    };
+    let preferred = current_fy_id(&state);
+    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    Ok(SaveInvoiceDraftResponse { invoice, snapshot })
+}
+
+#[tauri::command]
+fn delete_invoice_draft(
+    state: State<'_, AppState>,
+    invoice_id: String,
+) -> Result<LedgerSnapshot, String> {
+    let (path, mut store) = open_active(&state)?;
+    store
+        .delete_invoice(&invoice_id)
+        .map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn finalize_invoice_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+    booking_mode: String,
+) -> Result<FinalizeInvoiceResponse, String> {
+    let mode = InvoiceBookingMode::parse(&booking_mode)
+        .ok_or_else(|| format!("Tuntematon kirjaustapa: {booking_mode}"))?;
+    let (path, mut store) = open_active(&state)?;
+    let (fin, _pdf) =
+        finalize_invoice_with_pdf(&mut store, &invoice_id, mode).map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    Ok(FinalizeInvoiceResponse {
+        invoice: fin.invoice,
+        voucher_number: fin.voucher.map(|v| v.display_number()),
+        staged_voucher_id: fin.staged_voucher.map(|s| s.id),
+        snapshot,
+    })
+}
+
+#[tauri::command]
+fn mark_invoice_paid_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+    paid_at: NaiveDate,
+) -> Result<LedgerSnapshot, String> {
+    let (path, mut store) = open_active(&state)?;
+    store
+        .mark_invoice_paid(&invoice_id, paid_at)
+        .map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    build_snapshot(&path, &store, preferred.as_deref())
+}
+
+#[tauri::command]
+fn create_credit_note_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+    issue_date: NaiveDate,
+    notes: Option<String>,
+) -> Result<SaveInvoiceDraftResponse, String> {
+    let (path, mut store) = open_active(&state)?;
+    let invoice = store
+        .create_credit_note_draft(&invoice_id, issue_date, notes)
+        .map_err(|e| e.to_string())?;
+    let preferred = current_fy_id(&state);
+    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    Ok(SaveInvoiceDraftResponse { invoice, snapshot })
+}
+
+#[tauri::command]
+fn export_invoice_pdf_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
+    let (_path, store) = open_active(&state)?;
+    let pdf = generate_invoice_pdf(&store, &invoice_id).map_err(|e| e.to_string())?;
+    std::fs::write(&dest, &pdf).map_err(|e| format!("PDF-tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path: dest.display().to_string(),
+        byte_size: pdf.len(),
+    })
+}
+
+#[tauri::command]
+fn preview_invoice_payment_codes(
+    state: State<'_, AppState>,
+    req: PreviewPaymentCodesRequest,
+) -> Result<PreviewPaymentCodesResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let org = store.organization().map_err(|e| e.to_string())?;
+    let fmt = ReferenceFormat::parse(&req.reference_format).unwrap_or(ReferenceFormat::Finnish);
+    let reference_number = match req
+        .custom_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(custom) => normalize_reference(custom, fmt).map_err(|e| e.to_string())?,
+        None => {
+            generate_invoice_reference(req.invoice_number.max(1), fmt).map_err(|e| e.to_string())?
+        }
+    };
+    let formatted_reference = format_reference_display(&reference_number);
+
+    let is_credit = req
+        .kind
+        .as_deref()
+        .and_then(InvoiceKind::parse)
+        .unwrap_or(InvoiceKind::Invoice)
+        == InvoiceKind::CreditNote;
+
+    if is_credit {
+        return Ok(PreviewPaymentCodesResponse {
+            reference_number,
+            formatted_reference,
+            virtual_barcode: None,
+            barcode_svg: None,
+            warning: Some("Hyvityslaskulle ei muodosteta maksuviivakoodia.".into()),
+        });
+    }
+
+    let gross = parse_eur(&req.total_gross).unwrap_or(Decimal::ZERO);
+    let Some(ref iban) = org.iban else {
+        return Ok(PreviewPaymentCodesResponse {
+            reference_number,
+            formatted_reference,
+            virtual_barcode: None,
+            barcode_svg: None,
+            warning: Some(
+                "Lisää yrityksen IBAN-tilinumero laskutustiedoista virtuaaliviivakoodia varten."
+                    .into(),
+            ),
+        });
+    };
+
+    if gross <= Decimal::ZERO {
+        return Ok(PreviewPaymentCodesResponse {
+            reference_number,
+            formatted_reference,
+            virtual_barcode: None,
+            barcode_svg: None,
+            warning: None,
+        });
+    }
+
+    match build_virtual_barcode(iban, gross, &reference_number, req.due_date) {
+        Ok(vbc) => {
+            let svg = encode_code128c(&vbc).ok().map(|b| b.to_svg(56));
+            Ok(PreviewPaymentCodesResponse {
+                reference_number,
+                formatted_reference,
+                virtual_barcode: Some(vbc),
+                barcode_svg: svg,
+                warning: None,
+            })
+        }
+        Err(e) => Ok(PreviewPaymentCodesResponse {
+            reference_number,
+            formatted_reference,
+            virtual_barcode: None,
+            barcode_svg: None,
+            warning: Some(e.to_string()),
+        }),
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1986,6 +2373,16 @@ pub fn run() {
             export_voucher_pdf,
             export_vouchers_csv,
             export_audit_package_zip,
+            update_organization_billing,
+            save_contact,
+            delete_contact,
+            save_invoice_draft,
+            delete_invoice_draft,
+            finalize_invoice_cmd,
+            mark_invoice_paid_cmd,
+            create_credit_note_cmd,
+            export_invoice_pdf_cmd,
+            preview_invoice_payment_codes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running kirja desktop application");

@@ -8,7 +8,8 @@ pub mod store;
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
-    compute_sha256_hex, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
+    compute_sha256_hex, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
+    OpenedFiscalYear,
 };
 
 #[cfg(test)]
@@ -793,5 +794,195 @@ mod tests {
         );
 
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn manages_org_billing_contacts_invoices_virtual_barcode_and_immutability() {
+        use kirja_core::{
+            ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
+            InvoiceStatus, OrganizationBillingUpdate, ReferenceFormat,
+        };
+
+        let (mut store, fy_id) = test_ledger();
+
+        // 1. Update organization billing details (rejects bad IBAN, accepts valid FI IBAN)
+        assert!(store
+            .update_organization(&OrganizationBillingUpdate {
+                iban: Some("FI99 1234 5600 0007 85".into()),
+                ..Default::default()
+            })
+            .is_err());
+
+        let org = store
+            .update_organization(&OrganizationBillingUpdate {
+                street_address: Some("Esimerkkikatu 10".into()),
+                postal_code: Some("00100".into()),
+                city: Some("Helsinki".into()),
+                iban: Some("FI2112345600000785".into()),
+                bic: Some("ndeafihh".into()),
+                email: Some("laskutus@testi.fi".into()),
+                default_payment_terms_days: Some(14),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(org.iban.as_deref(), Some("FI21 1234 5600 0007 85"));
+        assert_eq!(org.bic.as_deref(), Some("NDEAFIHH"));
+        assert_eq!(org.vat_id.as_deref(), Some("FI12345678"));
+
+        // 2. Contacts CRUD
+        let contact = store
+            .create_contact(&ContactInput {
+                name: "Asiakas Oy".into(),
+                business_id: Some("2345678-9".into()),
+                street_address: Some("Mannerheimintie 1".into()),
+                postal_code: Some("00100".into()),
+                city: Some("Helsinki".into()),
+                country: None,
+                email: Some("ostolaskut@asiakas.fi".into()),
+                phone: None,
+                reference_note: Some("Projekti A".into()),
+                payment_terms_days: Some(14),
+            })
+            .unwrap();
+        assert_eq!(store.list_contacts().unwrap().len(), 1);
+
+        // 3. Create & update draft invoice with auto Finnish reference & 54-digit virtual barcode
+        let issue = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let due = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
+        let draft_input = InvoiceInput {
+            fiscal_year_id: fy_id.clone(),
+            invoice_number: None,
+            kind: InvoiceKind::Invoice,
+            credits_invoice_id: None,
+            contact_id: Some(contact.id.clone()),
+            buyer_name: contact.name.clone(),
+            buyer_business_id: contact.business_id.clone(),
+            buyer_address: contact.street_address.clone(),
+            buyer_postal_code: contact.postal_code.clone(),
+            buyer_city: contact.city.clone(),
+            buyer_country: Some(contact.country.clone()),
+            buyer_email: contact.email.clone(),
+            issue_date: issue,
+            due_date: due,
+            delivery_date: Some(issue),
+            payment_terms_days: 14,
+            late_interest_pct: Some("11.5".into()),
+            our_reference: Some("Matti".into()),
+            your_reference: Some("Projekti A".into()),
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: None,
+            receivable_account_code: "1701".into(),
+            notes: Some("Kiitos yhteistyöstä!".into()),
+            lines: vec![InvoiceLineInput {
+                description: "Ohjelmistokonsultointi".into(),
+                quantity: dec("10"),
+                unit: "h".into(),
+                unit_price_net: dec("100.00"),
+                vat_code: Some("ALV255".into()),
+                vat_rate: dec("25.5"),
+                account_code: "3000".into(),
+            }],
+        };
+
+        let inv1 = store.create_invoice(&draft_input).unwrap();
+        assert_eq!(inv1.invoice_number, 1001);
+        assert_eq!(inv1.status, InvoiceStatus::Draft);
+        assert_eq!(inv1.reference_number, "10016");
+        assert_eq!(inv1.subtotal_net, dec("1000.00"));
+        assert_eq!(inv1.total_vat, dec("255.00"));
+        assert_eq!(inv1.total_gross, dec("1255.00"));
+        let bc = inv1
+            .virtual_barcode
+            .as_deref()
+            .expect("virtual barcode generated");
+        assert_eq!(bc.len(), 54);
+        assert!(bc.starts_with("4211234560000078500125500"));
+
+        // 4. Finalize with StageVoucher + PDF -> then commit staged voucher and verify auto-link!
+        let fake_pdf = b"%PDF-1.7\n% invoice 1001\n%%EOF\n";
+        let fin1 = store
+            .finalize_invoice(&inv1.id, InvoiceBookingMode::StageVoucher, Some(fake_pdf))
+            .unwrap();
+        assert_eq!(fin1.invoice.status, InvoiceStatus::Issued);
+        let staged = fin1.staged_voucher.expect("staged MY voucher created");
+        assert_eq!(staged.series_code, "MY");
+        assert_eq!(staged.reference.as_deref(), Some("10016"));
+        assert_eq!(
+            store
+                .list_staged_voucher_receipts(&staged.id)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let committed_v = store.commit_staged_voucher(&staged.id).unwrap();
+        let reloaded_inv1 = store.get_invoice(&inv1.id).unwrap();
+        assert_eq!(
+            reloaded_inv1.voucher_id.as_deref(),
+            Some(committed_v.id.as_str())
+        );
+        assert!(reloaded_inv1.receipt_id.is_some());
+
+        // 5. Finalized invoice cannot be edited or deleted (domain & SQLite triggers!)
+        assert!(matches!(
+            store.update_invoice(&inv1.id, &draft_input),
+            Err(StorageError::InvoiceAlreadyFinalized(_))
+        ));
+        assert!(matches!(
+            store.delete_invoice(&inv1.id),
+            Err(StorageError::InvoiceAlreadyFinalized(_))
+        ));
+        assert!(store
+            .connection()
+            .execute("DELETE FROM invoices WHERE id = ?1", [&inv1.id])
+            .is_err());
+        assert!(store
+            .connection()
+            .execute(
+                "UPDATE invoices SET total_gross = '0.01' WHERE id = ?1",
+                [&inv1.id]
+            )
+            .is_err());
+        assert!(store
+            .connection()
+            .execute(
+                "UPDATE invoice_lines SET line_net = '0.01' WHERE invoice_id = ?1",
+                [&inv1.id]
+            )
+            .is_err());
+
+        // 6. Mark paid & create/finalize a credit note with direct CommitVoucher
+        let paid = store
+            .mark_invoice_paid(&inv1.id, NaiveDate::from_ymd_opt(2026, 4, 10).unwrap())
+            .unwrap();
+        assert_eq!(paid.status, InvoiceStatus::Paid);
+
+        let cn_draft = store
+            .create_credit_note_draft(
+                &inv1.id,
+                NaiveDate::from_ymd_opt(2026, 4, 12).unwrap(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(cn_draft.invoice_number, 1002);
+        assert_eq!(cn_draft.kind, InvoiceKind::CreditNote);
+        assert!(cn_draft.virtual_barcode.is_none());
+
+        let cn_fin = store
+            .finalize_invoice(
+                &cn_draft.id,
+                InvoiceBookingMode::CommitVoucher,
+                Some(fake_pdf),
+            )
+            .unwrap();
+        assert!(cn_fin.voucher.is_some());
+        assert!(cn_fin.receipt.is_some());
+        assert_eq!(
+            store.get_invoice(&inv1.id).unwrap().status,
+            InvoiceStatus::Credited
+        );
+
+        let integrity = store.verify_integrity().unwrap();
+        assert!(integrity.ok, "issues: {:?}", integrity.issues);
     }
 }

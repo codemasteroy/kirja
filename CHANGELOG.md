@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- **Finnish Invoicing (`Laskutus` — `F9`):** Create, edit, finalize, mark paid, and credit Finnish sales invoices (*lasku*) and credit notes (*hyvityslasku*) directly inside `.kirja` files (schema v4, backward-compatible with v1–v3 ledgers).
+- **Finnish Reference Numbers & Virtual Barcodes (`kirja-core`):** Pure-Rust generation and validation for domestic Finnish reference numbers (*viitenumero*, 7-3-1 Mod-10), ISO 11649 `RF` creditor references (Mod-97), Finnish IBANs, 54-digit Finance Finland virtual barcodes (Version 4 & Version 5), and ISO/IEC 15417 Code 128 Set C barcodes.
+- **Offline Typst Invoice PDFs (`kirja-reports`):** 100% offline A4 Finnish invoice PDF rendering with seller/buyer blocks, *ALV-erittely*, *Tilisiirtolomake*, copy-pasteable 54-digit *Virtuaaliviivakoodi*, and a pure-vector Code 128 Set C barcode.
+- **Closed-Loop Accounting & Immutability (`kirja-storage`):** Finalizing an invoice locks its lines/amounts via SQLite immutability triggers and optionally stages a pending `MY` voucher (`F8`), commits an immutable `MY` voucher with the PDF archived in the SHA-256 receipt vault, or issues PDF-only for cash-basis bookkeeping.
+- **Seller Billing Profile & Saved Contacts:** Editable seller billing metadata (IBAN, BIC, address, VAT ID, payment terms, late interest) and reusable customer contacts across desktop UI, CLI (`kirja org`, `kirja contact`, `kirja invoice`, `kirja ref`), and local MCP server (`compute_finnish_reference`, `list_contacts`, `create_contact`, `list_invoices`, `get_invoice`, `create_invoice_draft`, `delete_invoice_draft`, `export_invoice_pdf`, `finalize_invoice`).
+
 ## [0.1.10] - 2026-12-15
 
 ### Fixed

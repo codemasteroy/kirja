@@ -8,7 +8,8 @@ pub mod text;
 pub mod typst_engine;
 
 use chrono::NaiveDate;
-use kirja_storage::LedgerStore;
+use kirja_core::InvoiceBookingMode;
+use kirja_storage::{FinalizedInvoice, LedgerStore};
 
 pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
@@ -25,9 +26,32 @@ pub use text::{
     render_tuloslaskelma_text,
 };
 pub use typst_engine::{
-    compile_typst_to_pdf, render_alv_pdf, render_paakirja_pdf, render_paivakirja_pdf,
-    render_tase_pdf, render_tuloslaskelma_pdf, render_voucher_pdf, SingleVoucherPdfInput,
+    compile_typst_to_pdf, render_alv_pdf, render_invoice_pdf, render_paakirja_pdf,
+    render_paivakirja_pdf, render_tase_pdf, render_tuloslaskelma_pdf, render_voucher_pdf,
+    SingleVoucherPdfInput,
 };
+
+/// Generate offline Typst PDF bytes for a stored invoice or credit note (including Finnish
+/// virtual barcode & scannable vector Code 128 Set C barcode).
+pub fn generate_invoice_pdf(store: &LedgerStore, invoice_id: &str) -> Result<Vec<u8>, ReportError> {
+    let org = store.organization()?;
+    let invoice = store.get_invoice(invoice_id)?;
+    render_invoice_pdf(&org, &invoice)
+}
+
+/// Render the finalized offline Typst PDF for a draft invoice and atomically finalize it
+/// (`draft` -> `issued`), attaching the PDF to the committed or staged `MY` sales voucher when requested.
+pub fn finalize_invoice_with_pdf(
+    store: &mut LedgerStore,
+    invoice_id: &str,
+    booking_mode: InvoiceBookingMode,
+) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
+    let org = store.organization()?;
+    let preview = store.prepare_invoice_for_pdf(invoice_id)?;
+    let pdf_bytes = render_invoice_pdf(&org, &preview)?;
+    let finalized = store.finalize_invoice(invoice_id, booking_mode, Some(&pdf_bytes))?;
+    Ok((finalized, pdf_bytes))
+}
 
 /// Generate PDF bytes offline for any of the 5 statutory Finnish reports.
 pub fn generate_report_pdf(
@@ -353,5 +377,140 @@ mod tests {
         assert!(csv.contains("'+CMD|"));
         assert!(csv.contains("'-1+1"));
         assert!(csv.contains(";50,00;"));
+    }
+
+    #[test]
+    fn generates_offline_typst_invoice_pdf_with_barcode_and_finalizes_to_ledger() {
+        use kirja_core::{
+            InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
+            OrganizationBillingUpdate, ReferenceFormat,
+        };
+
+        let (mut store, fy_id) = seeded_ledger();
+        store
+            .update_organization(&OrganizationBillingUpdate {
+                street_address: Some("Esimerkkikatu 12 A".into()),
+                postal_code: Some("00100".into()),
+                city: Some("Helsinki".into()),
+                iban: Some("FI21 1234 5600 0007 85".into()),
+                bic: Some("NDEAFIHH".into()),
+                email: Some("laskutus@koodipaja.fi".into()),
+                phone: Some("+358 40 123 4567".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 1. Standard Finnish v4 invoice with hostile Typst chars in description
+        let inv_fi = store
+            .create_invoice(&InvoiceInput {
+                fiscal_year_id: fy_id.clone(),
+                invoice_number: None,
+                kind: InvoiceKind::Invoice,
+                credits_invoice_id: None,
+                contact_id: None,
+                buyer_name: "Asiakas & Kumppanit Oy".into(),
+                buyer_business_id: Some("1234567-8".into()),
+                buyer_address: Some("Keskuskatu 5".into()),
+                buyer_postal_code: Some("33100".into()),
+                buyer_city: Some("Tampere".into()),
+                buyer_country: Some("Suomi".into()),
+                buyer_email: None,
+                issue_date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+                due_date: NaiveDate::from_ymd_opt(2026, 5, 15).unwrap(),
+                delivery_date: Some(NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()),
+                payment_terms_days: 14,
+                late_interest_pct: Some("11.5".into()),
+                our_reference: Some("Matti".into()),
+                your_reference: Some("PO-42 // #test".into()),
+                reference_format: ReferenceFormat::Finnish,
+                reference_number: None,
+                receivable_account_code: "1701".into(),
+                notes: Some("Kiitos tilauksesta! /* ei koodia */".into()),
+                lines: vec![
+                    InvoiceLineInput {
+                        description: "Ohjelmistokehitys (huhtikuu)".into(),
+                        quantity: dec("12.5"),
+                        unit: "h".into(),
+                        unit_price_net: dec("95.00"),
+                        vat_code: Some("ALV255".into()),
+                        vat_rate: dec("25.5"),
+                        account_code: "3000".into(),
+                    },
+                    InvoiceLineInput {
+                        description: "Koulutusmateriaali".into(),
+                        quantity: dec("1"),
+                        unit: "kpl".into(),
+                        unit_price_net: dec("100.00"),
+                        vat_code: Some("ALV14".into()),
+                        vat_rate: dec("14"),
+                        account_code: "3000".into(),
+                    },
+                ],
+            })
+            .unwrap();
+
+        let (finalized, pdf_v4) =
+            finalize_invoice_with_pdf(&mut store, &inv_fi.id, InvoiceBookingMode::CommitVoucher)
+                .unwrap();
+        assert!(pdf_v4.starts_with(b"%PDF-"));
+        assert!(pdf_v4.len() > 3000);
+        assert!(finalized.voucher.is_some());
+        assert!(finalized.receipt.is_some());
+
+        // 2. RF v5 invoice PDF
+        let inv_rf = store
+            .create_invoice(&InvoiceInput {
+                fiscal_year_id: fy_id,
+                invoice_number: None,
+                kind: InvoiceKind::Invoice,
+                credits_invoice_id: None,
+                contact_id: None,
+                buyer_name: "Nordic Client AB".into(),
+                buyer_business_id: None,
+                buyer_address: None,
+                buyer_postal_code: None,
+                buyer_city: Some("Stockholm".into()),
+                buyer_country: Some("Ruotsi".into()),
+                buyer_email: None,
+                issue_date: NaiveDate::from_ymd_opt(2026, 5, 2).unwrap(),
+                due_date: NaiveDate::from_ymd_opt(2026, 5, 16).unwrap(),
+                delivery_date: None,
+                payment_terms_days: 14,
+                late_interest_pct: None,
+                our_reference: None,
+                your_reference: None,
+                reference_format: ReferenceFormat::Rf,
+                reference_number: None,
+                receivable_account_code: "1701".into(),
+                notes: None,
+                lines: vec![InvoiceLineInput {
+                    description: "EU-palvelumyynti".into(),
+                    quantity: dec("1"),
+                    unit: "kpl".into(),
+                    unit_price_net: dec("500.00"),
+                    vat_code: Some("ALV0".into()),
+                    vat_rate: dec("0"),
+                    account_code: "3000".into(),
+                }],
+            })
+            .unwrap();
+        assert!(inv_rf.reference_number.starts_with("RF"));
+        assert!(inv_rf.virtual_barcode.as_deref().unwrap().starts_with('5'));
+        let pdf_v5 = generate_invoice_pdf(&store, &inv_rf.id).unwrap();
+        assert!(pdf_v5.starts_with(b"%PDF-"));
+        assert!(pdf_v5.len() > 3000);
+
+        // 3. Credit note PDF
+        let cn = store
+            .create_credit_note_draft(
+                &inv_fi.id,
+                NaiveDate::from_ymd_opt(2026, 5, 5).unwrap(),
+                None,
+            )
+            .unwrap();
+        let pdf_cn = generate_invoice_pdf(&store, &cn.id).unwrap();
+        assert!(pdf_cn.starts_with(b"%PDF-"));
+
+        assert!(store.verify_integrity().unwrap().ok);
     }
 }
