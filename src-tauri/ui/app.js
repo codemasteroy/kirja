@@ -24,6 +24,7 @@ let editingInvoiceKind = "invoice";
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
 let pendingFinalizeInvoiceId = null;
+let pendingPayInvoiceId = null;
 let invPreviewRequestSeq = 0;
 let invPreviewTimer = null;
 
@@ -2759,7 +2760,12 @@ async function runCamtImport(commit) {
     $("import-output").textContent = JSON.stringify(res, null, 2);
     if (commit) {
       applySnapshot(await invoke("get_ledger_snapshot"));
-      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa.`);
+      const recNote = res.invoices_reconciled > 0
+        ? ` (${res.invoices_reconciled} laskua täsmäytetty maksetuksi)`
+        : "";
+      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}.`);
+    } else if (res.invoices_matched > 0) {
+      showToast(`Esikatselu valmis — ${res.invoices_matched} avointa laskua täsmää viitenumerolla.`);
     }
   } catch (err) {
     showToast(String(err), true);
@@ -2865,11 +2871,18 @@ function appendCsvEventRow(ev) {
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
+  tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
 
   const isIncoming = ev.direction === "CRDT";
   const dirPill = isIncoming
     ? '<span class="dir-pill crdt">+ Saapuva</span>'
     : '<span class="dir-pill dbit">− Lähtevä</span>';
+  let invMatchPill = "";
+  if (ev.matched_invoice_id && ev.matched_invoice_number) {
+    invMatchPill = `<span class="inv-badge inv-badge-paid" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.matched_invoice_number))}</span>`;
+  } else if (ev.match_note && ev.matched_invoice_number) {
+    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Viite #${escapeHtml(String(ev.matched_invoice_number))} (erotus)</span>`;
+  }
   const amountFi = String(ev.gross_amount).replace(".", ",");
   const vatFi = String(ev.vat_rate).replace(".", ",");
 
@@ -2877,6 +2890,7 @@ function appendCsvEventRow(ev) {
     <td>
       <div class="csv-tx-cell">
         ${dirPill}
+        ${invMatchPill}
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
     </td>
@@ -3013,6 +3027,9 @@ $("btn-csv-preview").addEventListener("click", async () => {
     }
 
     updateCsvStagingSummary();
+    if (res.matched_invoice_count > 0) {
+      showToast(`Täsmäytettiin automaattisesti ${res.matched_invoice_count} avointa laskua viitenumerolla.`);
+    }
     $("csv-staging-section").classList.remove("hidden");
     $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
@@ -3051,6 +3068,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
       vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
       description: tr.querySelector(".csv-ev-desc").value.trim(),
       reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
+      matched_invoice_id: tr.dataset.matchedInvoiceId || null,
     }));
   } catch (err) {
     return showToast(err.message || String(err), true);
@@ -3075,7 +3093,10 @@ $("btn-csv-commit").addEventListener("click", async () => {
         : res.first_voucher
           ? ` (${res.first_voucher})`
           : "";
-    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}.`);
+    const recNote = res.invoices_reconciled > 0
+      ? ` · ${res.invoices_reconciled} laskua täsmäytetty maksetuksi`
+      : "";
+    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}${recNote}.`);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -3496,6 +3517,38 @@ function renderInvoices() {
   populateInvoiceContactDropdown();
 
   const allInvoices = snapshot.invoices || [];
+  const rec = snapshot.receivables || null;
+  const openMap = new Map();
+  if (rec && Array.isArray(rec.open_items)) {
+    for (const item of rec.open_items) {
+      openMap.set(item.invoice_id, item);
+    }
+  }
+
+  // Update Myyntireskontra KPI & aging bar
+  if (rec) {
+    if ($("rec-open-total")) $("rec-open-total").textContent = `${formatDecimalFi(rec.total_open_gross)} €`;
+    if ($("rec-open-count")) $("rec-open-count").textContent = `${rec.open_count} avointa laskua`;
+    if ($("rec-overdue-total")) $("rec-overdue-total").textContent = `${formatDecimalFi(rec.total_overdue_gross)} €`;
+    const odCard = $("rec-overdue-card");
+    if (odCard) odCard.classList.toggle("has-overdue", rec.overdue_count > 0);
+    if ($("rec-overdue-aging")) {
+      if (rec.overdue_count > 0 && rec.aging) {
+        const parts = [];
+        if (Number(rec.aging.overdue_1_30) > 0) parts.push(`1–30 pv: ${formatDecimalFi(rec.aging.overdue_1_30)} €`);
+        if (Number(rec.aging.overdue_31_60) > 0) parts.push(`31–60 pv: ${formatDecimalFi(rec.aging.overdue_31_60)} €`);
+        if (Number(rec.aging.overdue_61_plus) > 0) parts.push(`61+ pv: ${formatDecimalFi(rec.aging.overdue_61_plus)} €`);
+        $("rec-overdue-aging").textContent = `${rec.overdue_count} kpl · ${parts.join(" · ")}`;
+      } else {
+        $("rec-overdue-aging").textContent = "Ei erääntyneitä";
+      }
+    }
+    if ($("rec-notdue-total") && rec.aging) $("rec-notdue-total").textContent = `${formatDecimalFi(rec.aging.not_due)} €`;
+    if ($("rec-draft-count")) $("rec-draft-count").textContent = `${rec.draft_count} luonnosta`;
+    if ($("rec-paid-total")) $("rec-paid-total").textContent = `${formatDecimalFi(rec.total_paid_gross)} €`;
+    if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua`;
+  }
+
   const openCount = allInvoices.filter((i) => i.status === "draft" || i.status === "issued").length;
   const badge = $("invoices-badge");
   if (badge) {
@@ -3505,7 +3558,9 @@ function renderInvoices() {
 
   const filtered = invoiceStatusFilter === "all"
     ? allInvoices
-    : allInvoices.filter((i) => i.status === invoiceStatusFilter);
+    : invoiceStatusFilter === "overdue"
+      ? allInvoices.filter((i) => openMap.get(i.id)?.is_overdue)
+      : allInvoices.filter((i) => i.status === invoiceStatusFilter);
 
   const summary = $("inv-list-summary");
   if (summary) {
@@ -3524,7 +3579,12 @@ function renderInvoices() {
   for (const inv of filtered) {
     const tr = document.createElement("tr");
     const isCredit = inv.kind === "credit_note";
-    const statusLabel = INV_STATUS_LABELS[inv.status] || inv.status;
+    const openItem = openMap.get(inv.id);
+    const isOverdue = Boolean(openItem && openItem.is_overdue);
+    const statusLabel = isOverdue
+      ? `Erääntynyt ${openItem.days_overdue} pv`
+      : (INV_STATUS_LABELS[inv.status] || inv.status);
+    const statusBadgeClass = isOverdue ? "overdue" : inv.status;
     const numLabel = isCredit ? `H-${inv.invoice_number}` : `#${inv.invoice_number}`;
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
@@ -3539,7 +3599,7 @@ function renderInvoices() {
       actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-delete" title="Poista luonnos">&times;</button>`;
     } else if (inv.status === "issued") {
       if (!isCredit) {
-        actionsHtml += `<button type="button" class="btn btn-secondary btn-sm inv-act-paid">Maksettu</button>`;
+        actionsHtml += `<button type="button" class="btn btn-secondary btn-sm inv-act-paid">Kirjaa maksu</button>`;
         actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
       }
     } else if (inv.status === "paid" && !isCredit) {
@@ -3548,11 +3608,12 @@ function renderInvoices() {
 
     tr.innerHTML = `
       <td style="font-family: var(--mono); font-weight: 700;">${escapeHtml(numLabel)}</td>
-      <td><span class="inv-badge inv-badge-${escapeHtml(inv.status)}">${escapeHtml(statusLabel)}</span></td>
+      <td><span class="inv-badge inv-badge-${escapeHtml(statusBadgeClass)}">${escapeHtml(statusLabel)}</span></td>
       <td>
         <strong>${escapeHtml(inv.buyer_name)}</strong>
-        ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Kirjattu kirjanpitoon">MY</span>' : ""}
+        ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Myyntitosite kirjattu kirjanpitoon">MY</span>' : ""}
         ${!inv.voucher_id && inv.staged_voucher_id ? '<span class="entry-tag entry-tag-correction" title="Odottaa hyväksyntää F8 Luonnoksissa">F8</span>' : ""}
+        ${inv.payment_voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Maksusuoritus kirjattu pankkitositteeksi">PA</span>' : ""}
       </td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
@@ -3587,18 +3648,7 @@ function renderInvoices() {
         showToast(String(err), true);
       }
     });
-    tr.querySelector(".inv-act-paid")?.addEventListener("click", async () => {
-      try {
-        const snap = await invoke("mark_invoice_paid_cmd", {
-          invoiceId: inv.id,
-          paidAt: todayIsoDate(),
-        });
-        applySnapshot(snap, { preserveEntryForm: true });
-        showToast(`Lasku #${inv.invoice_number} merkitty maksetuksi.`);
-      } catch (err) {
-        showToast(String(err), true);
-      }
-    });
+    tr.querySelector(".inv-act-paid")?.addEventListener("click", () => openPayInvoiceModal(inv));
     tr.querySelector(".inv-act-credit")?.addEventListener("click", async () => {
       try {
         const ok = await invoke("ask_confirm", {
@@ -3652,6 +3702,27 @@ function openFinalizeInvoiceModal(inv) {
   $("fin-inv-desc").textContent =
     `${inv.buyer_name} — ${formatDecimalFi(inv.total_gross)} €, viite ${formatRefDisplayJs(inv.reference_number)}. Viimeistelyn jälkeen laskun tiedot lukitaan muuttumattomiksi.`;
   $("finalize-invoice-dialog").showModal();
+}
+
+function openPayInvoiceModal(inv) {
+  pendingPayInvoiceId = inv.id;
+  const bankAcc = (snapshot && snapshot.default_bank_account) || "1910";
+  const fy = activeFiscalYear();
+  let payIso = todayIsoDate();
+  if (fy && (payIso < fy.start_date || payIso > fy.end_date)) {
+    payIso = inv.due_date || fy.start_date;
+  }
+  $("pay-inv-title").textContent = `Kirjaa maksu — Lasku #${inv.invoice_number}`;
+  $("pay-inv-desc").textContent =
+    `${inv.buyer_name} · ${formatDecimalFi(inv.total_gross)} € · viite ${formatRefDisplayJs(inv.reference_number)}`;
+  setDateInputIso($("pay-inv-date"), payIso);
+  $("pay-inv-bank").value = bankAcc;
+  $("pay-inv-create-voucher").checked = true;
+  const isAccrual = Boolean(inv.voucher_id || inv.staged_voucher_id);
+  $("pay-inv-voucher-hint").textContent = isAccrual
+    ? `Kirjaa PA-maksutosite kirjanpitoon (Debet ${bankAcc} / Kredit ${inv.receivable_account_code} Myyntisaamiset).`
+    : `Kirjaa maksuperusteinen PA-myyntitosite (Debet ${bankAcc} / Kredit myyntitilit + ALV).`;
+  $("pay-invoice-dialog").showModal();
 }
 
 function openBillingDialog() {
@@ -3731,6 +3802,37 @@ $("btn-open-contacts")?.addEventListener("click", () => {
 });
 $("contacts-close")?.addEventListener("click", () => $("contacts-dialog").close());
 $("fin-inv-cancel")?.addEventListener("click", () => $("finalize-invoice-dialog").close());
+$("pay-inv-cancel")?.addEventListener("click", () => $("pay-invoice-dialog").close());
+
+$("pay-invoice-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!pendingPayInvoiceId) return;
+  const paidIso = parseFiDateToIso($("pay-inv-date").value);
+  if (!paidIso) {
+    showToast("Tarkista maksupäivä (pp.kk.vvvv).", true);
+    return;
+  }
+  const bankAcc = $("pay-inv-bank").value.trim() || "1910";
+  const createVoucher = $("pay-inv-create-voucher").checked;
+  try {
+    const res = await invoke("record_invoice_payment_cmd", {
+      invoiceId: pendingPayInvoiceId,
+      paidAt: paidIso,
+      bankAccount: bankAcc,
+      createVoucher,
+    });
+    $("pay-invoice-dialog").close();
+    pendingPayInvoiceId = null;
+    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (res.payment_voucher_number) {
+      showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}.`);
+    } else {
+      showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 
 $("inv-status-filters")?.querySelectorAll("[data-inv-filter]").forEach((btn) => {
   btn.addEventListener("click", () => {

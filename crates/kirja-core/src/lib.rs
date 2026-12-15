@@ -10,13 +10,15 @@ pub mod validation;
 pub use error::DomainError;
 pub use invoice::{
     build_virtual_barcode, build_virtual_barcode_v4, build_virtual_barcode_v5,
-    compute_finnish_reference, compute_rf_reference, derive_fi_vat_id, encode_code128c,
-    finnish_to_rf_reference, format_finnish_reference, format_iban, format_reference_display,
-    format_rf_reference, generate_invoice_reference, normalize_finnish_iban,
-    normalize_finnish_reference, normalize_reference, normalize_rf_reference,
+    canonical_reference_keys, compute_finnish_reference, compute_receivables_summary,
+    compute_rf_reference, derive_fi_vat_id, encode_code128c, finnish_to_rf_reference,
+    format_finnish_reference, format_iban, format_reference_display, format_rf_reference,
+    generate_invoice_reference, match_reference_to_open_invoice, normalize_finnish_iban,
+    normalize_finnish_reference, normalize_reference, normalize_rf_reference, references_match,
     validate_finnish_iban, validate_finnish_reference, validate_rf_reference, BarcodeBar,
     Code128Barcode, Contact, ContactInput, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind,
-    InvoiceLine, InvoiceLineInput, InvoiceStatus, InvoiceVatBreakdown, ReferenceFormat,
+    InvoiceLine, InvoiceLineInput, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown,
+    MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
 };
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,

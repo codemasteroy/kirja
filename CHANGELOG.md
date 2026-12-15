@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Open Receivables & Aging (*Myyntireskontra*):** Live exact-`Decimal` open receivables summary with overdue days and aging buckets (*Erääntymättömät*, *1–30 pv*, *31–60 pv*, *61+ pv*) in the desktop `F9 Laskutus` KPI bar, `kirja invoice receivables`, and MCP `get_receivables_summary`.
+- **One-Click Payment Settlement (`PA` Vouchers):** Settle issued invoices via the desktop `Kirjaa maksu` modal, `kirja invoice pay`, or MCP `record_invoice_payment`, atomically committing balanced bank receipt vouchers (`D 1910 / C 1701` for accrual invoices; `D 1910 / C revenue + VAT` for cash-basis invoices) and linking `payment_voucher_id` (schema v5, backward-compatible with v1–v4 `.kirja` files).
+- **Automatic Bank Statement Reconciliation (CAMT.053 & CSV):** Incoming bank payments automatically match open sales invoices across spaces, 20-digit zero-padded bank references, and domestic ↔ ISO 11649 `RF` references — routing accrual payments to `1701` (`ALV 0 %`), highlighting partial/overpayment discrepancies without silently closing them, and marking exact matches `Maksettu` on commit across Desktop (`F6`), CLI (`import-csv` / `import-camt`), and MCP previews.
+- **Website & 2x Retina Screenshots:** Added the `Laskutus` (`F9`) showcase screenshot (`08-invoicing.png`), refreshed the `CSV-tuonti` (`F6`) screenshot (`04-csv-import.png`) with live invoice match pills, and updated `website/index.html` and `README.md`.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

@@ -21,13 +21,14 @@ use kirja_core::{
     build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
     finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
     normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType, ContactInput,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus, PeriodStatus,
-    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus,
+    MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
-    resolve_column_spec, CamtMappingRule, CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
+    CsvImportDefaults,
 };
 use kirja_reports::{
     finalize_invoice_with_pdf, generate_invoice_pdf, generate_report_json, generate_report_pdf,
@@ -548,6 +549,18 @@ impl McpServer {
                     "additionalProperties": false
                 }),
             ),
+            tool_def(
+                "get_receivables_summary",
+                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fiscal_year_id": { "type": "string" },
+                        "as_of": { "type": "string", "description": "Reference date YYYY-MM-DD (defaults to today)." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
         ];
 
         if self.config.has_allowed_dirs() {
@@ -776,6 +789,21 @@ impl McpServer {
                     }),
                 ),
                 tool_def(
+                    "record_invoice_payment",
+                    "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "invoice_id": { "type": "string" },
+                            "paid_at": { "type": "string", "description": "Payment date YYYY-MM-DD (defaults to today)." },
+                            "bank_account": { "type": "string", "description": "Bank account code (default: 1910)." },
+                            "create_voucher": { "type": "boolean", "description": "Whether to commit the PA settlement voucher (default: true)." }
+                        },
+                        "required": ["invoice_id"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
                     "commit_staged_voucher",
                     "Atomically validate and promote a pending staging voucher draft (and its staged receipts) into an immutable committed voucher in the statutory ledger. Requires --allow-direct-commit.",
                     json!({
@@ -862,6 +890,7 @@ impl McpServer {
             "list_contacts" => self.tool_list_contacts(),
             "list_invoices" => self.tool_list_invoices(args),
             "get_invoice" => self.tool_get_invoice(args),
+            "get_receivables_summary" => self.tool_get_receivables_summary(args),
             "inspect_csv_statement" => self.tool_inspect_csv(args),
             "preview_csv_statement" => self.tool_preview_csv(args),
             "preview_camt053" => self.tool_preview_camt(args),
@@ -912,6 +941,10 @@ impl McpServer {
             "finalize_invoice" => {
                 self.require_direct_commit(name)?;
                 self.tool_finalize_invoice(args)
+            }
+            "record_invoice_payment" => {
+                self.require_direct_commit(name)?;
+                self.tool_record_invoice_payment(args)
             }
             "commit_staged_voucher" => {
                 self.require_direct_commit(name)?;
@@ -1979,6 +2012,31 @@ impl McpServer {
         }))
     }
 
+    fn tool_get_receivables_summary(&self, args: &Value) -> Result<Value> {
+        let store = self.open_store()?;
+        let fy_id = opt_str(args, "fiscal_year_id");
+        let as_of = parse_opt_date(args, "as_of")?.unwrap_or_else(|| Utc::now().date_naive());
+        let summary = store.receivables_summary(fy_id.as_deref(), as_of)?;
+        Ok(serde_json::to_value(summary)?)
+    }
+
+    fn tool_record_invoice_payment(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Utc::now().date_naive());
+        let bank_account = opt_str(args, "bank_account");
+        let create_voucher = args
+            .get("create_voucher")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut store = self.open_store()?;
+        let settled =
+            store.record_invoice_payment(id, paid_at, bank_account.as_deref(), create_voucher)?;
+        Ok(json!({
+            "invoice": settled.invoice,
+            "payment_voucher": settled.payment_voucher,
+        }))
+    }
+
     fn tool_inspect_csv(&self, args: &Value) -> Result<Value> {
         let (_canon, bytes) =
             self.read_allowed_file(required_str(args, "csv_path")?, MAX_IMPORT_FILE_BYTES)?;
@@ -2061,12 +2119,19 @@ impl McpServer {
         };
 
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
-        let events = stmt.to_staging_events(&defaults);
+        let mut events = stmt.to_staging_events(&defaults);
+        let open_invoices = self
+            .open_store()
+            .and_then(|s| Ok(s.list_open_invoices(None)?))
+            .unwrap_or_default();
+        let matched_invoice_count =
+            annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
 
         Ok(json!({
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
+            "matched_invoice_count": matched_invoice_count,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2085,13 +2150,41 @@ impl McpServer {
         let default_contra = opt_str(args, "default_contra").unwrap_or_else(|| "2990".into());
         let series_code = opt_str(args, "series_code").unwrap_or_else(|| "PA".into());
         let rules = parse_rules_from_args(args)?;
-        let drafts =
-            stmt.to_voucher_drafts(&fy_id, &series_code, &bank_account, &default_contra, &rules);
+        let open_invoices = store.list_open_invoices(None)?;
+        let vat_map: std::collections::HashMap<_, _> = store
+            .list_vat_codes()?
+            .into_iter()
+            .map(|v| (v.code.clone(), v))
+            .collect();
+        let default_vat_acc = store
+            .default_vat_payable_account()
+            .unwrap_or_else(|_| "2939".to_string());
+        let reconciled = stmt.to_voucher_drafts_with_invoices(
+            &fy_id,
+            &series_code,
+            &bank_account,
+            &default_contra,
+            &rules,
+            &open_invoices,
+            &vat_map,
+            &default_vat_acc,
+        );
+        let matched_invoice_count = reconciled
+            .iter()
+            .filter(|r| {
+                r.matched_invoice
+                    .as_ref()
+                    .is_some_and(|m| m.confidence == MatchConfidence::Exact)
+            })
+            .count();
+        let drafts: Vec<_> = reconciled.iter().map(|r| &r.draft).collect();
 
         Ok(json!({
             "statement": stmt,
             "suggested_draft_count": drafts.len(),
+            "matched_invoice_count": matched_invoice_count,
             "suggested_drafts": drafts,
+            "reconciled_entries": reconciled,
         }))
     }
 }
@@ -3524,5 +3617,43 @@ mod tests {
         );
         assert!(finalized["structuredContent"]["voucher"].is_object());
         assert!(finalized["structuredContent"]["receipt"].is_object());
+
+        // Check Myyntireskontra receivables summary & settle invoice via record_invoice_payment
+        let rec = call_tool(
+            &mut commit_server,
+            5,
+            "get_receivables_summary",
+            json!({ "as_of": "2026-06-01" }),
+        );
+        assert_eq!(rec["isError"], false);
+        assert_eq!(rec["structuredContent"]["open_count"], 1);
+        assert_eq!(rec["structuredContent"]["overdue_count"], 1);
+
+        let paid = call_tool(
+            &mut commit_server,
+            6,
+            "record_invoice_payment",
+            json!({
+                "invoice_id": inv_id,
+                "paid_at": "2026-05-14",
+                "bank_account": "1910",
+                "create_voucher": true
+            }),
+        );
+        assert_eq!(
+            paid["isError"], false,
+            "record_invoice_payment failed: {paid}"
+        );
+        assert_eq!(paid["structuredContent"]["invoice"]["status"], "paid");
+        assert!(paid["structuredContent"]["payment_voucher"].is_object());
+
+        let rec_after = call_tool(
+            &mut commit_server,
+            7,
+            "get_receivables_summary",
+            json!({ "as_of": "2026-06-01" }),
+        );
+        assert_eq!(rec_after["structuredContent"]["open_count"], 0);
+        assert_eq!(rec_after["structuredContent"]["paid_count"], 1);
     }
 }

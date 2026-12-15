@@ -1,7 +1,11 @@
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use chrono::NaiveDate;
-use kirja_core::{VoucherDraft, VoucherLineDraft};
+use kirja_core::{
+    match_reference_to_open_invoice, Invoice, InvoicePaymentMatch, MatchConfidence, VatCode,
+    VoucherDraft, VoucherLineDraft,
+};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use rust_decimal::Decimal;
@@ -64,6 +68,13 @@ pub struct CamtMappingRule {
     /// Case-insensitive substring matched against counterparty name, reference, or remittance info.
     pub keyword: String,
     pub contra_account: String,
+}
+
+/// A double-entry voucher draft produced from a CAMT.053 transaction alongside any matched open invoice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtReconciledDraft {
+    pub draft: VoucherDraft,
+    pub matched_invoice: Option<InvoicePaymentMatch>,
 }
 
 impl CamtStatement {
@@ -143,6 +154,157 @@ impl CamtStatement {
             });
         }
         drafts
+    }
+
+    /// Convert booked `CAMT.053` entries into balanced double-entry vouchers while automatically
+    /// matching incoming (`CRDT`) payment references against open (`Issued`) sales invoices.
+    ///
+    /// - Exact reference + amount match: builds the invoice's exact settlement voucher (`D bank / C 1701`
+    ///   for accrual invoices, or full VAT-split sales voucher for cash-basis invoices) and marks
+    ///   `matched_invoice` with `MatchConfidence::Exact`.
+    /// - Reference match with amount mismatch: routes to `receivable_account_code` (if accrual-booked)
+    ///   and attaches `MatchConfidence::ReferenceAmountMismatch` so callers do not silently close it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn to_voucher_drafts_with_invoices(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        bank_account: &str,
+        default_contra_account: &str,
+        rules: &[CamtMappingRule],
+        open_invoices: &[Invoice],
+        vat_codes: &HashMap<String, VatCode>,
+        default_vat_payable_account: &str,
+    ) -> Vec<CamtReconciledDraft> {
+        let mut out = Vec::new();
+        let mut consumed_invoices: HashSet<String> = HashSet::new();
+
+        for entry in &self.entries {
+            if let Some(ref st) = entry.status {
+                if !st.eq_ignore_ascii_case("BOOK") {
+                    continue;
+                }
+            }
+            if entry.amount <= Decimal::ZERO {
+                continue;
+            }
+            let Some(entry_date) = entry.booking_date.or(entry.value_date) else {
+                continue;
+            };
+
+            let counterparty = entry
+                .counterparty_name
+                .as_deref()
+                .unwrap_or("Pankkitapahtuma");
+            let msg = entry.remittance_info.as_deref().unwrap_or("");
+            let desc = if msg.is_empty() {
+                counterparty.to_string()
+            } else {
+                format!("{counterparty} — {msg}")
+            };
+
+            if entry.direction == CamtDirection::Crdt {
+                if let Some(ref ref_no) = entry.reference_number {
+                    let remaining: Vec<Invoice> = open_invoices
+                        .iter()
+                        .filter(|inv| !consumed_invoices.contains(&inv.id))
+                        .cloned()
+                        .collect();
+                    if let Some(m) =
+                        match_reference_to_open_invoice(ref_no, entry.amount, &remaining)
+                    {
+                        if m.confidence == MatchConfidence::Exact {
+                            if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
+                                if let Ok(pay_draft) = inv.build_payment_voucher_draft(
+                                    fiscal_year_id,
+                                    entry_date,
+                                    bank_account,
+                                    vat_codes,
+                                    default_vat_payable_account,
+                                    series_code,
+                                ) {
+                                    consumed_invoices.insert(inv.id.clone());
+                                    out.push(CamtReconciledDraft {
+                                        draft: pay_draft,
+                                        matched_invoice: Some(m),
+                                    });
+                                    continue;
+                                }
+                            }
+                        } else {
+                            // Partial or overpayment: keep normal bank entry, route accrual to receivable account
+                            let contra = if m.is_accrual_booked {
+                                m.receivable_account_code.as_str()
+                            } else {
+                                default_contra_account
+                            };
+                            out.push(CamtReconciledDraft {
+                                draft: VoucherDraft {
+                                    fiscal_year_id: fiscal_year_id.to_string(),
+                                    series_code: series_code.to_string(),
+                                    entry_date,
+                                    description: format!(
+                                        "Osasuoritus/erotus Lasku #{} — {}",
+                                        m.invoice_number, m.buyer_name
+                                    ),
+                                    reference: Some(ref_no.clone()),
+                                    corrects_voucher_id: None,
+                                    lines: vec![
+                                        VoucherLineDraft::debit(bank_account, entry.amount),
+                                        VoucherLineDraft::credit(contra, entry.amount),
+                                    ],
+                                },
+                                matched_invoice: Some(m),
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            let haystack = format!(
+                "{} {} {}",
+                counterparty,
+                entry.reference_number.as_deref().unwrap_or(""),
+                msg
+            )
+            .to_ascii_lowercase();
+
+            let contra = rules
+                .iter()
+                .find(|r| haystack.contains(&r.keyword.to_ascii_lowercase()))
+                .map(|r| r.contra_account.as_str())
+                .unwrap_or(default_contra_account);
+
+            let lines = match entry.direction {
+                CamtDirection::Crdt => vec![
+                    VoucherLineDraft::debit(bank_account, entry.amount),
+                    VoucherLineDraft::credit(contra, entry.amount),
+                ],
+                CamtDirection::Dbit => vec![
+                    VoucherLineDraft::debit(contra, entry.amount),
+                    VoucherLineDraft::credit(bank_account, entry.amount),
+                ],
+            };
+
+            out.push(CamtReconciledDraft {
+                draft: VoucherDraft {
+                    fiscal_year_id: fiscal_year_id.to_string(),
+                    series_code: series_code.to_string(),
+                    entry_date,
+                    description: desc,
+                    reference: entry
+                        .reference_number
+                        .clone()
+                        .or_else(|| entry.entry_reference.clone()),
+                    corrects_voucher_id: None,
+                    lines,
+                },
+                matched_invoice: None,
+            });
+        }
+
+        out
     }
 }
 

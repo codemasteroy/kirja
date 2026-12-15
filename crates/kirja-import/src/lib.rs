@@ -7,13 +7,15 @@ pub mod error;
 pub mod tlk;
 
 pub use camt053::{
-    parse_camt053, CamtBalance, CamtDirection, CamtEntry, CamtMappingRule, CamtStatement,
+    parse_camt053, CamtBalance, CamtDirection, CamtEntry, CamtMappingRule, CamtReconciledDraft,
+    CamtStatement,
 };
 pub use csv_stmt::{
-    decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str, parse_csv_amount,
-    parse_csv_date, parse_csv_records, parse_csv_statement_bytes, parse_csv_statement_str,
-    parse_delimiter_spec, resolve_column_spec, CsvColumnMapping, CsvEntry, CsvImportDefaults,
-    CsvInspection, CsvSkippedRow, CsvStagingEvent, CsvStatement,
+    annotate_csv_events_with_open_invoices, decode_csv_bytes, detect_delimiter, inspect_csv_bytes,
+    inspect_csv_str, parse_csv_amount, parse_csv_date, parse_csv_records,
+    parse_csv_statement_bytes, parse_csv_statement_str, parse_delimiter_spec, resolve_column_spec,
+    CsvColumnMapping, CsvEntry, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
+    CsvStatement,
 };
 pub use error::ImportError;
 pub use tlk::{
@@ -503,5 +505,136 @@ mod tests {
             parse_camt053(&deep_xml),
             Err(ImportError::CamtXml(_))
         ));
+    }
+
+    #[test]
+    fn reconciles_open_invoices_in_camt053_and_csv_imports() {
+        use chrono::Utc;
+        use kirja_core::{
+            Invoice, InvoiceKind, InvoiceLine, InvoiceStatus, MatchConfidence, ReferenceFormat,
+        };
+        use std::collections::HashMap;
+
+        let open_inv = Invoice {
+            id: "inv-1001".into(),
+            fiscal_year_id: "fy-2026".into(),
+            invoice_number: 1001,
+            status: InvoiceStatus::Issued,
+            kind: InvoiceKind::Invoice,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Asiakas Oy".into(),
+            buyer_business_id: None,
+            buyer_address: None,
+            buyer_postal_code: None,
+            buyer_city: None,
+            buyer_country: None,
+            buyer_email: None,
+            issue_date: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(2026, 4, 15).unwrap(),
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: "10016".into(),
+            virtual_barcode: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            voucher_id: Some("v-sale-1".into()),
+            staged_voucher_id: None,
+            receipt_id: None,
+            payment_voucher_id: None,
+            subtotal_net: dec("100.00"),
+            total_vat: dec("25.50"),
+            total_gross: dec("125.50"),
+            issued_at: Some(Utc::now()),
+            paid_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            lines: vec![InvoiceLine {
+                id: "il-1".into(),
+                line_no: 1,
+                description: "Konsultointi".into(),
+                quantity: dec("1"),
+                unit: "kpl".into(),
+                unit_price_net: dec("100.00"),
+                vat_code: Some("ALV255".into()),
+                vat_rate: dec("25.5"),
+                account_code: "3000".into(),
+                line_net: dec("100.00"),
+                line_vat: dec("25.50"),
+                line_gross: dec("125.50"),
+            }],
+        };
+
+        // 1. CSV auto-matching with 20-digit zero-padded Finnish bank reference
+        let csv = "Kirjauspäivä;Määrä EUROA;Saaja/Maksaja;Viite;Viesti\n\
+                   10.04.2026;125,50;Asiakas Oy;00000000000000010016;Lasku\n\
+                   11.04.2026;-49,90;Elisa Oyj;;Puhelin\n";
+        let insp = inspect_csv_bytes(csv.as_bytes(), None, true).unwrap();
+        let stmt = parse_csv_statement_bytes(csv.as_bytes(), &insp.suggested_mapping).unwrap();
+        let mut events = stmt.to_staging_events(&CsvImportDefaults {
+            bank_account: "1910".into(),
+            credit_account: "3000".into(),
+            debit_account: "4000".into(),
+            default_vat_rate: dec("25.5"),
+            ..Default::default()
+        });
+
+        let matched =
+            annotate_csv_events_with_open_invoices(&mut events, std::slice::from_ref(&open_inv));
+        assert_eq!(matched, 1);
+        assert_eq!(events[0].matched_invoice_id.as_deref(), Some("inv-1001"));
+        assert_eq!(
+            events[0].matched_invoice_confidence,
+            Some(MatchConfidence::Exact)
+        );
+        // Accrual invoice routes to 1701 with 0% VAT (no double-counting!)
+        assert_eq!(events[0].source_account, "1701");
+        assert_eq!(events[0].target_account, "1910");
+        assert_eq!(events[0].vat_rate, Decimal::ZERO);
+        assert!(events[1].matched_invoice_id.is_none());
+
+        // 2. CAMT.053 auto-matching with RF-wrapped reference cross-matching domestic ref 10016
+        let rf_ref = kirja_core::compute_rf_reference("10016").unwrap();
+        let camt_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt><Stmt>
+    <Ntry>
+      <Amt Ccy="EUR">125.50</Amt>
+      <CdtDbtInd>CRDT</CdtDbtInd>
+      <Sts>BOOK</Sts>
+      <BookgDt><Dt>2026-04-10</Dt></BookgDt>
+      <NtryDtls><TxDtls>
+        <RltdPties><Dbtr><Nm>Asiakas Oy</Nm></Dbtr></RltdPties>
+        <RmtInf><Strd><CdtrRefInf><Ref>{rf_ref}</Ref></CdtrRefInf></Strd></RmtInf>
+      </TxDtls></NtryDtls>
+    </Ntry>
+  </Stmt></BkToCstmrStmt>
+</Document>"#
+        );
+        let camt = parse_camt053(&camt_xml).unwrap();
+        let reconciled = camt.to_voucher_drafts_with_invoices(
+            "fy-2026",
+            "PA",
+            "1910",
+            "2990",
+            &[],
+            &[open_inv],
+            &HashMap::new(),
+            "2939",
+        );
+        assert_eq!(reconciled.len(), 1);
+        let m = reconciled[0]
+            .matched_invoice
+            .as_ref()
+            .expect("matched invoice");
+        assert_eq!(m.confidence, MatchConfidence::Exact);
+        assert_eq!(m.invoice_id, "inv-1001");
+        assert_eq!(reconciled[0].draft.lines[0].account_code, "1910");
+        assert_eq!(reconciled[0].draft.lines[1].account_code, "1701");
     }
 }

@@ -729,6 +729,30 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-warn-open-billing">Aseta IBAN…</button>
           </div>
 
+          <!-- Open Receivables & Aging Summary (Myyntireskontra) -->
+          <div id="inv-receivables-bar" class="inv-kpi-grid" style="margin-bottom: 16px;">
+            <div class="inv-kpi-card">
+              <span class="inv-meta-label">Avoimet saatavat</span>
+              <strong id="rec-open-total" class="inv-kpi-val">0,00 €</strong>
+              <span id="rec-open-count" class="muted" style="font-size: 12px;">0 avointa laskua</span>
+            </div>
+            <div class="inv-kpi-card" id="rec-overdue-card">
+              <span class="inv-meta-label">Erääntyneet</span>
+              <strong id="rec-overdue-total" class="inv-kpi-val">0,00 €</strong>
+              <span id="rec-overdue-aging" class="muted" style="font-size: 11.5px;">Ei erääntyneitä</span>
+            </div>
+            <div class="inv-kpi-card">
+              <span class="inv-meta-label">Erääntymättömät</span>
+              <strong id="rec-notdue-total" class="inv-kpi-val">0,00 €</strong>
+              <span id="rec-draft-count" class="muted" style="font-size: 12px;">0 luonnosta</span>
+            </div>
+            <div class="inv-kpi-card">
+              <span class="inv-meta-label">Maksettu yhteensä</span>
+              <strong id="rec-paid-total" class="inv-kpi-val inv-kpi-ok">0,00 €</strong>
+              <span id="rec-paid-count" class="muted" style="font-size: 12px;">0 maksettua laskua</span>
+            </div>
+          </div>
+
           <!-- Invoice Draft Editor Card -->
           <form id="invoice-editor-card" class="card hidden" style="margin-bottom: 18px;">
             <div class="csv-card-head" style="margin-bottom: 12px;">
@@ -877,30 +901,33 @@
               <div class="btn-group" id="inv-status-filters">
                 <button type="button" class="btn btn-sm btn-secondary active-filter" data-inv-filter="all">Kaikki</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="draft">Luonnokset</button>
-                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="issued">Lähetetyt</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="issued">Avoimet</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="overdue">Erääntyneet</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="paid">Maksetut</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-inv-filter="credited">Hyvitetyt</button>
               </div>
               <span id="inv-list-summary" class="muted" style="font-size: 12.5px;">0 laskua</span>
             </div>
 
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width: 9%">Nro</th>
-                  <th style="width: 11%">Tila</th>
-                  <th style="width: 22%">Asiakas</th>
-                  <th style="width: 11%">Päiväys</th>
-                  <th style="width: 11%">Eräpäivä</th>
-                  <th style="width: 15%">Viitenumero</th>
-                  <th style="width: 11%; text-align: right;">Summa €</th>
-                  <th style="width: 10%; text-align: right;">Toiminnot</th>
-                </tr>
-              </thead>
-              <tbody id="inv-list-body">
-                <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella. Luo ensimmäinen lasku painikkeesta &ldquo;+ Uusi lasku&rdquo;.</td></tr>
-              </tbody>
-            </table>
+            <div class="inv-table-wrap">
+              <table class="data-table inv-table">
+                <thead>
+                  <tr>
+                    <th>Nro</th>
+                    <th>Tila</th>
+                    <th>Asiakas</th>
+                    <th>Päiväys</th>
+                    <th>Eräpäivä</th>
+                    <th>Viitenumero</th>
+                    <th style="text-align: right;">Summa €</th>
+                    <th style="text-align: right;">Toiminnot</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-list-body">
+                  <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella. Luo ensimmäinen lasku painikkeesta &ldquo;+ Uusi lasku&rdquo;.</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
       </main>
@@ -1224,6 +1251,34 @@
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="fin-inv-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary" id="fin-inv-submit">Viimeistele lasku</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Record Invoice Payment (Kirjaa maksusuoritus) -->
+  <dialog id="pay-invoice-dialog" class="modal">
+    <form method="dialog" id="pay-invoice-form">
+      <h2 id="pay-inv-title">Kirjaa maksusuoritus</h2>
+      <p class="muted" id="pay-inv-desc"></p>
+      <div class="modal-grid-2">
+        <label>
+          Maksupäivä
+          <input type="text" id="pay-inv-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+        </label>
+        <label>
+          Pankkitili
+          <input type="text" id="pay-inv-bank" list="account-datalist" value="1910" required />
+        </label>
+      </div>
+      <div class="modal-section">
+        <label class="checkbox-row">
+          <input type="checkbox" id="pay-inv-create-voucher" checked />
+          <span id="pay-inv-voucher-hint">Kirjaa samalla PA-maksutosite kirjanpitoon (Debet 1910 / Kredit 1701).</span>
+        </label>
+      </div>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="pay-inv-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary">Kirjaa maksu</button>
       </div>
     </form>
   </dialog>

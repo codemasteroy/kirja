@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    normalize_eur, split_gross_to_net_and_vat, VatCode, VatDirection, VoucherDraft,
-    VoucherLineDraft,
+    format_fi_eur, match_reference_to_open_invoice, normalize_eur, split_gross_to_net_and_vat,
+    Invoice, MatchConfidence, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -173,6 +174,21 @@ pub struct CsvStagingEvent {
     pub description: String,
     /// Optional payment reference (*Viite*).
     pub reference: Option<String>,
+    /// Populated when an incoming credit row exactly matches an open (`Issued`) sales invoice.
+    #[serde(default)]
+    pub matched_invoice_id: Option<String>,
+    /// Matched invoice number for UI/CLI display.
+    #[serde(default)]
+    pub matched_invoice_number: Option<i64>,
+    /// Matched invoice buyer name for UI/CLI display.
+    #[serde(default)]
+    pub matched_invoice_buyer: Option<String>,
+    /// Confidence of reference match (`exact` vs. `reference_amount_mismatch`).
+    #[serde(default)]
+    pub matched_invoice_confidence: Option<MatchConfidence>,
+    /// Human-readable Finnish match status note.
+    #[serde(default)]
+    pub match_note: Option<String>,
 }
 
 impl CsvStatement {
@@ -269,10 +285,113 @@ impl CsvStatement {
                     vat_account,
                     description,
                     reference: entry.reference_number.clone(),
+                    matched_invoice_id: None,
+                    matched_invoice_number: None,
+                    matched_invoice_buyer: None,
+                    matched_invoice_confidence: None,
+                    match_note: None,
                 }
             })
             .collect()
     }
+}
+
+/// Annotate incoming (`Crdt`) CSV staging events by matching payment references against open
+/// (`Issued`) sales invoices.
+///
+/// On an exact reference + amount match for an accrual-booked invoice, automatically routes
+/// `source_account` to the invoice's receivable account (`1701`), zeroes VAT on the payment entry
+/// (avoiding double-counting), and sets `matched_invoice_id` so committing closes the invoice.
+/// Returns the number of exact invoice matches found.
+pub fn annotate_csv_events_with_open_invoices(
+    events: &mut [CsvStagingEvent],
+    open_invoices: &[Invoice],
+) -> usize {
+    let mut consumed: HashSet<String> = HashSet::new();
+    let mut exact_matches = 0usize;
+
+    for ev in events.iter_mut() {
+        if ev.direction != CamtDirection::Crdt {
+            continue;
+        }
+        let Some(ref ref_no) = ev.reference else {
+            continue;
+        };
+        let remaining: Vec<Invoice> = open_invoices
+            .iter()
+            .filter(|inv| !consumed.contains(&inv.id))
+            .cloned()
+            .collect();
+
+        let Some(m) = match_reference_to_open_invoice(ref_no, ev.gross_amount, &remaining) else {
+            continue;
+        };
+
+        ev.matched_invoice_number = Some(m.invoice_number);
+        ev.matched_invoice_buyer = Some(m.buyer_name.clone());
+        ev.matched_invoice_confidence = Some(m.confidence);
+
+        match m.confidence {
+            MatchConfidence::Exact => {
+                consumed.insert(m.invoice_id.clone());
+                exact_matches += 1;
+                ev.matched_invoice_id = Some(m.invoice_id.clone());
+                ev.description = format!(
+                    "Maksusuoritus Lasku #{} — {}",
+                    m.invoice_number, m.buyer_name
+                );
+                if m.is_accrual_booked {
+                    ev.source_account = m.receivable_account_code.clone();
+                    ev.vat_rate = Decimal::ZERO;
+                    ev.vat_code = None;
+                    ev.vat_account = None;
+                    ev.match_note = Some(format!(
+                        "Täsmäytetty: Lasku #{} ({}) → tili {}",
+                        m.invoice_number, m.buyer_name, m.receivable_account_code
+                    ));
+                } else {
+                    // Cash-basis invoice: prefill revenue account & VAT if uniform single-rate invoice
+                    if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
+                        if let Some(first_line) = inv.lines.first() {
+                            ev.source_account = first_line.account_code.clone();
+                            let uniform_vat =
+                                inv.lines.iter().all(|l| l.vat_rate == first_line.vat_rate);
+                            if uniform_vat {
+                                ev.vat_rate = first_line.vat_rate;
+                                ev.vat_code = first_line.vat_code.clone();
+                            }
+                        }
+                    }
+                    ev.match_note = Some(format!(
+                        "Täsmäytetty (maksuperuste): Lasku #{} ({})",
+                        m.invoice_number, m.buyer_name
+                    ));
+                }
+            }
+            MatchConfidence::ReferenceAmountMismatch => {
+                let sign = if m.amount_difference.is_sign_positive() {
+                    "+"
+                } else {
+                    ""
+                };
+                if m.is_accrual_booked {
+                    ev.source_account = m.receivable_account_code.clone();
+                    ev.vat_rate = Decimal::ZERO;
+                    ev.vat_code = None;
+                    ev.vat_account = None;
+                }
+                ev.match_note = Some(format!(
+                    "Viite täsmää laskuun #{} ({}), mutta summa eroaa ({}{} €)",
+                    m.invoice_number,
+                    m.buyer_name,
+                    sign,
+                    format_fi_eur(m.amount_difference)
+                ));
+            }
+        }
+    }
+
+    exact_matches
 }
 
 impl CsvStagingEvent {
