@@ -167,7 +167,7 @@
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
-                <span><strong>Luonnokset &amp; MCP (F8):</strong> Tarkasta AI-avustajan tai tuonnin luomat tositeluonnokset kuitteineen ennen pysyvää kirjausta ja kopioi valmis paikallinen MCP-asetus (JSON).</span>
+                <span><strong>Luonnokset &amp; MCP (F8):</strong> Tarkasta AI-avustajan, laskutuksen tai käsin syötetyt tositeluonnokset kuitteineen ennen pysyvää kirjausta ja kopioi valmis paikallinen MCP-asetus (JSON).</span>
                 <span class="mono">MCP · Luonnokset · SHA-256</span>
               </figcaption>
             </figure>
@@ -236,9 +236,9 @@
             <span class="invariant-code">03 · MUUTTUMATTOMUUS</span>
             <h3>Kirjausketjun muuttumattomuusvaatimus</h3>
             <p>
-              20 SQLite-triggeriä (<code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
-              vientirivien, kuittien ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
-              <em>korjaustositteella</em>, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
+              20 lakisääteistä SQLite-triggeriä (+ 5 laskutuksen muuttumattomuustriggeriä, <code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
+              vientirivien, kuittien, viimeisteltyjen laskujen ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
+              <em>korjaustositteella</em> tai hyvityslaskulla, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
             </p>
             <div class="invariant-formula">RAISE(ABORT, 'immutable')</div>
           </article>
@@ -461,8 +461,9 @@
           <span class="section-kicker">Lataa &amp; pika-aloitus</span>
           <h2>Työpöytäsovellus ja CLI kolmelle alustalle</h2>
           <p>
-            Jokainen julkaisupaketti sisältää sekä graafisen <code>kirja-desktop</code>-sovelluksen että
-            <code>kirja</code>-komentorivityökalun. Ei asennusvelhoa, ei taustapalveluita, ei telemetriaa.
+            Valitse alustasi valmis työpöytäasennuspaketti (<code>.dmg</code>, <code>.exe</code>/<code>.msi</code>, <code>.deb</code>)
+            tai siirrettävä paketti (<code>.tar.gz</code> / <code>.zip</code>), joka sisältää sekä <code>kirja-desktop</code>-sovelluksen
+            että <code>kirja</code>-komentorivityökalun. Ei taustapalveluita, ei tiliä, ei telemetriaa.
           </p>
         </div>
 
@@ -481,7 +482,7 @@
             <span class="os-rec-tag">Sinun alustasi</span>
             <h3>macOS</h3>
             <span class="download-arch">Apple Silicon (arm64) · .dmg &amp; .tar.gz</span>
-            <p>Asenna <code>kirja.app</code> vetämällä Ohjelmat-kansioon, tai lataa erillinen komentorivipaketti (<code>kirja</code> CLI).</p>
+            <p>Asenna <code>kirja.app</code> vetämällä Ohjelmat-kansioon, tai lataa siirrettävä <code>.tar.gz</code>-paketti (<code>kirja</code> CLI + työpöytäsovellus).</p>
             <div class="download-actions">
               <a class="btn btn-primary" data-asset="kirja-macos-arm64.dmg" data-fallback-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
                 Lataa macOS (.dmg)
@@ -496,7 +497,7 @@
             <span class="os-rec-tag">Sinun alustasi</span>
             <h3>Windows</h3>
             <span class="download-arch">Windows x86_64 · .exe, .msi &amp; .zip</span>
-            <p>Helppo Windows-asennusohjelma työpöytäsovellukselle, yrityskäyttöön sopiva MSI tai siirrettävä CLI-paketti.</p>
+            <p>Windows-asennusohjelma (NSIS) työpöytäsovellukselle, yrityskäyttöön sopiva MSI tai siirrettävä <code>.zip</code>-paketti (<code>kirja</code> CLI + työpöytäsovellus).</p>
             <div class="download-actions">
               <a class="btn btn-primary" data-asset="kirja-windows-x86_64-setup.exe" data-fallback-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
                 Lataa Windows (.exe)
@@ -541,7 +542,8 @@
           <div class="signing-note-body">
             <p>
               Viralliset julkaisut rakennetaan julkisesti GitHub Actionsilla ja varmennetaan <code>SHA256SUMS.txt</code>-tiivisteillä.
-              Allekirjoituskäytäntö (Apple Developer ID macOS:lle ja Microsoft Artifact Signing / Osuuskunta Vinde Windowsille) on kuvattu dokumentissa
+              macOS-julkaisut allekirjoitetaan Apple Developer ID:llä ja notaroidaan Applen palvelussa.
+              Windows-koodiallekirjoituksen (Microsoft Artifact Signing / Osuuskunta Vinde) käyttöönoton tila ja käytäntö on kuvattu dokumentissa
               <a href="https://github.com/codemasteroy/kirja/blob/main/docs/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener">CODE_SIGNING_POLICY.md</a>.
             </p>
             <ul>
@@ -550,7 +552,7 @@
                 <code>xattr -dr com.apple.quarantine /Applications/kirja.app</code> (tai puretun kansion kohdalla <code>xattr -dr com.apple.quarantine kirja-macos-arm64/</code>) tai valitse <em>Järjestelmäasetukset → Tietosuoja ja suojaus → Avaa silti</em>.
               </li>
               <li>
-                <strong>Windows (SmartScreen):</strong> Jos SmartScreen näyttää varoituksen uudesta julkaisusta, valitse <em>Lisätietoja → Suorita silti</em> (tai PowerShellissä <code>Unblock-File .\kirja-windows-x86_64-setup.exe</code>).
+                <strong>Windows (SmartScreen):</strong> Jos SmartScreen näyttää varoituksen allekirjoittamattomasta tai uudesta julkaisusta, valitse <em>Lisätietoja → Suorita silti</em> (tai PowerShellissä <code>Unblock-File .\kirja-windows-x86_64-setup.exe</code>).
               </li>
             </ul>
           </div>
@@ -622,7 +624,7 @@ kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskel
 kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
 kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
 
-          <pre class="cli-panel" id="cli-panel-mcp" role="tabpanel" aria-labelledby="cli-tab-mcp" hidden><code><span class="cli-comment"># Tarkasta ja hyväksy AI-avustajan tai tuonnin luomat tositeluonnokset</span>
+          <pre class="cli-panel" id="cli-panel-mcp" role="tabpanel" aria-labelledby="cli-tab-mcp" hidden><code><span class="cli-comment"># Tarkasta ja hyväksy AI-avustajan, laskutuksen tai CLI:n luomat tositeluonnokset</span>
 kirja draft list yritys.kirja
 kirja draft commit yritys.kirja --all
 
@@ -646,8 +648,8 @@ kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-
 
         <div class="source-note">
           <span>
-            Haluatko kääntää lähdekoodista (Rust 1.82+)?
-            <code>git clone https://github.com/codemasteroy/kirja &amp;&amp; cargo run -p kirja-desktop</code>
+            Haluatko kääntää lähdekoodista (Rust 1.94+)?
+            <code>git clone https://github.com/codemasteroy/kirja &amp;&amp; cd kirja &amp;&amp; cargo run -p kirja-desktop</code>
           </span>
           <a href="https://github.com/codemasteroy/kirja#quickstart-cli" target="_blank" rel="noopener">Kaikki CLI-komennot →</a>
         </div>
@@ -759,7 +761,7 @@ kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-
           </a>
           <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">
             <strong>Arkkitehtuuri (ARCHITECTURE.md) →</strong>
-            <span>Tietokantakaavio, 20 SQLite-triggeriä, tuontiputket ja raporttien laskentalogiikka.</span>
+            <span>Tietokantakaavio, 25 SQLite-triggeriä, laskutus, MCP, tuontiputket ja raporttien laskentalogiikka.</span>
           </a>
           <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/issues" target="_blank" rel="noopener">
             <strong>Kysymykset &amp; kehitysideat →</strong>
