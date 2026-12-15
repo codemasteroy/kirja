@@ -15,11 +15,209 @@ let editingDraftId = null;
 let editingDraftSource = null;
 let editingDraftNotes = null;
 let activePreviewReceipt = null;
+let appInfoCache = null;
 let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
 
 const $ = (id) => document.getElementById(id);
+
+// =========================================================================
+// Theme Management (System / Light / Dark + Native Tauri Window Sync)
+// =========================================================================
+const THEME_STORAGE_KEY = "kirja-theme";
+const THEME_ICONS = {
+  system:
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  light:
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  dark:
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+};
+const THEME_LABELS = {
+  system: "Järjestelmä",
+  light: "Vaalea",
+  dark: "Tumma",
+};
+
+function readSavedTheme() {
+  try {
+    const val = localStorage.getItem(THEME_STORAGE_KEY);
+    if (val === "light" || val === "dark") return val;
+  } catch (_) {
+    /* ignore storage errors */
+  }
+  return "system";
+}
+
+function applyThemePreference(pref, persist = true) {
+  const normalized = pref === "light" || pref === "dark" ? pref : "system";
+  if (normalized === "system") {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.setAttribute("data-theme", normalized);
+  }
+  if (persist) {
+    try {
+      if (normalized === "system") localStorage.removeItem(THEME_STORAGE_KEY);
+      else localStorage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+  const btn = $("btn-theme-toggle");
+  const iconEl = $("theme-toggle-icon");
+  if (iconEl) iconEl.innerHTML = THEME_ICONS[normalized];
+  if (btn) {
+    const label = `Teema: ${THEME_LABELS[normalized]} (klikkaa vaihtaaksesi)`;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+  if (window.__TAURI__ && window.__TAURI__.core) {
+    invoke("set_window_theme", { theme: normalized === "system" ? null : normalized }).catch(() => {});
+  }
+}
+
+function cycleThemePreference() {
+  const current = readSavedTheme();
+  const osDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  let next;
+  if (current === "system") {
+    next = osDark ? "light" : "dark";
+  } else if (current === (osDark ? "light" : "dark")) {
+    next = osDark ? "dark" : "light";
+  } else {
+    next = "system";
+  }
+  applyThemePreference(next, true);
+}
+
+// =========================================================================
+// Topbar File Menu (Tiedosto)
+// =========================================================================
+function setLedgerMenuOpen(open) {
+  const btn = $("btn-ledger-menu");
+  const panel = $("ledger-menu-panel");
+  if (!btn || !panel) return;
+  panel.classList.toggle("hidden", !open);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function closeLedgerMenu(restoreFocus = false) {
+  const panel = $("ledger-menu-panel");
+  if (!panel || panel.classList.contains("hidden")) return;
+  setLedgerMenuOpen(false);
+  if (restoreFocus && $("btn-ledger-menu")) $("btn-ledger-menu").focus();
+}
+
+// =========================================================================
+// About & Release Notes (Offline embedded CHANGELOG.md)
+// =========================================================================
+function formatReleaseInlineMarkdown(raw) {
+  // Escape HTML first so only safe formatting tags are emitted.
+  let html = escapeHtml(raw);
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return html;
+}
+
+function releaseSectionLabelFi(heading) {
+  switch (String(heading || "").toLowerCase()) {
+    case "added":
+      return { label: "Uutta", kind: "added" };
+    case "changed":
+      return { label: "Muutokset", kind: "changed" };
+    case "fixed":
+      return { label: "Korjaukset", kind: "fixed" };
+    case "security":
+      return { label: "Tietoturva", kind: "security" };
+    default:
+      return { label: heading || "Muutokset", kind: "changed" };
+  }
+}
+
+async function loadAppInfo() {
+  if (appInfoCache) return appInfoCache;
+  if (!window.__TAURI__ || !window.__TAURI__.core) return null;
+  try {
+    appInfoCache = await invoke("get_app_info");
+    const verLabel = $("sidebar-version-label");
+    if (verLabel && appInfoCache && appInfoCache.version) {
+      verLabel.textContent = `kirja v${appInfoCache.version}`;
+    }
+    return appInfoCache;
+  } catch (_) {
+    return null;
+  }
+}
+
+function renderAboutDialog(info) {
+  const versionText = info?.version ? `v${info.version}` : "—";
+  if ($("about-version-pill")) $("about-version-pill").textContent = versionText;
+  if ($("about-meta-version")) $("about-meta-version").textContent = versionText;
+  if ($("about-meta-schema")) {
+    $("about-meta-schema").textContent = info?.schema_version
+      ? `v${info.schema_version} · SQLite WAL`
+      : "—";
+  }
+  if ($("about-meta-license")) {
+    $("about-meta-license").textContent = info?.license || "MIT OR Apache-2.0";
+  }
+
+  const list = $("about-releases-list");
+  if (!list) return;
+  const releases = info?.releases || [];
+  if (!releases.length) {
+    list.innerHTML = '<div class="muted">Julkaisutietoja ei ole saatavilla.</div>';
+    return;
+  }
+
+  list.innerHTML = releases
+    .map((rel) => {
+      const isUnreleased = String(rel.version).toLowerCase() === "unreleased";
+      const isCurrent = !isUnreleased && info?.version && rel.version === info.version;
+      const versionHeading = isUnreleased ? "Tulossa (Unreleased)" : `v${rel.version}`;
+      const badge = isCurrent
+        ? '<span class="release-tag-pill">Asennettu</span>'
+        : isUnreleased
+          ? '<span class="release-tag-pill is-unreleased">Kehityksessä</span>'
+          : "";
+      const dateStr = rel.date ? formatDateFi(rel.date) : "";
+      const sectionsHtml = (rel.sections || [])
+        .map((sec) => {
+          const meta = releaseSectionLabelFi(sec.heading);
+          const itemsHtml = (sec.items || [])
+            .map((item) => `<li>${formatReleaseInlineMarkdown(item)}</li>`)
+            .join("");
+          return `<div class="release-section">
+            <span class="release-section-title kind-${meta.kind}">${escapeHtml(meta.label)}</span>
+            <ul class="release-items">${itemsHtml}</ul>
+          </div>`;
+        })
+        .join("");
+
+      return `<article class="release-entry${isCurrent ? " is-current" : ""}">
+        <div class="release-entry-head">
+          <div class="release-entry-title">
+            <span class="release-version">${escapeHtml(versionHeading)}</span>
+            ${badge}
+          </div>
+          ${dateStr ? `<span class="release-date">${escapeHtml(dateStr)}</span>` : ""}
+        </div>
+        ${sectionsHtml}
+      </article>`;
+    })
+    .join("");
+}
+
+async function openAboutDialog() {
+  closeLedgerMenu();
+  const info = await loadAppInfo();
+  renderAboutDialog(info);
+  const dlg = $("about-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
+}
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -684,12 +882,24 @@ function applySnapshot(data, opts = {}) {
     setDateInputIso($("ad-end-date"), "");
   }
   const fy = activeFiscalYear();
-  $("org-subtitle").textContent = `${data.organization.name} — ${data.file_path}`;
+  $("org-subtitle").textContent = data.organization.name;
+  const orgFileEl = $("org-file");
+  if (orgFileEl) {
+    orgFileEl.textContent = fileBasename(data.file_path);
+    orgFileEl.classList.remove("hidden");
+  }
+  const subtitleWrap = $("org-subtitle-wrap");
+  if (subtitleWrap) {
+    subtitleWrap.title = `${data.organization.name} — ${data.file_path}`;
+  }
+  const quickOpenBtn = $("btn-quick-open");
+  if (quickOpenBtn) quickOpenBtn.classList.add("hidden");
 
   // Populate fiscal year selector in top bar
   const fySelect = $("fy-select");
   fySelect.innerHTML = "";
   fySelect.disabled = !data.fiscal_years.length;
+  fySelect.classList.toggle("hidden", !data.fiscal_years.length);
   $("btn-new-fy").disabled = false;
   for (const f of data.fiscal_years) {
     const opt = document.createElement("option");
@@ -1989,7 +2199,10 @@ function openNewFiscalYearDialog() {
   $("new-fy-dialog").showModal();
 }
 
-$("btn-new-fy").addEventListener("click", openNewFiscalYearDialog);
+$("btn-new-fy").addEventListener("click", () => {
+  closeLedgerMenu();
+  openNewFiscalYearDialog();
+});
 $("btn-audit-new-fy").addEventListener("click", openNewFiscalYearDialog);
 $("nfy-cancel").addEventListener("click", () => $("new-fy-dialog").close());
 $("nfy-carry").addEventListener("change", () => {
@@ -2021,7 +2234,10 @@ $("new-fy-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("btn-new-ledger").addEventListener("click", () => $("new-ledger-dialog").showModal());
+$("btn-new-ledger").addEventListener("click", () => {
+  closeLedgerMenu();
+  $("new-ledger-dialog").showModal();
+});
 $("nl-cancel").addEventListener("click", () => $("new-ledger-dialog").close());
 
 function populateAccountReportGroups(accountType, preferredGroup = null) {
@@ -2182,7 +2398,8 @@ $("new-ledger-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("btn-open-ledger").addEventListener("click", async () => {
+async function openLedgerDialog() {
+  closeLedgerMenu();
   try {
     const picked = await invoke("pick_open_file", {
       title: "Avaa .kirja-kirjanpitotiedosto",
@@ -2192,11 +2409,49 @@ $("btn-open-ledger").addEventListener("click", async () => {
     if (!picked) return;
     const snap = await invoke("open_ledger", { path: picked });
     applySnapshot(snap);
-    showToast(`Avattiin '${picked}'.`);
+    showToast(`Avattiin '${fileBasename(picked)}'.`);
   } catch (err) {
     showToast(String(err), true);
   }
+}
+
+$("btn-open-ledger").addEventListener("click", openLedgerDialog);
+if ($("btn-quick-open")) {
+  $("btn-quick-open").addEventListener("click", openLedgerDialog);
+}
+if ($("btn-ledger-menu")) {
+  $("btn-ledger-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const panel = $("ledger-menu-panel");
+    setLedgerMenuOpen(panel && panel.classList.contains("hidden"));
+  });
+}
+document.addEventListener("click", (e) => {
+  const menu = $("ledger-menu");
+  if (menu && !menu.contains(e.target)) {
+    closeLedgerMenu();
+  }
 });
+if ($("btn-theme-toggle")) {
+  $("btn-theme-toggle").addEventListener("click", cycleThemePreference);
+}
+if ($("btn-about")) {
+  $("btn-about").addEventListener("click", openAboutDialog);
+}
+if ($("btn-sidebar-version")) {
+  $("btn-sidebar-version").addEventListener("click", openAboutDialog);
+}
+if ($("about-close")) {
+  $("about-close").addEventListener("click", () => $("about-dialog").close());
+}
+if ($("about-dialog")) {
+  $("about-dialog").addEventListener("click", (e) => {
+    if (e.target === $("about-dialog")) $("about-dialog").close();
+  });
+}
+if ($("kbd-open-ledger") && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "")) {
+  $("kbd-open-ledger").textContent = "⌘O";
+}
 
 $("btn-preview-report").addEventListener("click", async () => {
   const fy = activeFiscalYear();
@@ -2833,6 +3088,13 @@ window.addEventListener("keydown", (e) => {
   } else if (e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !document.querySelector("dialog[open]")) {
+    e.preventDefault();
+    openLedgerDialog();
+  } else if (e.key === "Escape" && $("ledger-menu-panel") && !$("ledger-menu-panel").classList.contains("hidden")) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeLedgerMenu(true);
   } else if (e.key === "Escape" && fiDpEl && !fiDpEl.classList.contains("hidden")) {
     e.preventDefault();
     e.stopPropagation();
@@ -2862,6 +3124,8 @@ setInterval(() => {
   }
 }, 2500);
 
-// Initialize Finnish date inputs & blank entry rows on load
+// Initialize theme, app version metadata, Finnish date inputs & blank entry rows on load
+applyThemePreference(readSavedTheme(), false);
+loadAppInfo();
 initFiDateInputs();
 resetEntryLines();

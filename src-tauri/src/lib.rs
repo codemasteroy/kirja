@@ -1772,6 +1772,145 @@ async fn ask_confirm(app: AppHandle, title: String, message: String) -> Result<b
     .map_err(|e| format!("Dialogivirhe: {e}"))
 }
 
+const EMBEDDED_CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ReleaseSectionDto {
+    pub heading: String,
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ReleaseEntryDto {
+    pub version: String,
+    pub date: Option<String>,
+    pub sections: Vec<ReleaseSectionDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppInfoDto {
+    pub version: String,
+    pub schema_version: i64,
+    pub license: String,
+    pub repository: String,
+    pub releases: Vec<ReleaseEntryDto>,
+}
+
+fn parse_changelog(markdown: &str) -> Vec<ReleaseEntryDto> {
+    let mut releases: Vec<ReleaseEntryDto> = Vec::new();
+    let mut current_release: Option<ReleaseEntryDto> = None;
+    let mut current_section: Option<ReleaseSectionDto> = None;
+
+    let flush_section = |release: &mut Option<ReleaseEntryDto>,
+                         section: &mut Option<ReleaseSectionDto>| {
+        if let Some(sec) = section.take() {
+            if !sec.items.is_empty() {
+                if let Some(rel) = release.as_mut() {
+                    rel.sections.push(sec);
+                }
+            }
+        }
+    };
+
+    let flush_release = |releases: &mut Vec<ReleaseEntryDto>,
+                         release: &mut Option<ReleaseEntryDto>,
+                         section: &mut Option<ReleaseSectionDto>| {
+        flush_section(release, section);
+        if let Some(rel) = release.take() {
+            if !rel.sections.is_empty() {
+                releases.push(rel);
+            }
+        }
+    };
+
+    for raw_line in markdown.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("## ") {
+            flush_release(&mut releases, &mut current_release, &mut current_section);
+            let rest = rest.trim();
+            let (version_raw, date) = match rest.split_once(" - ") {
+                Some((v, d)) => {
+                    let d = d.trim();
+                    (v.trim(), (!d.is_empty()).then(|| d.to_string()))
+                }
+                None => (rest, None),
+            };
+            let version = version_raw
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .to_string();
+            if !version.is_empty() {
+                current_release = Some(ReleaseEntryDto {
+                    version,
+                    date,
+                    sections: Vec::new(),
+                });
+            }
+        } else if let Some(heading) = line.strip_prefix("### ") {
+            if current_release.is_some() {
+                flush_section(&mut current_release, &mut current_section);
+                let heading = heading.trim().to_string();
+                if !heading.is_empty() {
+                    current_section = Some(ReleaseSectionDto {
+                        heading,
+                        items: Vec::new(),
+                    });
+                }
+            }
+        } else if let Some(item) = line.strip_prefix("- ") {
+            if current_release.is_some() {
+                let item = item.trim();
+                if !item.is_empty() {
+                    if current_section.is_none() {
+                        current_section = Some(ReleaseSectionDto {
+                            heading: "Muutokset".into(),
+                            items: Vec::new(),
+                        });
+                    }
+                    if let Some(sec) = current_section.as_mut() {
+                        sec.items.push(item.to_string());
+                    }
+                }
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if let Some(sec) = current_section.as_mut() {
+                if let Some(last) = sec.items.last_mut() {
+                    last.push(' ');
+                    last.push_str(line);
+                }
+            }
+        }
+    }
+
+    flush_release(&mut releases, &mut current_release, &mut current_section);
+    releases
+}
+
+#[tauri::command]
+fn get_app_info() -> AppInfoDto {
+    AppInfoDto {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        schema_version: kirja_storage::migrations::LATEST_SCHEMA_VERSION,
+        license: env!("CARGO_PKG_LICENSE").to_string(),
+        repository: "https://github.com/codemasteroy/kirja".to_string(),
+        releases: parse_changelog(EMBEDDED_CHANGELOG),
+    }
+}
+
+#[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<(), String> {
+    let target = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        None | Some("system") | Some("") => None,
+        Some(other) => return Err(format!("Tuntematon teema: '{other}'")),
+    };
+    window
+        .set_theme(target)
+        .map_err(|e| format!("Ikkunan teeman vaihto epäonnistui: {e}"))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1809,6 +1948,8 @@ pub fn run() {
             pick_save_file,
             pick_directory,
             ask_confirm,
+            get_app_info,
+            set_window_theme,
             create_ledger,
             open_ledger,
             get_ledger_snapshot,
@@ -2317,5 +2458,27 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 4, 1),
         )
         .is_err());
+    }
+
+    #[test]
+    fn parses_embedded_changelog_and_app_info() {
+        let info = super::get_app_info();
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert!(info.schema_version >= 3);
+        assert!(
+            info.releases.len() >= 7,
+            "expected historical releases in CHANGELOG.md"
+        );
+        assert!(
+            info.releases.iter().any(|r| r.version == info.version),
+            "CHANGELOG.md should contain an entry for current package version {}",
+            info.version
+        );
+        for rel in &info.releases {
+            assert!(!rel.sections.is_empty());
+            for sec in &rel.sections {
+                assert!(!sec.items.is_empty());
+            }
+        }
     }
 }

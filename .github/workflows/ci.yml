@@ -48,6 +48,30 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check version parity (Cargo.toml == tauri.conf.json)
+        run: |
+          cargo_ver="$(awk '
+            /^\[workspace\.package\]/ { in_wp=1; next }
+            /^\[/ { in_wp=0 }
+            in_wp && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print; exit
+            }
+          ' Cargo.toml)"
+          tauri_ver="$(awk '
+            /"version"[[:space:]]*:/ {
+              gsub(/^.*"version"[[:space:]]*:[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print; exit
+            }
+          ' src-tauri/tauri.conf.json)"
+          echo "Cargo.toml=$cargo_ver, tauri.conf.json=$tauri_ver"
+          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" ]]; then
+            echo "::error::Version mismatch: Cargo.toml ($cargo_ver) != src-tauri/tauri.conf.json ($tauri_ver)"
+            exit 1
+          fi
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

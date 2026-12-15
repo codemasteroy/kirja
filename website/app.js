@@ -180,6 +180,70 @@
       if (checksumsLink) {
         checksumsLink.href = assetsByName.get("SHA256SUMS.txt") || releaseHtmlUrl || checksumsLink.href;
       }
+
+      const notesSummary = document.getElementById("release-notes-summary");
+      const notesBody = document.getElementById("release-notes-body");
+      if (notesSummary) {
+        notesSummary.textContent = `Julkaisutiedot — ${release.tag_name}`;
+      }
+      if (notesBody && typeof release.body === "string" && release.body.trim()) {
+        const frag = document.createDocumentFragment();
+        let activeList = null;
+
+        const flushList = () => {
+          if (activeList) {
+            frag.appendChild(activeList);
+            activeList = null;
+          }
+        };
+
+        for (const rawLine of release.body.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const headingMatch = /^#{2,4}\s+(.+)$/.exec(line);
+          if (headingMatch) {
+            flushList();
+            const h = document.createElement("h4");
+            h.textContent = headingMatch[1].trim();
+            frag.appendChild(h);
+            continue;
+          }
+          const bulletMatch = /^[-*]\s+(.+)$/.exec(line);
+          if (bulletMatch) {
+            if (!activeList) activeList = document.createElement("ul");
+            const li = document.createElement("li");
+            li.textContent = bulletMatch[1].replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+            activeList.appendChild(li);
+            continue;
+          }
+          flushList();
+          const p = document.createElement("p");
+          p.textContent = line;
+          frag.appendChild(p);
+        }
+        flushList();
+
+        const footer = document.createElement("p");
+        footer.className = "release-notes-footer";
+        const clLink = document.createElement("a");
+        clLink.href = `https://github.com/${REPO}/blob/main/CHANGELOG.md`;
+        clLink.target = "_blank";
+        clLink.rel = "noopener";
+        clLink.textContent = "Koko muutoshistoria (CHANGELOG.md)";
+        footer.appendChild(clLink);
+        if (releaseHtmlUrl) {
+          footer.appendChild(document.createTextNode(" · "));
+          const relLink = document.createElement("a");
+          relLink.href = releaseHtmlUrl;
+          relLink.target = "_blank";
+          relLink.rel = "noopener";
+          relLink.textContent = `GitHub Release ${release.tag_name}`;
+          footer.appendChild(relLink);
+        }
+        frag.appendChild(footer);
+
+        notesBody.replaceChildren(frag);
+      }
     } catch {
       // Static fallback links to /releases/latest remain active.
     }

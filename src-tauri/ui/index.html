@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>kirja — Paikallinen kirjanpito</title>
+  <script src="theme-init.js"></script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,19 +12,61 @@
     <!-- Top Header Bar -->
     <header class="topbar">
       <div class="brand">
-        <span class="brand-logo">K</span>
-        <div>
-          <div class="brand-name">kirja</div>
-          <div class="brand-sub" id="org-subtitle">Ei avointa .kirja-tiedostoa</div>
+        <span class="brand-logo" aria-hidden="true">K</span>
+        <span class="brand-name">kirja</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <div class="brand-context" id="org-subtitle-wrap" title="Ei avointa .kirja-tiedostoa">
+          <span class="brand-org" id="org-subtitle">Ei avointa .kirja-tiedostoa</span>
+          <span class="brand-file hidden" id="org-file"></span>
         </div>
       </div>
       <div class="topbar-actions">
-        <select id="fy-select" class="fy-select" title="Valitse aktiivinen tilikausi" disabled>
+        <select id="fy-select" class="fy-select hidden" title="Valitse aktiivinen tilikausi" aria-label="Aktiivinen tilikausi" disabled>
           <option value="">Ei tilikautta</option>
         </select>
-        <button class="btn btn-secondary" id="btn-new-fy" disabled>Uusi tilikausi</button>
-        <button class="btn btn-secondary" id="btn-new-ledger">Uusi .kirja</button>
-        <button class="btn btn-primary" id="btn-open-ledger">Avaa .kirja</button>
+
+        <button type="button" class="topbar-btn topbar-btn-accent" id="btn-quick-open">Avaa .kirja</button>
+
+        <div class="topbar-menu" id="ledger-menu">
+          <button
+            type="button"
+            class="topbar-btn"
+            id="btn-ledger-menu"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="ledger-menu-panel"
+          >
+            <span>Tiedosto</span>
+            <svg class="topbar-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="topbar-menu-panel hidden" id="ledger-menu-panel" role="menu" aria-labelledby="btn-ledger-menu">
+            <button type="button" class="topbar-menu-item" id="btn-open-ledger" role="menuitem">
+              <span>Avaa .kirja…</span>
+              <kbd id="kbd-open-ledger">Ctrl+O</kbd>
+            </button>
+            <button type="button" class="topbar-menu-item" id="btn-new-ledger" role="menuitem">
+              <span>Uusi .kirja…</span>
+            </button>
+            <div class="topbar-menu-sep" role="separator"></div>
+            <button type="button" class="topbar-menu-item" id="btn-new-fy" role="menuitem" disabled>
+              <span>Uusi tilikausi…</span>
+            </button>
+            <div class="topbar-menu-sep" role="separator"></div>
+            <button type="button" class="topbar-menu-item" id="btn-about" role="menuitem">
+              <span>Tietoja &amp; julkaisutiedot…</span>
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="topbar-icon-btn"
+          id="btn-theme-toggle"
+          title="Teema: Järjestelmä (klikkaa vaihtaaksesi)"
+          aria-label="Vaihda teema"
+        >
+          <span id="theme-toggle-icon" aria-hidden="true"></span>
+        </button>
       </div>
     </header>
 
@@ -42,6 +85,10 @@
           <div class="shortcut-hint"><kbd>Ctrl+Enter</kbd> Tallenna tosite</div>
           <div class="shortcut-hint"><kbd>Alt+N</kbd> Lisää vientirivi</div>
           <div class="shortcut-hint"><kbd>Alt+B</kbd> Täsmäytä erotus</div>
+          <button type="button" class="sidebar-version-btn" id="btn-sidebar-version" title="Näytä versiotiedot ja julkaisutiedot">
+            <span id="sidebar-version-label">kirja</span>
+            <span class="sidebar-version-link">Julkaisutiedot</span>
+          </button>
         </div>
       </nav>
 
@@ -765,6 +812,44 @@
       </div>
     </div>
     <div id="rp-body" class="receipt-preview-body"></div>
+  </dialog>
+
+  <!-- Modal: About & Release Notes (Tietoja & julkaisutiedot) -->
+  <dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title">
+    <div class="about-head">
+      <div class="about-brand">
+        <span class="brand-logo about-logo" aria-hidden="true">K</span>
+        <div>
+          <div class="about-title-row">
+            <h2 id="about-title">kirja</h2>
+            <span class="about-version-pill" id="about-version-pill">v0.1.6</span>
+          </div>
+          <div class="muted about-sub">Paikallinen kaksinkertainen kirjanpito · Kirjanpitolaki 1336/1997</div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="about-close">Sulje</button>
+    </div>
+
+    <div class="about-meta-grid">
+      <div class="about-meta-card">
+        <span class="about-meta-label">Versio</span>
+        <strong id="about-meta-version" class="mono-val">—</strong>
+      </div>
+      <div class="about-meta-card">
+        <span class="about-meta-label">Tietokantakaavio</span>
+        <strong id="about-meta-schema" class="mono-val">—</strong>
+      </div>
+      <div class="about-meta-card">
+        <span class="about-meta-label">Lisenssi</span>
+        <strong id="about-meta-license">—</strong>
+      </div>
+    </div>
+
+    <div class="about-releases-head">
+      <h3>Julkaisutiedot</h3>
+      <span class="muted about-offline-note">Sisällytetty sovellukseen (100 % offline)</span>
+    </div>
+    <div id="about-releases-list" class="about-releases-list"></div>
   </dialog>
 
   <script src="app.js"></script>
