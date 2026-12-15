@@ -18,10 +18,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use chrono::{Duration, NaiveDate, Utc};
 use kirja_core::{
-    build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
-    finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
-    normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType, ContactInput,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus,
+    build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
+    compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
+    format_rf_reference, normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType,
+    ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus,
     MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side, StagedVoucher,
     StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
@@ -31,8 +31,8 @@ use kirja_import::{
     CsvImportDefaults,
 };
 use kirja_reports::{
-    finalize_invoice_with_pdf, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, ReportKind,
+    finalize_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
+    generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
 use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
@@ -700,7 +700,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "create_contact",
-                    "Save a reusable customer contact (asiakas) in the ledger for invoicing.",
+                    "Save a reusable customer contact (asiakas) in the ledger for invoicing (including optional Finvoice 3.0 e-invoice routing).",
                     json!({
                         "type": "object",
                         "properties": {
@@ -713,9 +713,35 @@ impl McpServer {
                             "email": { "type": "string" },
                             "phone": { "type": "string" },
                             "reference_note": { "type": "string" },
-                            "payment_terms_days": { "type": "integer" }
+                            "payment_terms_days": { "type": "integer" },
+                            "einvoice_address": { "type": "string", "description": "Optional Finvoice OVT / IBAN e-invoice address." },
+                            "einvoice_operator": { "type": "string", "description": "Optional Finvoice operator / intermediator code (e.g. 003721291126 or NDEAFIHH)." }
                         },
                         "required": ["name"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
+                    "update_contact",
+                    "Edit an existing saved customer contact (asiakas) in place; omitted fields preserve their existing values.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "contact_id": { "type": "string", "description": "Contact ID (e.g. cust-...)." },
+                            "name": { "type": "string" },
+                            "business_id": { "type": "string" },
+                            "street_address": { "type": "string" },
+                            "postal_code": { "type": "string" },
+                            "city": { "type": "string" },
+                            "country": { "type": "string" },
+                            "email": { "type": "string" },
+                            "phone": { "type": "string" },
+                            "reference_note": { "type": "string" },
+                            "payment_terms_days": { "type": "integer" },
+                            "einvoice_address": { "type": "string" },
+                            "einvoice_operator": { "type": "string" }
+                        },
+                        "required": ["contact_id"],
                         "additionalProperties": false
                     }),
                 ),
@@ -757,12 +783,25 @@ impl McpServer {
                     ),
                     tool_def(
                         "export_invoice_pdf",
-                        "Compile a Finnish invoice or credit note (with virtual barcode & vector Code 128C barcode) to an offline Typst PDF inside an --allow-dir root.",
+                        "Compile a Finnish invoice or credit note (with virtual barcode, vector Code 128C barcode, and EPC SEPA QR code) to an offline Typst PDF inside an --allow-dir root.",
                         json!({
                             "type": "object",
                             "properties": {
                                 "invoice_id": { "type": "string" },
                                 "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." }
+                            },
+                            "required": ["invoice_id", "output_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                    tool_def(
+                        "export_invoice_finvoice",
+                        "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+                        json!({
+                            "type": "object",
+                            "properties": {
+                                "invoice_id": { "type": "string" },
+                                "output_path": { "type": "string", "description": "Destination .xml file path inside an allowed directory (must not already exist)." }
                             },
                             "required": ["invoice_id", "output_path"],
                             "additionalProperties": false
@@ -920,6 +959,10 @@ impl McpServer {
                 self.require_staging_write(name)?;
                 self.tool_create_contact(args)
             }
+            "update_contact" => {
+                self.require_staging_write(name)?;
+                self.tool_update_contact(args)
+            }
             "create_invoice_draft" => {
                 self.require_staging_write(name)?;
                 self.tool_create_invoice_draft(args)
@@ -935,6 +978,10 @@ impl McpServer {
             "export_invoice_pdf" => {
                 self.require_staging_write(name)?;
                 self.tool_export_invoice_pdf(args)
+            }
+            "export_invoice_finvoice" => {
+                self.require_staging_write(name)?;
+                self.tool_export_invoice_finvoice(args)
             }
 
             // Direct ledger commit tools
@@ -1152,15 +1199,19 @@ impl McpServer {
     }
 
     fn resolve_allowed_pdf_output(&self, raw_path: &str) -> Result<PathBuf> {
+        self.resolve_allowed_output_with_ext(raw_path, ".pdf")
+    }
+
+    fn resolve_allowed_output_with_ext(&self, raw_path: &str, ext: &str) -> Result<PathBuf> {
         let allowed = self.canonical_allowed_dirs()?;
         let out_path = Path::new(raw_path);
         let file_name = out_path
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-            .ok_or_else(|| anyhow!("invalid output PDF filename '{raw_path}'"))?;
-        if !file_name.to_ascii_lowercase().ends_with(".pdf") {
-            bail!("output_path must end with '.pdf', got '{raw_path}'");
+            .ok_or_else(|| anyhow!("invalid output filename '{raw_path}'"))?;
+        if !file_name.to_ascii_lowercase().ends_with(ext) {
+            bail!("output_path must end with '{ext}', got '{raw_path}'");
         }
         let parent = out_path
             .parent()
@@ -1788,8 +1839,51 @@ impl McpServer {
             phone: opt_str(args, "phone"),
             reference_note: opt_str(args, "reference_note"),
             payment_terms_days: args.get("payment_terms_days").and_then(Value::as_i64),
+            einvoice_address: opt_str(args, "einvoice_address"),
+            einvoice_operator: opt_str(args, "einvoice_operator"),
         };
         let contact = store.create_contact(&input)?;
+        Ok(serde_json::to_value(contact)?)
+    }
+
+    fn tool_update_contact(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "contact_id")?;
+        let mut store = self.open_store()?;
+        let existing = store.get_contact(id)?;
+        let opt_field = |key: &str, prev: Option<String>| -> Option<String> {
+            match args.get(key) {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+                _ => prev,
+            }
+        };
+        let payment_terms_days = match args.get("payment_terms_days") {
+            Some(Value::Null) => None,
+            Some(v) => v.as_i64().or(existing.payment_terms_days),
+            None => existing.payment_terms_days,
+        };
+        let input = ContactInput {
+            name: opt_str(args, "name").unwrap_or(existing.name),
+            business_id: opt_field("business_id", existing.business_id),
+            street_address: opt_field("street_address", existing.street_address),
+            postal_code: opt_field("postal_code", existing.postal_code),
+            city: opt_field("city", existing.city),
+            country: opt_field("country", Some(existing.country)),
+            email: opt_field("email", existing.email),
+            phone: opt_field("phone", existing.phone),
+            reference_note: opt_field("reference_note", existing.reference_note),
+            payment_terms_days,
+            einvoice_address: opt_field("einvoice_address", existing.einvoice_address),
+            einvoice_operator: opt_field("einvoice_operator", existing.einvoice_operator),
+        };
+        let contact = store.update_contact(id, &input)?;
         Ok(serde_json::to_value(contact)?)
     }
 
@@ -1813,8 +1907,26 @@ impl McpServer {
         let id = required_str(args, "invoice_id")?;
         let store = self.open_store()?;
         let inv = store.get_invoice(id)?;
+        let org = store.organization()?;
+        let epc_qr_payload =
+            if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
+                org.iban.as_deref().and_then(|iban| {
+                    build_epc_sepa_qr_payload(
+                        &org.name,
+                        iban,
+                        org.bic.as_deref(),
+                        inv.total_gross,
+                        Some(&inv.reference_number),
+                        None,
+                    )
+                    .ok()
+                })
+            } else {
+                None
+            };
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
+            "epc_qr_payload": epc_qr_payload,
             "vat_breakdown": inv.vat_breakdown(),
             "invoice": inv,
         }))
@@ -1988,6 +2100,30 @@ impl McpServer {
             "invoice_id": id,
             "output_path": output_path.display().to_string(),
             "byte_size": pdf_bytes.len(),
+        }))
+    }
+
+    fn tool_export_invoice_finvoice(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "invoice_id")?;
+        let output_raw = required_str(args, "output_path")?;
+        let output_path = self.resolve_allowed_output_with_ext(output_raw, ".xml")?;
+        let store = self.open_store()?;
+        let xml = generate_invoice_finvoice_xml(&store, id)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)
+            .with_context(|| {
+                format!(
+                    "failed to create Finvoice XML file '{}'",
+                    output_path.display()
+                )
+            })?;
+        file.write_all(xml.as_bytes())?;
+        Ok(json!({
+            "invoice_id": id,
+            "output_path": output_path.display().to_string(),
+            "byte_size": xml.len(),
         }))
     }
 
@@ -3522,7 +3658,7 @@ mod tests {
 
     #[test]
     fn mcp_invoicing_reference_draft_and_finalize_lifecycle() {
-        let (_dir, db) = create_test_ledger();
+        let (dir, db) = create_test_ledger();
         {
             let mut store = LedgerStore::open(&db).unwrap();
             store
@@ -3599,7 +3735,7 @@ mod tests {
 
         // Allowed with --allow-direct-commit
         let mut commit_server = McpServer::new(McpServerConfig {
-            ledger_path: db,
+            ledger_path: db.clone(),
             read_only: false,
             allow_direct_commit: true,
             allowed_dirs: Vec::new(),
@@ -3655,5 +3791,93 @@ mod tests {
         );
         assert_eq!(rec_after["structuredContent"]["open_count"], 0);
         assert_eq!(rec_after["structuredContent"]["paid_count"], 1);
+
+        // Phase 3: Contact create + in-place update + get_invoice EPC QR + Finvoice 3.0 XML export
+        let created_ct = call_tool(
+            &mut commit_server,
+            8,
+            "create_contact",
+            json!({
+                "name": "Verkkolasku Oy",
+                "business_id": "2345678-9",
+                "city": "Helsinki",
+                "payment_terms_days": 14
+            }),
+        );
+        assert_eq!(created_ct["isError"], false);
+        let ct_id = created_ct["structuredContent"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let updated_ct = call_tool(
+            &mut commit_server,
+            9,
+            "update_contact",
+            json!({
+                "contact_id": ct_id,
+                "city": "Tampere",
+                "einvoice_address": "003723456789",
+                "einvoice_operator": "003721291126"
+            }),
+        );
+        assert_eq!(
+            updated_ct["isError"], false,
+            "update_contact failed: {updated_ct}"
+        );
+        assert_eq!(updated_ct["structuredContent"]["name"], "Verkkolasku Oy");
+        assert_eq!(updated_ct["structuredContent"]["city"], "Tampere");
+        assert_eq!(
+            updated_ct["structuredContent"]["einvoice_address"],
+            "003723456789"
+        );
+
+        let got_inv = call_tool(
+            &mut commit_server,
+            10,
+            "get_invoice",
+            json!({ "invoice_id": inv_id }),
+        );
+        assert_eq!(got_inv["isError"], false);
+        let epc = got_inv["structuredContent"]["epc_qr_payload"]
+            .as_str()
+            .expect("epc_qr_payload present");
+        assert!(epc.starts_with("BCD\n002\n1\nSCT\n"));
+
+        let out_dir = dir.path().join("exports");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let mut export_server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: vec![out_dir.clone()],
+        });
+        let xml_out_path = out_dir.join("lasku-1001.xml");
+        let xml_res = call_tool(
+            &mut export_server,
+            11,
+            "export_invoice_finvoice",
+            json!({
+                "invoice_id": inv_id,
+                "output_path": xml_out_path.to_str().unwrap()
+            }),
+        );
+        assert_eq!(
+            xml_res["isError"], false,
+            "export_invoice_finvoice failed: {xml_res}"
+        );
+        let xml_text = std::fs::read_to_string(&xml_out_path).unwrap();
+        assert!(xml_text.contains("<Finvoice Version=\"3.0\""));
+        // Refuses overwrite
+        let overwrite_res = call_tool(
+            &mut export_server,
+            12,
+            "export_invoice_finvoice",
+            json!({
+                "invoice_id": inv_id,
+                "output_path": xml_out_path.to_str().unwrap()
+            }),
+        );
+        assert_eq!(overwrite_res["isError"], true);
     }
 }

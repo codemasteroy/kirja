@@ -715,7 +715,7 @@
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
               <h1>Laskutus</h1>
-              <p class="view-subtitle">Suomalaiset laskut kotimaisella viitenumerolla tai RF-viitteellä, virtuaaliviivakoodilla (Code 128C) ja offline PDF-viennillä.</p>
+              <p class="view-subtitle">Suomalaiset laskut viitenumerolla, virtuaaliviivakoodilla (Code 128C), EPC SEPA QR -koodilla, offline PDF:llä ja Finvoice 3.0 XML -viennillä.</p>
             </div>
             <div class="btn-group" style="flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary" id="btn-open-contacts">Asiakkaat</button>
@@ -876,7 +876,13 @@
                     <code id="inv-live-vbc" class="inv-mono-code">—</code>
                   </div>
                 </div>
-                <div id="inv-live-barcode-svg" class="inv-barcode-svg-wrap hidden"></div>
+                <div class="inv-codes-row">
+                  <div id="inv-live-barcode-svg" class="inv-barcode-svg-wrap hidden"></div>
+                  <div id="inv-live-qr-wrap" class="inv-qr-box hidden">
+                    <div id="inv-live-qr-svg" class="inv-qr-svg-wrap"></div>
+                    <span class="inv-qr-caption">EPC SEPA QR</span>
+                  </div>
+                </div>
                 <div id="inv-live-barcode-warn" class="muted" style="font-size: 12px; margin-top: 4px;"></div>
               </div>
               <div class="inv-totals-box">
@@ -1180,6 +1186,16 @@
           <input type="text" id="bill-interest" placeholder="11.5" />
         </label>
       </div>
+      <div class="modal-grid-2">
+        <label>
+          Verkkolaskuosoite (OVT / IBAN, valinn.)
+          <input type="text" id="bill-einvoice-addr" placeholder="003712345678" autocomplete="off" />
+        </label>
+        <label>
+          Välittäjätunnus (BIC / OVT, valinn.)
+          <input type="text" id="bill-einvoice-op" placeholder="003721291126 tai NDEAFIHH" autocomplete="off" />
+        </label>
+      </div>
       <label>
         Laskun alatunniste (valinnainen)
         <input type="text" id="bill-footer" placeholder="esim. Kiitos tilauksesta!" />
@@ -1198,6 +1214,10 @@
       <button type="button" class="btn btn-secondary btn-sm" id="contacts-close">Sulje</button>
     </div>
     <form id="contact-add-form" class="card" style="margin-bottom: 12px; padding: 12px;">
+      <div class="csv-card-head" style="margin-bottom: 8px;">
+        <strong id="ct-form-title" style="font-size: 13px;">Lisää uusi asiakas</strong>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="ct-cancel-edit">Peruuta muokkaus</button>
+      </div>
       <div class="form-row">
         <label class="grow">Asiakkaan nimi <input type="text" id="ct-name" required placeholder="Asiakas Oy" /></label>
         <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-8" /></label>
@@ -1209,9 +1229,15 @@
         <label>Kaupunki <input type="text" id="ct-city" placeholder="Helsinki" /></label>
         <label>Sähköposti <input type="email" id="ct-email" placeholder="ostolaskut@asiakas.fi" /></label>
       </div>
+      <div class="form-row">
+        <label>Puhelin <input type="text" id="ct-phone" placeholder="+358 40 123 4567" /></label>
+        <label class="grow">Oletusviite (Viitteenne) <input type="text" id="ct-ref-note" placeholder="esim. Projekti A / kustannuspaikka" /></label>
+        <label>Verkkolaskuosoite (OVT) <input type="text" id="ct-einvoice-addr" placeholder="003723456789" /></label>
+        <label>Välittäjätunnus <input type="text" id="ct-einvoice-op" placeholder="003721291126" /></label>
+      </div>
       <div class="form-footer" style="margin-top: 6px;">
         <span></span>
-        <button type="submit" class="btn btn-primary btn-sm">+ Tallenna asiakas</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="ct-submit-btn">+ Tallenna asiakas</button>
       </div>
     </form>
     <table class="data-table">
@@ -1220,7 +1246,7 @@
           <th>Nimi</th>
           <th>Y-tunnus</th>
           <th>Osoite</th>
-          <th>Sähköposti</th>
+          <th>Sähköposti / Verkkolasku</th>
           <th style="text-align: right;">Toiminnot</th>
         </tr>
       </thead>

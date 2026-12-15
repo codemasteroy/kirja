@@ -649,7 +649,7 @@ fn add_column_if_missing(
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -757,6 +757,28 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v5_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    // Schema version 6: optional Finnish e-invoice routing fields (OVT / operator BIC)
+    // on `organization` and `contacts` for offline Finvoice 3.0 XML export.
+    add_column_if_missing(conn, "organization", "einvoice_address", "TEXT")?;
+    add_column_if_missing(conn, "organization", "einvoice_operator", "TEXT")?;
+    add_column_if_missing(conn, "contacts", "einvoice_address", "TEXT")?;
+    add_column_if_missing(conn, "contacts", "einvoice_operator", "TEXT")?;
+
+    let v6_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 6)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v6_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }

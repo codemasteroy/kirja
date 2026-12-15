@@ -666,6 +666,14 @@ fn format_fi_number(d: rust_decimal::Decimal) -> String {
     norm.to_string().replace('.', ",")
 }
 
+/// Convert integer hundredths of a millimeter (`0.01 mm`) into a millimeter string
+/// (e.g. `2378` -> `"23.78mm"`) without any floating-point arithmetic.
+fn format_hundredth_mm(hundredths: usize) -> String {
+    let whole = hundredths / 100;
+    let frac = hundredths % 100;
+    format!("{whole}.{frac:02}mm")
+}
+
 /// Convert integer barcode modules at exact `0.25 mm` per module into a millimeter string
 /// using pure integer arithmetic (zero floating-point).
 fn format_quarter_mm(modules: u32) -> String {
@@ -680,8 +688,8 @@ pub fn render_invoice_pdf(
     invoice: &kirja_core::Invoice,
 ) -> Result<Vec<u8>, ReportError> {
     use kirja_core::{
-        build_virtual_barcode, derive_fi_vat_id, encode_code128c, format_iban, InvoiceKind,
-        InvoiceStatus,
+        build_epc_sepa_qr_payload, build_virtual_barcode, derive_fi_vat_id, encode_code128c,
+        encode_qr_matrix, format_iban, InvoiceKind, InvoiceStatus,
     };
 
     let is_credit = invoice.kind == InvoiceKind::CreditNote;
@@ -1012,35 +1020,85 @@ pub fn render_invoice_pdf(
             gross = esc(&format_fi_eur(invoice.total_gross)),
         );
 
-        if let Some(ref vbc) = virtual_barcode {
+        let epc_qr = if invoice.total_gross > rust_decimal::Decimal::ZERO {
+            org.iban.as_deref().and_then(|iban| {
+                build_epc_sepa_qr_payload(
+                    &org.name,
+                    iban,
+                    org.bic.as_deref(),
+                    invoice.total_gross,
+                    Some(&invoice.reference_number),
+                    None,
+                )
+                .ok()
+                .and_then(|payload| encode_qr_matrix(payload.as_bytes()).ok())
+            })
+        } else {
+            None
+        };
+
+        if virtual_barcode.is_some() || epc_qr.is_some() {
             let _ = writeln!(
                 doc,
-                r#"  #v(6pt)
-  #line(length: 100%, stroke: 0.4pt + luma(210))
-  #v(4pt)
-  #text(size: 7.5pt, fill: luma(80))[Virtuaaliviivakoodi (kopioitava verkkopankkiin):] \
-  #text(size: 8.5pt)[#raw("{vbc}")]
-"#,
-                vbc = esc_typst_string(vbc),
+                "  #v(6pt)\n  #line(length: 100%, stroke: 0.4pt + luma(210))\n  #v(5pt)"
+            );
+            let _ = writeln!(
+                doc,
+                "  #grid(\n    columns: (1fr, auto),\n    gutter: 10pt,\n    align: (left + horizon, center + horizon),\n    ["
             );
 
-            if let Ok(encoded) = encode_code128c(vbc) {
-                // 0.25 mm per module -> 352 modules = 88.00 mm width (FKL max 105 mm), 13.5 mm height (FKL min 12.7 mm)
-                let total_w = format_quarter_mm(encoded.total_modules);
+            if let Some(ref vbc) = virtual_barcode {
                 let _ = writeln!(
                     doc,
-                    "  #v(5pt)\n  #align(center)[#box(width: {total_w}, height: 13.5mm, fill: white)["
+                    "      #text(size: 7.5pt, fill: luma(80))[Virtuaaliviivakoodi (kopioitava verkkopankkiin):] \\\n      #text(size: 8.2pt)[#raw(\"{vbc}\")]",
+                    vbc = esc_typst_string(vbc),
                 );
-                for bar in &encoded.bars {
-                    let dx = format_quarter_mm(bar.x_modules);
-                    let bw = format_quarter_mm(bar.width_modules);
+                if let Ok(encoded) = encode_code128c(vbc) {
+                    // 0.25 mm per module -> 352 modules = 88.00 mm width (FKL max 105 mm), 13.5 mm height (FKL min 12.7 mm)
+                    let total_w = format_quarter_mm(encoded.total_modules);
                     let _ = writeln!(
                         doc,
-                        "    #place(top + left, dx: {dx}, dy: 0mm)[#rect(width: {bw}, height: 13.5mm, fill: black, stroke: none)]"
+                        "      #v(5pt)\n      #box(width: {total_w}, height: 13.5mm, fill: white)["
+                    );
+                    for bar in &encoded.bars {
+                        let dx = format_quarter_mm(bar.x_modules);
+                        let bw = format_quarter_mm(bar.width_modules);
+                        let _ = writeln!(
+                            doc,
+                            "        #place(top + left, dx: {dx}, dy: 0mm)[#rect(width: {bw}, height: 13.5mm, fill: black, stroke: none)]"
+                        );
+                    }
+                    doc.push_str("      ]\n");
+                }
+            }
+            doc.push_str("    ],\n    [\n");
+
+            if let Some(ref qr) = epc_qr {
+                // Target ~23-24 mm physical QR square using exact integer hundredths of a millimeter.
+                let pitch_hmm = (2300 / qr.size).clamp(35, 80);
+                let quiet_modules = 2usize;
+                let total_hmm = (qr.size + 2 * quiet_modules) * pitch_hmm;
+                let total_mm = format_hundredth_mm(total_hmm);
+                let mod_h = format_hundredth_mm(pitch_hmm);
+                let _ = writeln!(
+                    doc,
+                    "      #align(center)[#box(width: {total_mm}, height: {total_mm}, fill: white)["
+                );
+                for (y, x, w) in qr.dark_runs() {
+                    let dx = format_hundredth_mm((x + quiet_modules) * pitch_hmm);
+                    let dy = format_hundredth_mm((y + quiet_modules) * pitch_hmm);
+                    let rw = format_hundredth_mm(w * pitch_hmm);
+                    let _ = writeln!(
+                        doc,
+                        "        #place(top + left, dx: {dx}, dy: {dy})[#rect(width: {rw}, height: {mod_h}, fill: black, stroke: none)]"
                     );
                 }
-                doc.push_str("  ]]\n");
+                doc.push_str(
+                    "      ]\\\n      #v(2pt)\n      #text(size: 6.5pt, fill: luma(90))[EPC SEPA QR]]\n",
+                );
             }
+
+            doc.push_str("    ]\n  )\n");
         }
 
         doc.push_str("]\n");

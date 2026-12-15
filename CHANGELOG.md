@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- **Offline Finvoice 3.0 XML Export (`kirja-reports`, Desktop `F9`, CLI & MCP):** Export Finnish sales invoices (`INV01`) and credit notes (`INV02`) as UTF-8 Finvoice 3.0 XML e-invoice files with `MessageTransmissionDetails`, `SellerPartyDetails`, `BuyerPartyDetails`, `VatSpecificationDetails`, `InvoiceRow`, and `EpiDetails` (`SPY`/`ISO` reference schemes) via the `XML` button in `F9 Laskutus`, `kirja invoice finvoice`, and MCP `export_invoice_finvoice`.
+- **EPC SEPA Credit Transfer QR Code (`EPC069-12 v002`):** Pure-Rust, zero-dependency, integer-only ISO/IEC 18004 QR Code Model 2 encoder (`kirja-core::qr`, Versions 1–13, EC Level M) embedding a scannable vector **EPC SEPA QR** code alongside the Code 128C barcode in offline Typst invoice PDFs, live in the Desktop `F9` invoice editor, in `kirja invoice show` / `kirja ref --epc-name`, and in MCP `get_invoice`.
+- **Editable Customer Contacts & E-Invoice Routing (Schema v6):** Edit saved customer contacts in place via the `Muokkaa` action in the Desktop *Asiakkaat* modal, `kirja contact update`, and MCP `update_contact`. Added backward-compatible schema v6 optional `einvoice_address` (OVT / IBAN) and `einvoice_operator` (BIC / operator OVT) fields on both `organization` and `contacts` (preserving full read-only compatibility with v1–v5 `.kirja` files).
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

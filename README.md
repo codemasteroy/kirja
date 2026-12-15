@@ -27,7 +27,7 @@
   - *Tuloslaskelma* (Income Statement)
   - *Tase* (Balance Sheet, with verified *Vastaavaa == Vastattavaa* check)
   - *ALV-laskelma* (OmaVero VAT Summary)
-- **Finnish Invoicing, Virtual Barcode & Open Receivables (`F9` *Laskutus*):** Create and finalize Finnish sales invoices (*lasku*) and credit notes (*hyvityslasku*) with domestic *viitenumero* (7-3-1 Mod-10) or ISO 11649 `RF` references, 54-digit virtual barcodes (v4/v5), offline Typst PDFs with vector Code 128 Set C barcodes, *Myyntireskontra* aging summaries, one-click `PA` payment settlement, and automatic reference matching in CSV & CAMT.053 bank statement imports.
+- **Finnish Invoicing, Virtual Barcode, EPC SEPA QR, Finvoice 3.0 XML & Open Receivables (`F9` *Laskutus*):** Create and finalize Finnish sales invoices (*lasku*) and credit notes (*hyvityslasku*) with domestic *viitenumero* (7-3-1 Mod-10) or ISO 11649 `RF` references, 54-digit virtual barcodes (v4/v5), offline Typst PDFs with vector Code 128 Set C barcodes and **EPC069-12 SEPA QR** codes, offline **Finvoice 3.0 XML** e-invoice export, editable customer contacts (including OVT/operator routing), *Myyntireskontra* aging summaries, one-click `PA` payment settlement, and automatic reference matching in CSV & CAMT.053 bank statement imports.
 - **Keyboard-First Desktop UI (Tauri v2):** Rapid Tappio-style bookkeeping with function keys (`F2`–`F9`), `Ctrl+Enter` voucher commit, `Alt+N` add posting line, and `Alt+B` auto-balance difference.
 - **Staging Drafts (*Tositeluonnokset*) & Local MCP Server:** Mutable staging drafts live cleanly outside the immutable statutory ledger so AI assistants (Claude Desktop, Cursor, T3 Code) can query exact `Decimal` reports and propose categorized vouchers + receipts via local `stdio` MCP (`kirja mcp` or `kirja-desktop mcp`), while the human bookkeeper reviews and commits them in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
 
@@ -102,11 +102,12 @@ cargo run -p kirja-cli -- draft list yritys.kirja
 cargo run -p kirja-cli -- draft commit yritys.kirja --all
 cargo run -p kirja-cli -- mcp yritys.kirja --print-config
 
-# 9. Finnish invoicing with reference number, 54-digit virtual barcode, offline PDF, & Myyntireskontra
-cargo run -p kirja-cli -- org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki
+# 9. Finnish invoicing with reference number, virtual barcode, EPC SEPA QR, offline PDF, Finvoice 3.0 XML & Myyntireskontra
+cargo run -p kirja-cli -- org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678 --einvoice-operator 003721291126
 cargo run -p kirja-cli -- invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+cargo run -p kirja-cli -- invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
 cargo run -p kirja-cli -- invoice receivables yritys.kirja
-cargo run -p kirja-cli -- ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30
+cargo run -p kirja-cli -- ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH
 ```
 
 ## Local MCP Server (AI Assistants)

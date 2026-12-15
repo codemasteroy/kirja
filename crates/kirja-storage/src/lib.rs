@@ -822,14 +822,18 @@ mod tests {
                 bic: Some("ndeafihh".into()),
                 email: Some("laskutus@testi.fi".into()),
                 default_payment_terms_days: Some(14),
+                einvoice_address: Some("003712345678".into()),
+                einvoice_operator: Some("003721291126".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(org.iban.as_deref(), Some("FI21 1234 5600 0007 85"));
         assert_eq!(org.bic.as_deref(), Some("NDEAFIHH"));
         assert_eq!(org.vat_id.as_deref(), Some("FI12345678"));
+        assert_eq!(org.einvoice_address.as_deref(), Some("003712345678"));
+        assert_eq!(org.einvoice_operator.as_deref(), Some("003721291126"));
 
-        // 2. Contacts CRUD
+        // 2. Contacts CRUD (create + edit in place)
         let contact = store
             .create_contact(&ContactInput {
                 name: "Asiakas Oy".into(),
@@ -842,9 +846,36 @@ mod tests {
                 phone: None,
                 reference_note: Some("Projekti A".into()),
                 payment_terms_days: Some(14),
+                einvoice_address: Some("003723456789".into()),
+                einvoice_operator: Some("003723327487".into()),
             })
             .unwrap();
         assert_eq!(store.list_contacts().unwrap().len(), 1);
+        let contact = store
+            .update_contact(
+                &contact.id,
+                &ContactInput {
+                    name: "Asiakas Oy".into(),
+                    business_id: Some("2345678-9".into()),
+                    street_address: Some("Mannerheimintie 10".into()),
+                    postal_code: Some("00100".into()),
+                    city: Some("Helsinki".into()),
+                    country: None,
+                    email: Some("laskutus@asiakas.fi".into()),
+                    phone: Some("+358 40 555 1234".into()),
+                    reference_note: Some("Projekti A".into()),
+                    payment_terms_days: Some(21),
+                    einvoice_address: Some("003723456789".into()),
+                    einvoice_operator: Some("ndeafihh".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            contact.street_address.as_deref(),
+            Some("Mannerheimintie 10")
+        );
+        assert_eq!(contact.payment_terms_days, Some(21));
+        assert_eq!(contact.einvoice_operator.as_deref(), Some("NDEAFIHH"));
 
         // 3. Create & update draft invoice with auto Finnish reference & 54-digit virtual barcode
         let issue = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
