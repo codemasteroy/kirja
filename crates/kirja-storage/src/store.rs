@@ -4,14 +4,15 @@ use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_core::{
-    build_virtual_barcode, derive_fi_vat_id, format_iban, generate_invoice_reference,
-    normalize_eur, normalize_finnish_iban, normalize_reference, round_eur, validate_account,
-    Account, AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport,
-    IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLine,
-    InvoiceStatus, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt,
-    ReceiptMeta, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedReceipt,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
+    generate_invoice_reference, normalize_eur, normalize_finnish_iban, normalize_reference,
+    round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
+    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
+    InvoiceKind, InvoiceLine, InvoiceStatus, Organization, OrganizationBillingUpdate, PeriodLock,
+    PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
+    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
+    VoucherDraft, VoucherLine, VoucherSeries,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -65,6 +66,13 @@ pub struct FinalizedInvoice {
     pub voucher: Option<Voucher>,
     pub staged_voucher: Option<StagedVoucher>,
     pub receipt: Option<ReceiptMeta>,
+}
+
+/// Result of recording a customer payment against an open issued invoice.
+#[derive(Debug, Clone)]
+pub struct SettledInvoice {
+    pub invoice: Invoice,
+    pub payment_voucher: Option<Voucher>,
 }
 
 /// Single-file `.kirja` SQLite repository enforcing Kirjanpitolaki immutability & integrity.
@@ -2756,14 +2764,19 @@ impl LedgerStore {
         if !self.has_table("invoices")? {
             return Ok(Vec::new());
         }
-        let mut sql = String::from(
+        let pay_col = if self.has_column("invoices", "payment_voucher_id")? {
+            "payment_voucher_id"
+        } else {
+            "NULL AS payment_voucher_id"
+        };
+        let mut sql = format!(
             "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
                     contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
                     buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
                     payment_terms_days, late_interest_pct, our_reference, your_reference,
                     reference_format, reference_number, virtual_barcode, receivable_account_code,
                     notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}
              FROM invoices WHERE 1 = 1",
         );
         let mut bind_vals: Vec<String> = Vec::new();
@@ -2797,20 +2810,24 @@ impl LedgerStore {
 
     /// Fetch a single invoice with all posting lines.
     pub fn get_invoice(&self, id: &str) -> Result<Invoice, StorageError> {
+        let pay_col = if self.has_column("invoices", "payment_voucher_id")? {
+            "payment_voucher_id"
+        } else {
+            "NULL AS payment_voucher_id"
+        };
+        let sql = format!(
+            "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                    contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                    buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                    payment_terms_days, late_interest_pct, our_reference, your_reference,
+                    reference_format, reference_number, virtual_barcode, receivable_account_code,
+                    notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}
+             FROM invoices WHERE id = ?1"
+        );
         let header = self
             .conn
-            .query_row(
-                "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
-                        contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
-                        buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
-                        payment_terms_days, late_interest_pct, our_reference, your_reference,
-                        reference_format, reference_number, virtual_barcode, receivable_account_code,
-                        notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                        total_gross, issued_at, paid_at, created_at, updated_at
-                 FROM invoices WHERE id = ?1",
-                [id],
-                map_invoice_header_row,
-            )
+            .query_row(&sql, [id], map_invoice_header_row)
             .optional()?
             .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
         let mut inv = header?;
@@ -3485,26 +3502,205 @@ impl LedgerStore {
         })
     }
 
-    /// Mark an issued invoice as paid on `paid_at`.
+    /// Mark an issued invoice as paid on `paid_at` without creating a ledger voucher.
     pub fn mark_invoice_paid(
         &mut self,
         id: &str,
         paid_at: NaiveDate,
     ) -> Result<Invoice, StorageError> {
+        let settled = self.record_invoice_payment(id, paid_at, None, false)?;
+        Ok(settled.invoice)
+    }
+
+    /// Pick a sensible default bank account code (`1910` -> `1900` -> first active `CashAndBank` asset).
+    pub fn default_bank_account(&self) -> Result<String, StorageError> {
+        let accounts = self.list_accounts()?;
+        for preferred in ["1910", "1900"] {
+            if accounts
+                .iter()
+                .any(|a| a.code == preferred && a.is_active && !a.is_heading)
+            {
+                return Ok(preferred.to_string());
+            }
+        }
+        accounts
+            .into_iter()
+            .find(|a| {
+                a.is_active
+                    && !a.is_heading
+                    && a.account_type == AccountType::Asset
+                    && a.report_group == ReportGroup::CashAndBank
+            })
+            .map(|a| a.code)
+            .ok_or_else(|| StorageError::NotFound("no active bank account found".into()))
+    }
+
+    /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`.
+    pub fn receivables_summary(
+        &self,
+        fiscal_year_id: Option<&str>,
+        as_of: NaiveDate,
+    ) -> Result<ReceivablesSummary, StorageError> {
+        let invoices = self.list_invoices(fiscal_year_id, None)?;
+        Ok(compute_receivables_summary(&invoices, as_of))
+    }
+
+    /// List all open (`Issued`, non-credit-note) sales invoices across the ledger (or one fiscal year)
+    /// for bank statement payment reconciliation.
+    pub fn list_open_invoices(
+        &self,
+        fiscal_year_id: Option<&str>,
+    ) -> Result<Vec<Invoice>, StorageError> {
+        Ok(self
+            .list_invoices(fiscal_year_id, Some(InvoiceStatus::Issued))?
+            .into_iter()
+            .filter(|i| i.kind == InvoiceKind::Invoice)
+            .collect())
+    }
+
+    /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the
+    /// balanced `PA` bank receipt voucher (`Debit bank / Credit 1701` for accrual invoices, or full
+    /// sales+VAT voucher for cash-basis invoices) inside the same `BEGIN IMMEDIATE` transaction.
+    pub fn record_invoice_payment(
+        &mut self,
+        id: &str,
+        paid_at: NaiveDate,
+        bank_account: Option<&str>,
+        create_voucher: bool,
+    ) -> Result<SettledInvoice, StorageError> {
         let inv = self.get_invoice(id)?;
         if inv.status != InvoiceStatus::Issued {
             return Err(DomainError::InvalidInvoice(format!(
-                "only issued invoices can be marked paid (current status: {})",
+                "only issued invoices can be settled as paid (current status: {})",
                 inv.status.as_str()
             ))
             .into());
         }
+        if inv.kind != InvoiceKind::Invoice {
+            return Err(
+                DomainError::InvalidInvoice("credit notes cannot be marked paid".into()).into(),
+            );
+        }
+
+        let validated_voucher: Option<VoucherDraft> = if create_voucher {
+            let bank = match bank_account.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(b) => b.to_string(),
+                None => self.default_bank_account()?,
+            };
+            // Resolve the open fiscal year covering `paid_at`, falling back to the invoice's FY
+            let fys = self.list_fiscal_years()?;
+            let target_fy_id = fys
+                .iter()
+                .find(|fy| {
+                    fy.status == PeriodStatus::Open
+                        && paid_at >= fy.start_date
+                        && paid_at <= fy.end_date
+                })
+                .map(|fy| fy.id.clone())
+                .unwrap_or_else(|| inv.fiscal_year_id.clone());
+
+            let vat_codes: HashMap<String, VatCode> = self
+                .list_vat_codes()?
+                .into_iter()
+                .map(|v| (v.code.clone(), v))
+                .collect();
+            let default_vat_acc = self
+                .default_vat_payable_account()
+                .unwrap_or_else(|_| "2939".to_string());
+            let series = {
+                let all_series = self.list_voucher_series()?;
+                if all_series.iter().any(|s| s.code == "PA") {
+                    "PA"
+                } else {
+                    "MU"
+                }
+            };
+            let draft = inv.build_payment_voucher_draft(
+                &target_fy_id,
+                paid_at,
+                &bank,
+                &vat_codes,
+                &default_vat_acc,
+                series,
+            )?;
+            Some(self.validate_voucher_draft_internal(&draft)?)
+        } else {
+            None
+        };
+
         let now = Utc::now().to_rfc3339();
-        self.conn.execute(
-            "UPDATE invoices SET status = 'paid', paid_at = ?1, updated_at = ?2 WHERE id = ?3",
-            params![paid_at.format("%Y-%m-%d").to_string(), now, id],
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let committed_voucher = match validated_voucher {
+            Some(v) => Some(commit_validated_voucher_in_tx(&tx, v)?),
+            None => None,
+        };
+        tx.execute(
+            "UPDATE invoices
+             SET status = 'paid',
+                 paid_at = ?1,
+                 payment_voucher_id = COALESCE(?2, payment_voucher_id),
+                 updated_at = ?3
+             WHERE id = ?4 AND status = 'issued'",
+            params![
+                paid_at.format("%Y-%m-%d").to_string(),
+                committed_voucher.as_ref().map(|v| v.id.as_str()),
+                now,
+                id,
+            ],
         )?;
-        self.get_invoice(id)
+        tx.commit()?;
+
+        let updated = self.get_invoice(id)?;
+        Ok(SettledInvoice {
+            invoice: updated,
+            payment_voucher: committed_voucher,
+        })
+    }
+
+    /// Atomically commit a bank statement voucher (`PA`) and reconcile a matched `Issued` invoice
+    /// as `Paid` with `payment_voucher_id` linked inside a single `BEGIN IMMEDIATE` transaction.
+    pub fn commit_voucher_and_reconcile_invoice(
+        &mut self,
+        draft: VoucherDraft,
+        invoice_id: &str,
+    ) -> Result<(Voucher, Invoice), StorageError> {
+        let inv = self.get_invoice(invoice_id)?;
+        if inv.status != InvoiceStatus::Issued || inv.kind != InvoiceKind::Invoice {
+            return Err(DomainError::InvalidInvoice(format!(
+                "invoice '{}' is not an open issued invoice (status: {})",
+                invoice_id,
+                inv.status.as_str()
+            ))
+            .into());
+        }
+        let paid_at = draft.entry_date;
+        let validated = self.validate_voucher_draft_internal(&draft)?;
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
+        tx.execute(
+            "UPDATE invoices
+             SET status = 'paid',
+                 paid_at = ?1,
+                 payment_voucher_id = ?2,
+                 updated_at = ?3
+             WHERE id = ?4 AND status = 'issued'",
+            params![
+                paid_at.format("%Y-%m-%d").to_string(),
+                voucher.id,
+                now,
+                invoice_id,
+            ],
+        )?;
+        tx.commit()?;
+
+        let updated = self.get_invoice(invoice_id)?;
+        Ok((voucher, updated))
     }
 
     /// Create a draft credit note (*hyvityslasku*) reversing an issued or paid invoice.
@@ -3628,6 +3824,7 @@ fn map_invoice_header_row(
     let paid_at_s: Option<String> = row.get(33)?;
     let created_s: String = row.get(34)?;
     let updated_s: String = row.get(35)?;
+    let payment_voucher_id: Option<String> = row.get(36)?;
 
     Ok((|| {
         let status = InvoiceStatus::parse(&status_s).ok_or_else(|| {
@@ -3669,6 +3866,7 @@ fn map_invoice_header_row(
             voucher_id,
             staged_voucher_id,
             receipt_id,
+            payment_voucher_id,
             subtotal_net: parse_dec_col(&subtotal_s, "subtotal_net")?,
             total_vat: parse_dec_col(&vat_s, "total_vat")?,
             total_gross: parse_dec_col(&gross_s, "total_gross")?,

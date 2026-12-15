@@ -11,10 +11,10 @@
   <meta property="og:locale" content="fi_FI">
   <meta property="og:title" content="kirja — Paikallinen suomalainen kahdenkertainen kirjanpito">
   <meta property="og:description" content="Avoimen lähdekoodin työpöytäsovellus ja komentorivityökalu suomalaiseen kirjanpitoon — ilman pilveä ja kuukausimaksuja.">
-  <meta property="og:image" content="assets/screenshots/01-voucher-entry.png?v=0.1.8">
+  <meta property="og:image" content="assets/screenshots/01-voucher-entry.png?v=0.3.0">
 
-  <link rel="icon" href="assets/favicon.svg?v=0.1.8" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=0.1.8">
+  <link rel="icon" href="assets/favicon.svg?v=0.3.0" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=0.3.0">
 </head>
 <body>
   <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
@@ -69,7 +69,7 @@
           <div class="hero-facts" aria-label="Keskeiset ominaisuudet">
             <span><span class="check-mark" aria-hidden="true">✓</span> Ei liukulukuja — tarkka Decimal-laskenta</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> Muuttumaton kirjausketju SQLite-triggereillä</span>
-            <span><span class="check-mark" aria-hidden="true">✓</span> Offline Typst-PDF-raportit</span>
+            <span><span class="check-mark" aria-hidden="true">✓</span> Offline Typst-PDF-raportit &amp; laskut viivakoodilla</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> Paikallinen MCP-palvelin &amp; tositeluonnokset</span>
             <span><span class="check-mark" aria-hidden="true">✓</span> MIT / Apache-2.0 -lisenssi</span>
           </div>
@@ -96,6 +96,9 @@
               <button class="showcase-tab" role="tab" type="button" id="tab-drafts" aria-selected="false" aria-controls="panel-drafts" data-panel="drafts">
                 Luonnokset &amp; MCP
               </button>
+              <button class="showcase-tab" role="tab" type="button" id="tab-invoicing" aria-selected="false" aria-controls="panel-invoicing" data-panel="invoicing">
+                Laskutus
+              </button>
               <button class="showcase-tab" role="tab" type="button" id="tab-dark" aria-selected="false" aria-controls="panel-dark" data-panel="dark">
                 Tumma tila
               </button>
@@ -104,8 +107,8 @@
 
           <div class="showcase-stage">
             <figure class="showcase-panel" id="panel-voucher" role="tabpanel" aria-labelledby="tab-voucher">
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/01-voucher-entry.png?v=0.1.8" data-zoom-title="Tositesyöttö (F2)">
-                <img src="assets/screenshots/01-voucher-entry.png?v=0.1.8" alt="kirja-sovelluksen Tositesyöttö-näkymä, jossa kahdenkertainen vienti täsmää sentilleen" width="2560" height="1520">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/01-voucher-entry.png?v=0.3.0" data-zoom-title="Tositesyöttö (F2)">
+                <img src="assets/screenshots/01-voucher-entry.png?v=0.3.0" alt="kirja-sovelluksen Tositesyöttö-näkymä, jossa kahdenkertainen vienti täsmää sentilleen" width="2560" height="1520">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -115,8 +118,8 @@
             </figure>
 
             <figure class="showcase-panel" id="panel-journal" role="tabpanel" aria-labelledby="tab-journal" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/02-journal.png?v=0.1.8" data-zoom-title="Päiväkirja (F3)">
-                <img src="assets/screenshots/02-journal.png?v=0.1.8" alt="kirja-sovelluksen Päiväkirja-näkymä muuttumattomine tositteineen ja korjaustositteen luontipainikkeineen" width="2560" height="1800" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/02-journal.png?v=0.3.0" data-zoom-title="Päiväkirja (F3)">
+                <img src="assets/screenshots/02-journal.png?v=0.3.0" alt="kirja-sovelluksen Päiväkirja-näkymä muuttumattomine tositteineen ja korjaustositteen luontipainikkeineen" width="2560" height="1800" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -126,8 +129,8 @@
             </figure>
 
             <figure class="showcase-panel" id="panel-accounts" role="tabpanel" aria-labelledby="tab-accounts" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/06-accounts-ledger.png?v=0.1.8" data-zoom-title="Tilikartta ja tilikohtaiset kirjaukset (F4)">
-                <img src="assets/screenshots/06-accounts-ledger.png?v=0.1.8" alt="kirja-sovelluksen Tilikartta-näkymä, jossa näkyvät tilikohtaiset kirjausmäärät, saldot sekä valitun Pankkitilin juokseva tiliote" width="2560" height="1760" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/06-accounts-ledger.png?v=0.3.0" data-zoom-title="Tilikartta ja tilikohtaiset kirjaukset (F4)">
+                <img src="assets/screenshots/06-accounts-ledger.png?v=0.3.0" alt="kirja-sovelluksen Tilikartta-näkymä, jossa näkyvät tilikohtaiset kirjausmäärät, saldot sekä valitun Pankkitilin juokseva tiliote" width="2560" height="1760" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -137,8 +140,8 @@
             </figure>
 
             <figure class="showcase-panel" id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/03-reports.png?v=0.1.8" data-zoom-title="Lakisääteiset raportit ja Offline Typst PDF (F5)">
-                <img src="assets/screenshots/03-reports.png?v=0.1.8" alt="kirja-sovelluksen Raportit ja PDF -näkymä, jossa näkyy Tuloslaskelman esikatselu ja PDF-vienti" width="2560" height="1520" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/03-reports.png?v=0.3.0" data-zoom-title="Lakisääteiset raportit ja Offline Typst PDF (F5)">
+                <img src="assets/screenshots/03-reports.png?v=0.3.0" alt="kirja-sovelluksen Raportit ja PDF -näkymä, jossa näkyy Tuloslaskelman esikatselu ja PDF-vienti" width="2560" height="1520" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -148,19 +151,19 @@
             </figure>
 
             <figure class="showcase-panel" id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/04-csv-import.png?v=0.1.8" data-zoom-title="Pankin CSV-tiliotteen tuonti (F6)">
-                <img src="assets/screenshots/04-csv-import.png?v=0.1.8" alt="kirja-sovelluksen CSV-tuontinäkymä sarakkeiden valinnalla, ALV-oletuksilla ja muokattavalla esikatselutaulukolla" width="2720" height="2040" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/04-csv-import.png?v=0.3.0" data-zoom-title="Pankin CSV-tiliotteen tuonti ja laskujen täsmäytys (F6)">
+                <img src="assets/screenshots/04-csv-import.png?v=0.3.0" alt="kirja-sovelluksen CSV-tuontinäkymä sarakkeiden valinnalla, ALV-oletuksilla ja automaattisella avoimien laskujen viitenumerotäsmäytyksellä" width="2720" height="2040" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
-                <span><strong>Tuonti (F6):</strong> Kaikkien pankkien CSV-tiliotteet dynaamisella sarakevalinnalla ja muokattavalla tarkistustaulukolla — sekä CAMT.053 XML ja Tappio <code>.tlk</code>.</span>
-                <span class="mono">CSV · CAMT.053 · .tlk</span>
+                <span><strong>Tuonti &amp; viitetäsmäytys (F6):</strong> Kaikkien pankkien CSV- ja CAMT.053-tiliotteet dynaamisella sarakevalinnalla ja automaattisella avoimien laskujen viitenumerotäsmäytyksellä (tili <code>1701</code> → maksettu) — sekä Tappio <code>.tlk</code>.</span>
+                <span class="mono">CSV · CAMT.053 · Viitetäsmäytys</span>
               </figcaption>
             </figure>
 
             <figure class="showcase-panel" id="panel-drafts" role="tabpanel" aria-labelledby="tab-drafts" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/05-drafts-mcp.png?v=0.1.8" data-zoom-title="Tositeluonnokset &amp; MCP (F8)">
-                <img src="assets/screenshots/05-drafts-mcp.png?v=0.1.8" alt="kirja-sovelluksen Luonnokset ja MCP -näkymä, jossa näkyvät AI-avustajan luomat tositeluonnokset, liitetty PDF-kuitti ja paikallinen MCP-asetus" width="2560" height="2440" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/05-drafts-mcp.png?v=0.3.0" data-zoom-title="Tositeluonnokset &amp; MCP (F8)">
+                <img src="assets/screenshots/05-drafts-mcp.png?v=0.3.0" alt="kirja-sovelluksen Luonnokset ja MCP -näkymä, jossa näkyvät AI-avustajan luomat tositeluonnokset, liitetty PDF-kuitti ja paikallinen MCP-asetus" width="2560" height="2440" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -169,9 +172,20 @@
               </figcaption>
             </figure>
 
+            <figure class="showcase-panel" id="panel-invoicing" role="tabpanel" aria-labelledby="tab-invoicing" hidden>
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/08-invoicing.png?v=0.3.0" data-zoom-title="Suomalainen laskutus, viivakoodi &amp; myyntireskontra (F9)">
+                <img src="assets/screenshots/08-invoicing.png?v=0.3.0" alt="kirja-sovelluksen Laskutus-näkymä myyntireskontran ikäjakaumalla, kotimaisella viitenumerolla, 54-numeroisella virtuaaliviivakoodilla ja skannattavalla Code 128C -viivakoodilla" width="2720" height="2360" loading="lazy">
+                <span class="showcase-zoom-hint">Suurenna kuva</span>
+              </button>
+              <figcaption class="showcase-caption">
+                <span><strong>Laskutus &amp; myyntireskontra (F9):</strong> Luo suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla tai ISO <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla, offline Code&nbsp;128C -PDF:llä ja avoimien saatavien ikäseurannalla.</span>
+                <span class="mono">Viitenumero · Code 128C · Myyntireskontra</span>
+              </figcaption>
+            </figure>
+
             <figure class="showcase-panel" id="panel-dark" role="tabpanel" aria-labelledby="tab-dark" hidden>
-              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/07-dark-mode.png?v=0.1.8" data-zoom-title="Tumma tila — Tilikartta (F4)">
-                <img src="assets/screenshots/07-dark-mode.png?v=0.1.8" alt="kirja-sovelluksen tumma tila Tilikartta-näkymässä tilikohtaisine saldoineen ja Pankkitilin juoksevine tapahtumineen" width="2560" height="1760" loading="lazy">
+              <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/07-dark-mode.png?v=0.3.0" data-zoom-title="Tumma tila — Tilikartta (F4)">
+                <img src="assets/screenshots/07-dark-mode.png?v=0.3.0" alt="kirja-sovelluksen tumma tila Tilikartta-näkymässä tilikohtaisine saldoineen ja Pankkitilin juoksevine tapahtumineen" width="2560" height="1760" loading="lazy">
                 <span class="showcase-zoom-hint">Suurenna kuva</span>
               </button>
               <figcaption class="showcase-caption">
@@ -374,6 +388,29 @@
           <article class="feature-card">
             <div class="feature-head">
               <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 3-2V8z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="14" y2="13"/></svg>
+              </div>
+              <h3>Suomalainen laskutus, viivakoodi &amp; myyntireskontra</h3>
+            </div>
+            <p>
+              Luo lainmukaisia suomalaisia laskuja ja hyvityslaskuja (<code>F9</code>) automaattisella kotimaisella
+              viitenumerolla tai ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5)
+              ja offline Typst-PDF:llä skannattavalla Code&nbsp;128C -viivakoodilla. Seuraa avoimia ja erääntyneitä saatavia
+              sekä kuittaa maksut automaattisesti pankin CSV- tai CAMT.053-tiliotteelta.
+            </p>
+            <ul class="pill-list">
+              <li>Kotimainen viite &amp; RF-viite</li>
+              <li>Virtuaaliviivakoodi &amp; Code 128C</li>
+              <li>Offline Typst lasku-PDF</li>
+              <li>Myyntireskontra &amp; ikäjakauma</li>
+              <li>Automaattinen tiliotetäsmäytys</li>
+              <li>Hyvityslaskut</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
               </div>
               <h3>Paikallinen MCP-palvelin AI-avustajille</h3>
@@ -408,6 +445,7 @@
             <div class="shortcut-item"><kbd>F6</kbd><span>CSV / CAMT / .tlk</span></div>
             <div class="shortcut-item"><kbd>F7</kbd><span>Tarkistus &amp; Lukitus</span></div>
             <div class="shortcut-item"><kbd>F8</kbd><span>Luonnokset &amp; MCP</span></div>
+            <div class="shortcut-item"><kbd>F9</kbd><span>Laskutus &amp; reskontra</span></div>
             <div class="shortcut-item"><kbd>Ctrl+Enter</kbd><span>Tallenna tosite</span></div>
             <div class="shortcut-item"><kbd>Alt+N</kbd><span>Lisää vientirivi</span></div>
             <div class="shortcut-item"><kbd>Alt+B</kbd><span>Täsmäytä erotus</span></div>
@@ -537,6 +575,9 @@
               <button class="cli-tab" role="tab" type="button" id="cli-tab-mcp" aria-selected="false" aria-controls="cli-panel-mcp" data-cli="mcp">
                 5. Luonnokset &amp; MCP
               </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-invoice" aria-selected="false" aria-controls="cli-panel-invoice" data-cli="invoice">
+                6. Laskutus &amp; viite
+              </button>
             </div>
             <button class="copy-btn" id="cli-copy-btn" type="button">Kopioi</button>
           </div>
@@ -591,6 +632,16 @@ kirja mcp yritys.kirja --print-config
 <span class="cli-comment"># Käynnistä paikallinen stdio MCP-palvelin (oletuksena vain luonnokset, tai --read-only)</span>
 kirja mcp yritys.kirja
 kirja-desktop mcp yritys.kirja --read-only</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-invoice" role="tabpanel" aria-labelledby="cli-tab-invoice" hidden><code><span class="cli-comment"># Aseta myyjän IBAN &amp; osoite, luo lasku, viimeistele PDF viivakoodilla ja seuraa saatavia</span>
+kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki
+kirja invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
+kirja invoice receivables yritys.kirja
+kirja invoice pay yritys.kirja --id inv-... --bank-account 1910
+
+<span class="cli-comment"># Laske kotimainen viitenumero, RF-viite ja 54-numeroinen virtuaaliviivakoodi offline</span>
+kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30</code></pre>
         </div>
 
         <div class="source-note">
@@ -649,6 +700,20 @@ kirja-desktop mcp yritys.kirja --read-only</code></pre>
           </details>
 
           <details class="faq-item">
+            <summary>Voiko kirjalla luoda suomalaisia laskuja viitenumerolla ja virtuaaliviivakoodilla?</summary>
+            <div class="faq-body">
+              <p>
+                Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat lainmukaisia
+                suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla (7-3-1-tarkistusnumero) tai
+                ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5) sekä
+                offline Typst-PDF:llä, jossa on skannattava Code&nbsp;128C -viivakoodi. Kun asiakas maksaa laskun,
+                pankin CSV- tai CAMT.053-tiliote täsmäyttää viitenumeron automaattisesti avoimeen laskuun ja kuittaa
+                myyntisaamisen (<code>1701</code>) maksetuksi.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
             <summary>Miten paikallinen MCP-palvelin toimii turvallisesti Kirjanpitolain kanssa?</summary>
             <div class="faq-body">
               <p>
@@ -694,7 +759,7 @@ kirja-desktop mcp yritys.kirja --read-only</code></pre>
           </a>
           <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">
             <strong>Arkkitehtuuri (ARCHITECTURE.md) →</strong>
-            <span>Tietokantakaavio, 14 SQLite-triggeriä, tuontiputket ja raporttien laskentalogiikka.</span>
+            <span>Tietokantakaavio, 20 SQLite-triggeriä, tuontiputket ja raporttien laskentalogiikka.</span>
           </a>
           <a class="doc-link-card" href="https://github.com/codemasteroy/kirja/issues" target="_blank" rel="noopener">
             <strong>Kysymykset &amp; kehitysideat →</strong>
@@ -742,6 +807,6 @@ kirja-desktop mcp yritys.kirja --read-only</code></pre>
     </div>
   </dialog>
 
-  <script src="app.js?v=0.1.8" defer></script>
+  <script src="app.js?v=0.3.0" defer></script>
 </body>
 </html>

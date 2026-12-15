@@ -855,6 +855,8 @@ pub struct Invoice {
     pub voucher_id: Option<String>,
     pub staged_voucher_id: Option<String>,
     pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub payment_voucher_id: Option<String>,
     #[serde(with = "rust_decimal::serde::str")]
     pub subtotal_net: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -1052,6 +1054,373 @@ impl Invoice {
                 .collect(),
         }
     }
+
+    /// Returns `true` when this invoice already created an accrual sales voucher (committed or staged).
+    pub fn is_accrual_booked(&self) -> bool {
+        self.voucher_id.is_some() || self.staged_voucher_id.is_some()
+    }
+
+    /// Build a balanced double-entry bank settlement voucher (`PA`) recording full payment of this invoice.
+    ///
+    /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
+    ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
+    ///   for `total_gross`, settling the receivable with zero double-counting of revenue or VAT.
+    /// - **Cash-basis (unbooked) invoice**:
+    ///   Recognizes revenue and VAT on `paid_at` directly against `bank_account` (`Debit bank_account`,
+    ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`).
+    pub fn build_payment_voucher_draft(
+        &self,
+        fiscal_year_id: &str,
+        paid_at: NaiveDate,
+        bank_account: &str,
+        vat_codes: &HashMap<String, VatCode>,
+        default_vat_payable_account: &str,
+        series_code: &str,
+    ) -> Result<VoucherDraft, DomainError> {
+        if self.kind != InvoiceKind::Invoice {
+            return Err(DomainError::InvalidInvoice(
+                "cannot record customer payment against a credit note".into(),
+            ));
+        }
+        if self.total_gross <= Decimal::ZERO {
+            return Err(DomainError::InvalidInvoice(
+                "cannot record payment for a zero-total invoice".into(),
+            ));
+        }
+
+        let bank = bank_account.trim();
+        if bank.is_empty() {
+            return Err(DomainError::InvalidInvoice(
+                "bank account code cannot be empty".into(),
+            ));
+        }
+
+        if self.is_accrual_booked() && self.receivable_account_code != bank {
+            let desc = format!(
+                "Maksusuoritus {} — {}",
+                self.display_title(),
+                self.buyer_name
+            );
+            return Ok(VoucherDraft {
+                fiscal_year_id: fiscal_year_id.to_string(),
+                series_code: series_code.to_string(),
+                entry_date: paid_at,
+                description: desc.clone(),
+                reference: Some(self.reference_number.clone()),
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit(bank, self.total_gross).with_description(desc.clone()),
+                    VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
+                        .with_description(desc),
+                ],
+            });
+        }
+
+        // Cash-basis: recognize sales + VAT directly against the bank account on payment date
+        let mut cash_invoice = self.clone();
+        cash_invoice.fiscal_year_id = fiscal_year_id.to_string();
+        cash_invoice.issue_date = paid_at;
+        cash_invoice.receivable_account_code = bank.to_string();
+        let mut draft = cash_invoice.build_sales_voucher_draft(
+            vat_codes,
+            default_vat_payable_account,
+            series_code,
+        )?;
+        draft.description = format!(
+            "Maksusuoritus {} — {}",
+            self.display_title(),
+            self.buyer_name
+        );
+        Ok(draft)
+    }
+}
+
+// =============================================================================
+// Phase 2: Open Receivables (Myyntireskontra) & Reference Matching
+// =============================================================================
+
+/// Extract canonical normalized lookup keys from a Finnish domestic or ISO 11649 `RF` reference.
+///
+/// Handles spaces, leading zero padding (e.g. 20-digit bank CSV/CAMT references like
+/// `"00000000000001234561"`), and cross-matches domestic Finnish references with their `RF`
+/// wrappers (e.g. `"1234561"` <-> `"RF341234561"`).
+pub fn canonical_reference_keys(raw: &str) -> Vec<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+
+    let mut keys = Vec::with_capacity(3);
+    let mut push_unique = |k: String| {
+        if !k.is_empty() && !keys.contains(&k) {
+            keys.push(k);
+        }
+    };
+
+    if cleaned.starts_with("RF") && cleaned.len() >= 5 {
+        push_unique(cleaned.clone());
+        let body = &cleaned[4..];
+        if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+            let trimmed = body.trim_start_matches('0');
+            if trimmed.len() >= 4 {
+                push_unique(trimmed.to_string());
+            } else if body.len() >= 4 {
+                push_unique(body.to_string());
+            }
+        }
+    } else if cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        let trimmed = cleaned.trim_start_matches('0');
+        let canonical_digits = if trimmed.len() >= 4 {
+            trimmed.to_string()
+        } else {
+            cleaned.clone()
+        };
+        push_unique(canonical_digits.clone());
+        if validate_finnish_reference(&canonical_digits) {
+            if let Ok(rf) = compute_rf_reference(&canonical_digits) {
+                push_unique(rf);
+            }
+        }
+    } else {
+        push_unique(cleaned);
+    }
+
+    keys
+}
+
+/// Returns `true` when two reference strings refer to the same Finnish/RF payment reference
+/// (ignoring spaces, 20-digit leading zero padding, and domestic vs. `RF` wrapping).
+pub fn references_match(a: &str, b: &str) -> bool {
+    let ka = canonical_reference_keys(a);
+    if ka.is_empty() {
+        return false;
+    }
+    let kb = canonical_reference_keys(b);
+    ka.iter().any(|x| kb.contains(x))
+}
+
+/// Confidence level when matching an incoming bank transaction against an open sales invoice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchConfidence {
+    /// Reference number matches AND incoming EUR amount equals the open invoice total exactly.
+    Exact,
+    /// Reference number matches, but the incoming EUR amount differs (partial payment or overpayment).
+    ReferenceAmountMismatch,
+}
+
+/// Result of matching an incoming bank payment reference against an open (`Issued`) sales invoice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoicePaymentMatch {
+    pub invoice_id: String,
+    pub invoice_number: i64,
+    pub buyer_name: String,
+    pub invoice_reference: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub invoice_total_gross: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub payment_amount: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount_difference: Decimal,
+    pub receivable_account_code: String,
+    pub is_accrual_booked: bool,
+    pub confidence: MatchConfidence,
+}
+
+/// Match an incoming bank credit reference & amount against open (`Issued`, non-credit-note) invoices.
+pub fn match_reference_to_open_invoice(
+    reference: &str,
+    payment_amount: Decimal,
+    invoices: &[Invoice],
+) -> Option<InvoicePaymentMatch> {
+    if reference.trim().is_empty() || payment_amount <= Decimal::ZERO {
+        return None;
+    }
+    let pay_eur = round_eur(payment_amount);
+    let mut partial_fallback: Option<InvoicePaymentMatch> = None;
+
+    for inv in invoices {
+        if inv.status != InvoiceStatus::Issued || inv.kind != InvoiceKind::Invoice {
+            continue;
+        }
+        if !references_match(reference, &inv.reference_number) {
+            continue;
+        }
+        let inv_eur = round_eur(inv.total_gross);
+        let diff = round_eur(pay_eur - inv_eur);
+        let confidence = if diff.is_zero() {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::ReferenceAmountMismatch
+        };
+        let m = InvoicePaymentMatch {
+            invoice_id: inv.id.clone(),
+            invoice_number: inv.invoice_number,
+            buyer_name: inv.buyer_name.clone(),
+            invoice_reference: inv.reference_number.clone(),
+            invoice_total_gross: inv_eur,
+            payment_amount: pay_eur,
+            amount_difference: diff,
+            receivable_account_code: inv.receivable_account_code.clone(),
+            is_accrual_booked: inv.is_accrual_booked(),
+            confidence,
+        };
+        if confidence == MatchConfidence::Exact {
+            return Some(m);
+        }
+        if partial_fallback.is_none() {
+            partial_fallback = Some(m);
+        }
+    }
+
+    partial_fallback
+}
+
+/// Single open receivable (*avoin myyntisaaminen*) with overdue aging calculation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenReceivableItem {
+    pub invoice_id: String,
+    pub invoice_number: i64,
+    pub buyer_name: String,
+    pub issue_date: NaiveDate,
+    pub due_date: NaiveDate,
+    pub reference_number: String,
+    pub formatted_reference: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_gross: Decimal,
+    pub days_overdue: i64,
+    pub is_overdue: bool,
+    pub is_accrual_booked: bool,
+}
+
+/// Standard Finnish accounts receivable aging buckets (*Myyntisaamisten ikäjakauma*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivablesAging {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub not_due: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub overdue_1_30: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub overdue_31_60: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub overdue_61_plus: Decimal,
+}
+
+/// Accounts receivable ledger summary (*Myyntireskontra*) as of a given date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivablesSummary {
+    pub as_of: NaiveDate,
+    pub draft_count: usize,
+    pub open_count: usize,
+    pub overdue_count: usize,
+    pub paid_count: usize,
+    pub credited_count: usize,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_open_gross: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_overdue_gross: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_paid_gross: Decimal,
+    pub aging: ReceivablesAging,
+    pub open_items: Vec<OpenReceivableItem>,
+}
+
+/// Round to EUR cents and rescale to canonical 2 decimal places (`"376.50"`, `"0.00"`).
+fn canon_eur(amount: Decimal) -> Decimal {
+    let mut r = round_eur(amount);
+    r.rescale(2);
+    r
+}
+
+/// Compute exact `Decimal` open receivables & aging (*Myyntireskontra*) from a list of invoices.
+pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> ReceivablesSummary {
+    let mut draft_count = 0usize;
+    let mut open_count = 0usize;
+    let mut overdue_count = 0usize;
+    let mut paid_count = 0usize;
+    let mut credited_count = 0usize;
+
+    let mut total_open_gross = Decimal::ZERO;
+    let mut total_overdue_gross = Decimal::ZERO;
+    let mut total_paid_gross = Decimal::ZERO;
+
+    let mut not_due = Decimal::ZERO;
+    let mut overdue_1_30 = Decimal::ZERO;
+    let mut overdue_31_60 = Decimal::ZERO;
+    let mut overdue_61_plus = Decimal::ZERO;
+    let mut open_items = Vec::new();
+
+    for inv in invoices {
+        if inv.kind != InvoiceKind::Invoice {
+            continue;
+        }
+        match inv.status {
+            InvoiceStatus::Draft => draft_count += 1,
+            InvoiceStatus::Paid => {
+                paid_count += 1;
+                total_paid_gross += inv.total_gross;
+            }
+            InvoiceStatus::Credited => credited_count += 1,
+            InvoiceStatus::Issued => {
+                open_count += 1;
+                total_open_gross += inv.total_gross;
+                let days_overdue = (as_of - inv.due_date).num_days().max(0);
+                let is_overdue = days_overdue > 0;
+                if is_overdue {
+                    overdue_count += 1;
+                    total_overdue_gross += inv.total_gross;
+                    if days_overdue <= 30 {
+                        overdue_1_30 += inv.total_gross;
+                    } else if days_overdue <= 60 {
+                        overdue_31_60 += inv.total_gross;
+                    } else {
+                        overdue_61_plus += inv.total_gross;
+                    }
+                } else {
+                    not_due += inv.total_gross;
+                }
+                open_items.push(OpenReceivableItem {
+                    invoice_id: inv.id.clone(),
+                    invoice_number: inv.invoice_number,
+                    buyer_name: inv.buyer_name.clone(),
+                    issue_date: inv.issue_date,
+                    due_date: inv.due_date,
+                    reference_number: inv.reference_number.clone(),
+                    formatted_reference: inv.formatted_reference(),
+                    total_gross: canon_eur(inv.total_gross),
+                    days_overdue,
+                    is_overdue,
+                    is_accrual_booked: inv.is_accrual_booked(),
+                });
+            }
+        }
+    }
+
+    // Oldest due date first (most urgent overdue receivables at the top)
+    open_items.sort_by_key(|item| (item.due_date, item.invoice_number));
+
+    ReceivablesSummary {
+        as_of,
+        draft_count,
+        open_count,
+        overdue_count,
+        paid_count,
+        credited_count,
+        total_open_gross: canon_eur(total_open_gross),
+        total_overdue_gross: canon_eur(total_overdue_gross),
+        total_paid_gross: canon_eur(total_paid_gross),
+        aging: ReceivablesAging {
+            not_due: canon_eur(not_due),
+            overdue_1_30: canon_eur(overdue_1_30),
+            overdue_31_60: canon_eur(overdue_31_60),
+            overdue_61_plus: canon_eur(overdue_61_plus),
+        },
+        open_items,
+    }
 }
 
 #[cfg(test)]
@@ -1243,6 +1612,7 @@ mod tests {
             voucher_id: None,
             staged_voucher_id: None,
             receipt_id: None,
+            payment_voucher_id: None,
             subtotal_net: net,
             total_vat: vat,
             total_gross: gross,
@@ -1297,5 +1667,186 @@ mod tests {
             .sum();
         assert_eq!(debit, dec("1255.00"));
         assert_eq!(credit, dec("1255.00"));
+    }
+
+    #[test]
+    fn reference_matching_handles_zero_padding_spaces_and_rf_cross_match() {
+        assert!(references_match("12 34561", "00000000000001234561"));
+        assert!(references_match("1234561", "RF34 1234 561"));
+        assert!(references_match("RF341234561", "00000000000001234561"));
+        assert!(!references_match("1234561", "10016"));
+    }
+
+    #[test]
+    fn receivables_aging_and_payment_settlement_vouchers_work_for_accrual_and_cash_basis() {
+        let mut vat_codes = HashMap::new();
+        vat_codes.insert(
+            "ALV255".into(),
+            VatCode {
+                code: "ALV255".into(),
+                description: "Kotimaan myynti 25,5 %".into(),
+                rate: dec("25.5"),
+                direction: crate::VatDirection::Sales,
+                vat_account_code: Some("2939".into()),
+                is_active: true,
+            },
+        );
+
+        let make_inv = |id: &str,
+                        num: i64,
+                        ref_no: &str,
+                        due: (i32, u32, u32),
+                        net: &str,
+                        vat: &str,
+                        gross: &str,
+                        status: InvoiceStatus,
+                        booked: bool| {
+            Invoice {
+                id: id.into(),
+                fiscal_year_id: "fy-2026".into(),
+                invoice_number: num,
+                status,
+                kind: InvoiceKind::Invoice,
+                credits_invoice_id: None,
+                contact_id: None,
+                buyer_name: format!("Asiakas {num}"),
+                buyer_business_id: None,
+                buyer_address: None,
+                buyer_postal_code: None,
+                buyer_city: None,
+                buyer_country: None,
+                buyer_email: None,
+                issue_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                due_date: NaiveDate::from_ymd_opt(due.0, due.1, due.2).unwrap(),
+                delivery_date: None,
+                payment_terms_days: 14,
+                late_interest_pct: None,
+                our_reference: None,
+                your_reference: None,
+                reference_format: ReferenceFormat::Finnish,
+                reference_number: ref_no.into(),
+                virtual_barcode: None,
+                receivable_account_code: "1701".into(),
+                notes: None,
+                voucher_id: if booked { Some("v-sale".into()) } else { None },
+                staged_voucher_id: None,
+                receipt_id: None,
+                payment_voucher_id: None,
+                subtotal_net: dec(net),
+                total_vat: dec(vat),
+                total_gross: dec(gross),
+                issued_at: Some(Utc::now()),
+                paid_at: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                lines: vec![InvoiceLine {
+                    id: format!("il-{num}"),
+                    line_no: 1,
+                    description: "Palvelu".into(),
+                    quantity: dec("1"),
+                    unit: "kpl".into(),
+                    unit_price_net: dec(net),
+                    vat_code: Some("ALV255".into()),
+                    vat_rate: dec("25.5"),
+                    account_code: "3000".into(),
+                    line_net: dec(net),
+                    line_vat: dec(vat),
+                    line_gross: dec(gross),
+                }],
+            }
+        };
+
+        let inv_not_due = make_inv(
+            "inv-1",
+            1001,
+            "10016",
+            (2026, 6, 15),
+            "100.00",
+            "25.50",
+            "125.50",
+            InvoiceStatus::Issued,
+            true,
+        );
+        let inv_overdue_15 = make_inv(
+            "inv-2",
+            1002,
+            "10029",
+            (2026, 5, 16),
+            "200.00",
+            "51.00",
+            "251.00",
+            InvoiceStatus::Issued,
+            false,
+        );
+        let inv_overdue_70 = make_inv(
+            "inv-3",
+            1003,
+            "10032",
+            (2026, 3, 20),
+            "400.00",
+            "102.00",
+            "502.00",
+            InvoiceStatus::Issued,
+            true,
+        );
+        let inv_paid = make_inv(
+            "inv-4",
+            1004,
+            "10045",
+            (2026, 4, 10),
+            "100.00",
+            "25.50",
+            "125.50",
+            InvoiceStatus::Paid,
+            true,
+        );
+
+        let all = vec![
+            inv_not_due.clone(),
+            inv_overdue_15.clone(),
+            inv_overdue_70,
+            inv_paid,
+        ];
+        let as_of = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
+        let summary = compute_receivables_summary(&all, as_of);
+
+        assert_eq!(summary.open_count, 3);
+        assert_eq!(summary.overdue_count, 2);
+        assert_eq!(summary.paid_count, 1);
+        assert_eq!(summary.total_open_gross, dec("878.50"));
+        assert_eq!(summary.total_overdue_gross, dec("753.00"));
+        assert_eq!(summary.aging.not_due, dec("125.50"));
+        assert_eq!(summary.aging.overdue_1_30, dec("251.00"));
+        assert_eq!(summary.aging.overdue_61_plus, dec("502.00"));
+        // Most overdue first
+        assert_eq!(summary.open_items[0].invoice_number, 1003);
+
+        // Reference matching (zero-padded exact & partial mismatch)
+        let exact = match_reference_to_open_invoice("00000000000000010016", dec("125.50"), &all)
+            .expect("exact match");
+        assert_eq!(exact.confidence, MatchConfidence::Exact);
+        assert_eq!(exact.invoice_number, 1001);
+
+        let partial =
+            match_reference_to_open_invoice("10016", dec("100.00"), &all).expect("partial match");
+        assert_eq!(partial.confidence, MatchConfidence::ReferenceAmountMismatch);
+        assert_eq!(partial.amount_difference, dec("-25.50"));
+
+        // Accrual payment voucher: Debit 1910 / Credit 1701 (2 lines, no VAT double-booking)
+        let accrual_pay = inv_not_due
+            .build_payment_voucher_draft("fy-2026", as_of, "1910", &vat_codes, "2939", "PA")
+            .unwrap();
+        assert_eq!(accrual_pay.lines.len(), 2);
+        assert_eq!(accrual_pay.lines[0].account_code, "1910");
+        assert_eq!(accrual_pay.lines[1].account_code, "1701");
+
+        // Cash-basis payment voucher: Debit 1910 / Credit 3000 (with ALV255) + Credit 2939
+        let cash_pay = inv_overdue_15
+            .build_payment_voucher_draft("fy-2026", as_of, "1910", &vat_codes, "2939", "PA")
+            .unwrap();
+        assert_eq!(cash_pay.lines.len(), 3);
+        assert_eq!(cash_pay.lines[0].account_code, "1910");
+        assert_eq!(cash_pay.lines[1].account_code, "3000");
+        assert_eq!(cash_pay.lines[2].account_code, "2939");
     }
 }

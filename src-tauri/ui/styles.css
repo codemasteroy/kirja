@@ -1815,17 +1815,73 @@ input.fi-date.invalid-date {
 .inv-actions-cell {
   display: flex;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 3px;
   flex-wrap: nowrap;
+}
+.inv-actions-cell .btn-sm {
+  padding: 3px 7px;
+  font-size: 11.5px;
+}
+.inv-table-wrap {
+  overflow-x: auto;
+}
+.inv-table th,
+.inv-table td {
+  white-space: nowrap;
+  padding: 8px 7px;
+  font-size: 12.5px;
+}
+.inv-table td:nth-child(3) {
+  white-space: normal;
+  min-width: 145px;
 }
 #inv-status-filters .active-filter {
   background: var(--accent-soft);
   color: var(--accent);
   border-color: var(--accent-border);
 }
+.inv-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.inv-kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: var(--shadow-card);
+}
+.inv-kpi-card.has-overdue {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+.inv-kpi-val {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+.inv-kpi-card.has-overdue .inv-kpi-val {
+  color: var(--err);
+}
+.inv-kpi-ok {
+  color: var(--ok);
+}
+.inv-badge-overdue {
+  background: var(--err-bg);
+  color: var(--err);
+  border: 1px solid var(--err-border);
+}
 @media (max-width: 900px) {
   .inv-preview-grid {
     grid-template-columns: 1fr;
+  }
+  .inv-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

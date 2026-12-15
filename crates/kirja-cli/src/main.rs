@@ -9,13 +9,14 @@ use kirja_core::{
     build_virtual_barcode, compute_finnish_reference, compute_vat_from_net,
     finnish_to_rf_reference, format_fi_eur, format_finnish_reference, format_rf_reference,
     parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind,
-    InvoiceLineInput, InvoiceStatus, OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType,
-    ReferenceFormat, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VoucherDraft, VoucherLineDraft,
+    InvoiceLineInput, InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
+    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucherInput, StagedVoucherStatus,
+    TemplateKind, ValidationContext, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
-    inspect_csv_bytes, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
-    parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
+    CamtMappingRule, CsvImportDefaults,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -795,7 +796,7 @@ enum InvoiceCommands {
         #[arg(long, short)]
         output: PathBuf,
     },
-    /// Mark an issued invoice as paid
+    /// Mark an issued invoice as paid (without creating a payment voucher; see `pay` to also book PA voucher)
     MarkPaid {
         file: PathBuf,
         #[arg(long)]
@@ -803,6 +804,32 @@ enum InvoiceCommands {
         /// Payment date (YYYY-MM-DD, defaults to today)
         #[arg(long)]
         date: Option<NaiveDate>,
+    },
+    /// Record customer payment on an issued invoice and commit the balanced PA bank settlement voucher
+    Pay {
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// Payment date (YYYY-MM-DD, defaults to today)
+        #[arg(long)]
+        date: Option<NaiveDate>,
+        /// Bank account code (defaults to 1910)
+        #[arg(long)]
+        bank_account: Option<String>,
+        /// Only mark the invoice paid without creating a PA ledger voucher
+        #[arg(long)]
+        no_voucher: bool,
+    },
+    /// Show open accounts receivable (Myyntireskontra) with overdue aging buckets
+    Receivables {
+        file: PathBuf,
+        #[arg(long)]
+        fy: Option<String>,
+        /// Reference date for overdue calculation (YYYY-MM-DD, defaults to today)
+        #[arg(long)]
+        as_of: Option<NaiveDate>,
+        #[arg(long)]
+        json: bool,
     },
     /// Create a draft credit note (hyvityslasku) reversing an issued or paid invoice
     Credit {
@@ -949,25 +976,61 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })
                 .collect::<Result<_>>()?;
 
-            let drafts = stmt.to_voucher_drafts(
+            let open_invoices = store.list_open_invoices(None)?;
+            let vat_map: std::collections::HashMap<_, _> = store
+                .list_vat_codes()?
+                .into_iter()
+                .map(|v| (v.code.clone(), v))
+                .collect();
+            let default_vat_acc = store
+                .default_vat_payable_account()
+                .unwrap_or_else(|_| "2939".to_string());
+            let reconciled = stmt.to_voucher_drafts_with_invoices(
                 &fy_id,
                 &series,
                 &bank_account,
                 &default_contra,
                 &parsed_rules,
+                &open_invoices,
+                &vat_map,
+                &default_vat_acc,
             );
+            let exact_match_count = reconciled
+                .iter()
+                .filter(|r| {
+                    r.matched_invoice
+                        .as_ref()
+                        .is_some_and(|m| m.confidence == MatchConfidence::Exact)
+                })
+                .count();
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers",
+                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches)",
                 stmt.statement_id,
                 stmt.account_iban,
                 stmt.entries.len(),
-                drafts.len()
+                reconciled.len(),
+                exact_match_count
             );
 
             if commit {
-                for draft in drafts {
-                    let v = store.commit_voucher(draft)?;
+                for item in reconciled {
+                    if let Some(ref m) = item.matched_invoice {
+                        if m.confidence == MatchConfidence::Exact {
+                            let (v, inv) = store
+                                .commit_voucher_and_reconcile_invoice(item.draft, &m.invoice_id)?;
+                            println!(
+                                "  Committed {} ({}) {} — {} € [RECONCILED Lasku #{}]",
+                                v.display_number(),
+                                v.entry_date,
+                                v.description,
+                                format_fi_eur(v.total_debit()),
+                                inv.invoice_number
+                            );
+                            continue;
+                        }
+                    }
+                    let v = store.commit_voucher(item.draft)?;
                     println!(
                         "  Committed {} ({}) {} — {} €",
                         v.display_number(),
@@ -977,20 +1040,33 @@ fn run_cli(cli: Cli) -> Result<()> {
                     );
                 }
             } else {
-                for d in &drafts {
+                for item in &reconciled {
+                    let d = &item.draft;
                     let sum: rust_decimal::Decimal = d
                         .lines
                         .iter()
                         .filter(|l| l.side == Side::Debit)
                         .map(|l| l.amount)
                         .sum();
+                    let match_tag = match item.matched_invoice.as_ref() {
+                        Some(m) if m.confidence == MatchConfidence::Exact => {
+                            format!(" [MATCH Lasku #{} ({})]", m.invoice_number, m.buyer_name)
+                        }
+                        Some(m) => format!(
+                            " [REF MATCH Lasku #{} AMOUNT DIFF {} €]",
+                            m.invoice_number,
+                            format_fi_eur(m.amount_difference)
+                        ),
+                        None => String::new(),
+                    };
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}",
+                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}",
                         d.entry_date,
                         d.description,
                         format_fi_eur(sum),
                         d.lines[0].account_code,
-                        d.lines[1].account_code
+                        d.lines[1].account_code,
+                        match_tag
                     );
                 }
                 println!(
@@ -1120,11 +1196,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                 default_vat_rate,
                 rules: parsed_rules,
             };
-            let events = stmt.to_staging_events(&defaults);
+            let mut events = stmt.to_staging_events(&defaults);
 
             let mut store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
             let vat_codes = store.list_vat_codes()?;
+            let open_invoices = store.list_open_invoices(None)?;
+            let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
 
             let mut drafts = Vec::with_capacity(events.len());
             for ev in &events {
@@ -1132,7 +1210,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             println!(
-                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers",
+                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches)",
                 input.display(),
                 stmt.encoding,
                 if stmt.delimiter == '\t' {
@@ -1142,7 +1220,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 },
                 stmt.entries.len(),
                 stmt.skipped_rows.len(),
-                drafts.len()
+                drafts.len(),
+                matched_count
             );
 
             for sk in &stmt.skipped_rows {
@@ -1178,15 +1257,27 @@ fn run_cli(cli: Cli) -> Result<()> {
                     })?;
                 }
 
-                for draft in drafts {
-                    let v = store.commit_voucher(draft)?;
-                    println!(
-                        "  Committed {} ({}) {} — {} €",
-                        v.display_number(),
-                        v.entry_date,
-                        v.description,
-                        format_fi_eur(v.total_debit())
-                    );
+                for (ev, draft) in events.into_iter().zip(drafts) {
+                    if let Some(ref inv_id) = ev.matched_invoice_id {
+                        let (v, inv) = store.commit_voucher_and_reconcile_invoice(draft, inv_id)?;
+                        println!(
+                            "  Committed {} ({}) {} — {} € [RECONCILED Lasku #{}]",
+                            v.display_number(),
+                            v.entry_date,
+                            v.description,
+                            format_fi_eur(v.total_debit()),
+                            inv.invoice_number
+                        );
+                    } else {
+                        let v = store.commit_voucher(draft)?;
+                        println!(
+                            "  Committed {} ({}) {} — {} €",
+                            v.display_number(),
+                            v.entry_date,
+                            v.description,
+                            format_fi_eur(v.total_debit())
+                        );
+                    }
                 }
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
@@ -1196,8 +1287,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .filter(|l| l.side == Side::Debit)
                         .map(|l| l.amount)
                         .sum();
+                    let match_tag = ev
+                        .match_note
+                        .as_deref()
+                        .map(|n| format!(" [{n}]"))
+                        .unwrap_or_default();
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}",
+                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}",
                         ev.entry_date,
                         ev.description,
                         format_fi_eur(sum),
@@ -1207,7 +1303,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                         ev.vat_account
                             .as_deref()
                             .map(|a| format!(" (ALV-tili:{a})"))
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        match_tag
                     );
                 }
                 println!(
@@ -2338,6 +2435,86 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
                 let inv = store.mark_invoice_paid(&id, paid_at)?;
                 println!("Marked {} paid on {}.", inv.display_title(), paid_at);
+            }
+
+            InvoiceCommands::Pay {
+                file,
+                id,
+                date,
+                bank_account,
+                no_voucher,
+            } => {
+                let mut store = LedgerStore::open(&file)?;
+                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let settled = store.record_invoice_payment(
+                    &id,
+                    paid_at,
+                    bank_account.as_deref(),
+                    !no_voucher,
+                )?;
+                println!(
+                    "Settled {} ({} €) on {}.",
+                    settled.invoice.display_title(),
+                    format_fi_eur(settled.invoice.total_gross),
+                    paid_at
+                );
+                if let Some(ref v) = settled.payment_voucher {
+                    println!(
+                        "Committed settlement voucher {} [id={}]",
+                        v.display_number(),
+                        v.id
+                    );
+                }
+            }
+
+            InvoiceCommands::Receivables {
+                file,
+                fy,
+                as_of,
+                json,
+            } => {
+                let store = LedgerStore::open(&file)?;
+                let date = as_of.unwrap_or_else(|| Utc::now().date_naive());
+                let summary = store.receivables_summary(fy.as_deref(), date)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!("Myyntireskontra (as of {}):", summary.as_of);
+                    println!(
+                        "  Open:    {} invoices  ({} EUR)",
+                        summary.open_count,
+                        format_fi_eur(summary.total_open_gross)
+                    );
+                    println!(
+                        "  Overdue: {} invoices  ({} EUR)",
+                        summary.overdue_count,
+                        format_fi_eur(summary.total_overdue_gross)
+                    );
+                    println!(
+                        "  Aging:   Not due {} € | 1-30d {} € | 31-60d {} € | 61+d {} €",
+                        format_fi_eur(summary.aging.not_due),
+                        format_fi_eur(summary.aging.overdue_1_30),
+                        format_fi_eur(summary.aging.overdue_31_60),
+                        format_fi_eur(summary.aging.overdue_61_plus)
+                    );
+                    for item in &summary.open_items {
+                        let status_tag = if item.is_overdue {
+                            format!("OVERDUE {}d", item.days_overdue)
+                        } else {
+                            "OPEN".to_string()
+                        };
+                        println!(
+                            "  #{:<5} [{:<11}] due {}  {:<24} {:>10} €  ref={} [id={}]",
+                            item.invoice_number,
+                            status_tag,
+                            item.due_date,
+                            item.buyer_name,
+                            format_fi_eur(item.total_gross),
+                            item.formatted_reference,
+                            item.invoice_id
+                        );
+                    }
+                }
             }
 
             InvoiceCommands::Credit {

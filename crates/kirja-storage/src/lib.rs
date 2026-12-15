@@ -9,7 +9,7 @@ pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
     compute_sha256_hex, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    OpenedFiscalYear,
+    OpenedFiscalYear, SettledInvoice,
 };
 
 #[cfg(test)]
@@ -984,5 +984,113 @@ mod tests {
 
         let integrity = store.verify_integrity().unwrap();
         assert!(integrity.ok, "issues: {:?}", integrity.issues);
+    }
+
+    #[test]
+    fn settles_accrual_and_cash_basis_invoices_and_computes_receivables_summary() {
+        use kirja_core::{
+            InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, InvoiceStatus,
+            ReferenceFormat,
+        };
+
+        let (mut store, fy_id) = test_ledger();
+        let make_input = |buyer: &str, issue: (i32, u32, u32), due: (i32, u32, u32)| InvoiceInput {
+            fiscal_year_id: fy_id.clone(),
+            invoice_number: None,
+            kind: InvoiceKind::Invoice,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: buyer.into(),
+            buyer_business_id: None,
+            buyer_address: None,
+            buyer_postal_code: None,
+            buyer_city: None,
+            buyer_country: None,
+            buyer_email: None,
+            issue_date: NaiveDate::from_ymd_opt(issue.0, issue.1, issue.2).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(due.0, due.1, due.2).unwrap(),
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            lines: vec![InvoiceLineInput {
+                description: "Konsultointi".into(),
+                quantity: dec("1"),
+                unit: "kpl".into(),
+                unit_price_net: dec("100.00"),
+                vat_code: Some("ALV255".into()),
+                vat_rate: dec("25.5"),
+                account_code: "3000".into(),
+            }],
+        };
+
+        // Invoice 1: accrual-booked (CommitVoucher)
+        let inv1 = store
+            .create_invoice(&make_input("Suorite Oy", (2026, 4, 1), (2026, 4, 15)))
+            .unwrap();
+        store
+            .finalize_invoice(&inv1.id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap();
+
+        // Invoice 2: cash-basis (None)
+        let inv2 = store
+            .create_invoice(&make_input("Maksu Tmi", (2026, 5, 1), (2026, 5, 15)))
+            .unwrap();
+        store
+            .finalize_invoice(&inv2.id, InvoiceBookingMode::None, None)
+            .unwrap();
+
+        // Check receivables as of 2026-05-01 (inv1 overdue 16 days, inv2 not due yet)
+        let rec = store
+            .receivables_summary(Some(&fy_id), NaiveDate::from_ymd_opt(2026, 5, 1).unwrap())
+            .unwrap();
+        assert_eq!(rec.open_count, 2);
+        assert_eq!(rec.overdue_count, 1);
+        assert_eq!(rec.total_open_gross, dec("251.00"));
+        assert_eq!(rec.total_overdue_gross, dec("125.50"));
+
+        // Settle accrual invoice 1 -> creates PA voucher D 1910 / C 1701
+        let settled1 = store
+            .record_invoice_payment(
+                &inv1.id,
+                NaiveDate::from_ymd_opt(2026, 5, 2).unwrap(),
+                Some("1910"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(settled1.invoice.status, InvoiceStatus::Paid);
+        let pv1 = settled1.payment_voucher.expect("PA settlement voucher");
+        assert_eq!(pv1.series_code, "PA");
+        assert_eq!(pv1.lines.len(), 2);
+        assert_eq!(
+            settled1.invoice.payment_voucher_id.as_deref(),
+            Some(pv1.id.as_str())
+        );
+
+        // Settle cash-basis invoice 2 -> creates PA voucher D 1910 / C 3000 + C 2939
+        let settled2 = store
+            .record_invoice_payment(
+                &inv2.id,
+                NaiveDate::from_ymd_opt(2026, 5, 10).unwrap(),
+                None,
+                true,
+            )
+            .unwrap();
+        let pv2 = settled2.payment_voucher.expect("cash-basis PA voucher");
+        assert_eq!(pv2.lines.len(), 3);
+
+        let rec_after = store
+            .receivables_summary(Some(&fy_id), NaiveDate::from_ymd_opt(2026, 5, 20).unwrap())
+            .unwrap();
+        assert_eq!(rec_after.open_count, 0);
+        assert_eq!(rec_after.paid_count, 2);
+        assert_eq!(rec_after.total_paid_gross, dec("251.00"));
+
+        assert!(store.verify_integrity().unwrap().ok);
     }
 }

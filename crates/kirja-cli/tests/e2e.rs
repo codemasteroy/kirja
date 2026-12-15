@@ -948,3 +948,187 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
         String::from_utf8_lossy(&check_out.stderr)
     );
 }
+
+#[test]
+fn e2e_phase2_receivables_and_bank_csv_camt_auto_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("reconcile.kirja");
+
+    assert!(kirja_bin()
+        .args([
+            "init",
+            db.to_str().unwrap(),
+            "--org",
+            "Täsmäytys Oy",
+            "--business-id",
+            "1234567-8",
+            "--template",
+            "liikekirjuri",
+            "--fy-name",
+            "Tilikausi 2026",
+            "--fy-start",
+            "2026-01-01",
+            "--fy-end",
+            "2026-12-31",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    // Create & finalize two accrual invoices (#1001 ref 10016, #1002 ref 10029)
+    let mut inv_ids = Vec::new();
+    for (buyer, date, due, price) in [
+        ("CSV Asiakas Oy", "2026-04-01", "2026-04-15", "100.00"),
+        ("CAMT Asiakas Oy", "2026-04-02", "2026-04-16", "200.00"),
+    ] {
+        let out = kirja_bin()
+            .args([
+                "invoice",
+                "create",
+                db.to_str().unwrap(),
+                "--buyer",
+                buyer,
+                "--date",
+                date,
+                "--due",
+                due,
+                "--line",
+                &format!("Palvelu|1|kpl|{price}|ALV255|3000"),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let id = stdout
+            .split("[id=")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap()
+            .to_string();
+        let fin = kirja_bin()
+            .args([
+                "invoice",
+                "finalize",
+                db.to_str().unwrap(),
+                "--id",
+                &id,
+                "--booking",
+                "commit",
+            ])
+            .output()
+            .unwrap();
+        assert!(fin.status.success());
+        inv_ids.push(id);
+    }
+
+    // Receivables as of 2026-05-01 -> 2 open, 2 overdue, 376.50 EUR
+    let rec_out = kirja_bin()
+        .args([
+            "invoice",
+            "receivables",
+            db.to_str().unwrap(),
+            "--as-of",
+            "2026-05-01",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(rec_out.status.success());
+    let rec_json: serde_json::Value = serde_json::from_slice(&rec_out.stdout).unwrap();
+    assert_eq!(rec_json["open_count"], 2);
+    assert_eq!(rec_json["overdue_count"], 2);
+    assert_eq!(rec_json["total_open_gross"], "376.50");
+
+    // Import CSV statement paying #1001 with 20-digit zero-padded reference
+    let csv_path = dir.path().join("bank.csv");
+    std::fs::write(
+        &csv_path,
+        "Kirjauspäivä;Määrä EUROA;Saaja/Maksaja;Viite;Viesti\n\
+         14.04.2026;125,50;CSV Asiakas Oy;00000000000000010016;Maksu\n",
+    )
+    .unwrap();
+    let csv_out = kirja_bin()
+        .args([
+            "import-csv",
+            db.to_str().unwrap(),
+            "--input",
+            csv_path.to_str().unwrap(),
+            "--vat-rate",
+            "25.5",
+            "--commit",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        csv_out.status.success(),
+        "import-csv failed: {}",
+        String::from_utf8_lossy(&csv_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&csv_out.stdout).contains("RECONCILED Lasku #1001"));
+
+    // Import CAMT.053 XML paying #1002 with RF-wrapped reference
+    let rf_1002 = kirja_core::compute_rf_reference("10029").unwrap();
+    let camt_path = dir.path().join("bank.xml");
+    std::fs::write(
+        &camt_path,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt><Stmt>
+    <Ntry>
+      <Amt Ccy="EUR">251.00</Amt>
+      <CdtDbtInd>CRDT</CdtDbtInd>
+      <Sts>BOOK</Sts>
+      <BookgDt><Dt>2026-04-16</Dt></BookgDt>
+      <NtryDtls><TxDtls>
+        <RltdPties><Dbtr><Nm>CAMT Asiakas Oy</Nm></Dbtr></RltdPties>
+        <RmtInf><Strd><CdtrRefInf><Ref>{rf_1002}</Ref></CdtrRefInf></Strd></RmtInf>
+      </TxDtls></NtryDtls>
+    </Ntry>
+  </Stmt></BkToCstmrStmt>
+</Document>"#
+        ),
+    )
+    .unwrap();
+    let camt_out = kirja_bin()
+        .args([
+            "import-camt",
+            db.to_str().unwrap(),
+            "--input",
+            camt_path.to_str().unwrap(),
+            "--commit",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        camt_out.status.success(),
+        "import-camt failed: {}",
+        String::from_utf8_lossy(&camt_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&camt_out.stdout).contains("RECONCILED Lasku #1002"));
+
+    // Receivables should now be 0 open, 2 paid, and balance sheet / integrity 100% clean!
+    let rec_after = kirja_bin()
+        .args([
+            "invoice",
+            "receivables",
+            db.to_str().unwrap(),
+            "--as-of",
+            "2026-05-01",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let rec_after_json: serde_json::Value = serde_json::from_slice(&rec_after.stdout).unwrap();
+    assert_eq!(rec_after_json["open_count"], 0);
+    assert_eq!(rec_after_json["paid_count"], 2);
+    assert_eq!(rec_after_json["total_paid_gross"], "376.50");
+
+    assert!(kirja_bin()
+        .args(["check", db.to_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}

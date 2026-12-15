@@ -649,7 +649,7 @@ fn add_column_if_missing(
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -735,6 +735,28 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v4_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    add_column_if_missing(
+        conn,
+        "invoices",
+        "payment_voucher_id",
+        "TEXT REFERENCES vouchers(id)",
+    )?;
+
+    let v5_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v5_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }
