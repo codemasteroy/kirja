@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 - **Open Receivables & Aging (*Myyntireskontra*):** Live exact-`Decimal` open receivables summary with overdue days and aging buckets (*Erääntymättömät*, *1–30 pv*, *31–60 pv*, *61+ pv*) in the desktop `F9 Laskutus` KPI bar, `kirja invoice receivables`, and MCP `get_receivables_summary`.
 - **One-Click Payment Settlement (`PA` Vouchers):** Settle issued invoices via the desktop `Kirjaa maksu` modal, `kirja invoice pay`, or MCP `record_invoice_payment`, atomically committing balanced bank receipt vouchers (`D 1910 / C 1701` for accrual invoices; `D 1910 / C revenue + VAT` for cash-basis invoices) and linking `payment_voucher_id` (schema v5, backward-compatible with v1–v4 `.kirja` files).
