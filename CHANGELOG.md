@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-15
+
+### Added
+- **Interactive Tappio `.tlk` Pre-Import Review Table (`kirja-import`, Desktop `F6` & CLI):** Preview and edit every single Tappio event before importing — with live projected voucher numbers (`MU-0001..N`, `TP-0001`), filter pills (`Kaikki`, `Tarkistettavat`, `Valmiit`, `Luonnoksiin`, `Ohitettavat`), search, bulk actions, and an expandable inline multi-line posting editor with exact-cent balance checking. Non-committable events (empty, `0,00 €`, single-line, unbalanced, out-of-range dates, or unknown/heading accounts) now default to **`F8 Luonnokset` (`staged_vouchers`)** instead of being skipped so zero items are lost, and `kirja import-tlk` gains `--preview` and `--stage-invalid` flags (#33).
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed
