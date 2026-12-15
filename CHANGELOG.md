@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-15
+
+### Added
+- **Official Finance Finland (FKL) SEPA Credit Transfer Invoice Form (`kirja-reports`, Desktop `F9`, CLI & MCP):** Redesigned the bottom payment slip in offline Typst invoice PDFs to match the official Finance Finland (*Finanssiala ry*) *Tilisiirtolomake* / *SEPA Credit Transfer* layout — complete with dashed tear-off line, rotated vertical title (`TILISIIRTO` / `CREDIT TRANSFER` / `GIRERING`), bordered IBAN/BIC/recipient/payer/signature/reference/due-date/Euro grid, embedded **EPC SEPA QR** code in the right-hand box, vector Code 128C barcode with copyable 54-digit virtual barcode, and official payment transmission disclaimer.
+- **Trilingual Invoice PDFs (`fi` / `en` / `sv`) & Finnish Bank Name Auto-Detection (Schema v7):** Added per-invoice display language (`Suomi`, `English`, `Svenska`) localizing both the invoice body and the SEPA Credit Transfer slip, plus automatic Finnish bank name detection from BIC/IBAN (Aktia Bank, Nordea, OP, Danske Bank, S-Pankki, Ålandsbanken, Handelsbanken, POP Pankki, Säästöpankki, OmaSp, etc.) with an optional custom `bank_name` override in seller billing settings (`kirja org update --bank-name`, `kirja invoice create --language`, MCP `create_invoice_draft`, and Desktop `F9`), preserving full read-only compatibility with v1–v6 `.kirja` files.
+
 ## [0.4.2] - 2026-12-15
 
 ### Added

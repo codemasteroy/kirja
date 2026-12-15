@@ -522,6 +522,7 @@ mod tests {
             invoice_number: 1001,
             status: InvoiceStatus::Issued,
             kind: InvoiceKind::Invoice,
+            language: kirja_core::InvoiceLanguage::Fi,
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),

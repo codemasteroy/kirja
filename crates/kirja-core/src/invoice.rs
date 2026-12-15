@@ -73,6 +73,38 @@ impl InvoiceStatus {
     }
 }
 
+/// Display language for generated invoice PDFs and the SEPA Credit Transfer slip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceLanguage {
+    /// Finnish (*Suomi* — `LASKU` / `TILISIIRTO`).
+    #[default]
+    Fi,
+    /// English (`INVOICE` / `CREDIT TRANSFER`).
+    En,
+    /// Swedish (*Svenska* — `FAKTURA` / `GIRERING`).
+    Sv,
+}
+
+impl InvoiceLanguage {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fi => "fi",
+            Self::En => "en",
+            Self::Sv => "sv",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fi" | "fin" | "finnish" | "suomi" => Some(Self::Fi),
+            "en" | "eng" | "english" | "englanti" => Some(Self::En),
+            "sv" | "swe" | "swedish" | "svenska" | "ruotsi" => Some(Self::Sv),
+            _ => None,
+        }
+    }
+}
+
 /// Document type: standard sales invoice (*lasku*) or credit note (*hyvityslasku*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +430,120 @@ pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Auto-detect the Finnish bank display name from a BIC/SWIFT code and/or Finnish IBAN.
+///
+/// BIC is checked first (more specific within shared IBAN groups such as `4xx`),
+/// falling back to the Finance Finland (Finanssiala ry) IBAN bank group prefix.
+pub fn detect_finnish_bank_name(iban: Option<&str>, bic: Option<&str>) -> Option<&'static str> {
+    if let Some(raw_bic) = bic {
+        let cleaned: String = raw_bic
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if cleaned.len() >= 6 {
+            let prefix6 = &cleaned[..6];
+            let by_bic = match prefix6 {
+                "HELSFI" => Some("Aktia Bank"),
+                "NDEAFI" => Some("Nordea"),
+                "OKOYFI" => Some("OP"),
+                "DABAFI" => Some("Danske Bank"),
+                "SBANFI" => Some("S-Pankki"),
+                "AABAFI" => Some("Ålandsbanken"),
+                "HANDFI" => Some("Handelsbanken"),
+                "POPFFI" => Some("POP Pankki"),
+                "ITELFI" => Some("Säästöpankki"),
+                "OMSPFI" => Some("OmaSp"),
+                "ESSEFI" => Some("SEB"),
+                "DNBAFI" => Some("DNB Bank"),
+                "CITIFI" => Some("Citibank"),
+                "HOLVFI" => Some("Holvi"),
+                "SWEDFI" => Some("Swedbank"),
+                "BIGBFI" => Some("Bigbank"),
+                "ALPCFI" => Some("Alisa Pankki"),
+                _ => None,
+            };
+            if by_bic.is_some() {
+                return by_bic;
+            }
+        }
+    }
+
+    if let Some(raw_iban) = iban {
+        let cleaned: String = raw_iban
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if cleaned.len() >= 7 && cleaned.starts_with("FI") {
+            let bban = &cleaned[4..];
+            if bban.starts_with("405") || bban.starts_with("497") {
+                return Some("Aktia Bank");
+            }
+            if bban.starts_with("713") {
+                return Some("Citibank");
+            }
+            if bban.starts_with("715") {
+                return Some("Säästöpankki");
+            }
+            if bban.starts_with("799") {
+                return Some("Holvi");
+            }
+            if bban.starts_with("47") {
+                return Some("POP Pankki");
+            }
+            if bban.starts_with("31") {
+                return Some("Handelsbanken");
+            }
+            if bban.starts_with("33") {
+                return Some("SEB");
+            }
+            if bban.starts_with("34") {
+                return Some("Danske Bank");
+            }
+            if bban.starts_with("36") || bban.starts_with("39") {
+                return Some("S-Pankki");
+            }
+            if bban.starts_with("37") {
+                return Some("DNB Bank");
+            }
+            if bban.starts_with("38") {
+                return Some("Swedbank");
+            }
+            if bban.starts_with('1') || bban.starts_with('2') {
+                return Some("Nordea");
+            }
+            if bban.starts_with('4') {
+                return Some("Säästöpankki");
+            }
+            if bban.starts_with('5') {
+                return Some("OP");
+            }
+            if bban.starts_with('6') {
+                return Some("Ålandsbanken");
+            }
+            if bban.starts_with('8') {
+                return Some("Danske Bank");
+            }
+        }
+    }
+
+    None
+}
+
+/// Resolve the seller bank display name: explicit organization override takes precedence,
+/// otherwise falls back to [`detect_finnish_bank_name`].
+pub fn resolve_bank_name(
+    override_name: Option<&str>,
+    iban: Option<&str>,
+    bic: Option<&str>,
+) -> Option<String> {
+    if let Some(name) = override_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(name.to_string());
+    }
+    detect_finnish_bank_name(iban, bic).map(ToString::to_string)
 }
 
 // =============================================================================
@@ -919,6 +1065,8 @@ pub struct InvoiceInput {
     pub invoice_number: Option<i64>,
     #[serde(default)]
     pub kind: InvoiceKind,
+    #[serde(default)]
+    pub language: InvoiceLanguage,
     pub credits_invoice_id: Option<String>,
     pub contact_id: Option<String>,
     pub buyer_name: String,
@@ -966,6 +1114,8 @@ pub struct Invoice {
     pub invoice_number: i64,
     pub status: InvoiceStatus,
     pub kind: InvoiceKind,
+    #[serde(default)]
+    pub language: InvoiceLanguage,
     pub credits_invoice_id: Option<String>,
     pub contact_id: Option<String>,
     pub buyer_name: String,
@@ -1154,6 +1304,7 @@ impl Invoice {
             fiscal_year_id: self.fiscal_year_id.clone(),
             invoice_number: None,
             kind: InvoiceKind::CreditNote,
+            language: self.language,
             credits_invoice_id: Some(self.id.clone()),
             contact_id: self.contact_id.clone(),
             buyer_name: self.buyer_name.clone(),
@@ -1723,6 +1874,7 @@ mod tests {
             invoice_number: 1001,
             status: InvoiceStatus::Issued,
             kind: InvoiceKind::Invoice,
+            language: InvoiceLanguage::Fi,
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
@@ -1842,6 +1994,7 @@ mod tests {
                 invoice_number: num,
                 status,
                 kind: InvoiceKind::Invoice,
+                language: InvoiceLanguage::Fi,
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_name: format!("Asiakas {num}"),
@@ -2034,5 +2187,58 @@ mod tests {
             None,
         )
         .is_err());
+    }
+
+    #[test]
+    fn detects_finnish_bank_names_and_parses_invoice_languages() {
+        // Aktia via BIC and via IBAN 405x
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI08 4055 0011 5443 80"), Some("HELSFIHH")),
+            Some("Aktia Bank")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI08 4055 0011 5443 80"), None),
+            Some("Aktia Bank")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI21 1234 5600 0007 85"), None),
+            Some("Nordea")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI42 5000 1510 0000 23"), None),
+            Some("OP")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI49 8000 1300 0000 01"), None),
+            Some("Danske Bank")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(None, Some("SBANFIHH")),
+            Some("S-Pankki")
+        );
+        assert_eq!(
+            detect_finnish_bank_name(None, Some("AABAFI22")),
+            Some("Ålandsbanken")
+        );
+        // Explicit override wins over auto-detection
+        assert_eq!(
+            resolve_bank_name(
+                Some("Aktia Bank Abp"),
+                Some("FI08 4055 0011 5443 80"),
+                Some("HELSFIHH")
+            )
+            .as_deref(),
+            Some("Aktia Bank Abp")
+        );
+        // Blank override falls back to auto-detection
+        assert_eq!(
+            resolve_bank_name(Some("   "), Some("FI08 4055 0011 5443 80"), None).as_deref(),
+            Some("Aktia Bank")
+        );
+
+        assert_eq!(InvoiceLanguage::parse("fi"), Some(InvoiceLanguage::Fi));
+        assert_eq!(InvoiceLanguage::parse("English"), Some(InvoiceLanguage::En));
+        assert_eq!(InvoiceLanguage::parse("svenska"), Some(InvoiceLanguage::Sv));
+        assert_eq!(InvoiceLanguage::parse("de"), None);
     }
 }

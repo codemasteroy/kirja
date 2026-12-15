@@ -11,11 +11,12 @@ use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
     AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput, MatchConfidence, Organization,
-    OrganizationBillingUpdate, PeriodLock, PeriodStatus, ReceiptMeta, ReceiptMimeType,
-    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, Voucher,
-    VoucherDraft, VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+    MatchConfidence, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus,
+    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    ValidationContext, VatCode, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
+    MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
@@ -2308,6 +2309,7 @@ pub struct SaveInvoiceDraftRequest {
     pub fiscal_year_id: String,
     pub invoice_number: Option<i64>,
     pub kind: Option<String>,
+    pub language: Option<String>,
     pub credits_invoice_id: Option<String>,
     pub contact_id: Option<String>,
     pub buyer_name: String,
@@ -2425,6 +2427,12 @@ fn save_invoice_draft(
         }
         None => InvoiceKind::Invoice,
     };
+    let language = match req.language.as_deref() {
+        Some(raw) => {
+            InvoiceLanguage::parse(raw).ok_or_else(|| format!("Tuntematon laskun kieli: {raw}"))?
+        }
+        None => InvoiceLanguage::Fi,
+    };
     let reference_format = ReferenceFormat::parse(&req.reference_format)
         .ok_or_else(|| format!("Tuntematon viitemuoto: {}", req.reference_format))?;
 
@@ -2456,6 +2464,7 @@ fn save_invoice_draft(
         fiscal_year_id: req.fiscal_year_id,
         invoice_number: req.invoice_number,
         kind,
+        language,
         credits_invoice_id: req.credits_invoice_id,
         contact_id: req.contact_id,
         buyer_name: req.buyer_name,

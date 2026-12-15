@@ -28,9 +28,9 @@ pub use text::{
     render_tuloslaskelma_text,
 };
 pub use typst_engine::{
-    compile_typst_to_pdf, render_alv_pdf, render_invoice_pdf, render_paakirja_pdf,
-    render_paivakirja_pdf, render_tase_pdf, render_tuloslaskelma_pdf, render_voucher_pdf,
-    SingleVoucherPdfInput,
+    build_invoice_typst_source, compile_typst_to_pdf, render_alv_pdf, render_invoice_pdf,
+    render_paakirja_pdf, render_paivakirja_pdf, render_tase_pdf, render_tuloslaskelma_pdf,
+    render_voucher_pdf, SingleVoucherPdfInput,
 };
 
 /// Generate offline Typst PDF bytes for a stored invoice or credit note (including Finnish
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn generates_offline_typst_invoice_pdf_with_barcode_and_finalizes_to_ledger() {
         use kirja_core::{
-            InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
+            InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
             OrganizationBillingUpdate, ReferenceFormat,
         };
 
@@ -422,6 +422,7 @@ mod tests {
                 fiscal_year_id: fy_id.clone(),
                 invoice_number: None,
                 kind: InvoiceKind::Invoice,
+                language: InvoiceLanguage::Fi,
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_name: "Asiakas & Kumppanit Oy".into(),
@@ -473,12 +474,13 @@ mod tests {
         assert!(finalized.voucher.is_some());
         assert!(finalized.receipt.is_some());
 
-        // 2. RF v5 invoice PDF
+        // 2. RF v5 invoice PDF (English)
         let inv_rf = store
             .create_invoice(&InvoiceInput {
-                fiscal_year_id: fy_id,
+                fiscal_year_id: fy_id.clone(),
                 invoice_number: None,
                 kind: InvoiceKind::Invoice,
+                language: InvoiceLanguage::En,
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_name: "Nordic Client AB".into(),
@@ -515,6 +517,64 @@ mod tests {
         let pdf_v5 = generate_invoice_pdf(&store, &inv_rf.id).unwrap();
         assert!(pdf_v5.starts_with(b"%PDF-"));
         assert!(pdf_v5.len() > 3000);
+
+        let org = store.organization().unwrap();
+        let src_fi = build_invoice_typst_source(&org, &inv_fi);
+        assert!(src_fi.contains("TILISIIRTO"));
+        assert!(src_fi.contains("Nordea"));
+        assert!(src_fi.contains("EPC SEPA QR"));
+
+        let src_en = build_invoice_typst_source(&org, &inv_rf);
+        assert!(src_en.contains("CREDIT TRANSFER"));
+        assert!(src_en.contains("Recipient's"));
+        assert!(src_en.contains("Ref. No"));
+        assert!(src_en.contains("General terms for payment transmission"));
+
+        // 2b. Swedish invoice PDF (FAKTURA / GIRERING)
+        let inv_sv = store
+            .create_invoice(&InvoiceInput {
+                fiscal_year_id: fy_id,
+                invoice_number: None,
+                kind: InvoiceKind::Invoice,
+                language: InvoiceLanguage::Sv,
+                credits_invoice_id: None,
+                contact_id: None,
+                buyer_name: "Kemiö Ab".into(),
+                buyer_business_id: None,
+                buyer_address: Some("Pedersåvägen 144".into()),
+                buyer_postal_code: Some("25700".into()),
+                buyer_city: Some("Kimito".into()),
+                buyer_country: Some("Finland".into()),
+                buyer_email: None,
+                issue_date: NaiveDate::from_ymd_opt(2026, 8, 27).unwrap(),
+                due_date: NaiveDate::from_ymd_opt(2026, 9, 10).unwrap(),
+                delivery_date: None,
+                payment_terms_days: 14,
+                late_interest_pct: None,
+                our_reference: None,
+                your_reference: None,
+                reference_format: ReferenceFormat::Finnish,
+                reference_number: None,
+                receivable_account_code: "1701".into(),
+                notes: None,
+                lines: vec![InvoiceLineInput {
+                    description: "Inredningsplanering".into(),
+                    quantity: dec("1"),
+                    unit: "st".into(),
+                    unit_price_net: dec("315.79"),
+                    vat_code: Some("ALV255".into()),
+                    vat_rate: dec("25.5"),
+                    account_code: "3000".into(),
+                }],
+            })
+            .unwrap();
+        let src_sv = build_invoice_typst_source(&org, &inv_sv);
+        assert!(src_sv.contains("FAKTURA"));
+        assert!(src_sv.contains("GIRERING"));
+        assert!(src_sv.contains("Förfallodag"));
+        let pdf_sv = generate_invoice_pdf(&store, &inv_sv.id).unwrap();
+        assert!(pdf_sv.starts_with(b"%PDF-"));
+        assert!(pdf_sv.len() > 3000);
 
         // 3. Finvoice 3.0 XML export for both standard domestic invoice & RF invoice
         let xml_fi = generate_invoice_finvoice_xml(&store, &inv_fi.id).unwrap();

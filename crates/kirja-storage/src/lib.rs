@@ -820,6 +820,7 @@ mod tests {
                 city: Some("Helsinki".into()),
                 iban: Some("FI2112345600000785".into()),
                 bic: Some("ndeafihh".into()),
+                bank_name: Some("Nordea Bank".into()),
                 email: Some("laskutus@testi.fi".into()),
                 default_payment_terms_days: Some(14),
                 einvoice_address: Some("003712345678".into()),
@@ -829,6 +830,7 @@ mod tests {
             .unwrap();
         assert_eq!(org.iban.as_deref(), Some("FI21 1234 5600 0007 85"));
         assert_eq!(org.bic.as_deref(), Some("NDEAFIHH"));
+        assert_eq!(org.bank_name.as_deref(), Some("Nordea Bank"));
         assert_eq!(org.vat_id.as_deref(), Some("FI12345678"));
         assert_eq!(org.einvoice_address.as_deref(), Some("003712345678"));
         assert_eq!(org.einvoice_operator.as_deref(), Some("003721291126"));
@@ -880,10 +882,11 @@ mod tests {
         // 3. Create & update draft invoice with auto Finnish reference & 54-digit virtual barcode
         let issue = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
         let due = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
-        let draft_input = InvoiceInput {
+        let mut draft_input = InvoiceInput {
             fiscal_year_id: fy_id.clone(),
             invoice_number: None,
             kind: InvoiceKind::Invoice,
+            language: kirja_core::InvoiceLanguage::En,
             credits_invoice_id: None,
             contact_id: Some(contact.id.clone()),
             buyer_name: contact.name.clone(),
@@ -918,6 +921,10 @@ mod tests {
         let inv1 = store.create_invoice(&draft_input).unwrap();
         assert_eq!(inv1.invoice_number, 1001);
         assert_eq!(inv1.status, InvoiceStatus::Draft);
+        assert_eq!(inv1.language, kirja_core::InvoiceLanguage::En);
+        draft_input.language = kirja_core::InvoiceLanguage::Sv;
+        let inv1 = store.update_invoice(&inv1.id, &draft_input).unwrap();
+        assert_eq!(inv1.language, kirja_core::InvoiceLanguage::Sv);
         assert_eq!(inv1.reference_number, "10016");
         assert_eq!(inv1.subtotal_net, dec("1000.00"));
         assert_eq!(inv1.total_vat, dec("255.00"));
@@ -1029,6 +1036,7 @@ mod tests {
             fiscal_year_id: fy_id.clone(),
             invoice_number: None,
             kind: InvoiceKind::Invoice,
+            language: kirja_core::InvoiceLanguage::Fi,
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: buyer.into(),
