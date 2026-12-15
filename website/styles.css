@@ -854,6 +854,34 @@ kbd,
   color: var(--text-secondary);
 }
 
+.release-notes-card {
+  margin: -10px 0 18px;
+}
+
+.release-notes-card h4 {
+  margin: 6px 0 2px;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--navy);
+}
+
+.release-notes-card .release-notes-footer {
+  margin-top: 6px;
+  font-size: 12.5px;
+}
+
+.release-notes-card a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.release-notes-card a:hover {
+  text-decoration: underline;
+}
+
 .signing-note summary {
   cursor: pointer;
   font-weight: 600;

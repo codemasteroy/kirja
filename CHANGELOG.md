@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to **`kirja`** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.7] - 2026-12-15
+
+### Added
+- Full dark mode support (`System`, `Light`, and `Dark`) across all desktop views, modals, tables, and the calendar popover, with native Tauri window theme syncing and zero-flash startup.
+- In-app **About & Release Notes** dialog (`Tietoja & julkaisutiedot`) accessible from the sidebar footer version badge and the `Tiedosto` menu, displaying the installed version, `.kirja` schema version, and offline release notes.
+- `Ctrl+O` / `⌘O` keyboard shortcut to open a `.kirja` ledger file.
+- Release automation (`scripts/release.sh` and `Cut Release PR` workflow) plus CI version parity and tag/changelog guards.
+
+### Changed
+- Decluttered the desktop topbar into a slimmer, theme-harmonized header: full filesystem paths moved to hover tooltips (showing a compact filename pill inline) and infrequent file/fiscal-year actions consolidated into a `Tiedosto` dropdown menu.
+- Synchronized `Cargo.toml` and `src-tauri/tauri.conf.json` package versions with release tags.
+
+## [0.1.6] - 2026-12-15
+
+### Added
+- Inline base64 receipt uploads (`receipt_files`) in the local MCP server so AI assistants can attach receipts to staging drafts without configuring `--allow-dir`.
+- Native folder picker in the desktop F8 MCP configuration card for managing `--allow-dir` directories.
+
+## [0.1.5] - 2026-12-13
+
+### Fixed
+- Rendered committed and staged PDF/image receipts via a read-only `kirja-receipt://` custom URI scheme so embedded PDF previews load reliably inside WebKit/WebView2 without `blob:` CSP issues.
+
+## [0.1.4] - 2026-12-13
+
+### Added
+- **Vuokraustoiminta** (rental property / landlord) Finnish chart of accounts template alongside `Liikekirjuri`, `Yhdistys`, and `AsuntoOy`.
+- Custom account creation and editing directly in the *Tilikartta* view while preserving immutability of existing postings.
+
+### Changed
+- Refined modal spacing, grid alignment, and form styling across desktop dialogs.
+
+## [0.1.3] - 2026-12-12
+
+### Added
+- Live per-account entry counts and running balances in the *Tilikartta* (Chart of Accounts) table.
+- Side-by-side account ledger drill-down panel with date range filters, KPI totals, and one-click jump to journal vouchers.
+
+## [0.1.2] - 2026-12-12
+
+### Fixed
+- Automatically refreshed the *Luonnokset & MCP* (F8) view on window focus and periodic polling so drafts staged by external MCP/CLI clients appear immediately.
+- Scoped **Commit All** (`Kirjaa kaikki valmiit`) strictly to the visible reviewed draft IDs.
+
+## [0.1.1] - 2026-12-12
+
+### Security
+- Hardened MCP `--allow-dir` path confinement and prevented accidental file clobbering on PDF exports.
+- Strengthened SQLite immutability trigger verification (verifying exact trigger SQL bodies) and blocked locked-period line inserts and account reclassifications.
+- Hardened Typst comment escaping, CSV formula neutralization, Tauri IPC path approval checks, and desktop CSP.
+
+## [0.1.0] - 2026-12-12
+
+### Added
+- Local `stdio` Model Context Protocol (MCP) server (`kirja mcp` / `kirja-desktop mcp`) for read-only statutory audit/reporting and mutable staging voucher drafts.
+- Mutable staging voucher drafts (`tositeluonnokset`) with human-in-the-loop review and atomic promotion into the immutable ledger via the new **F8 Luonnokset & MCP** desktop view and `kirja draft` CLI subcommands.
+
+## [0.0.3] - 2026-12-12
+
+### Changed
+- Updated cross-platform release CI to publish artifacts for every platform build that succeeds instead of blocking the entire release on a single platform failure.
+
+## [0.0.2] - 2026-12-11
+
+### Added
+- Native Tauri v2 desktop installers (`.dmg` on macOS, `.exe`/`.msi` on Windows, `.deb` on Linux) with macOS notarization and Microsoft Artifact Signing support.
+- Embedded receipt attachment/preview/export UI, single-voucher PDF/CSV/JSON exports, and one-click auditor `.zip` package export (*Tilintarkastuspaketti*).
+- Finnish marketing & documentation site (`website/`).
+
+## [0.0.1] - 2026-12-11
+
+### Added
+- Initial release of **`kirja`** — local-first Finnish double-entry bookkeeping compliant with *Kirjanpitolaki 1336/1997*.
+- Exact `Decimal` arithmetic (`kirja-core`), single-file `.kirja` SQLite vault with immutability triggers and SHA-256 receipt deduplication (`kirja-storage`).
+- Legacy Windows-1252 Tappio `.tlk`, ISO 20022 `CAMT.053` XML, and configurable CSV bank statement importers (`kirja-import`).
+- Offline embedded Typst PDF statutory reports (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) (`kirja-reports`).
+- Command-line interface (`kirja-cli`) and keyboard-first Tauri v2 desktop application (`kirja-desktop`).

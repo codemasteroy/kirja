@@ -182,6 +182,21 @@ If you run an unsigned pre-release build:
 - **macOS:** `xattr -dr com.apple.quarantine /Applications/kirja.app` (or *System Settings → Privacy & Security → Open Anyway*).
 - **Windows:** Choose *More info → Run anyway* in SmartScreen (or `Unblock-File .\kirja-windows-x86_64-setup.exe`).
 
+### Cutting a Release
+
+Maintain upcoming changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), then promote and bump versions in one command (or trigger **Actions → Cut Release PR**):
+
+```bash
+# Preview the next patch release without modifying files
+./scripts/release.sh patch --dry-run
+
+# Promote [Unreleased], bump Cargo.toml + tauri.conf.json + Cargo.lock, verify, commit & tag
+./scripts/release.sh patch
+
+# Push commit and tag to trigger cross-platform builds & GitHub Release notes
+git push origin HEAD --follow-tags
+```
+
 ## Verification
 
 ```bash

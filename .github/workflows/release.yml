@@ -1,0 +1,135 @@
+name: Cut Release PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (or choose 'custom' and fill custom_version)"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Explicit semver when bump is 'custom' (e.g. 0.2.0 or 0.2.0-rc.1)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare-release:
+    name: Prepare Release PR
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Promote CHANGELOG.md and bump versions
+        id: promote
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_CUSTOM: ${{ inputs.custom_version }}
+        run: |
+          if [[ "$INPUT_BUMP" == "custom" ]]; then
+            if [[ -z "$INPUT_CUSTOM" ]]; then
+              echo "::error::custom_version is required when bump=custom"
+              exit 1
+            fi
+            target_arg="$INPUT_CUSTOM"
+          else
+            target_arg="$INPUT_BUMP"
+          fi
+
+          ./scripts/release.sh "$target_arg" --prepare-only
+
+          new_version="$(awk '
+            /^\[workspace\.package\]/ { in_wp=1; next }
+            /^\[/ { in_wp=0 }
+            in_wp && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+
+          echo "version=${new_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${new_version}" >> "$GITHUB_OUTPUT"
+
+          awk -v header="## [${new_version}]" '
+            index($0, header) == 1 { found=1; next }
+            found && index($0, "## [") == 1 { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes-pr.md
+
+      - name: Create release branch and open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.promote.outputs.tag }}
+          NEW_VERSION: ${{ steps.promote.outputs.version }}
+        run: |
+          branch="release/${TAG_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$branch"
+          git add CHANGELOG.md Cargo.toml src-tauri/tauri.conf.json Cargo.lock
+          git commit -m "chore(release): ${TAG_NAME}"
+          git push -u origin "$branch" --force
+
+          {
+            echo "## Release \`${TAG_NAME}\`"
+            echo ""
+            echo "Promotes \`[Unreleased]\` in \`CHANGELOG.md\` and bumps workspace + Tauri bundle versions to \`${NEW_VERSION}\`."
+            echo ""
+            echo "### Release Notes"
+            cat release-notes-pr.md
+            echo ""
+            echo "### Next Step After Merging"
+            echo '```bash'
+            echo "git checkout main && git pull --ff-only"
+            echo "git tag -a ${TAG_NAME} -m \"Release ${TAG_NAME}\""
+            echo "git push origin ${TAG_NAME}"
+            echo '```'
+          } > pr-body.md
+
+          if gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh pr edit "$branch" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "chore(release): ${TAG_NAME}" \
+              --body-file pr-body.md
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$branch" \
+              --title "chore(release): ${TAG_NAME}" \
+              --body-file pr-body.md
+          fi

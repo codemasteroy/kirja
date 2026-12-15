@@ -10,7 +10,62 @@ permissions:
   contents: read
 
 jobs:
+  verify-version:
+    name: Verify Release Version & Changelog
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Cargo.toml, tauri.conf.json, tag, and CHANGELOG.md
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          cargo_ver="$(awk '
+            /^\[workspace\.package\]/ { in_wp=1; next }
+            /^\[/ { in_wp=0 }
+            in_wp && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print; exit
+            }
+          ' Cargo.toml)"
+          tauri_ver="$(awk '
+            /"version"[[:space:]]*:/ {
+              gsub(/^.*"version"[[:space:]]*:[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print; exit
+            }
+          ' src-tauri/tauri.conf.json)"
+          echo "Cargo.toml=$cargo_ver, tauri.conf.json=$tauri_ver, ref=$GITHUB_REF"
+
+          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" ]]; then
+            echo "::error::Version mismatch: Cargo.toml ($cargo_ver) != src-tauri/tauri.conf.json ($tauri_ver). Run ./scripts/release.sh first."
+            exit 1
+          fi
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag_ver="${TAG_NAME#v}"
+            if [[ "$tag_ver" != "$cargo_ver" ]]; then
+              echo "::error::Tag ${TAG_NAME} does not match Cargo.toml version (${cargo_ver}). Run ./scripts/release.sh ${tag_ver} before tagging."
+              exit 1
+            fi
+            notes="$(awk -v header="## [${tag_ver}]" '
+              index($0, header) == 1 { found=1; next }
+              found && index($0, "## [") == 1 { exit }
+              found { print }
+            ' CHANGELOG.md)"
+            if ! printf '%s\n' "$notes" | grep -q '^- '; then
+              echo "::error::CHANGELOG.md has no release notes under '## [${tag_ver}]'. Promote [Unreleased] with ./scripts/release.sh before tagging."
+              exit 1
+            fi
+            echo "Verified tag ${TAG_NAME} matches Cargo.toml, tauri.conf.json, and CHANGELOG.md."
+          fi
+
   build-linux:
+    needs: [verify-version]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -73,6 +128,7 @@ jobs:
             dist/kirja-linux-x86_64.deb
 
   build-windows:
+    needs: [verify-version]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -262,6 +318,7 @@ jobs:
             dist/kirja-windows-x86_64.msi
 
   build-macos:
+    needs: [verify-version]
     runs-on: macos-latest
     permissions:
       contents: read
@@ -499,6 +556,9 @@ jobs:
             fi
           done
 
+      - name: Checkout repository (for CHANGELOG.md release notes)
+        uses: actions/checkout@v7
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -531,10 +591,25 @@ jobs:
             if [[ "$TAG_NAME" == *-* ]]; then
               extra_args+=(--prerelease)
             fi
+
+            version="${TAG_NAME#v}"
+            if [[ -f CHANGELOG.md ]]; then
+              awk -v header="## [${version}]" '
+                index($0, header) == 1 { found=1; next }
+                found && index($0, "## [") == 1 { exit }
+                found { print }
+              ' CHANGELOG.md > release-notes.md
+            fi
+
+            if [[ -s release-notes.md ]]; then
+              extra_args+=(--notes-file release-notes.md)
+            else
+              extra_args+=(--generate-notes)
+            fi
+
             gh release create "$TAG_NAME" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "$TAG_NAME" \
-              --generate-notes \
               "${extra_args[@]}"
           fi
