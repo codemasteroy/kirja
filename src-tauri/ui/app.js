@@ -10,6 +10,7 @@ let snapshot = null;
 let snapshotDigest = null;
 let snapshotRefreshInFlight = false;
 let pendingReceiptPaths = [];
+let mcpAllowedDirs = [];
 let editingDraftId = null;
 let editingDraftSource = null;
 let editingDraftNotes = null;
@@ -1728,6 +1729,39 @@ function renderDrafts() {
   }
 }
 
+function renderMcpAllowedDirs() {
+  const box = $("mcp-allow-dirs-chips");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!mcpAllowedDirs.length) {
+    const empty = document.createElement("span");
+    empty.className = "muted";
+    empty.textContent =
+      "Ei paikallisia kansioita — kuitit voi silti ladata suoraan MCP:llä (base64). Lisää kansio paikallisia kuitti-/CSV-/CAMT-polkuja ja PDF-vientiä varten.";
+    box.appendChild(empty);
+    return;
+  }
+  mcpAllowedDirs.forEach((dirPath, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "receipt-chip";
+    chip.title = dirPath;
+    const label = document.createElement("span");
+    label.textContent = dirPath;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", `Poista kansio ${dirPath}`);
+    rm.textContent = "×";
+    rm.addEventListener("click", () => {
+      mcpAllowedDirs.splice(idx, 1);
+      renderMcpAllowedDirs();
+      refreshMcpConfig();
+    });
+    chip.appendChild(label);
+    chip.appendChild(rm);
+    box.appendChild(chip);
+  });
+}
+
 async function refreshMcpConfig() {
   const pre = $("mcp-config-pre");
   if (!pre) return;
@@ -1742,6 +1776,7 @@ async function refreshMcpConfig() {
       readOnly: mode === "readonly",
       allowDirectCommit: mode === "direct",
       useDesktopBinary: bin === "desktop",
+      allowedDirs: mcpAllowedDirs,
     });
     pre.textContent = jsonText;
   } catch (err) {
@@ -1800,6 +1835,21 @@ $("btn-commit-all-drafts").addEventListener("click", async () => {
 });
 $("mcp-mode-select").addEventListener("change", refreshMcpConfig);
 $("mcp-bin-select").addEventListener("change", refreshMcpConfig);
+$("btn-mcp-add-allow-dir").addEventListener("click", async () => {
+  try {
+    const picked = await invoke("pick_directory", {
+      title: "Valitse MCP-palvelimelle sallittu kansio (--allow-dir)",
+    });
+    if (!picked) return;
+    if (!mcpAllowedDirs.includes(picked)) {
+      mcpAllowedDirs.push(picked);
+      renderMcpAllowedDirs();
+      await refreshMcpConfig();
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 $("btn-copy-mcp-config").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const text = $("mcp-config-pre").textContent || "";

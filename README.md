@@ -106,11 +106,12 @@ cargo run -p kirja-cli -- mcp yritys.kirja --print-config
 
 Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a 100% local `stdio` Model Context Protocol (MCP) server with zero cloud dependencies:
 
-- **Default mode (recommended):** Read-only on the immutable statutory ledger; AI assistants can query exact `Decimal` reports (`Tuloslaskelma`, `Tase`, `ALV-laskelma`), inspect bank statements, compute exact VAT splits, and create/edit **mutable staging drafts** (*tositeluonnokset*) with embedded receipts for human approval in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
-- **`--read-only`:** Strictly read-only (disables staging drafts and PDF exports).
-- **`--allow-direct-commit`:** Opt-in flag enabling direct voucher commits, reversals, and receipt attachments. Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
+- **Default mode (recommended):** Read-only on the immutable statutory ledger; AI assistants can query exact `Decimal` reports (`Tuloslaskelma`, `Tase`, `ALV-laskelma`), compute exact VAT splits, create/edit **mutable staging drafts** (*tositeluonnokset*), and upload PDF/JPEG/PNG receipts (*kuitit*) directly over MCP via base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`) for human approval in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
+- **`--allow-dir <DIR>` (repeatable, opt-in):** Grants confined local filesystem access inside explicit directories so MCP tools can also read receipt files by local path (`file_path` / `receipt_paths`), inspect/preview CSV & CAMT.053 bank statements, and export offline Typst PDF reports.
+- **`--read-only`:** Strictly read-only (disables staging drafts, receipt uploads, and PDF exports).
+- **`--allow-direct-commit`:** Opt-in flag enabling direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), and direct immutable receipt attachments (`attach_receipt`). Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
 
-Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, or T3 Code via `kirja mcp yritys.kirja --print-config` (or copy it directly from the **`F8` Luonnokset & MCP** tab in the desktop app).
+Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, or T3 Code via `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it directly from the **`F8` Luonnokset & MCP** tab in the desktop app.
 
 ## Desktop Application
 

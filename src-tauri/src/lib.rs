@@ -1051,6 +1051,7 @@ fn get_mcp_config(
     read_only: bool,
     allow_direct_commit: bool,
     use_desktop_binary: bool,
+    allowed_dirs: Option<Vec<String>>,
 ) -> Result<String, String> {
     let (path, _store) = open_active(&state)?;
     let abs_path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -1062,12 +1063,22 @@ fn get_mcp_config(
     } else {
         "kirja".to_string()
     };
+    let canon_dirs: Vec<PathBuf> = allowed_dirs
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let p = PathBuf::from(&s);
+            std::fs::canonicalize(&p).unwrap_or(p)
+        })
+        .collect();
     let cfg = kirja_mcp::build_client_config_json(
         &command,
         &abs_path,
         read_only,
         allow_direct_commit,
-        &[],
+        &canon_dirs,
     );
     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
 }
@@ -1727,6 +1738,24 @@ async fn pick_save_file(
 }
 
 #[tauri::command]
+async fn pick_directory(app: AppHandle, title: String) -> Result<Option<String>, String> {
+    let picked_path = tauri::async_runtime::spawn_blocking(move || {
+        let picked = app.dialog().file().set_title(&title).blocking_pick_folder();
+        match picked {
+            Some(fp) => fp
+                .into_path()
+                .map(Some)
+                .map_err(|e| format!("Kansiopolun luku epäonnistui: {e}")),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("Dialogivirhe: {e}"))??;
+
+    Ok(picked_path.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
 async fn ask_confirm(app: AppHandle, title: String, message: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
@@ -1778,6 +1807,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_open_file,
             pick_save_file,
+            pick_directory,
             ask_confirm,
             create_ledger,
             open_ledger,

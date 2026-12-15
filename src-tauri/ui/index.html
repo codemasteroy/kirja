@@ -577,6 +577,12 @@
                 <button type="button" class="btn btn-primary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
               </div>
             </div>
+            <div class="receipt-draft-bar" style="margin-top: 10px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-mcp-add-allow-dir">+ Lisää sallittu kansio (--allow-dir)</button>
+              <div id="mcp-allow-dirs-chips" class="receipt-chips">
+                <span class="muted">Ei paikallisia kansioita — kuitit voi silti ladata suoraan MCP:llä (base64). Lisää kansio paikallisia kuitti-/CSV-/CAMT-polkuja ja PDF-vientiä varten.</span>
+              </div>
+            </div>
             <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
           </div>
         </section>

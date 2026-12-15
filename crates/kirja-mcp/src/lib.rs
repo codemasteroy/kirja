@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use chrono::NaiveDate;
 use kirja_core::{
     compute_vat_from_net, format_fi_eur, normalize_eur, parse_eur, split_gross_to_net_and_vat,
@@ -31,8 +32,9 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Maximum JSON-RPC request line length accepted over stdio (4 MiB).
-const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum JSON-RPC request line length accepted over stdio (36 MiB — enough for a full
+/// `MAX_RECEIPT_BYTES` 25 MiB receipt encoded as base64 plus JSON envelope overhead).
+const MAX_RPC_LINE_BYTES: usize = 36 * 1024 * 1024;
 /// Maximum file size accepted when reading local CSV or CAMT.053 statements via MCP (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
 
@@ -287,6 +289,7 @@ impl McpServer {
             "instructions": format!(
                 "kirja is a Finnish double-entry bookkeeping system compliant with Kirjanpitolaki 1336/1997. \
                  Always use exact decimal strings for EUR amounts (e.g. \"125.50\", never floats) and call `compute_vat` for Finnish VAT splits (25.5%, 14%, 10%). \
+                 PDF/JPEG/PNG receipts (kuitit) can be uploaded directly via `attach_staged_receipt` or inline in `create_staged_voucher` / `update_staged_voucher` using `filename` + `content_base64` (no --allow-dir required), or via `file_path` when --allow-dir is configured. \
                  Committed vouchers are strictly immutable and cannot be edited or deleted. {mode_note}"
             )
         })
@@ -464,7 +467,7 @@ impl McpServer {
             tool_def(
                 "validate_voucher",
                 "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
-                voucher_input_schema(false),
+                voucher_input_schema(false, false),
             ),
             tool_def(
                 "list_staged_vouchers",
@@ -578,16 +581,21 @@ impl McpServer {
         }
 
         if self.config.can_write_staging() {
+            let allow_paths = self.config.has_allowed_dirs();
             tools.extend([
                 tool_def(
                     "create_staged_voucher",
-                    "Create a mutable staging voucher draft (tositeluonnos) outside the immutable ledger for human review in the kirja desktop app (F8 Luonnokset) or `kirja draft commit`. Optionally embeds local PDF/JPEG/PNG receipts into the staging draft.",
-                    staged_voucher_create_schema(),
+                    if allow_paths {
+                        "Create a mutable staging voucher draft (tositeluonnos) outside the immutable ledger for human review in the kirja desktop app (F8 Luonnokset) or `kirja draft commit`. Supports embedding PDF/JPEG/PNG receipts via base64 (`receipts`) or local paths inside `--allow-dir` (`receipt_paths`)."
+                    } else {
+                        "Create a mutable staging voucher draft (tositeluonnos) outside the immutable ledger for human review in the kirja desktop app (F8 Luonnokset) or `kirja draft commit`. Supports embedding PDF/JPEG/PNG receipts inline via base64 (`receipts`)."
+                    },
+                    staged_voucher_create_schema(allow_paths),
                 ),
                 tool_def(
                     "update_staged_voucher",
-                    "Update an existing pending staging voucher draft's metadata, notes, or posting lines. Fails if the draft has already been committed.",
-                    staged_voucher_update_schema(),
+                    "Update an existing pending staging voucher draft's metadata, notes, or posting lines, and optionally append PDF/JPEG/PNG receipts. Fails if the draft has already been committed.",
+                    staged_voucher_update_schema(allow_paths),
                 ),
                 tool_def(
                     "delete_staged_voucher",
@@ -601,43 +609,50 @@ impl McpServer {
                         "additionalProperties": false
                     }),
                 ),
+                tool_def(
+                    "attach_staged_receipt",
+                    if allow_paths {
+                        "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) onto a pending staging voucher draft using either `filename` + `content_base64` (base64-encoded bytes) or `file_path` (inside an --allow-dir root). Promoted into the immutable SHA-256 receipt vault when the draft is committed."
+                    } else {
+                        "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) onto a pending staging voucher draft using `filename` + `content_base64` (base64-encoded bytes). Promoted into the immutable SHA-256 receipt vault when the draft is committed."
+                    },
+                    attach_receipt_schema("staged_voucher_id", allow_paths),
+                ),
+                tool_def(
+                    "delete_staged_receipt",
+                    "Remove a staged receipt from a pending staging voucher draft. Fails if the draft has already been committed.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "staged_receipt_id": { "type": "string", "description": "Staged receipt ID (e.g. srcpt-...)." }
+                        },
+                        "required": ["staged_receipt_id"],
+                        "additionalProperties": false
+                    }),
+                ),
             ]);
-            if self.config.has_allowed_dirs() {
-                tools.extend([
-                    tool_def(
-                        "attach_staged_receipt",
-                        "Embed a local PDF, JPEG, or PNG receipt file (inside an --allow-dir root) onto a pending staging voucher draft. It will be promoted into the immutable SHA-256 receipt vault when the draft is committed.",
-                        json!({
-                            "type": "object",
-                            "properties": {
-                                "staged_voucher_id": { "type": "string" },
-                                "file_path": { "type": "string", "description": "Path to a PDF, JPEG, or PNG receipt file inside an allowed directory." }
-                            },
-                            "required": ["staged_voucher_id", "file_path"],
-                            "additionalProperties": false
-                        }),
-                    ),
-                    tool_def(
-                        "export_report_pdf",
-                        "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
-                        json!({
-                            "type": "object",
-                            "properties": {
-                                "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
-                                "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." },
-                                "fiscal_year_id": { "type": "string" },
-                                "start_date": { "type": "string" },
-                                "end_date": { "type": "string" }
-                            },
-                            "required": ["report_type", "output_path"],
-                            "additionalProperties": false
-                        }),
-                    ),
-                ]);
+            if allow_paths {
+                tools.push(tool_def(
+                    "export_report_pdf",
+                    "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "report_type": { "type": "string", "enum": ["paivakirja", "paakirja", "tuloslaskelma", "tase", "alv"] },
+                            "output_path": { "type": "string", "description": "Destination .pdf file path inside an allowed directory (must not already exist)." },
+                            "fiscal_year_id": { "type": "string" },
+                            "start_date": { "type": "string" },
+                            "end_date": { "type": "string" }
+                        },
+                        "required": ["report_type", "output_path"],
+                        "additionalProperties": false
+                    }),
+                ));
             }
         }
 
         if self.config.can_direct_commit() {
+            let allow_paths = self.config.has_allowed_dirs();
             tools.extend([
                 tool_def(
                     "commit_staged_voucher",
@@ -653,8 +668,8 @@ impl McpServer {
                 ),
                 tool_def(
                     "commit_voucher",
-                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger. Cannot be edited or deleted once committed. Requires --allow-direct-commit.",
-                    voucher_input_schema(true),
+                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed. Requires --allow-direct-commit.",
+                    voucher_input_schema(true, allow_paths),
                 ),
                 tool_def(
                     "reverse_voucher",
@@ -671,22 +686,16 @@ impl McpServer {
                         "additionalProperties": false
                     }),
                 ),
-            ]);
-            if self.config.has_allowed_dirs() {
-                tools.push(tool_def(
+                tool_def(
                     "attach_receipt",
-                    "Embed a local PDF, JPEG, or PNG receipt (inside an --allow-dir root) directly into the immutable SHA-256 receipt vault and link it to a committed voucher. Requires --allow-direct-commit.",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "voucher_id": { "type": "string" },
-                            "file_path": { "type": "string" }
-                        },
-                        "required": ["voucher_id", "file_path"],
-                        "additionalProperties": false
-                    }),
-                ));
-            }
+                    if allow_paths {
+                        "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) directly into the immutable SHA-256 receipt vault and link it to a committed voucher using either `filename` + `content_base64` or `file_path` (inside an --allow-dir root). Requires --allow-direct-commit."
+                    } else {
+                        "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) directly into the immutable SHA-256 receipt vault and link it to a committed voucher using `filename` + `content_base64`. Requires --allow-direct-commit."
+                    },
+                    attach_receipt_schema("voucher_id", allow_paths),
+                ),
+            ]);
         }
 
         json!({ "tools": tools })
@@ -749,6 +758,10 @@ impl McpServer {
                 self.require_staging_write(name)?;
                 self.tool_attach_staged_receipt(args)
             }
+            "delete_staged_receipt" => {
+                self.require_staging_write(name)?;
+                self.tool_delete_staged_receipt(args)
+            }
             "export_report_pdf" => {
                 self.require_staging_write(name)?;
                 self.tool_export_report_pdf(args)
@@ -808,7 +821,7 @@ impl McpServer {
     fn canonical_allowed_dirs(&self) -> Result<Vec<PathBuf>> {
         if self.config.allowed_dirs.is_empty() {
             bail!(
-                "local filesystem access is disabled for MCP; restart with --allow-dir <DIR> to permit reading or writing files inside an explicit directory"
+                "local filesystem access is disabled for MCP; restart with --allow-dir <DIR> to permit reading or writing local files (for receipts, you can also upload inline via filename + content_base64 without --allow-dir)"
             );
         }
         let mut out = Vec::with_capacity(self.config.allowed_dirs.len());
@@ -892,6 +905,74 @@ impl McpServer {
         Ok((filename, mime, bytes))
     }
 
+    fn read_receipt_from_tool_args(
+        &self,
+        args: &Value,
+    ) -> Result<(String, ReceiptMimeType, Vec<u8>)> {
+        let file_path = opt_str(args, "file_path");
+        let content_base64 = opt_str(args, "content_base64");
+        match (file_path, content_base64) {
+            (Some(_), Some(_)) => {
+                bail!("provide either 'file_path' or 'filename' + 'content_base64', not both")
+            }
+            (Some(path), None) => self.read_allowed_receipt(&path),
+            (None, Some(b64)) => {
+                let filename = required_str(args, "filename")?;
+                let mime_type = opt_str(args, "mime_type");
+                decode_inline_receipt(filename, &b64, mime_type.as_deref())
+            }
+            (None, None) => bail!(
+                "missing receipt input: provide 'filename' and 'content_base64' (base64-encoded PDF/JPEG/PNG), or 'file_path' when --allow-dir is configured"
+            ),
+        }
+    }
+
+    fn read_receipts_list_from_args(
+        &self,
+        args: &Value,
+    ) -> Result<Vec<(String, ReceiptMimeType, Vec<u8>)>> {
+        let mut prepared = Vec::new();
+        if let Some(val) = args.get("receipt_paths") {
+            let paths = val
+                .as_array()
+                .ok_or_else(|| anyhow!("'receipt_paths' must be an array of file path strings"))?;
+            for p_val in paths {
+                let p_str = p_val
+                    .as_str()
+                    .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
+                prepared.push(self.read_allowed_receipt(p_str)?);
+            }
+        }
+        if let Some(val) = args.get("receipts") {
+            let items = val
+                .as_array()
+                .ok_or_else(|| anyhow!("'receipts' must be an array of inline receipt objects"))?;
+            for (idx, item) in items.iter().enumerate() {
+                let filename = item
+                    .get("filename")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow!("receipts[{}] missing required 'filename'", idx))?;
+                let content_base64 = item
+                    .get("content_base64")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        anyhow!("receipts[{}] missing required 'content_base64'", idx)
+                    })?;
+                let mime_type = item
+                    .get("mime_type")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                prepared.push(decode_inline_receipt(filename, content_base64, mime_type)?);
+            }
+        }
+        Ok(prepared)
+    }
+
     fn resolve_allowed_pdf_output(&self, raw_path: &str) -> Result<PathBuf> {
         let allowed = self.canonical_allowed_dirs()?;
         let out_path = Path::new(raw_path);
@@ -963,6 +1044,8 @@ impl McpServer {
             "mode": self.config.mode_label(),
             "can_write_staging": self.config.can_write_staging(),
             "can_direct_commit": self.config.can_direct_commit(),
+            "has_allowed_dirs": self.config.has_allowed_dirs(),
+            "allowed_dir_count": self.config.allowed_dirs.len(),
             "organization": org,
             "default_fiscal_year_id": default_fy,
             "voucher_series": series,
@@ -1267,15 +1350,7 @@ impl McpServer {
         let notes = opt_str(args, "notes");
         let lines = parse_lines_from_args(&store, args)?;
 
-        let mut prepared_receipts = Vec::new();
-        if let Some(paths) = args.get("receipt_paths").and_then(Value::as_array) {
-            for p_val in paths {
-                let p_str = p_val
-                    .as_str()
-                    .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
-                prepared_receipts.push(self.read_allowed_receipt(p_str)?);
-            }
-        }
+        let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
         let created = store.create_staged_voucher(StagedVoucherInput {
             fiscal_year_id: fy_id,
@@ -1346,6 +1421,8 @@ impl McpServer {
                 .collect()
         };
 
+        let prepared_receipts = self.read_receipts_list_from_args(args)?;
+
         let updated = store.update_staged_voucher(
             id,
             StagedVoucherInput {
@@ -1360,6 +1437,10 @@ impl McpServer {
                 lines,
             },
         )?;
+
+        for (filename, mime, bytes) in prepared_receipts {
+            store.attach_staged_receipt(&updated.id, &filename, mime, &bytes)?;
+        }
 
         enrich_staged_voucher(&store, updated)
     }
@@ -1376,11 +1457,20 @@ impl McpServer {
 
     fn tool_attach_staged_receipt(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
-        let file_path = required_str(args, "file_path")?;
-        let (filename, mime, bytes) = self.read_allowed_receipt(file_path)?;
+        let (filename, mime, bytes) = self.read_receipt_from_tool_args(args)?;
         let mut store = self.open_store()?;
         let meta = store.attach_staged_receipt(id, &filename, mime, &bytes)?;
         Ok(serde_json::to_value(meta)?)
+    }
+
+    fn tool_delete_staged_receipt(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "staged_receipt_id")?;
+        let mut store = self.open_store()?;
+        store.delete_staged_receipt(id)?;
+        Ok(json!({
+            "deleted": true,
+            "staged_receipt_id": id,
+        }))
     }
 
     fn tool_export_report_pdf(&self, args: &Value) -> Result<Value> {
@@ -1427,15 +1517,7 @@ impl McpServer {
     }
 
     fn tool_commit_voucher(&self, args: &Value) -> Result<Value> {
-        let mut prepared_receipts = Vec::new();
-        if let Some(paths) = args.get("receipt_paths").and_then(Value::as_array) {
-            for p_val in paths {
-                let p_str = p_val
-                    .as_str()
-                    .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
-                prepared_receipts.push(self.read_allowed_receipt(p_str)?);
-            }
-        }
+        let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
         let mut store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
@@ -1468,8 +1550,7 @@ impl McpServer {
 
     fn tool_attach_receipt(&self, args: &Value) -> Result<Value> {
         let voucher_id = required_str(args, "voucher_id")?;
-        let file_path = required_str(args, "file_path")?;
-        let (filename, mime, bytes) = self.read_allowed_receipt(file_path)?;
+        let (filename, mime, bytes) = self.read_receipt_from_tool_args(args)?;
         let mut store = self.open_store()?;
         let meta = store.store_and_attach_receipt(voucher_id, &filename, mime, &bytes)?;
         Ok(serde_json::to_value(meta)?)
@@ -1869,7 +1950,189 @@ fn line_item_schema() -> Value {
     })
 }
 
-fn voucher_input_schema(include_receipts: bool) -> Value {
+fn canonical_receipt_extension(mime: ReceiptMimeType) -> &'static str {
+    match mime {
+        ReceiptMimeType::Pdf => ".pdf",
+        ReceiptMimeType::Jpeg => ".jpg",
+        ReceiptMimeType::Png => ".png",
+    }
+}
+
+fn sanitize_inline_filename(raw: &str, mime: ReceiptMimeType) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        bail!("invalid receipt filename '{raw}'");
+    }
+    if trimmed.len() > 255 {
+        bail!("receipt filename exceeds maximum length (255 bytes)");
+    }
+    if trimmed
+        .chars()
+        .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        bail!("receipt filename '{trimmed}' must be a plain filename without path separators or control characters");
+    }
+
+    match ReceiptMimeType::from_filename(trimmed) {
+        Ok(ext_mime) if ext_mime == mime => Ok(trimmed.to_string()),
+        Ok(ext_mime) => bail!(
+            "receipt filename '{trimmed}' extension ({}) does not match declared MIME type ({})",
+            ext_mime.as_str(),
+            mime.as_str()
+        ),
+        Err(_) => Ok(format!("{trimmed}{}", canonical_receipt_extension(mime))),
+    }
+}
+
+fn decode_inline_receipt(
+    filename: &str,
+    content_base64: &str,
+    mime_type: Option<&str>,
+) -> Result<(String, ReceiptMimeType, Vec<u8>)> {
+    let raw_trimmed = content_base64.trim();
+    let (data_uri_mime, payload) =
+        if raw_trimmed.len() >= 5 && raw_trimmed[..5].eq_ignore_ascii_case("data:") {
+            let comma = raw_trimmed
+                .find(',')
+                .ok_or_else(|| anyhow!("malformed data URI in 'content_base64' (missing ',')"))?;
+            let header = &raw_trimmed[5..comma];
+            let segments: Vec<&str> = header.split(';').map(str::trim).collect();
+            let has_base64 = segments
+                .last()
+                .is_some_and(|s| s.eq_ignore_ascii_case("base64"));
+            if !has_base64 {
+                bail!("data URI in 'content_base64' must use ';base64,' encoding");
+            }
+            let uri_mime = segments
+                .first()
+                .copied()
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("base64"))
+                .map(ReceiptMimeType::from_mime)
+                .transpose()?;
+            (uri_mime, &raw_trimmed[comma + 1..])
+        } else {
+            (None, raw_trimmed)
+        };
+
+    let arg_mime = mime_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ReceiptMimeType::from_mime)
+        .transpose()?;
+
+    if let (Some(a), Some(u)) = (arg_mime, data_uri_mime) {
+        if a != u {
+            bail!(
+                "conflicting receipt MIME types: mime_type='{}' vs data URI '{}'",
+                a.as_str(),
+                u.as_str()
+            );
+        }
+    }
+
+    let mime = match arg_mime.or(data_uri_mime) {
+        Some(m) => m,
+        None => ReceiptMimeType::from_filename(filename.trim())?,
+    };
+    let safe_filename = sanitize_inline_filename(filename, mime)?;
+
+    const MAX_BASE64_LEN: usize = MAX_RECEIPT_BYTES.div_ceil(3) * 4;
+    let mut cleaned = Vec::with_capacity(payload.len().min(MAX_BASE64_LEN));
+    for &b in payload.as_bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if cleaned.len() >= MAX_BASE64_LEN {
+            bail!(
+                "receipt '{}' exceeds maximum allowed size ({} bytes)",
+                safe_filename,
+                MAX_RECEIPT_BYTES
+            );
+        }
+        cleaned.push(b);
+    }
+
+    if cleaned.is_empty() {
+        bail!("receipt '{safe_filename}' content_base64 is empty");
+    }
+
+    let bytes = BASE64_STANDARD
+        .decode(&cleaned)
+        .map_err(|e| anyhow!("invalid base64 in receipt '{safe_filename}': {e}"))?;
+    mime.validate_content(&safe_filename, &bytes)?;
+    Ok((safe_filename, mime, bytes))
+}
+
+fn inline_receipt_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "filename": {
+                "type": "string",
+                "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (e.g. \"kuitti-2026-03.pdf\")."
+            },
+            "content_base64": {
+                "type": "string",
+                "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded)."
+            },
+            "mime_type": {
+                "type": "string",
+                "enum": ["application/pdf", "image/jpeg", "image/png"],
+                "description": "Optional MIME type override (inferred from filename if omitted)."
+            }
+        },
+        "required": ["filename", "content_base64"],
+        "additionalProperties": false
+    })
+}
+
+fn attach_receipt_schema(target_id_key: &str, allow_paths: bool) -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert(target_id_key.into(), json!({ "type": "string" }));
+    props.insert(
+        "filename".into(),
+        json!({
+            "type": "string",
+            "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (required with content_base64)."
+        }),
+    );
+    props.insert(
+        "content_base64".into(),
+        json!({
+            "type": "string",
+            "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded)."
+        }),
+    );
+    props.insert(
+        "mime_type".into(),
+        json!({
+            "type": "string",
+            "enum": ["application/pdf", "image/jpeg", "image/png"],
+            "description": "Optional MIME type (inferred from filename if omitted)."
+        }),
+    );
+    let required = if allow_paths {
+        props.insert(
+            "file_path".into(),
+            json!({
+                "type": "string",
+                "description": "Optional path to a local PDF, JPEG, or PNG receipt file inside an --allow-dir root (use either file_path OR filename + content_base64)."
+            }),
+        );
+        json!([target_id_key])
+    } else {
+        json!([target_id_key, "filename", "content_base64"])
+    };
+
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn voucher_input_schema(include_receipts: bool, allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert(
         "fiscal_year_id".into(),
@@ -1901,8 +2164,84 @@ fn voucher_input_schema(include_receipts: bool) -> Value {
     );
     if include_receipts {
         props.insert(
+            "receipts".into(),
+            json!({
+                "type": "array",
+                "items": inline_receipt_item_schema(),
+                "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to embed."
+            }),
+        );
+        if allow_paths {
+            props.insert(
+                "receipt_paths".into(),
+                json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to attach."
+                }),
+            );
+        }
+    }
+
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": ["entry_date", "description", "lines"],
+        "additionalProperties": false
+    })
+}
+
+fn staged_voucher_create_schema(allow_paths: bool) -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert(
+        "fiscal_year_id".into(),
+        json!({ "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." }),
+    );
+    props.insert(
+        "series_code".into(),
+        json!({ "type": "string", "description": "Voucher series code (default: MU)." }),
+    );
+    props.insert(
+        "entry_date".into(),
+        json!({ "type": "string", "description": "Entry date (YYYY-MM-DD)." }),
+    );
+    props.insert(
+        "description".into(),
+        json!({ "type": "string", "description": "Voucher description (selite)." }),
+    );
+    props.insert(
+        "reference".into(),
+        json!({ "type": "string", "description": "Optional invoice/bank reference (viitenumero / RF)." }),
+    );
+    props.insert("corrects_voucher_id".into(), json!({ "type": "string" }));
+    props.insert(
+        "source".into(),
+        json!({ "type": "string", "description": "Origin tag shown to the bookkeeper (default: \"mcp\")." }),
+    );
+    props.insert(
+        "notes".into(),
+        json!({ "type": "string", "description": "Rationale/explanation for the human bookkeeper reviewing this draft." }),
+    );
+    props.insert(
+        "lines".into(),
+        json!({ "type": "array", "items": line_item_schema() }),
+    );
+    props.insert(
+        "receipts".into(),
+        json!({
+            "type": "array",
+            "items": inline_receipt_item_schema(),
+            "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to embed onto the staging draft."
+        }),
+    );
+    if allow_paths {
+        props.insert(
             "receipt_paths".into(),
-            json!({ "type": "array", "items": { "type": "string" }, "description": "Optional local PDF/JPEG/PNG receipt file paths to attach." }),
+            json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to embed onto the staging draft."
+            }),
         );
     }
 
@@ -1914,45 +2253,43 @@ fn voucher_input_schema(include_receipts: bool) -> Value {
     })
 }
 
-fn staged_voucher_create_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "fiscal_year_id": { "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." },
-            "series_code": { "type": "string", "description": "Voucher series code (default: MU)." },
-            "entry_date": { "type": "string", "description": "Entry date (YYYY-MM-DD)." },
-            "description": { "type": "string", "description": "Voucher description (selite)." },
-            "reference": { "type": "string", "description": "Optional invoice/bank reference (viitenumero / RF)." },
-            "corrects_voucher_id": { "type": "string" },
-            "source": { "type": "string", "description": "Origin tag shown to the bookkeeper (default: \"mcp\")." },
-            "notes": { "type": "string", "description": "Rationale/explanation for the human bookkeeper reviewing this draft." },
-            "lines": { "type": "array", "items": line_item_schema() },
-            "receipt_paths": {
+fn staged_voucher_update_schema(allow_paths: bool) -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert("staged_voucher_id".into(), json!({ "type": "string" }));
+    props.insert("fiscal_year_id".into(), json!({ "type": "string" }));
+    props.insert("series_code".into(), json!({ "type": "string" }));
+    props.insert("entry_date".into(), json!({ "type": "string" }));
+    props.insert("description".into(), json!({ "type": "string" }));
+    props.insert("reference".into(), json!({ "type": "string" }));
+    props.insert("corrects_voucher_id".into(), json!({ "type": "string" }));
+    props.insert("source".into(), json!({ "type": "string" }));
+    props.insert("notes".into(), json!({ "type": "string" }));
+    props.insert(
+        "lines".into(),
+        json!({ "type": "array", "items": line_item_schema() }),
+    );
+    props.insert(
+        "receipts".into(),
+        json!({
+            "type": "array",
+            "items": inline_receipt_item_schema(),
+            "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to append onto the pending staging draft."
+        }),
+    );
+    if allow_paths {
+        props.insert(
+            "receipt_paths".into(),
+            json!({
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Optional local PDF/JPEG/PNG receipt file paths to embed onto the staging draft."
-            }
-        },
-        "required": ["entry_date", "description", "lines"],
-        "additionalProperties": false
-    })
-}
+                "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to append onto the pending staging draft."
+            }),
+        );
+    }
 
-fn staged_voucher_update_schema() -> Value {
     json!({
         "type": "object",
-        "properties": {
-            "staged_voucher_id": { "type": "string" },
-            "fiscal_year_id": { "type": "string" },
-            "series_code": { "type": "string" },
-            "entry_date": { "type": "string" },
-            "description": { "type": "string" },
-            "reference": { "type": "string" },
-            "corrects_voucher_id": { "type": "string" },
-            "source": { "type": "string" },
-            "notes": { "type": "string" },
-            "lines": { "type": "array", "items": line_item_schema() }
-        },
+        "properties": props,
         "required": ["staged_voucher_id"],
         "additionalProperties": false
     })
@@ -2295,5 +2632,326 @@ mod tests {
             }),
         );
         assert_eq!(overwrite_pdf["isError"], true);
+    }
+
+    #[test]
+    fn mcp_inline_base64_receipt_uploads_work_without_allow_dir() {
+        let (_dir, db) = create_test_ledger();
+        let pdf_bytes = b"%PDF-1.4\n% Inline MCP receipt\n%%EOF\n";
+        let png_bytes: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
+        let jpeg_bytes: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+
+        let pdf_b64 = BASE64_STANDARD.encode(pdf_bytes);
+        let png_data_uri = format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(png_bytes)
+        );
+        let jpeg_wrapped = format!("  {}\n", BASE64_STANDARD.encode(jpeg_bytes));
+
+        // 1. Default staging-drafts server with NO allowed_dirs
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: Vec::new(),
+        });
+
+        let tools_resp = server
+            .handle_message(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+            .unwrap();
+        let tools_arr = tools_resp["result"]["tools"].as_array().unwrap();
+        let tool_names: Vec<&str> = tools_arr
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"attach_staged_receipt"));
+        assert!(tool_names.contains(&"delete_staged_receipt"));
+        assert!(!tool_names.contains(&"attach_receipt"));
+        assert!(!tool_names.contains(&"export_report_pdf"));
+        assert!(!tool_names.contains(&"inspect_csv_statement"));
+
+        // Schema hides file_path / receipt_paths when allowed_dirs is empty
+        let attach_tool = tools_arr
+            .iter()
+            .find(|t| t["name"] == "attach_staged_receipt")
+            .unwrap();
+        assert!(attach_tool["inputSchema"]["properties"]
+            .get("file_path")
+            .is_none());
+        assert!(attach_tool["inputSchema"]["properties"]
+            .get("content_base64")
+            .is_some());
+
+        let overview = call_tool(&mut server, 2, "get_ledger_overview", json!({}));
+        assert_eq!(overview["isError"], false);
+        assert_eq!(overview["structuredContent"]["has_allowed_dirs"], false);
+        assert_eq!(overview["structuredContent"]["allowed_dir_count"], 0);
+
+        // 2. Create staging draft with inline base64 PDF receipt
+        let create_res = call_tool(
+            &mut server,
+            3,
+            "create_staged_voucher",
+            json!({
+                "series_code": "OS",
+                "entry_date": "2026-04-05",
+                "description": "Toimistotarvikkeet",
+                "lines": [
+                    { "account_code": "4000", "side": "debit", "amount": "100.00", "vat_code": "OSTO255" },
+                    { "account_code": "1763", "side": "debit", "amount": "25.50" },
+                    { "account_code": "1910", "side": "credit", "amount": "125.50" }
+                ],
+                "receipts": [
+                    { "filename": "kuitti-1.pdf", "content_base64": pdf_b64 }
+                ]
+            }),
+        );
+        assert_eq!(create_res["isError"], false, "create failed: {create_res}");
+        let draft_id = create_res["structuredContent"]["staged_voucher"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            create_res["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            create_res["structuredContent"]["receipts"][0]["filename"],
+            "kuitti-1.pdf"
+        );
+
+        // 3. Attach another receipt via attach_staged_receipt using data URI (auto-appends .png when no extension)
+        let attach_png = call_tool(
+            &mut server,
+            4,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "filename": "kuitti-kuva",
+                "content_base64": png_data_uri
+            }),
+        );
+        assert_eq!(
+            attach_png["isError"], false,
+            "attach png failed: {attach_png}"
+        );
+        assert_eq!(
+            attach_png["structuredContent"]["filename"],
+            "kuitti-kuva.png"
+        );
+        assert_eq!(attach_png["structuredContent"]["mime_type"], "image/png");
+        let png_receipt_id = attach_png["structuredContent"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 4. Append a JPEG receipt via update_staged_voucher
+        let updated = call_tool(
+            &mut server,
+            5,
+            "update_staged_voucher",
+            json!({
+                "staged_voucher_id": draft_id,
+                "notes": "Liitetty kaikki kuitit MCP:n kautta",
+                "receipts": [
+                    {
+                        "filename": "lasku.jpeg",
+                        "content_base64": jpeg_wrapped,
+                        "mime_type": "image/jpeg"
+                    }
+                ]
+            }),
+        );
+        assert_eq!(updated["isError"], false, "update failed: {updated}");
+        assert_eq!(
+            updated["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // 5. Delete one staged receipt while draft is still pending
+        let del_rcpt = call_tool(
+            &mut server,
+            6,
+            "delete_staged_receipt",
+            json!({ "staged_receipt_id": png_receipt_id }),
+        );
+        assert_eq!(del_rcpt["isError"], false);
+        assert_eq!(del_rcpt["structuredContent"]["deleted"], true);
+
+        let fetched = call_tool(
+            &mut server,
+            7,
+            "get_staged_voucher",
+            json!({ "staged_voucher_id": draft_id }),
+        );
+        assert_eq!(
+            fetched["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 6. Security & validation checks on inline receipt input
+        let bad_traversal = call_tool(
+            &mut server,
+            8,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "filename": "../secret.pdf",
+                "content_base64": pdf_b64
+            }),
+        );
+        assert_eq!(bad_traversal["isError"], true);
+
+        let bad_magic = call_tool(
+            &mut server,
+            9,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "filename": "fake.pdf",
+                "content_base64": BASE64_STANDARD.encode(b"<html>not a pdf</html>")
+            }),
+        );
+        assert_eq!(bad_magic["isError"], true);
+
+        let bad_mismatch = call_tool(
+            &mut server,
+            10,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "filename": "kuitti.pdf",
+                "mime_type": "image/png",
+                "content_base64": BASE64_STANDARD.encode(png_bytes)
+            }),
+        );
+        assert_eq!(bad_mismatch["isError"], true);
+
+        let bad_file_path_no_allow_dir = call_tool(
+            &mut server,
+            11,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "file_path": "/etc/passwd"
+            }),
+        );
+        assert_eq!(bad_file_path_no_allow_dir["isError"], true);
+
+        let bad_both = call_tool(
+            &mut server,
+            12,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": draft_id,
+                "filename": "kuitti.pdf",
+                "content_base64": pdf_b64,
+                "file_path": "/tmp/kuitti.pdf"
+            }),
+        );
+        assert_eq!(bad_both["isError"], true);
+
+        // 7. Direct-commit mode WITHOUT allowed_dirs can commit staged draft, commit_voucher with
+        //    inline receipts, and attach_receipt directly to a committed voucher
+        let mut commit_server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: Vec::new(),
+        });
+        let commit_tools_resp = commit_server
+            .handle_message(json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/list" }))
+            .unwrap();
+        let commit_tool_names: Vec<&str> = commit_tools_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(commit_tool_names.contains(&"attach_receipt"));
+
+        let promoted = call_tool(
+            &mut commit_server,
+            21,
+            "commit_staged_voucher",
+            json!({ "staged_voucher_id": draft_id }),
+        );
+        assert_eq!(promoted["isError"], false, "promote failed: {promoted}");
+        assert_eq!(
+            promoted["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let voucher_id = promoted["structuredContent"]["voucher"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Direct attach_receipt via inline base64 onto the committed voucher
+        let direct_attached = call_tool(
+            &mut commit_server,
+            22,
+            "attach_receipt",
+            json!({
+                "voucher_id": voucher_id,
+                "filename": "lisaliite.png",
+                "content_base64": BASE64_STANDARD.encode(png_bytes)
+            }),
+        );
+        assert_eq!(
+            direct_attached["isError"], false,
+            "direct attach_receipt failed: {direct_attached}"
+        );
+        assert_eq!(
+            direct_attached["structuredContent"]["filename"],
+            "lisaliite.png"
+        );
+
+        // Direct commit_voucher with inline base64 receipt
+        let direct_commit = call_tool(
+            &mut commit_server,
+            23,
+            "commit_voucher",
+            json!({
+                "series_code": "MY",
+                "entry_date": "2026-04-06",
+                "description": "Myyntilasku liitteellä",
+                "lines": [
+                    { "account_code": "1910", "side": "debit", "amount": "50.00" },
+                    { "account_code": "3000", "side": "credit", "amount": "50.00" }
+                ],
+                "receipts": [
+                    { "filename": "myynti-1.pdf", "content_base64": pdf_b64 }
+                ]
+            }),
+        );
+        assert_eq!(
+            direct_commit["isError"], false,
+            "direct commit_voucher failed: {direct_commit}"
+        );
+        assert_eq!(
+            direct_commit["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Full integrity audit verifies all embedded SHA-256 receipts
+        let integrity = call_tool(&mut commit_server, 24, "check_integrity", json!({}));
+        assert_eq!(integrity["isError"], false);
+        assert_eq!(integrity["structuredContent"]["ok"], true);
+        assert_eq!(integrity["structuredContent"]["receipts_checked"], 3);
     }
 }
