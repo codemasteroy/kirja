@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 ### Added
 - **13.5% Reduced VAT Rate (Schema v8):** Added `ALV135` (sales) and `OSTO135` (purchases) for the reduced rate that replaced 14% on 1 January 2026. Existing `.kirja` files receive both codes automatically when opened for writing; `ALV14` and `OSTO14` remain for supplies made before 2026. New *Liikekirjuri* ledgers use 13.5% on accounts `3010` and `4010`; in existing ledgers, update those accounts' name and default VAT code yourself. Also supported in Tappio `.tlk` import and the CSV import rate list.
 - **Ledger-Wide Single Voucher Series (Schema v9):** A ledger can now number every voucher in one gapless series per fiscal year instead of separate *tositelajit* (#35). **New ledgers use a single `MU` series by default**; existing ledgers keep multiple series until switched. In single-series mode, a voucher or draft that names a different series is rejected with an error (it is never silently moved), while omitted series and built-in defaults (invoices, payments, year-opening `TP`, reversals `KO`, Tappio and bank imports) use the ledger's series. Switching never renumbers existing vouchers. Configure it in the desktop billing dialog, with `kirja org update --single-series MU` / `--multi-series`, `kirja init --multi-series`, or the new MCP tool `set_voucher_series_mode` (requires `--allow-direct-commit`). CLI `--series` flags and MCP `series_code` parameters now default to the ledger's series when omitted.
