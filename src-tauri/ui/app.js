@@ -407,6 +407,51 @@ function formatDecimalFi(decStr) {
   return `${neg ? "-" : ""}${grouped},${frac}`;
 }
 
+// Exact sum of 2-decimal EUR strings from Rust, as integer cents (never floats).
+function sumDecimalStrings(values) {
+  let cents = 0n;
+  for (const value of values) {
+    const raw = String(value ?? "0").trim();
+    const neg = raw.startsWith("-");
+    const [whole = "0", frac = ""] = (neg ? raw.slice(1) : raw).split(".");
+    const abs = BigInt(whole || "0") * 100n + BigInt((frac + "00").slice(0, 2));
+    cents += neg ? -abs : abs;
+  }
+  const abs = cents < 0n ? -cents : cents;
+  return `${cents < 0n ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+}
+
+function sumLineSide(lines, side) {
+  return sumDecimalStrings(lines.filter((l) => l.side === side).map((l) => l.amount));
+}
+
+const LEDGER_COLS_HTML =
+  '<colgroup><col /><col class="col-vat" /><col class="col-money" /><col class="col-money" /></colgroup>';
+
+function ledgerHeadHtml(firstLabel) {
+  return `<thead><tr><th scope="col">${firstLabel}</th><th scope="col">ALV</th><th scope="col" class="num money-lead">Debet €</th><th scope="col" class="num money">Kredit €</th></tr></thead>`;
+}
+
+function ledgerLineRowsHtml(lines, accMap) {
+  if (!lines.length) {
+    return `<tr class="ledger-line"><td class="muted">Ei vientirivejä (0,00 € muistiotosite)</td><td></td><td class="num money-lead"></td><td class="num money"></td></tr>`;
+  }
+  return lines
+    .map(
+      (l) => `<tr class="ledger-line">
+          <td>${escapeHtml(l.account_code)} ${escapeHtml(accMap.get(l.account_code) || "")}</td>
+          <td>${escapeHtml(l.vat_code || "")}</td>
+          <td class="num money-lead">${l.side === "debit" ? escapeHtml(formatDecimalFi(l.amount)) : ""}</td>
+          <td class="num money">${l.side === "credit" ? escapeHtml(formatDecimalFi(l.amount)) : ""}</td>
+        </tr>`
+    )
+    .join("");
+}
+
+function ledgerTotalRowHtml(label, debit, credit) {
+  return `<tfoot><tr><td colspan="2">${escapeHtml(label)}</td><td class="num money-lead">${escapeHtml(formatDecimalFi(debit))}</td><td class="num money">${escapeHtml(formatDecimalFi(credit))}</td></tr></tfoot>`;
+}
+
 function isZeroDecimal(decStr) {
   const s = String(decStr ?? "0").trim().replace(/^-/, "");
   return /^0+(\.0+)?$/.test(s);
@@ -1028,8 +1073,8 @@ function addEntryLine(prefill = {}) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${escapeHtml(prefill.account || "")}" /></td>
-    <td><input type="text" class="line-debit num" placeholder="0,00" value="${escapeHtml(prefill.debit || "")}" /></td>
-    <td><input type="text" class="line-credit num" placeholder="0,00" value="${escapeHtml(prefill.credit || "")}" /></td>
+    <td class="money-lead"><input type="text" class="line-debit num" placeholder="0,00" value="${escapeHtml(prefill.debit || "")}" /></td>
+    <td class="money money-end"><input type="text" class="line-credit num" placeholder="0,00" value="${escapeHtml(prefill.credit || "")}" /></td>
     <td><select class="line-vat">${buildVatOptions()}</select></td>
     <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${escapeHtml(prefill.desc || "")}" /></td>
     <td><button type="button" class="btn-icon" title="Poista rivi">&times;</button></td>
@@ -1087,8 +1132,16 @@ function computeTotalsCents() {
 
 function recalcBalance() {
   const { debit, credit, diff, valid } = computeTotalsCents();
+  $("v-total-debit").textContent = formatDecimalFi(centsToDecimalString(debit));
+  $("v-total-credit").textContent = formatDecimalFi(centsToDecimalString(credit));
   const pill = $("balance-pill");
-  pill.textContent = `Debet ${formatCentsFi(debit)} € · Kredit ${formatCentsFi(credit)} € · Erotus ${formatCentsFi(diff)} €`;
+  if (!valid) {
+    pill.textContent = "Virheellinen summa";
+  } else if (diff !== 0) {
+    pill.textContent = `Erotus ${diff < 0 ? "-" : ""}${formatDecimalFi(centsToDecimalString(diff))} €`;
+  } else {
+    pill.textContent = debit > 0 ? "Debet ja kredit täsmäävät" : "Ei summia";
+  }
   pill.classList.remove("balanced", "unbalanced");
   if (valid && debit > 0 && diff === 0) {
     pill.classList.add("balanced");
@@ -1484,9 +1537,9 @@ function renderAccountDetail() {
       <td><button type="button" class="voucher-jump-btn" title="Avaa tosite Päiväkirjassa">${escapeHtml(e.voucher_number)}</button></td>
       <td>${escapeHtml(e.voucher_description)}${tagsHtml}${subHtml}</td>
       <td>${escapeHtml(e.vat_code || "")}</td>
-      <td class="num">${escapeHtml(debitText)}</td>
-      <td class="num">${escapeHtml(creditText)}</td>
-      <td class="num${balNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(e.running_balance))}</td>
+      <td class="num money-lead">${escapeHtml(debitText)}</td>
+      <td class="num money">${escapeHtml(creditText)}</td>
+      <td class="num money${balNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(e.running_balance))}</td>
     `;
     tr.querySelector(".voucher-jump-btn").addEventListener("click", () => {
       jumpToVoucherInJournal(e.voucher_number);
@@ -1501,9 +1554,9 @@ function renderAccountDetail() {
   tfoot.innerHTML = `
     <tr>
       <td colspan="4">${escapeHtml(filterNote)}</td>
-      <td class="num">${escapeHtml(formatDecimalFi(data.total_debit))}</td>
-      <td class="num">${escapeHtml(formatDecimalFi(data.total_credit))}</td>
-      <td class="num${closingNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(data.closing_balance))}</td>
+      <td class="num money-lead">${escapeHtml(formatDecimalFi(data.total_debit))}</td>
+      <td class="num money">${escapeHtml(formatDecimalFi(data.total_credit))}</td>
+      <td class="num money${closingNeg ? " val-negative" : ""}">${escapeHtml(formatDecimalFi(data.closing_balance))}</td>
     </tr>
   `;
 }
@@ -1563,7 +1616,7 @@ function renderAccounts() {
         <td class="col-acc-meta">Otsikko</td>
         <td class="col-acc-meta">—</td>
         <td class="num">—</td>
-        <td class="num">—</td>
+        <td class="num money-lead">—</td>
       `;
       tbody.appendChild(tr);
       renderedCount += 1;
@@ -1594,7 +1647,7 @@ function renderAccounts() {
       <td class="col-acc-meta">${escapeHtml(accountTypeLabelFi(acc.account_type))}</td>
       <td class="col-acc-meta">${escapeHtml(acc.default_vat_code || "—")}</td>
       <td class="num">${count > 0 ? `<span class="count-pill">${count}</span>` : '<span class="count-zero">0</span>'}</td>
-      <td class="num${isNeg ? " val-negative" : ""}">${count > 0 ? escapeHtml(formatDecimalFi(balance)) : '<span class="count-zero">0,00</span>'}</td>
+      <td class="num money-lead${isNeg ? " val-negative" : ""}">${count > 0 ? escapeHtml(formatDecimalFi(balance)) : '<span class="count-zero">0,00</span>'}</td>
     `;
     tr.addEventListener("click", () => selectAccount(acc.code));
     tr.addEventListener("keydown", (ev) => {
@@ -1727,22 +1780,22 @@ function renderJournal() {
   }
 
   const ordered = filtered.slice().sort((a, b) => compareVouchersForJournal(a, b, sortMode));
+  const table = document.createElement("table");
+  table.className = "ledger journal-ledger";
+  const shownLines = filtered.flatMap((v) => v.lines);
+  table.innerHTML =
+    LEDGER_COLS_HTML +
+    ledgerHeadHtml("Tosite") +
+    ledgerTotalRowHtml(
+      `Yhteensä (${filtered.length} ${filtered.length === 1 ? "tosite" : "tositetta"})`,
+      sumLineSide(shownLines, "debit"),
+      sumLineSide(shownLines, "credit")
+    );
+  const tfoot = table.querySelector("tfoot");
   for (const v of ordered) {
     const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
-    const card = document.createElement("div");
-    card.className = "card";
-    const rowsHtml = v.lines.length
-      ? v.lines
-          .map(
-            (l) => `<tr>
-          <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
-          <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
-          <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
-          <td>${escapeHtml(l.vat_code || "")}</td>
-        </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="4" class="muted" style="font-style: italic;">Ei vientirivejä (0,00 € muistiotosite)</td></tr>`;
+    const card = document.createElement("tbody");
+    card.className = "journal-entry";
     const receipts = (snapshot.voucher_receipts && snapshot.voucher_receipts[v.id]) || [];
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
@@ -1766,30 +1819,31 @@ function renderJournal() {
         </div>`
       : "";
     card.innerHTML = `
-      <div class="voucher-card-head">
-        <div class="voucher-card-meta">
-          <div class="voucher-card-title">
+      <tr class="ledger-entry">
+        <th scope="rowgroup">
+          <div class="voucher-title">
             <span class="voucher-num">${escapeHtml(num)}</span>
-            <strong>${escapeHtml(v.description)}</strong>
-            <span class="muted"> · ${escapeHtml(formatDateFi(v.entry_date))}${v.reference ? ` · Viite: ${escapeHtml(v.reference)}` : ""}</span>
+            <span>${escapeHtml(formatDateFi(v.entry_date))}</span>
+            <span class="voucher-desc">${escapeHtml(v.description)}</span>
+            ${v.reference ? `<span class="voucher-ref">Viite: ${escapeHtml(v.reference)}</span>` : ""}
           </div>
-          <div class="voucher-id-row">
-            <span class="voucher-id-label">Tosite-ID:</span>
-            <code class="voucher-id" title="Tietokannan yksilöllinen pääavain (vouchers.id)">${escapeHtml(v.id)}</code>
-            <button type="button" class="btn-copy-id" data-id="${escapeHtml(v.id)}" title="Kopioi tosite-ID leikepöydälle">Kopioi</button>
+          <div class="voucher-tools">
+            <div class="voucher-id-row">
+              <span class="voucher-id-label">Tosite-ID:</span>
+              <code class="voucher-id" title="Tietokannan yksilöllinen pääavain (vouchers.id)">${escapeHtml(v.id)}</code>
+              <button type="button" class="btn-copy-id" data-id="${escapeHtml(v.id)}" title="Kopioi tosite-ID leikepöydälle">Kopioi</button>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-ghost btn-sm btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
+              <button type="button" class="btn btn-ghost btn-sm btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
+              <button type="button" class="btn btn-ghost btn-sm btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}" title="Luo korjaustosite">Korjaa</button>
+            </div>
           </div>
-        </div>
-        <div class="btn-group">
-          <button type="button" class="btn btn-ghost btn-sm btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
-          <button type="button" class="btn btn-ghost btn-sm btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
-          <button type="button" class="btn btn-ghost btn-sm btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}" title="Luo korjaustosite">Korjaa</button>
-        </div>
-      </div>
-      <table class="data-table">
-        <thead><tr><th>Tili</th><th class="num">Debet €</th><th class="num">Kredit €</th><th>ALV</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      ${receiptsHtml}
+        </th>
+        <td></td><td class="money-lead"></td><td class="money"></td>
+      </tr>
+      ${ledgerLineRowsHtml(v.lines, accMap)}
+      ${receiptsHtml ? `<tr class="ledger-receipts"><td>${receiptsHtml}</td><td></td><td class="money-lead"></td><td class="money"></td></tr>` : ""}
     `;
     card.querySelector(".btn-copy-id").addEventListener("click", async (ev) => {
       const id = ev.currentTarget.dataset.id;
@@ -1861,8 +1915,9 @@ function renderJournal() {
         showToast(String(err), true);
       }
     });
-    list.appendChild(card);
+    table.insertBefore(card, tfoot);
   }
+  list.appendChild(table);
 }
 
 function loadDraftIntoEntryForm(item) {
@@ -1944,19 +1999,6 @@ function renderDrafts() {
     const receipts =
       (snapshot.staged_voucher_receipts && snapshot.staged_voucher_receipts[d.id]) || [];
 
-    const rowsHtml = d.lines.length
-      ? d.lines
-          .map(
-            (l) => `<tr>
-          <td><code>${escapeHtml(l.account_code)}</code> ${escapeHtml(accMap.get(l.account_code) || "")}</td>
-          <td class="num">${l.side === "debit" ? l.amount.replace(".", ",") : ""}</td>
-          <td class="num">${l.side === "credit" ? l.amount.replace(".", ",") : ""}</td>
-          <td>${escapeHtml(l.vat_code || "")}</td>
-        </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="4" class="muted" style="font-style: italic;">Ei vientirivejä (0,00 € muistiotosite)</td></tr>`;
-
     const notesHtml = d.notes
       ? `<div class="draft-notes"><strong>Huomio / perustelu:</strong> ${escapeHtml(d.notes)}</div>`
       : "";
@@ -1984,7 +2026,7 @@ function renderDrafts() {
       : "";
 
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = "card sheet";
     card.innerHTML = `
       <div class="voucher-card-head">
         <div>
@@ -2006,9 +2048,11 @@ function renderDrafts() {
         </div>
       </div>
       ${notesHtml}
-      <table class="data-table">
-        <thead><tr><th>Tili</th><th class="num">Debet €</th><th class="num">Kredit €</th><th>ALV</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
+      <table class="ledger">
+        ${LEDGER_COLS_HTML}
+        ${ledgerHeadHtml("Tili")}
+        <tbody>${ledgerLineRowsHtml(d.lines, accMap)}</tbody>
+        ${ledgerTotalRowHtml("Yhteensä", item.total_debit, item.total_credit)}
       </table>
       ${receiptsHtml}
     `;
@@ -4121,7 +4165,7 @@ function addInvoiceLineRow(prefill = {}) {
     <td><input type="text" class="inv-l-price num" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
     <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat)}</select></td>
     <td><input type="text" class="inv-l-acc" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
-    <td class="num inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
+    <td class="num money-lead inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
     <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi">&times;</button></td>
   `;
   tr.querySelectorAll("input, select").forEach((el) => {
@@ -4466,7 +4510,7 @@ function renderInvoices() {
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
       <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
-      <td class="num" style="font-family: var(--mono); font-weight: 600;">${escapeHtml(grossText)} €</td>
+      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €</td>
       <td><div class="inv-actions-cell">${actionsHtml}</div></td>
     `;
 
