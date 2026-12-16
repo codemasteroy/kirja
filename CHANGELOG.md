@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-16
+
 ### Security
 - **Amount Bounds & Panic-Free VAT Math:** Monetary amounts are now limited to ±999 999 999 999,99 € everywhere (`AmountOutOfRange`), and amount parsers accept plain decimals only (no `1e28` exponent notation or `1_000` digit separators). A crafted bank statement or MCP argument could previously crash the app with a `Decimal` multiplication overflow or commit an absurd immutable voucher.
 - **CAMT.053 Import:** Entries in a currency other than EUR are skipped and reported instead of being booked 1:1 as euros, as are amounts with more than two decimals. Truncated XML files and files bundling statements of several accounts (IBANs) are rejected. The desktop and CLI imports now validate every entry before committing any, so a bad entry can no longer leave a half-imported statement that duplicates vouchers on retry. Skipped entries are listed in the desktop import report, the CLI output and the MCP `preview_camt053` result (`skipped_entries`).
