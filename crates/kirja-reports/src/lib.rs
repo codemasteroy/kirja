@@ -202,6 +202,13 @@ mod tests {
             fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
         })
         .unwrap();
+        // New ledgers default to one series; this fixture exercises several tositelajit.
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
 
         // 1. Share capital deposit 2500.00 EUR

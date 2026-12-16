@@ -16,6 +16,7 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
         .args([
             "init",
             db.to_str().unwrap(),
+            "--multi-series",
             "--org",
             "Koodipaja Oy",
             "--business-id",
@@ -360,6 +361,7 @@ fn cli_import_csv_inspect_custom_headers_vat_and_integrity() {
         .args([
             "init",
             db.to_str().unwrap(),
+            "--multi-series",
             "--org",
             "CSV Testi Oy",
             "--template",
@@ -499,6 +501,7 @@ fn cli_draft_commands_and_mcp_stdio_roundtrip() {
         .args([
             "init",
             db.to_str().unwrap(),
+            "--multi-series",
             "--org",
             "MCP E2E Oy",
             "--business-id",
@@ -646,6 +649,7 @@ fn cli_rental_template_and_account_add_update_workflow() {
         .args([
             "init",
             db.to_str().unwrap(),
+            "--multi-series",
             "--org",
             "Oma vuokra-asunto",
             "--domicile",
@@ -1348,6 +1352,7 @@ fn voucher_add_signs_default_vat_amount_by_posting_side() {
     let db_s = db.to_str().unwrap();
     run(&[
         "init",
+        "--multi-series",
         "--org",
         "Hyvitys Oy",
         "--fy-start",
@@ -1385,4 +1390,67 @@ fn voucher_add_signs_default_vat_amount_by_posting_side() {
         .map(|v| format!("{:.2}", v.lines[0].vat_amount.unwrap()))
         .collect();
     assert_eq!(vat, ["13.50", "-13.50"]);
+}
+
+#[test]
+fn cli_new_ledgers_use_single_series_and_reject_other_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("single.kirja");
+    let f = db.to_str().unwrap();
+
+    assert!(kirja_bin()
+        .args([
+            "init",
+            f,
+            "--org",
+            "Yksi Sarja Oy",
+            "--template",
+            "liikekirjuri"
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let show = kirja_bin().args(["org", "show", f]).output().unwrap();
+    assert!(String::from_utf8_lossy(&show.stdout).contains("single (MU)"));
+
+    let add = |series: Option<&str>| {
+        let mut args = vec![
+            "voucher",
+            "add",
+            f,
+            "--date",
+            "2026-03-01",
+            "--desc",
+            "Testi",
+            "--line",
+            "1910:D:10.00",
+            "--line",
+            "3000:C:10.00:VEROTON:0.00",
+        ];
+        if let Some(s) = series {
+            args.extend(["--series", s]);
+        }
+        kirja_bin().args(args).output().unwrap()
+    };
+    let rejected = add(Some("PA"));
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("single voucher series 'MU'"));
+    let ok = add(None);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("MU-0001"));
+
+    // Switching to multi-series restores explicit series choice.
+    assert!(kirja_bin()
+        .args(["org", "update", f, "--multi-series"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(add(Some("PA")).status.success());
 }

@@ -189,9 +189,10 @@ impl LedgerStore {
         tx.execute(
             "INSERT INTO organization (
                  id, name, business_id, domicile, template_kind, currency, created_at,
-                 vat_id, vat_registered, default_payment_terms_days, default_late_interest_pct
+                 vat_id, vat_registered, default_payment_terms_days, default_late_interest_pct,
+                 single_series_code
              )
-             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, '11.5')",
+             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, '11.5', 'MU')",
             params![
                 init.org_name.trim(),
                 init.business_id.as_deref(),
@@ -275,8 +276,35 @@ impl LedgerStore {
         Ok(cols.iter().any(|c| c == col))
     }
 
-    /// Read organization metadata (compatible with both v7 and read-only legacy v1–v6 `.kirja` files).
+    /// Read organization metadata (compatible with both v9 and read-only legacy v1–v8 `.kirja` files).
     pub fn organization(&self) -> Result<Organization, StorageError> {
+        let mut org = self.organization_base()?;
+        org.single_series_code = self.single_series_code()?;
+        Ok(org)
+    }
+
+    /// Ledger-wide single voucher series code, or `None` when multi-series mode is active.
+    pub fn single_series_code(&self) -> Result<Option<String>, StorageError> {
+        if !self.has_column("organization", "single_series_code")? {
+            return Ok(None);
+        }
+        let code: Option<String> = self.conn.query_row(
+            "SELECT single_series_code FROM organization WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(code.filter(|c| !c.trim().is_empty()))
+    }
+
+    /// Series to use when the caller did not choose one explicitly: the ledger-wide single series
+    /// when that mode is active, otherwise `fallback`.
+    pub fn default_series(&self, fallback: &str) -> Result<String, StorageError> {
+        Ok(self
+            .single_series_code()?
+            .unwrap_or_else(|| fallback.to_string()))
+    }
+
+    fn organization_base(&self) -> Result<Organization, StorageError> {
         let has_v4 = self.has_column("organization", "iban")?;
         if has_v4 {
             let has_v6 = self.has_column("organization", "einvoice_address")?;
@@ -348,6 +376,7 @@ impl LedgerStore {
                             invoice_footer,
                             einvoice_address,
                             einvoice_operator,
+                            single_series_code: None,
                         })
                     })())
                 })
@@ -407,6 +436,7 @@ impl LedgerStore {
                         invoice_footer: None,
                         einvoice_address: None,
                         einvoice_operator: None,
+                        single_series_code: None,
                     })
                 })
         }
@@ -489,6 +519,27 @@ impl LedgerStore {
         }
         if let Some(ref v) = update.einvoice_operator {
             org.einvoice_operator = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+        }
+
+        if let Some(ref v) = update.single_series_code {
+            let trimmed = v.trim().to_ascii_uppercase();
+            if trimmed.is_empty() {
+                org.single_series_code = None;
+            } else {
+                if trimmed.len() > 8
+                    || !trimmed
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return Err(DomainError::InvalidSeriesCode(trimmed).into());
+                }
+                self.ensure_voucher_series(&trimmed, "Tosite")?;
+                org.single_series_code = Some(trimmed);
+            }
+            self.conn.execute(
+                "UPDATE organization SET single_series_code = ?1 WHERE id = 1",
+                params![org.single_series_code],
+            )?;
         }
 
         self.conn.execute(
@@ -1015,14 +1066,15 @@ impl LedgerStore {
         let new_fy = self.create_fiscal_year(&params.name, params.start_date, params.end_date)?;
 
         let opening_voucher = if opening_lines.len() >= 2 {
-            self.ensure_voucher_series("TP", "Tilinpäätöstosite")?;
+            let opening_series = self.default_series("TP")?;
+            self.ensure_voucher_series(&opening_series, "Tilinpäätöstosite")?;
             let desc = match source_fy_name {
                 Some(ref prev) => format!("Tilinavaus (loppusaldot kaudelta {prev})"),
                 None => "Tilinavaus".into(),
             };
             let v = self.commit_voucher(VoucherDraft {
                 fiscal_year_id: new_fy.id.clone(),
-                series_code: "TP".into(),
+                series_code: opening_series,
                 entry_date: new_fy.start_date,
                 description: desc,
                 reference: None,
@@ -1177,6 +1229,9 @@ impl LedgerStore {
         };
         let validated = draft.clone().validate(&ctx)?;
         let v = validated.into_draft();
+        if let Some(code) = self.single_series_code()? {
+            ensure_series_allowed(&v.series_code, &code)?;
+        }
 
         let series_exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM voucher_series WHERE code = ?1)",
@@ -1230,6 +1285,7 @@ impl LedgerStore {
             .into_iter()
             .map(|v| (v.code.clone(), v))
             .collect();
+        let single_series = self.single_series_code()?;
         let series_set: std::collections::HashSet<String> = self
             .list_voucher_series()?
             .into_iter()
@@ -1268,6 +1324,9 @@ impl LedgerStore {
                 .validate(&ctx)
                 .map_err(|e| wrap(StorageError::Domain(e)))?
                 .into_draft();
+            if let Some(code) = &single_series {
+                ensure_series_allowed(&v.series_code, code).map_err(&wrap)?;
+            }
 
             if !series_set.contains(&v.series_code) {
                 return Err(wrap(StorageError::UnknownSeries(v.series_code)));
@@ -1331,7 +1390,8 @@ impl LedgerStore {
         custom_description: Option<String>,
     ) -> Result<Voucher, StorageError> {
         let original = self.get_voucher(voucher_id)?;
-        let series = series_code.unwrap_or("KO");
+        let default_series = self.default_series("KO")?;
+        let series = series_code.unwrap_or(&default_series);
         let draft = original.build_reversal_draft(reversal_date, series, custom_description);
         self.commit_voucher(draft)
     }
@@ -3471,15 +3531,18 @@ impl LedgerStore {
                 let default_vat_acc = self
                     .default_vat_payable_account()
                     .unwrap_or_else(|_| "2939".to_string());
-                let series = {
-                    let all_series = self.list_voucher_series()?;
-                    if all_series.iter().any(|s| s.code == "MY") {
-                        "MY"
-                    } else {
-                        "MU"
+                let series = match self.single_series_code()? {
+                    Some(code) => code,
+                    None => {
+                        let all_series = self.list_voucher_series()?;
+                        if all_series.iter().any(|s| s.code == "MY") {
+                            "MY".to_string()
+                        } else {
+                            "MU".to_string()
+                        }
                     }
                 };
-                let draft = inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, series)?;
+                let draft = inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
                 if booking_mode == InvoiceBookingMode::CommitVoucher {
                     let validated = self.validate_voucher_draft_internal(&draft)?;
                     Some(validated)
@@ -3736,12 +3799,15 @@ impl LedgerStore {
             let default_vat_acc = self
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string());
-            let series = {
-                let all_series = self.list_voucher_series()?;
-                if all_series.iter().any(|s| s.code == "PA") {
-                    "PA"
-                } else {
-                    "MU"
+            let series = match self.single_series_code()? {
+                Some(code) => code,
+                None => {
+                    let all_series = self.list_voucher_series()?;
+                    if all_series.iter().any(|s| s.code == "PA") {
+                        "PA".to_string()
+                    } else {
+                        "MU".to_string()
+                    }
                 }
             };
             let draft = inv.build_payment_voucher_draft(
@@ -3750,7 +3816,7 @@ impl LedgerStore {
                 &bank,
                 &vat_codes,
                 &default_vat_acc,
-                series,
+                &series,
             )?;
             Some(self.validate_voucher_draft_internal(&draft)?)
         } else {
@@ -4023,10 +4089,38 @@ pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+fn ensure_series_allowed(requested: &str, required: &str) -> Result<(), StorageError> {
+    if requested.eq_ignore_ascii_case(required) {
+        Ok(())
+    } else {
+        Err(StorageError::SeriesNotAllowed {
+            requested: requested.to_string(),
+            required: required.to_string(),
+        })
+    }
+}
+
 fn commit_validated_voucher_in_tx(
     tx: &Transaction<'_>,
     v: VoucherDraft,
 ) -> Result<Voucher, StorageError> {
+    // Ledger-wide single-series mode rejects vouchers requesting any other series.
+    let has_single_series_col = tx
+        .prepare("PRAGMA table_info(organization)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|c| c == "single_series_code");
+    if has_single_series_col {
+        let single: Option<String> = tx.query_row(
+            "SELECT single_series_code FROM organization WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        if let Some(code) = single.filter(|c| !c.trim().is_empty()) {
+            ensure_series_allowed(&v.series_code, &code)?;
+        }
+    }
     let series_exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM voucher_series WHERE code = ?1)",
         [&v.series_code],
@@ -4207,6 +4301,14 @@ fn normalize_staged_input(
     }
 
     input.series_code = input.series_code.trim().to_ascii_uppercase();
+    if let Some(code) = store.single_series_code()? {
+        // An omitted series falls back to the ledger-wide series; an explicit different one is an error.
+        if input.series_code.is_empty() {
+            input.series_code = code;
+        } else {
+            ensure_series_allowed(&input.series_code, &code)?;
+        }
+    }
     if input.series_code.is_empty()
         || !input
             .series_code

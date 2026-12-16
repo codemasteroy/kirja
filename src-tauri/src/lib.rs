@@ -1239,11 +1239,15 @@ fn preview_tlk_file(
     let tlk_pb = require_approved_read_path(&state, &tlk_path)?;
     let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
     let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
+    // Use the open ledger's single series (when configured); otherwise the classic MU/TP split.
+    let ledger_series = open_active(&state)
+        .ok()
+        .and_then(|(_, store)| store.single_series_code().ok().flatten());
     let options = TlkImportOptions {
         sort_order: sort_order.unwrap_or_default(),
-        separate_opening_series: separate_opening_series.unwrap_or(true),
+        separate_opening_series: separate_opening_series.unwrap_or(true) && ledger_series.is_none(),
     };
-    Ok(tlk.build_review_plan("MU", options))
+    Ok(tlk.build_review_plan(ledger_series.as_deref().unwrap_or("MU"), options))
 }
 
 #[tauri::command]
@@ -1516,11 +1520,13 @@ fn import_tlk_file(
         .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
         .map_err(|e| e.to_string())?;
 
+    // A single-series ledger keeps every imported voucher (including opening balances) in its series.
+    let ledger_series = store.single_series_code().map_err(|e| e.to_string())?;
     let options = TlkImportOptions {
         sort_order: sort_order.unwrap_or_default(),
-        separate_opening_series: separate_opening_series.unwrap_or(true),
+        separate_opening_series: separate_opening_series.unwrap_or(true) && ledger_series.is_none(),
     };
-    let plan = tlk.plan_voucher_drafts(&fy.id, "MU", options);
+    let plan = tlk.plan_voucher_drafts(&fy.id, ledger_series.as_deref().unwrap_or("MU"), options);
     let committed_vouchers = store
         .commit_vouchers_batch(plan.drafts)
         .map_err(|e| e.to_string())?;
@@ -2865,6 +2871,14 @@ mod tests {
             fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
         })
         .expect("in-memory ledger");
+        let mut store = store;
+        // Tests exercise multi-series (tositelaji) behaviour; new ledgers default to a single series.
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
         (store, fy_id)
     }
@@ -2954,6 +2968,12 @@ mod tests {
             },
         )
         .expect("create ledger");
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
 
         let pdf_bytes = b"%PDF-1.4\n%test\n%%EOF\n";

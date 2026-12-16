@@ -19,6 +19,9 @@ pub enum StorageError {
     #[error("unknown voucher series '{0}'")]
     UnknownSeries(String),
 
+    #[error("this ledger uses a single voucher series '{required}'; voucher requested series '{requested}' (omit the series or use '{required}', or switch the ledger to multi-series mode)")]
+    SeriesNotAllowed { requested: String, required: String },
+
     #[error("corrupted stored data: {0}")]
     CorruptedData(String),
 
