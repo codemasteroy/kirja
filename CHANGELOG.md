@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+### Changed
+- **Ledger Design (Desktop):** The app now shares the website's ruled-ledger look: the same paper and ink colours, bundled fonts (Schibsted Grotesk and Spline Sans Mono, offline), a red double rule before the money columns and double-ruled totals, in both light and dark themes. *Päiväkirja* (`F3`) is one continuous ledger page with a sticky header and a total for the vouchers shown, instead of a card per voucher. *Tositesyöttö* (`F2`) shows debit and credit totals under their columns, and the status label says whether the voucher balances. Amounts in the journal and drafts now use thousands separators.
+- **Website & README:** All desktop screenshots retaken in the new design.
+
 ## [0.5.2] - 2026-12-16
 
 ### Fixed

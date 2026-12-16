@@ -138,7 +138,7 @@
         <section id="view-entry" class="view active">
           <div class="view-header">
             <h1>Tositesyöttö</h1>
-            <div class="balance-pill" id="balance-pill">Debet 0,00 € · Kredit 0,00 € · Erotus 0,00 €</div>
+            <div class="balance-pill" id="balance-pill">Ei summia</div>
           </div>
 
           <div id="editing-draft-banner" class="draft-edit-banner hidden">
@@ -146,7 +146,7 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-draft-edit">Peruuta luonnoksen muokkaus</button>
           </div>
 
-          <form id="voucher-form" class="card">
+          <form id="voucher-form" class="card sheet">
             <div class="form-row">
               <label>
                 Tositelaji
@@ -170,14 +170,22 @@
               <thead>
                 <tr>
                   <th style="width: 28%">Tili</th>
-                  <th style="width: 14%">Debet €</th>
-                  <th style="width: 14%">Kredit €</th>
+                  <th class="num money-lead" style="width: 14%">Debet €</th>
+                  <th class="num money money-end" style="width: 14%">Kredit €</th>
                   <th style="width: 16%">ALV-koodi</th>
                   <th style="width: 22%">Riviselite</th>
                   <th style="width: 6%"></th>
                 </tr>
               </thead>
               <tbody id="v-lines-body"></tbody>
+              <tfoot>
+                <tr>
+                  <td>Yhteensä</td>
+                  <td class="num money-lead" id="v-total-debit">0,00</td>
+                  <td class="num money money-end" id="v-total-credit">0,00</td>
+                  <td colspan="3"></td>
+                </tr>
+              </tfoot>
             </table>
 
             <datalist id="account-datalist"></datalist>
@@ -232,7 +240,7 @@
               </div>
             </div>
           </div>
-          <div id="journal-list" class="stack"></div>
+          <div id="journal-list"></div>
         </section>
 
         <!-- VIEW 3: Chart of Accounts (Tilikartta) -->
@@ -253,7 +261,7 @@
           </div>
 
           <div id="accounts-layout" class="accounts-layout">
-            <div class="card accounts-list-card">
+            <div class="card sheet accounts-list-card">
               <div class="table-scroll">
                 <table class="data-table accounts-table">
                   <thead>
@@ -263,7 +271,7 @@
                       <th class="col-acc-meta">Tyyppi</th>
                       <th class="col-acc-meta">Oletus-ALV</th>
                       <th class="num">Kirjauksia</th>
-                      <th class="num">Saldo €</th>
+                      <th class="num money-lead">Saldo €</th>
                     </tr>
                   </thead>
                   <tbody id="accounts-tbody"></tbody>
@@ -271,7 +279,7 @@
               </div>
             </div>
 
-            <aside id="account-detail-panel" class="card account-detail-panel hidden" aria-label="Tilin tapahtumat">
+            <aside id="account-detail-panel" class="card sheet account-detail-panel hidden" aria-label="Tilin tapahtumat">
               <div class="account-detail-head">
                 <div class="account-detail-title-wrap">
                   <div class="account-detail-title-row">
@@ -337,9 +345,9 @@
                       <th>Tosite</th>
                       <th>Selite</th>
                       <th>ALV</th>
-                      <th class="num">Debet €</th>
-                      <th class="num">Kredit €</th>
-                      <th class="num">Saldo €</th>
+                      <th class="num money-lead">Debet €</th>
+                      <th class="num money">Kredit €</th>
+                      <th class="num money">Saldo €</th>
                     </tr>
                   </thead>
                   <tbody id="ad-entries-tbody"></tbody>
@@ -560,8 +568,8 @@
                     <tr>
                       <th style="min-width: 150px">Tapahtuma</th>
                       <th style="width: 130px">Päivämäärä</th>
-                      <th style="width: 100px">Summa €</th>
-                      <th style="width: 88px">ALV-%</th>
+                      <th class="num" style="width: 100px">Summa €</th>
+                      <th class="num" style="width: 88px">ALV-%</th>
                       <th style="width: 96px">Lähdetili (K)</th>
                       <th style="width: 96px">Kohdetili (D)</th>
                       <th style="width: 92px">ALV-tili</th>
@@ -914,7 +922,7 @@
                   <option value="sv">Svenska</option>
                 </select>
               </label>
-              <label>
+              <label style="width: 140px;">
                 Viite (valinn.)
                 <input type="text" id="inv-custom-ref" placeholder="Automaattinen" />
               </label>
@@ -943,12 +951,12 @@
               <thead>
                 <tr>
                   <th style="width: 31%">Kuvaus</th>
-                  <th style="width: 9%">Määrä</th>
+                  <th class="num" style="width: 9%">Määrä</th>
                   <th style="width: 8%">Yks.</th>
-                  <th style="width: 13%">à-hinta (0%)</th>
+                  <th class="num" style="width: 13%">à-hinta (0%)</th>
                   <th style="width: 15%">ALV-koodi</th>
                   <th style="width: 11%">Myyntitili</th>
-                  <th style="width: 10%; text-align: right;">Yhteensä €</th>
+                  <th class="num money-lead" style="width: 10%">Yhteensä €</th>
                   <th style="width: 3%"></th>
                 </tr>
               </thead>
@@ -1016,7 +1024,7 @@
                     <th>Päiväys</th>
                     <th>Eräpäivä</th>
                     <th>Viitenumero</th>
-                    <th style="text-align: right;">Summa €</th>
+                    <th class="num money-lead money-end">Summa €</th>
                     <th style="text-align: right;">Toiminnot</th>
                   </tr>
                 </thead>
