@@ -210,7 +210,7 @@
           const headingMatch = /^#{2,4}\s+(.+)$/.exec(line);
           if (headingMatch) {
             flushList();
-            const h = document.createElement("h4");
+            const h = document.createElement("h3");
             h.textContent = headingMatch[1].trim();
             frag.appendChild(h);
             continue;
