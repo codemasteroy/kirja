@@ -32,7 +32,7 @@ pub use model::{
 };
 pub use money::{
     compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
-    split_gross_to_net_and_vat,
+    split_gross_to_net_and_vat, MAX_EUR_AMOUNT,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
@@ -132,6 +132,29 @@ mod tests {
         );
 
         (fy, accounts, vat_codes, vec![])
+    }
+
+    #[test]
+    fn rejects_out_of_range_and_non_plain_amounts_without_panicking() {
+        assert_eq!(MAX_EUR_AMOUNT, dec("999999999999.99"));
+        assert!(normalize_eur(MAX_EUR_AMOUNT).is_ok());
+        assert!(normalize_eur(-MAX_EUR_AMOUNT).is_ok());
+        assert!(matches!(
+            normalize_eur(dec("1000000000000.00")),
+            Err(DomainError::AmountOutOfRange(_))
+        ));
+        for raw in ["1e28", "5E3", "1_000", "", "-", "+", "1.2.3", "0x10"] {
+            assert!(parse_eur(raw).is_err(), "'{raw}' must be rejected");
+        }
+        assert_eq!(parse_eur("-1 234,50 €").unwrap(), dec("-1234.50"));
+
+        // Absurd operands saturate instead of panicking with "Multiplication overflowed".
+        let huge = Decimal::MAX;
+        let (net, vat) = split_gross_to_net_and_vat(huge, dec("25.5"));
+        assert!(normalize_eur(net).is_err() || normalize_eur(vat).is_err());
+        let _ = compute_vat_from_net(huge, huge);
+        let _ = compute_vat_from_net(-huge, huge);
+        let _ = split_gross_to_net_and_vat(huge, huge);
     }
 
     #[test]
@@ -398,9 +421,10 @@ mod tests {
                 VoucherLineDraft::credit("3000", huge),
             ],
         };
+        // Rejected by the per-line amount bound before the totals could overflow.
         assert_eq!(
             overflow_draft.validate(&ctx).unwrap_err(),
-            DomainError::ArithmeticOverflow
+            DomainError::AmountOutOfRange(huge)
         );
     }
 

@@ -1488,8 +1488,8 @@ impl McpServer {
         let amount = parse_eur(amount_str).map_err(|e| anyhow!("invalid amount: {e}"))?;
         let rate = Decimal::from_str(&rate_str.trim().replace(',', "."))
             .map_err(|e| anyhow!("invalid vat_rate '{rate_str}': {e}"))?;
-        if rate.is_sign_negative() {
-            bail!("vat_rate cannot be negative: {rate}");
+        if rate.is_sign_negative() || rate > Decimal::ONE_HUNDRED {
+            bail!("vat_rate must be between 0 and 100: {rate}");
         }
 
         let (net, vat, gross) = match mode {
@@ -1499,7 +1499,7 @@ impl McpServer {
             }
             "from_net" => {
                 let v = compute_vat_from_net(amount, rate);
-                (amount, v, amount + v)
+                (amount, v, normalize_eur(amount.saturating_add(v))?)
             }
             other => bail!("invalid mode '{other}' (expected 'from_gross' or 'from_net')"),
         };
@@ -2359,6 +2359,7 @@ impl McpServer {
         let drafts: Vec<_> = reconciled.iter().map(|r| &r.draft).collect();
 
         Ok(json!({
+            "skipped_entries": stmt.skipped_entries(),
             "statement": stmt,
             "suggested_draft_count": drafts.len(),
             "matched_invoice_count": matched_invoice_count,

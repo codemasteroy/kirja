@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- **Amount Bounds & Panic-Free VAT Math:** Monetary amounts are now limited to ±999 999 999 999,99 € everywhere (`AmountOutOfRange`), and amount parsers accept plain decimals only (no `1e28` exponent notation or `1_000` digit separators). A crafted bank statement or MCP argument could previously crash the app with a `Decimal` multiplication overflow or commit an absurd immutable voucher.
+- **CAMT.053 Import:** Entries in a currency other than EUR are skipped and reported instead of being booked 1:1 as euros, as are amounts with more than two decimals. Truncated XML files and files bundling statements of several accounts (IBANs) are rejected. The desktop and CLI imports now validate every entry before committing any, so a bad entry can no longer leave a half-imported statement that duplicates vouchers on retry. Skipped entries are listed in the desktop import report, the CLI output and the MCP `preview_camt053` result (`skipped_entries`).
+- **CSV Import:** Amounts with more than two decimals are rejected, which also refuses an ambiguous thousands separator (`1,500` / `1.500` was booked as 1,50 €). Files are limited to 1 024 columns per row and 500 000 rows; a 25 MiB file of delimiters could exhaust memory, also through the MCP CSV tools.
+- **Tappio `.tlk` Import:** Date components are range-checked (a year such as 4294969322 wrapped to 2026), and files are limited to 2 000 000 S-expression nodes and 20 000 accounts.
+- **Untrusted `.kirja` Schemas:** Every SQLite connection now runs with `trusted_schema = OFF`, `SQLITE_DBCONFIG_DEFENSIVE` and `cell_size_check = ON`, so views and triggers stored in a ledger file received from someone else cannot call unsafe SQL functions, and `writable_schema` tampering is refused.
+- **Release Pipeline:** Third-party GitHub Actions are pinned to commit SHAs, CI and release builds use `--locked`, the macOS build compiles before the Developer ID certificate and notarization key are imported, and the release-PR workflow no longer leaves a write token in `.git/config` while third-party build scripts run.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

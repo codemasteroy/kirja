@@ -8,7 +8,7 @@ pub mod tlk;
 
 pub use camt053::{
     parse_camt053, CamtBalance, CamtDirection, CamtEntry, CamtMappingRule, CamtReconciledDraft,
-    CamtStatement,
+    CamtSkippedEntry, CamtStatement,
 };
 pub use csv_stmt::{
     annotate_csv_events_with_open_invoices, decode_csv_bytes, detect_delimiter, inspect_csv_bytes,
@@ -825,5 +825,122 @@ mod tests {
                 "event {num} should have diagnostic issue"
             );
         }
+    }
+
+    fn camt_with_entries(entries: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt>
+<Stmt><Id>S1</Id><Acct><Id><IBAN>FI2112345600000785</IBAN></Id><Ccy>EUR</Ccy></Acct>
+{entries}
+</Stmt></BkToCstmrStmt></Document>"#
+        )
+    }
+
+    fn camt_entry(amount: &str, ccy: &str) -> String {
+        format!(
+            r#"<Ntry><Amt Ccy="{ccy}">{amount}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-03-10</Dt></BookgDt><NtryRef>R-{amount}</NtryRef></Ntry>"#
+        )
+    }
+
+    #[test]
+    fn camt_skips_foreign_currency_and_invalid_eur_amounts_with_reasons() {
+        let xml = camt_with_entries(&format!(
+            "{}{}{}{}",
+            camt_entry("100.00", "EUR"),
+            camt_entry("1000.00", "USD"),
+            camt_entry("1.005", "EUR"),
+            camt_entry("1000000000000.00", "EUR"),
+        ));
+        let stmt = parse_camt053(&xml).unwrap();
+        assert_eq!(stmt.entries.len(), 4);
+
+        let drafts = stmt.to_voucher_drafts("fy", "PA", "1910", "2990", &[]);
+        assert_eq!(drafts.len(), 1, "only the plain EUR entry may be booked");
+        assert_eq!(drafts[0].lines[0].amount, dec("100.00"));
+
+        let skipped = stmt.skipped_entries();
+        assert_eq!(
+            skipped.iter().map(|s| s.index).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(skipped[0].reason.contains("USD"));
+    }
+
+    #[test]
+    fn camt_rejects_exponent_amounts_truncated_files_and_mixed_accounts() {
+        for bad in ["1e28", "5E3", "1_000"] {
+            let xml = camt_with_entries(&camt_entry(bad, "EUR"));
+            assert!(
+                matches!(parse_camt053(&xml), Err(ImportError::InvalidDecimal(_))),
+                "amount '{bad}' must be rejected"
+            );
+        }
+
+        let full = camt_with_entries(&camt_entry("10.00", "EUR"));
+        let truncated = &full[..full.find("</Stmt>").unwrap()];
+        assert!(matches!(
+            parse_camt053(truncated),
+            Err(ImportError::CamtXml(_))
+        ));
+
+        let mixed = full.replace(
+            "</Stmt>",
+            "</Stmt><Stmt><Id>S2</Id><Acct><Id><IBAN>FI4950009420028730</IBAN></Id></Acct></Stmt>",
+        );
+        assert!(matches!(
+            parse_camt053(&mixed),
+            Err(ImportError::CamtXml(_))
+        ));
+    }
+
+    #[test]
+    fn csv_rejects_exponents_ambiguous_separators_and_oversized_tables() {
+        for bad in [
+            "1e28",
+            "5E3",
+            "1_000",
+            "1,500",
+            "1.500",
+            "9999999999999999999999999999",
+        ] {
+            assert!(
+                parse_csv_amount(bad).is_err(),
+                "amount '{bad}' must be rejected"
+            );
+        }
+        assert_eq!(parse_csv_amount("1 500,00").unwrap(), dec("1500.00"));
+        assert_eq!(parse_csv_amount("1.500,5").unwrap(), dec("1500.50"));
+        // Thousands separators are still accepted whenever the decimal separator is unambiguous.
+        assert_eq!(parse_csv_amount("1.500,00").unwrap(), dec("1500.00"));
+        assert_eq!(parse_csv_amount("1,500.00").unwrap(), dec("1500.00"));
+        assert_eq!(
+            parse_csv_amount("-1.234.567,89").unwrap(),
+            dec("-1234567.89")
+        );
+        assert_eq!(parse_csv_amount("1.234.567").unwrap(), dec("1234567.00"));
+        assert_eq!(parse_csv_amount("1 500").unwrap(), dec("1500.00"));
+        assert_eq!(parse_csv_amount("-12,3").unwrap(), dec("-12.30"));
+
+        let wide = ";".repeat(5_000);
+        assert!(matches!(
+            parse_csv_records(&wide, ';'),
+            Err(ImportError::Csv(_))
+        ));
+    }
+
+    #[test]
+    fn tlk_rejects_wrapped_dates_and_node_floods() {
+        // 4294969322 == 2^32 + 2026: an `as i32` cast would accept it as year 2026.
+        let wrapped = r#"(identity "Tappio" version "versio 0.22" finances (fiscal-year "X" (date 4294969322 1 1) (date 2026 12 31) (account-map) ()))"#;
+        assert!(parse_tlk_str(wrapped).is_err());
+        assert!(parse_tlk_str(&wrapped.replace("4294969322", "2026")).is_ok());
+
+        let flood = format!("({})", "0 ".repeat(2_100_000));
+        assert!(matches!(
+            parse_tlk_str(&flood),
+            Err(ImportError::TlkSyntax { .. })
+        ));
     }
 }

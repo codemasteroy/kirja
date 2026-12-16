@@ -21,9 +21,9 @@ use kirja_core::{
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
-    CamtMappingRule, CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection,
-    CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan,
-    TlkSkippedDocument, TlkSortOrder,
+    CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping, CsvImportDefaults,
+    CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction,
+    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -275,6 +275,8 @@ pub struct CommitTlkReviewRequest {
 #[derive(Debug, Serialize)]
 pub struct CamtPreviewSummary {
     pub statement: CamtStatement,
+    /// Entries left out of the import (foreign currency, invalid amount, not booked, no date).
+    pub skipped_entries: Vec<CamtSkippedEntry>,
     pub vouchers_committed: usize,
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
@@ -1602,6 +1604,17 @@ fn import_camt_file(
     let mut vouchers_committed = 0usize;
     let mut invoices_reconciled = 0usize;
     if commit {
+        // Committed vouchers are immutable: validate the whole statement first so one bad
+        // entry cannot leave a half-imported file that would duplicate vouchers on retry.
+        for (idx, item) in reconciled.iter().enumerate() {
+            store.validate_voucher_draft(&item.draft).map_err(|e| {
+                format!(
+                    "Tiliotetapahtuma {} ({}): {e}. Yhtään tapahtumaa ei kirjattu.",
+                    idx + 1,
+                    item.draft.entry_date
+                )
+            })?;
+        }
         for item in reconciled {
             if let Some(ref m) = item.matched_invoice {
                 if m.confidence == MatchConfidence::Exact {
@@ -1621,6 +1634,7 @@ fn import_camt_file(
     }
 
     Ok(CamtPreviewSummary {
+        skipped_entries: stmt.skipped_entries(),
         statement: stmt,
         vouchers_committed,
         invoices_matched,

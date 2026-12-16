@@ -1,3 +1,4 @@
+use rusqlite::config::DbConfig;
 use rusqlite::Connection;
 
 use crate::StorageError;
@@ -661,7 +662,26 @@ FROM vat_codes WHERE code = 'OSTO14';
 
 pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
+/// Hardening applied to every connection before any statement touches the file.
+///
+/// A `.kirja` file may come from someone else (an accountant, a backup, an e-mail attachment),
+/// so its schema is untrusted input:
+/// - `TRUSTED_SCHEMA = OFF` stops views, triggers, `CHECK` constraints and generated columns
+///   stored in the file from invoking SQL functions or virtual tables that are not marked
+///   innocuous.
+/// - `DEFENSIVE = ON` disables `PRAGMA writable_schema` and writes to shadow tables, the usual
+///   building blocks for corrupting a database from SQL.
+/// - `cell_size_check` makes SQLite verify b-tree cell sizes on malformed pages instead of
+///   trusting them.
+fn harden_connection(conn: &Connection) -> Result<(), StorageError> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.pragma_update(None, "cell_size_check", "ON")?;
+    Ok(())
+}
+
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
+    harden_connection(conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -669,6 +689,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
 }
 
 pub fn configure_read_only_connection(conn: &Connection) -> Result<(), StorageError> {
+    harden_connection(conn)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "query_only", "ON")?;
     Ok(())

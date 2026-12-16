@@ -269,6 +269,43 @@ mod tests {
     }
 
     #[test]
+    fn connections_treat_ledger_schema_as_untrusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("hardened.kirja");
+        let params = InitLedgerParams {
+            org_name: "Hardening Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        };
+        let created = LedgerStore::create(&db_path, params).unwrap();
+        let reopened = LedgerStore::open(&db_path).unwrap();
+        let read_only = LedgerStore::open_read_only(&db_path).unwrap();
+
+        for store in [&created, &reopened, &read_only] {
+            let conn = store.connection();
+            let trusted: i64 = conn
+                .query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(trusted, 0, "schema stored in the file must not be trusted");
+            let cell_check: i64 = conn
+                .query_row("PRAGMA cell_size_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cell_check, 1);
+            // SQLITE_DBCONFIG_DEFENSIVE: writable_schema is silently refused.
+            let _ = conn.pragma_update(None, "writable_schema", "ON");
+            let tamper = conn.execute(
+                "UPDATE sqlite_master SET sql = sql WHERE name = 'organization'",
+                [],
+            );
+            assert!(tamper.is_err(), "direct sqlite_master writes must fail");
+        }
+    }
+
+    #[test]
     fn single_file_on_disk_persists_wal_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("yhdistys.kirja");
