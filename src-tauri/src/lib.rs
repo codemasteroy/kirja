@@ -34,7 +34,7 @@ use kirja_reports::{
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
@@ -46,6 +46,47 @@ pub struct AppState {
     pub approved_read_paths: Mutex<HashSet<PathBuf>>,
     /// Paths explicitly selected by the user via native save-file dialogs (`pick_save_file`).
     pub approved_write_paths: Mutex<HashSet<PathBuf>>,
+    /// Ledger the operating system asked the app to open (double-click / "Open with"),
+    /// waiting for the UI to collect it with `take_pending_open_path`.
+    pub pending_open_path: Mutex<Option<PathBuf>>,
+}
+
+/// Tells the UI that `pending_open_path` was set while the app was already running.
+const OPEN_REQUESTED_EVENT: &str = "kirja-open-requested";
+
+/// First existing `.kirja` file among paths handed over by the operating system.
+///
+/// Anything else is ignored: opening a path as a ledger switches SQLite to WAL mode, which must
+/// not happen to an unrelated database.
+fn first_ledger_path(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    paths
+        .into_iter()
+        // Resolve links first, so that the extension checked is that of the real file.
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .find(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kirja"))
+        })
+}
+
+/// Queue a ledger chosen by the user in the operating system's file manager. That choice is as
+/// explicit as the native file dialog, so the path is approved for reading.
+fn queue_os_open(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
+    let Some(path) = first_ledger_path(paths) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    approve_read_path(&state, &path);
+    if let Ok(mut guard) = state.pending_open_path.lock() {
+        *guard = Some(path);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    // Lost if the UI has not loaded yet; it also checks the queue once on startup.
+    let _ = app.emit(OPEN_REQUESTED_EVENT, ());
 }
 
 fn normalize_dialog_path(path: &Path) -> PathBuf {
@@ -698,6 +739,8 @@ fn create_ledger(
     .map_err(|e| e.to_string())?;
 
     approve_read_path(&state, &path);
+    // Same form as `open_ledger`, so that the UI recognizes the ledger when it is opened again.
+    let path = normalize_dialog_path(&path);
     {
         let mut guard = state
             .active_path
@@ -714,16 +757,25 @@ fn create_ledger(
 fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapshot, String> {
     let pb = require_approved_read_path(&state, &path)?;
     let store = LedgerStore::open(&pb).map_err(|e| e.to_string())?;
+    // Switch the active ledger only once the new one has loaded, so that a failed open leaves
+    // the backend on the ledger the UI still shows.
+    let snap = build_snapshot(&pb, &store, None)?;
     {
         let mut guard = state
             .active_path
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        *guard = Some(pb.clone());
+        *guard = Some(pb);
     }
-    let snap = build_snapshot(&pb, &store, None)?;
     set_current_fy_id(&state, snap.active_fiscal_year_id.clone());
     Ok(snap)
+}
+
+/// Path of the ledger the operating system asked to open, if any. Each request is returned once.
+#[tauri::command]
+fn take_pending_open_path(state: State<'_, AppState>) -> Option<String> {
+    let path = state.pending_open_path.lock().ok()?.take()?;
+    Some(path.display().to_string())
 }
 
 #[tauri::command]
@@ -2188,14 +2240,19 @@ async fn pick_directory(app: AppHandle, title: String) -> Result<Option<String>,
 }
 
 #[tauri::command]
-async fn ask_confirm(app: AppHandle, title: String, message: String) -> Result<bool, String> {
+async fn ask_confirm(
+    app: AppHandle,
+    title: String,
+    message: String,
+    confirm_label: String,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .message(&message)
             .title(&title)
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
-                "Lukitse pysyvästi".into(),
+                confirm_label,
                 "Peruuta".into(),
             ))
             .blocking_show()
@@ -2800,6 +2857,13 @@ pub fn run() {
             active_fy_id: Mutex::new(None),
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
+            pending_open_path: Mutex::new(None),
+        })
+        .setup(|app| {
+            // Windows and Linux pass a double-clicked file as an argument to a new process.
+            let args = std::env::args_os().skip(1).map(PathBuf::from);
+            queue_os_open(app.handle(), args);
+            Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("kirja-receipt", |ctx, request, responder| {
             if ctx.webview_label() != "main" {
@@ -2833,6 +2897,7 @@ pub fn run() {
             set_window_theme,
             create_ledger,
             open_ledger,
+            take_pending_open_path,
             get_ledger_snapshot,
             select_fiscal_year,
             start_new_fiscal_year,
@@ -2882,8 +2947,15 @@ pub fn run() {
             export_invoice_finvoice_cmd,
             preview_invoice_payment_codes,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running kirja desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while running kirja desktop application")
+        .run(|_app, _event| {
+            // macOS sends double-clicked files to the running app as an event instead.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                queue_os_open(_app, urls.iter().filter_map(|u| u.to_file_path().ok()));
+            }
+        });
 }
 
 #[cfg(test)]
@@ -2901,8 +2973,9 @@ mod tests {
 
     use super::{
         build_account_ledger, build_receipt_protocol_response, commit_staged_vouchers_in_store,
-        compute_account_summaries, import_camt_into_store, parse_receipt_protocol_path,
-        reverse_voucher_in_store, sanitize_disposition_filename, ReceiptProtocolTarget,
+        compute_account_summaries, first_ledger_path, import_camt_into_store,
+        parse_receipt_protocol_path, reverse_voucher_in_store, sanitize_disposition_filename,
+        ReceiptProtocolTarget,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -3008,6 +3081,40 @@ mod tests {
                 Some(imported.id.as_str())
             );
             assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn os_open_accepts_only_existing_ledger_files() {
+        let dir = tempdir().unwrap();
+        let ledger = dir.path().join("Yritys Ä 2026.KIRJA");
+        let other_db = dir.path().join("muu.sqlite");
+        let folder = dir.path().join("kansio.kirja");
+        std::fs::write(&ledger, b"x").unwrap();
+        std::fs::write(&other_db, b"x").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let missing = dir.path().join("puuttuu.kirja");
+
+        assert_eq!(
+            first_ledger_path([
+                "--flag".into(),
+                other_db.clone(),
+                folder.clone(),
+                missing.clone(),
+                ledger.clone(),
+            ]),
+            Some(std::fs::canonicalize(&ledger).unwrap())
+        );
+        assert_eq!(
+            first_ledger_path(["mcp".into(), other_db, folder, missing]),
+            None
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linkki.kirja");
+            std::os::unix::fs::symlink(dir.path().join("muu.sqlite"), &link).unwrap();
+            assert_eq!(first_ledger_path([link]), None);
         }
     }
 

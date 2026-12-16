@@ -1293,6 +1293,7 @@ async function submitVoucher(e) {
     const ok = await invoke("ask_confirm", {
       title: "Tallenna tyhjä muistiotosite",
       message: "Tositteella ei ole yhtään vientiriviä (0,00 €). Tallennetaanko se muistiotositteena kirjanpitoon?",
+      confirmLabel: "Tallenna pysyvästi",
     });
     if (!ok) return;
   }
@@ -2607,12 +2608,80 @@ async function openLedgerDialog() {
       extensions: ["kirja"],
     });
     if (!picked) return;
-    const snap = await invoke("open_ledger", { path: picked });
-    applySnapshot(snap);
-    showToast(`Avattiin '${fileBasename(picked)}'.`);
+    await switchLedger(picked);
   } catch (err) {
     showToast(String(err), true);
   }
+}
+
+// Input that belongs to the open ledger and is lost when another one is opened
+function hasUnsavedInput() {
+  const entryInputs = document.querySelectorAll(
+    "#v-desc, #v-ref, #v-lines-body input"
+  );
+  const invoiceEditor = $("invoice-editor-card");
+  return (
+    Boolean(editingDraftId) ||
+    pendingReceiptPaths.length > 0 ||
+    [...entryInputs].some((el) => el.value.trim()) ||
+    Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
+    $("csv-events-tbody").children.length > 0 ||
+    Boolean(tlkReviewState) ||
+    Boolean(
+      document.querySelector("dialog[open]:not(#about-dialog):not(#receipt-preview-dialog)")
+    )
+  );
+}
+
+async function switchLedger(path) {
+  // Already open: keep whatever the user is typing
+  if (snapshot && snapshot.file_path === path) return;
+  if (hasUnsavedInput()) {
+    const ok = await invoke("ask_confirm", {
+      title: "Avaa kirjanpito",
+      message: `Avataanko '${fileBasename(path)}'? Tallentamattomat syötöt menetetään.`,
+      confirmLabel: "Avaa",
+    });
+    if (!ok) return;
+  }
+  const snap = await invoke("open_ledger", { path });
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  closeInvoiceEditor();
+  $("csv-events-tbody").innerHTML = "";
+  $("csv-staging-section").classList.add("hidden");
+  // Without a target file, a Tappio review is committed to whichever ledger is active
+  tlkReviewState = null;
+  $("tlk-review-section").classList.add("hidden");
+  $("v-desc").value = "";
+  $("v-ref").value = "";
+  applySnapshot(snap);
+  showToast(`Avattiin '${fileBasename(path)}'.`);
+}
+
+// Ledgers double-clicked in the file manager, or opened with "Open with"
+let osOpenInFlight = false;
+async function openRequestedLedgers() {
+  if (osOpenInFlight) return;
+  osOpenInFlight = true;
+  try {
+    let path;
+    while ((path = await invoke("take_pending_open_path"))) {
+      try {
+        await switchLedger(path);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    }
+  } finally {
+    osOpenInFlight = false;
+  }
+}
+
+async function initOsFileOpen() {
+  if (!window.__TAURI__ || !window.__TAURI__.event) return;
+  // Listen first, so that no request falls between the startup check and the listener
+  await window.__TAURI__.event.listen("kirja-open-requested", openRequestedLedgers);
+  await openRequestedLedgers();
 }
 
 $("btn-open-ledger").addEventListener("click", openLedgerDialog);
@@ -4012,6 +4081,7 @@ $("btn-lock-fy").addEventListener("click", async () => {
     const ok = await invoke("ask_confirm", {
       title: "Lukitse tilikausi",
       message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
+      confirmLabel: "Lukitse pysyvästi",
     });
     if (!ok) return;
     await invoke("lock_fiscal_year", { fiscalYearId: fy.id });
@@ -4531,6 +4601,7 @@ function renderInvoices() {
         const ok = await invoke("ask_confirm", {
           title: "Poista laskuluonnos",
           message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
+          confirmLabel: "Poista",
         });
         if (!ok) return;
         const snap = await invoke("delete_invoice_draft", { invoiceId: inv.id });
@@ -4547,6 +4618,7 @@ function renderInvoices() {
         const ok = await invoke("ask_confirm", {
           title: "Luo hyvityslasku",
           message: `Luodaanko hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
+          confirmLabel: "Luo hyvityslasku",
         });
         if (!ok) return;
         const res = await invoke("create_credit_note_cmd", {
@@ -5009,3 +5081,4 @@ applyThemePreference(readSavedTheme(), false);
 loadAppInfo();
 initFiDateInputs();
 resetEntryLines();
+initOsFileOpen();

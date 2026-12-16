@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // Lossy: a double-clicked file may have a non-UTF-8 name, which `args()` would panic on.
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if args.get(1).map(String::as_str) == Some("mcp") {
         if let Err(err) = run_desktop_mcp(&args[2..]) {
             eprintln!("kirja-desktop mcp error: {err:#}");

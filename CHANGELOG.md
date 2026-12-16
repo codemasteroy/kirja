@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
+### Added
+- **Open `.kirja` Files from the File Manager (Desktop):** The installers now register `.kirja` files with kirja, so they open with a double-click or with *Open with* (*Avaa sovelluksessa*) on macOS, Windows and Linux (`.deb`). A file can also be given on the command line: `kirja-desktop yritys.kirja`. On macOS the running app switches to the opened ledger; on Windows and Linux it opens in a new window.
+
+### Fixed
+- **Switching Ledgers (Desktop):** Opening another ledger now asks first if there is unsaved input, and clears input that belonged to the previous ledger. If the new file cannot be loaded, the app stays on the ledger it was showing.
+- **Confirmation Buttons (Desktop):** Saving an empty memo voucher, deleting an invoice draft and creating a credit note no longer label their confirm button *Lukitse pysyvästi*; each button now names its own action.
+
 ## [0.6.0] - 2026-12-16
 
 ### Changed
