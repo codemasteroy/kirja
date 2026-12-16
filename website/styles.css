@@ -1136,6 +1136,15 @@ kbd,
   color: #8fa6be;
 }
 
+.footer-brand p a {
+  color: #cfe0f2;
+  font-weight: 500;
+}
+
+.footer-brand p a:hover {
+  color: #fff;
+}
+
 .footer-links {
   display: flex;
   flex-wrap: wrap;
