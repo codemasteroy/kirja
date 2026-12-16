@@ -1169,8 +1169,18 @@ fn reverse_voucher(
     custom_description: Option<String>,
 ) -> Result<Voucher, String> {
     let (_path, mut store) = open_active(&state)?;
+    reverse_voucher_in_store(&mut store, &voucher_id, reversal_date, custom_description)
+}
+
+fn reverse_voucher_in_store(
+    store: &mut LedgerStore,
+    voucher_id: &str,
+    reversal_date: NaiveDate,
+    custom_description: Option<String>,
+) -> Result<Voucher, String> {
+    // No explicit series: the ledger's single series, or `KO` in multi-series mode.
     store
-        .reverse_voucher(&voucher_id, reversal_date, Some("KO"), custom_description)
+        .reverse_voucher(voucher_id, reversal_date, None, custom_description)
         .map_err(|e| e.to_string())
 }
 
@@ -1570,7 +1580,27 @@ fn import_camt_file(
     let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
     let xml = String::from_utf8(raw)
         .map_err(|e| format!("CAMT.053-tiedosto ei ole kelvollista UTF-8:aa: {e}"))?;
-    let stmt = parse_camt053(&xml).map_err(|e| e.to_string())?;
+    import_camt_into_store(
+        &mut store,
+        &xml,
+        &fiscal_year_id,
+        &bank_account,
+        &default_contra,
+        &rules,
+        commit,
+    )
+}
+
+fn import_camt_into_store(
+    store: &mut LedgerStore,
+    xml: &str,
+    fiscal_year_id: &str,
+    bank_account: &str,
+    default_contra: &str,
+    rules: &[CamtMappingRule],
+    commit: bool,
+) -> Result<CamtPreviewSummary, String> {
+    let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
 
     let open_invoices = store.list_open_invoices(None).unwrap_or_default();
     let vat_map: HashMap<String, VatCode> = store
@@ -1582,12 +1612,13 @@ fn import_camt_file(
     let default_vat_acc = store
         .default_vat_payable_account()
         .unwrap_or_else(|_| "2939".to_string());
+    let series = store.default_series("PA").map_err(|e| e.to_string())?;
     let reconciled = stmt.to_voucher_drafts_with_invoices(
-        &fiscal_year_id,
-        "PA",
-        &bank_account,
-        &default_contra,
-        &rules,
+        fiscal_year_id,
+        &series,
+        bank_account,
+        default_contra,
+        rules,
         &open_invoices,
         &vat_map,
         &default_vat_acc,
@@ -2870,8 +2901,8 @@ mod tests {
 
     use super::{
         build_account_ledger, build_receipt_protocol_response, commit_staged_vouchers_in_store,
-        compute_account_summaries, parse_receipt_protocol_path, sanitize_disposition_filename,
-        ReceiptProtocolTarget,
+        compute_account_summaries, import_camt_into_store, parse_receipt_protocol_path,
+        reverse_voucher_in_store, sanitize_disposition_filename, ReceiptProtocolTarget,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -2934,6 +2965,50 @@ mod tests {
             ],
         };
         store.create_staged_voucher(input).unwrap().id
+    }
+
+    const CAMT_SAMPLE: &str = r#"<?xml version="1.0"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Acct><Id><IBAN>FI2112345600000785</IBAN></Id></Acct>
+<Ntry><Amt Ccy="EUR">29.90</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-07</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#;
+
+    /// Corrections and CAMT.053 imports must follow the ledger's series mode: new ledgers use a
+    /// single `MU` series and reject the multi-series defaults `KO` and `PA`.
+    #[test]
+    fn reversal_and_camt_import_follow_ledger_series_mode() {
+        for (single_series, expected_camt, expected_reversal) in
+            [("MU", "MU-0001", "MU-0002"), ("", "PA-0001", "KO-0001")]
+        {
+            let (mut store, fy_id) = make_test_store();
+            store
+                .update_organization(&kirja_core::OrganizationBillingUpdate {
+                    single_series_code: Some(single_series.to_string()),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            let summary =
+                import_camt_into_store(&mut store, CAMT_SAMPLE, &fy_id, "1910", "2990", &[], true)
+                    .expect("CAMT.053 import");
+            assert_eq!(summary.vouchers_committed, 1);
+            let imported = store.list_vouchers(&fy_id, None, None).unwrap().remove(0);
+            assert_eq!(imported.display_number(), expected_camt);
+
+            let reversal = reverse_voucher_in_store(
+                &mut store,
+                &imported.id,
+                NaiveDate::from_ymd_opt(2026, 2, 8).unwrap(),
+                None,
+            )
+            .expect("correcting voucher");
+            assert_eq!(reversal.display_number(), expected_reversal);
+            assert_eq!(
+                reversal.corrects_voucher_id.as_deref(),
+                Some(imported.id.as_str())
+            );
+            assert!(store.verify_integrity().unwrap().ok);
+        }
     }
 
     #[test]

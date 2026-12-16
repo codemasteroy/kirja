@@ -47,15 +47,16 @@ In **GitHub → Settings → Secrets and variables → Actions → Secrets**, ad
 *(Alternative notarization method: instead of `APPLE_API_*`, you may set `APPLE_ID`, `APPLE_PASSWORD` [app-specific password from appleid.apple.com], and `APPLE_TEAM_ID`.)*
 
 ### What CI Does Automatically
-1. Imports the `.p12` into a temporary runner keychain (deleted in `if: always()`).
-2. Builds, signs (`Hardened Runtime`), notarizes, and staples `kirja.app` and `kirja-macos-arm64.dmg`.
-3. Signs `kirja` (CLI) and `kirja-desktop` with `--options runtime --timestamp` and submits them to `xcrun notarytool` so Apple's servers record their notarization tickets before packing `kirja-macos-arm64.tar.gz`.
+1. Compiles the release binaries before any signing material is on the runner, so dependency build scripts cannot reach the keys.
+2. Imports the `.p12` into a temporary runner keychain (deleted in `if: always()`).
+3. Bundles, signs (`Hardened Runtime`), notarizes, and staples `kirja.app` and `kirja-macos-arm64.dmg`.
+4. Signs `kirja` (CLI) and `kirja-desktop` with `--options runtime --timestamp` and submits them to `xcrun notarytool` so Apple's servers record their notarization tickets before packing `kirja-macos-arm64.tar.gz`.
 
 ---
 
 ## 2. Windows Code Signing (Certum SimplySign Cloud HSM)
 
-Windows executables and installers are Authenticode-signed over HTTPS directly against Certum's SimplySign cloud HSM using the SHA-pinned action `IvanHanloth/super-simply-sign` (`v0.1.1`) with RFC 3161 timestamping (`http://time.certum.pl/`). No SimplySign Desktop GUI, USB token, or self-hosted runner is required.
+Windows executables and installers are Authenticode-signed over HTTPS directly against Certum's SimplySign cloud HSM using the SHA-pinned action `IvanHanloth/super-simply-sign` (`0.1.1`) with RFC 3161 timestamping (`http://time.certum.pl/`). No SimplySign Desktop GUI, USB token, or self-hosted runner is required.
 
 ### Certum SimplySign Setup
 1. Complete identity verification and activate your **Certum Open Source / Code Signing in the Cloud (SimplySign)** certificate (**RSA 4096**, SHA-256).
@@ -86,4 +87,4 @@ In **GitHub → Settings → Secrets and variables → Actions**:
 
 ### Testing Before a Tag Release
 1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to verify both macOS and Windows signing end-to-end.
-2. Push a version tag (e.g. `git tag v0.4.5 && git push origin v0.4.5`) to publish the signed GitHub Release.
+2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, `tauri.conf.json` and a non-empty section in `CHANGELOG.md`.

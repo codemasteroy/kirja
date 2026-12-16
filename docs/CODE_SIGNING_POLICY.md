@@ -9,6 +9,8 @@ Official Windows release binaries (`kirja.exe`, `kirja-desktop.exe`) and install
 - **Trusted Build Provenance:** All signed release artifacts are built and signed directly inside public **GitHub-hosted runners** via [.github/workflows/build.yml](../.github/workflows/build.yml).
 - **Privacy & Integrity Guarantee:** `kirja` is 100% local-first and offline. Signed releases do not collect telemetry, transmit user accounting data to external servers, bundle third-party installers, or include proprietary components.
 
+- **If signing fails:** The release workflow publishes the Windows files unsigned and logs a warning instead of blocking the release. Check a download with `Get-AuthenticodeSignature` (section 3).
+
 ## 2. macOS Code Signing & Notarization (Apple Developer ID)
 
 Official macOS release bundles (`kirja-macos-arm64.dmg` containing `kirja.app`) and standalone binaries (`kirja`, `kirja-desktop` in `kirja-macos-arm64.tar.gz`) are signed with an Apple **Developer ID Application** certificate with **Hardened Runtime** enabled and notarized via Apple's notary service (`xcrun notarytool`) in [.github/workflows/build.yml](../.github/workflows/build.yml).

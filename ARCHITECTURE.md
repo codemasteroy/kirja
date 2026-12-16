@@ -12,13 +12,13 @@ This document describes the technical architecture, crate boundaries, accounting
    - EUR amounts are normalized to 2 decimal places using Finnish commercial rounding (`MidpointAwayFromZero`) and persisted to SQLite as canonical `TEXT` (never `REAL`).
 
 2. **Double-Entry Zero-Sum Guarantee:**
-   - Every committed voucher (*tosite*) has at least 2 posting lines, strictly positive line amounts (`> 0`), active non-heading accounts, and satisfies:
+   - Every committed voucher (*tosite*) has either 0 lines (a memo, voided or placeholder voucher totalling 0.00 €, e.g. from a Tappio `.tlk` file) or at least 2 posting lines with strictly positive amounts (`> 0`) on active non-heading accounts, satisfying:
      $$\sum \text{Debit} = \sum \text{Credit} > 0$$
    - Voucher dates must fall within `[start_date, end_date]` of an `Open` fiscal year and outside every `Locked` VAT period.
 
 3. **Defense-in-Depth Immutability (*Muuttumattomuusvaatimus*):**
    - Committed vouchers, voucher lines, stored receipts, receipt links, locked fiscal years, locked VAT periods, and finalized invoices cannot be updated or deleted.
-   - Enforced at **both** the domain API boundary (`kirja-core` / `kirja-storage` exposes append-only commit & reversal operations) and the database layer (20 mandatory statutory SQLite triggers verified by `verify_integrity()`, plus 5 finalized-invoice immutability triggers = 25 triggers raising `ABORT`).
+   - Enforced at **both** the domain API boundary (`kirja-core` / `kirja-storage` expose append-only commit & reversal operations) and the database layer (20 mandatory statutory SQLite triggers verified by `verify_integrity()`, plus 5 finalized-invoice immutability triggers = 25 triggers raising `ABORT`).
    - Corrections must be booked as a separate reversing/adjusting voucher (*korjaustosite*) referencing `corrects_voucher_id` (or credit note for finalized invoices).
 
 4. **Single-File Portability & 100% Offline Execution:**
@@ -71,7 +71,7 @@ flowchart TD
 |---|---|---|---|
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v8), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v9), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
 | `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
@@ -84,8 +84,8 @@ flowchart TD
 
 ### Monetary & VAT Arithmetic (`money.rs`)
 - `round_eur(amount)` — rounds to 2 decimal places using `RoundingStrategy::MidpointAwayFromZero`.
-- `normalize_eur(amount)` — rejects values with more than 2 significant decimal places (`DomainError::ExcessivePrecision`) and normalizes scale to 2 (`10` -> `10.00`).
-- `parse_eur(raw)` — parses both dot and Finnish comma decimals, stripping spaces and `€`/`EUR` suffixes.
+- `normalize_eur(amount)` — rejects values beyond ±999 999 999 999,99 € (`DomainError::AmountOutOfRange`) or with more than 2 significant decimal places (`DomainError::ExcessivePrecision`) and normalizes scale to 2 (`10` -> `10.00`).
+- `parse_eur(raw)` — parses both dot and Finnish comma decimals, stripping spaces and `€`/`EUR` suffixes. Accepts plain decimals only (no exponents or `_` separators).
 - `compute_vat_from_net(net, rate_percent)` — computes rounded VAT from a net base.
 - `split_gross_to_net_and_vat(gross, rate_percent)` — computes `vat = round_eur(gross * rate / (100 + rate))` and `net = gross - vat`, guaranteeing `net + vat == gross` with zero rounding drift.
 
@@ -94,10 +94,10 @@ Unvalidated `VoucherDraft` values must pass `VoucherDraft::validate(&ValidationC
 - Non-empty description and ASCII alphanumeric `series_code` (1–8 chars, normalized uppercase).
 - Target `FiscalYear` is `Open` and `start_date <= entry_date <= end_date`.
 - `entry_date` does not fall within any `Locked` `PeriodLock` in `vat_periods`.
-- At least 2 lines; every line amount normalizes to `> 0`.
+- 0 lines or at least 2 lines (a single line is rejected); every line amount normalizes to `> 0`.
 - Every line `account_code` exists in `accounts`, `is_active == true`, and `is_heading == false`.
-- Every optional `vat_code` exists in `vat_codes`.
-- `total_debit == total_credit && total_debit > 0`.
+- Every optional `vat_code` exists in `vat_codes` and is active.
+- `total_debit == total_credit && total_debit > 0` (when the voucher has lines).
 
 ### Reversals (*Korjaustosite*)
 `Voucher::build_reversal_draft` creates a new `VoucherDraft` with every line's `Side` flipped (`Debit <-> Credit`), `vat_amount` negated, and `corrects_voucher_id = Some(original.id)`.
@@ -113,27 +113,36 @@ Every `.kirja` file is configured on open/create with:
 - `PRAGMA foreign_keys = ON`
 - `PRAGMA synchronous = FULL`
 
+A `.kirja` file may come from someone else, so its schema is treated as untrusted. Every connection also sets `trusted_schema = OFF`, `SQLITE_DBCONFIG_DEFENSIVE` and `cell_size_check = ON`. Read-only connections add `query_only = ON` and leave the journal mode unchanged.
+
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v8`).
-- `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
+- `schema_migrations` — tracks applied schema versions (currently `v9`).
+- `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer, bank name), `single_series_code` (v9, `NULL` = several series), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
 - `fiscal_years` — financial periods with `status` (`open` | `locked`) and `locked_at`.
 - `vat_periods` — VAT reporting period locks with stored `net_vat_payable`.
-- `voucher_series` — voucher types (`MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`, etc.).
+- `voucher_series` — voucher types (`MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`, etc.). See *Voucher Series Mode* below.
 - `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
 - `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed.
-- `contacts`, `invoices` & `invoice_lines` (v4–v6) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
+- `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
 
 ### Atomic Voucher Commits & Gapless Numbering
 `LedgerStore::commit_voucher`:
-1. Starts an exclusive write lock via `BEGIN IMMEDIATE`.
-2. Loads `ValidationContext` (fiscal year, accounts, VAT codes, VAT locks) from the active transaction and validates the `VoucherDraft`.
+1. Loads `ValidationContext` (fiscal year, accounts, VAT codes, VAT locks) and validates the `VoucherDraft`, the series and any `corrects_voucher_id`.
+2. Takes the write lock via `BEGIN IMMEDIATE` and checks the series mode, series and `corrects_voucher_id` again. The period-guard triggers re-check the fiscal year and VAT locks on insert.
 3. Allocates the next strictly monotonic voucher number:
    `SELECT COALESCE(MAX(voucher_number), 0) + 1 FROM vouchers WHERE fiscal_year_id = ?1 AND series_code = ?2`.
 4. Inserts the `vouchers` header and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
 5. Commits the transaction (or rolls back atomically on any domain or trigger failure).
+
+`commit_vouchers_batch` (Tappio imports) validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
+
+### Voucher Series Mode (schema v9)
+- **Single series (default for new ledgers):** `organization.single_series_code` is `MU`. Every voucher, including invoices, payments, year openings, reversals and imports, is numbered in that one series. A voucher or draft naming another series is rejected, never moved.
+- **Multi-series:** `single_series_code` is `NULL`. The built-in defaults are `MY` (invoices), `PA` (payments and bank imports), `TP` (year opening), `KO` (reversals) and `MU` (everything else). Ledgers created before v9 stay in this mode until switched.
+- Switching affects only later vouchers; existing vouchers are never renumbered.
 
 ### Immutability & Period-Guard Triggers
 All 20 mandatory statutory triggers in `REQUIRED_TRIGGERS` are created at migration time and verified (including canonical SQL body comparison to detect tampered triggers) by `verify_integrity()`:
@@ -155,14 +164,14 @@ Schema v4 adds 5 finalized-invoice immutability triggers (`25` triggers total in
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
-2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (explicitly configured or auto-selected from `2280` / `2250` / `2010`).
-3. Commits a balanced opening balance voucher (`TP-0001`, *Tilinavaus*) on the new fiscal year's `start_date`.
+2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2370`, `2010`, with a name-based fallback for custom charts).
+3. Commits a balanced opening balance voucher (*Tilinavaus*; `MU-0001` in a single-series ledger, `TP-0001` in multi-series mode) on the new fiscal year's `start_date`.
 
 ### Integrity Verification (`verify_integrity`)
 Runs a full audit covering:
 1. SQLite `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
 2. Presence and canonical SQL definition verification of all 20 `REQUIRED_TRIGGERS` in `sqlite_master`.
-3. Exact `Decimal` zero-sum check and positive line-amount check on every committed voucher.
+3. Exact `Decimal` zero-sum, line count, line numbering, amount, account and fiscal-year date checks on every committed voucher.
 4. Gapless monotonic voucher numbering (`1..=N`) per `(fiscal_year_id, series_code)`.
 5. Re-hashing every receipt `BLOB` with SHA-256 and verifying against `sha256_hex` and `byte_size`.
 
@@ -182,7 +191,7 @@ Also provides `default_vat_codes()` (including Finland's 25.5% general rate effe
 
 ## 6. Import Pipelines (`kirja-import`)
 
-All importers live in `kirja-import`, depend only on `kirja-core`, and emit `VoucherDraft` values that pass through the exact same validation and storage commit path as manual vouchers.
+All importers live in `kirja-import`, depend only on `kirja-core` among the workspace crates, and emit `VoucherDraft` values that pass through the exact same validation and storage commit path as manual vouchers.
 
 ```mermaid
 flowchart LR
@@ -196,19 +205,22 @@ flowchart LR
 ```
 
 ### Legacy Tappio `.tlk` (`tlk.rs`)
-- Decodes Windows-1252 bytes via `encoding_rs::WINDOWS_1252`.
+- Decodes Windows-1252 bytes via `encoding_rs::WINDOWS_1252` (valid UTF-8 files are also accepted).
 - Parses S-expression syntax supporting both classic flat account lists and authentic Tappio 0.22 nested `(account-map ...)` trees and `(event ...)` records.
 - Converts integer Euro cents to exact `Decimal` via `kirja_core::from_cents`.
+- `build_review_plan` lists every event with its projected voucher number for review and editing. Documents are sorted by date by default so numbering stays sequential.
+- Events that cannot be committed (single-line, unbalanced, out of range, unknown account) can be staged as `F8` drafts. The desktop review does this by default; the CLI skips them unless `--stage-invalid` is given.
 
 ### ISO 20022 `CAMT.053` XML (`camt053.rs`)
 - Streaming XML parser (`quick-xml`) supporting `camt.053.001.02` through `.08`.
 - Extracts IBAN, opening/closing balances (`OPBD`/`PRCD`/`CLBD`), booked `<Ntry>` entries (`CRDT`/`DBIT`), counterparty name/IBAN, structured Finnish reference numbers (*viitenumero* / `RF` creditor ref), and unstructured remittance info (`<Ustrd>`).
 - Applies optional case-insensitive `CamtMappingRule` keyword rules to classify contra accounts.
+- Skips and reports entries in other currencies or with more than 2 decimals. Rejects truncated files and files that bundle several accounts (IBANs).
 
 ### Configurable CSV Bank Statements (`csv_stmt.rs`)
 Inspired by Tappio's `import-statement` review workflow while supporting arbitrary bank CSV layouts:
 1. **Inspection (`inspect_csv_bytes`):** Strips optional UTF-8 BOM, falls back to Windows-1252 if non-UTF-8, auto-detects delimiter (`;`, `,`, `\t`) respecting RFC 4180 quotes, extracts headers and sample rows, and produces a `suggested_mapping` across Finnish and international bank header conventions.
-2. **Parsing (`parse_csv_statement_bytes`):** Uses user-selected `CsvColumnMapping` supporting either a single signed amount column or separate Debit/Credit columns (plus optional Direction column), flexible Finnish/ISO date formats (`DD.MM.YYYY`, `D.M.YYYY`, `YYYY-MM-DD`, `YYYY/MM/DD`, ISO timestamps), and exact `Decimal` parsing (comma/dot decimals, thousands separators, `€`/`EUR`, Unicode minus `−`, accounting parentheses). Unparseable or zero-amount rows (such as bank footer lines) are transparently recorded in `skipped_rows`.
+2. **Parsing (`parse_csv_statement_bytes`):** Uses user-selected `CsvColumnMapping` supporting either a single signed amount column or separate Debit/Credit columns (plus optional Direction column), flexible Finnish/ISO date formats (`DD.MM.YYYY`, `D.M.YYYY`, `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYYMMDD`, ISO timestamps), and exact `Decimal` parsing (comma/dot decimals, thousands separators, `€`/`EUR`, Unicode minus `−`, accounting parentheses). Amounts with more than 2 decimals are rejected, and files are limited to 1 024 columns and 500 000 rows. Unparseable or zero-amount rows (such as bank footer lines) are transparently recorded in `skipped_rows`.
 3. **Staging & VAT-Split Commit (`CsvStagingEvent`):** Stages each entry with editable date, gross amount, VAT %, source account (*Lähdetili* / Credit), target account (*Kohdetili* / Debit), VAT account (*ALV-tili*), description, and reference. When `vat_rate > 0`, `to_voucher_draft` splits gross into exact `(net, vat)` using `split_gross_to_net_and_vat`, tags the net line with the matching active `VatCode` (`ALV*` / `OSTO*`), and adds the VAT account line. Both CLI and desktop pre-validate the entire batch against `ValidationContext` before committing any voucher so partial batches are never written.
 
 ---
@@ -221,11 +233,14 @@ All 5 statutory reports compute directly from committed vouchers in `LedgerStore
 - **`build_paakirja`**: Per-account general ledger with running balances respecting each `AccountType::normal_side()`.
 - **`build_tuloslaskelma`**: Statutory income statement grouped by `ReportGroup` sections (operating profit, financial items, taxes, net profit).
 - **`build_tase`**: Statutory balance sheet (*Vastaavaa* vs. *Vastattavaa* including current-period profit) with explicit `is_balanced` check (`total_assets == total_equity_and_liabilities`).
-- **`build_alv_laskelma`**: Aggregates signed VAT bases and VAT amounts by `VatCode` (`Sales`, `Purchase`, `ReverseCharge`, `Exempt`) and computes `net_vat_payable` for Finnish OmaVero filing.
+- **`build_alv_laskelma`**: Aggregates signed VAT bases and VAT amounts by `VatCode` (`Sales`, `Purchase`, `ReverseCharge`, `Exempt`) and computes `net_vat_payable` for Finnish OmaVero filing. The sign comes from the posting side, not the stored `vat_amount`, so credit notes always reduce VAT.
 
-### Output Formats (`text.rs`, `typst_engine.rs`)
+### Output Formats (`text.rs`, `typst_engine.rs`, `export.rs`, `finvoice.rs`)
 - **Plain text** (`render_*_text`) — aligned monospace tables for terminal and desktop preview.
 - **JSON** (`generate_report_json`) — exact decimal strings for programmatic consumption.
+- **CSV** (`generate_vouchers_csv`) — *Päiväkirja* only, Excel-compatible.
+- **Audit package** (`generate_audit_package_zip`) — `.zip` with the five PDFs, JSON and CSV data, the integrity report, and all receipts with `SHA256SUMS.txt`.
+- **Finvoice 3.0 XML** (`generate_finvoice_xml`) — invoices and credit notes.
 - **Offline PDF** (`render_*_pdf`) — generates Typst markup and compiles it in-process using embedded `typst` + `typst-pdf` with bundled `typst-assets` fonts (implementing a minimal in-memory `typst::World`).
 
 ---
@@ -236,20 +251,22 @@ All 5 statutory reports compute directly from committed vouchers in `LedgerStore
 Built with `clap` derive subcommands: `init`, `voucher {add, reverse, list, pdf}`, `draft {add, list, show, commit, delete}`, `mcp`, `accounts`, `account {list, add, update}`, `receipt {attach, list, export}`, `org {show, update}`, `contact {list, add, update, delete}`, `invoice {list, show, create, finalize, pdf, finvoice, mark-paid, pay, receivables, credit, delete}`, `ref`, `import-csv`, `import-camt`, `import-tlk`, `new-period`, `lock-period`, `lock-vat`, `check`, `report`, and `export-audit`.
 
 ### Local MCP Server (`crates/kirja-mcp`)
-100% local `stdio` JSON-RPC server (`kirja mcp` / `kirja-desktop mcp`) with three permission modes: default staging-drafts mode (immutable statutory ledger is read-only; AI assistants can query exact `Decimal` reports and create staging voucher/invoice drafts), `--read-only` (opens SQLite with `query_only = ON`), and opt-in `--allow-direct-commit`. Irreversible period locks are never exposed over MCP.
+100% local `stdio` JSON-RPC server (`kirja mcp` / `kirja-desktop mcp`) with three permission modes: default staging-drafts mode (immutable statutory ledger is read-only; AI assistants can query exact `Decimal` reports and create staging voucher/invoice drafts and contacts), `--read-only` (opens SQLite with `query_only = ON`), and opt-in `--allow-direct-commit` (commits, reversals, receipt attachments, invoice finalization and payments, series mode). Local files are reachable only inside directories given with `--allow-dir`, and exports never overwrite an existing file. Irreversible period locks are never exposed over MCP.
 
 ### Desktop App (`src-tauri`)
 - **Backend (`src-tauri/src/lib.rs`):** Thin Tauri v2 command layer holding `AppState { active_path, active_fy_id }` behind `Mutex` guards. Opens `LedgerStore` per command and delegates all validation, decimal parsing, VAT math, invoicing, and persistence to the Rust crates.
-- **Frontend (`src-tauri/ui/`):** Zero-bundler vanilla HTML, CSS, and JavaScript (`index.html`, `styles.css`, `app.js`) designed for fast keyboard-driven bookkeeping (`F2`–`F9`, `Ctrl+Enter`, `Alt+N`, `Alt+B`, `<datalist>` account completion, light/dark/system themes). Raw decimal strings are forwarded to Rust for authoritative `Decimal` parsing and validation.
+- **Frontend (`src-tauri/ui/`):** Zero-bundler vanilla HTML, CSS, and JavaScript (`index.html`, `styles.css`, `app.js`) designed for fast keyboard-driven bookkeeping (`F2`–`F9`, `Ctrl+Enter`, `Alt+N`, `Alt+B`, `Ctrl+O`, `<datalist>` account completion, light/dark/system themes). Raw decimal strings are forwarded to Rust for authoritative `Decimal` parsing and validation.
 
 ---
 
 ## 9. CI, Verification & Release Builds
 
 - **Continuous Integration (`.github/workflows/ci.yml`):** Runs on every push to `main` and every pull request on `ubuntu-24.04`:
-  1. `cargo fmt --all -- --check`
-  2. `cargo check --workspace --all-targets`
-  3. `cargo clippy --workspace --all-targets -- -D warnings`
-  4. `cargo test --workspace`
-  5. `cargo run -p kirja-cli -- --help`
-- **Cross-Platform Binary & Installer Builds (`.github/workflows/build.yml`):** Triggered manually (`workflow_dispatch`) or on `v*` git tags to build platform installers (macOS `.dmg`, Windows NSIS `-setup.exe` & `.msi`, Linux `.deb`) and portable CLI+desktop archives (`.tar.gz` / `.zip`) plus `SHA256SUMS.txt` for Linux (`x86_64`), Windows (`x86_64`), and macOS (`arm64`).
+  1. Version parity between `Cargo.toml` and `src-tauri/tauri.conf.json`
+  2. `cargo fmt --all -- --check`
+  3. `cargo check --workspace --all-targets --locked`
+  4. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  5. `cargo test --workspace --locked`
+  6. `cargo run -p kirja-cli -- --help`
+- **Cross-Platform Binary & Installer Builds (`.github/workflows/build.yml`):** Triggered manually (`workflow_dispatch`) or on `v*` git tags to build platform installers (macOS `.dmg`, Windows NSIS `-setup.exe` & `.msi`, Linux `.deb`) and portable CLI+desktop archives (`.tar.gz` / `.zip`) plus `SHA256SUMS.txt` for Linux (`x86_64`), Windows (`x86_64`), and macOS (`arm64`). See [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md) for signing.
+- **Release PR (`.github/workflows/release.yml`):** Fallback for changes merged without a version bump; normally each PR runs `scripts/release.sh --prepare-only` itself. Triggered manually. Runs `scripts/release.sh --prepare-only` and opens a PR that promotes `[Unreleased]` and bumps the version. The tag is pushed by hand after merging.

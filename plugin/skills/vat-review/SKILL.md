@@ -50,6 +50,6 @@ Start with the result: whether the period looks ready, and `net_vat_payable` (po
 - **VAT summary** by code: base and VAT
 - **Not checked:** anything you could not verify
 
-Committed vouchers cannot be edited. A correction is a new voucher that references the original through `corrects_voucher_id`. If the user wants one, stage it with `create_staged_voucher`, series `KO` if available, for approval in F8. When reversing a line that has a VAT code, set its `vat_amount` to the opposite sign of the original.
+Committed vouchers cannot be edited. A correction is a new voucher that references the original through `corrects_voucher_id`. If the user wants one, stage it with `create_staged_voucher` for approval in F8. Leave out `series_code` when `organization.single_series_code` in the overview is set, because such a ledger rejects every other series. Otherwise use `KO` if available. When reversing a line that has a VAT code, set its `vat_amount` to the opposite sign of the original.
 
 This review does not replace an accountant's or the Tax Administration's view. Say so only where a finding depends on interpretation.

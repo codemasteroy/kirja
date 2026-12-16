@@ -1,17 +1,19 @@
 # kirja — Verkkosivusto
 
-Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. Ei Node-riippuvuuksia, ei ulkoisia fontteja, ei seurantaskriptejä.
+Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. Ei Node-riippuvuuksia, fontit omalla palvelimella (`assets/fonts/`, SIL OFL 1.1), ei seurantaskriptejä.
 
 ## Sivut
 
 | URL | Tiedosto | Sisältö |
 |---|---|---|
-| `/` | `index.html` | Esittely, kuvakaappaukset, takeet, ominaisuuksien nostot, UKK |
+| `/` | `index.html` | Esittely, kuvakaappaukset, takeet, ominaisuuksien nostot, soveltuvuus, UKK |
 | `/ominaisuudet` | `ominaisuudet.html` | Kaikki ominaisuudet, pikanäppäimet, takeet tarkemmin |
 | `/ai` | `ai.html` | MCP-palvelin, Claude-lisäosa, käyttötilat |
-| `/lataa` | `lataa.html` | Lataukset, allekirjoitus, CLI-pikaopas |
+| `/lataa` | `lataa.html` | Lataukset, ensimmäinen tosite, allekirjoitus, CLI-pikaopas |
 
 Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikissa neljässä. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`), kun muutat niitä.
+
+Sivusto esittelee ensisijaisesti työpöytäsovelluksen; komentorivi on sivuosassa (`/lataa#komentorivi`). Etusivun päiväkirjan luvut ovat `kirja report --type paivakirja` -tulosteesta keksitylle yritykselle (tammikuu, sama aineisto kuin kuvakaappauksissa). Jos muutat niitä, tuota raportti uudelleen. `journal-voucher.png` ja `draft-review.png` on rajattu kuvista `02-journal.png` ja `05-drafts-mcp.png`.
 
 ## Paikallinen esikatselu
 
