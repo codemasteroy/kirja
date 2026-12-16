@@ -14,7 +14,7 @@
 
 ## Key Features
 
-- **Finnish Chart-of-Accounts Templates & Interactive Account Ledger:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), housing companies (*Asunto-osakeyhtiö*), and rental property bookkeeping (*Vuokraustoiminta*), plus standard Finnish VAT codes (`25.5%`, `14%`, `10%`, legacy `24%`, `0%`, EU reverse charge), live per-account balances & posting counts, and instant drill-down into each account's chronological records and running balance (`F4`).
+- **Finnish Chart-of-Accounts Templates & Interactive Account Ledger:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), housing companies (*Asunto-osakeyhtiö*), and rental property bookkeeping (*Vuokraustoiminta*), plus standard Finnish VAT codes (`25.5%`, `13.5%`, `10%`, legacy `24%` and `14%`, `0%`, EU reverse charge), live per-account balances & posting counts, and instant drill-down into each account's chronological records and running balance (`F4`).
 - **Multi-Period Accounting:** Create new fiscal years (*tilikausi*) in the same `.kirja` file with automatic closing balance and profit/loss carry-forward (*tilinavaus* `TP-0001`), plus irreversible fiscal year and VAT period locks.
 - **Bank Statement & Legacy Importers:**
   - **Configurable CSV Bank Statements:** Works with any bank's CSV format (OP, Nordea, S-Pankki, Danske, Holvi, Wise, etc.) with UTF-8 / Windows-1252 detection, delimiter auto-detection (`;`, `,`, `\t`), dynamic column header selection, optional VAT splitting, and a Tappio-inspired interactive review/edit table before committing.

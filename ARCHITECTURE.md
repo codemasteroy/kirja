@@ -71,7 +71,7 @@ flowchart TD
 |---|---|---|---|
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v6), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v8), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
 | `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
@@ -114,7 +114,7 @@ Every `.kirja` file is configured on open/create with:
 - `PRAGMA synchronous = FULL`
 
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v6`).
+- `schema_migrations` — tracks applied schema versions (currently `v8`).
 - `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
@@ -176,7 +176,7 @@ Provides offline embedded Finnish charts of accounts aligned with *Kirjanpitoase
 - **`AsuntoOy`**: Housing companies (*Asunto-osakeyhtiö*).
 - **`Vuokraustoiminta`**: Rental property bookkeeping.
 
-Also provides `default_vat_codes()` (including Finland's 25.5% general rate effective 1 Sep 2024 alongside 14%, 10%, legacy 24%, 0%, and EU reverse charge) and `default_voucher_series()`.
+Also provides `default_vat_codes()` (including Finland's 25.5% general rate effective 1 Sep 2024 alongside the 13.5% reduced rate effective 1 Jan 2026, 10%, legacy 24% and 14%, 0%, and EU reverse charge) and `default_voucher_series()`.
 
 ---
 

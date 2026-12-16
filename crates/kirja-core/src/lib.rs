@@ -483,4 +483,23 @@ mod tests {
             Err(DomainError::SelfParentAccount(_))
         ));
     }
+
+    #[test]
+    fn vat_direction_signs_amounts_by_posting_side() {
+        for (direction, normal) in [
+            (VatDirection::Sales, Side::Credit),
+            (VatDirection::Exempt, Side::Credit),
+            (VatDirection::Purchase, Side::Debit),
+            (VatDirection::ReverseCharge, Side::Debit),
+        ] {
+            assert_eq!(direction.normal_side(), normal);
+            for raw in ["2.55", "-2.55"] {
+                assert_eq!(direction.signed_amount(normal, dec(raw)), dec("2.55"));
+                assert_eq!(
+                    direction.signed_amount(normal.opposite(), dec(raw)),
+                    dec("-2.55")
+                );
+            }
+        }
+    }
 }

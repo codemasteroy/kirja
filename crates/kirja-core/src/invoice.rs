@@ -1249,7 +1249,13 @@ impl Invoice {
             .with_description(item.description.clone());
 
             if let Some(ref vc) = item.vat_code {
-                rev_line = rev_line.with_vat(vc.clone(), item.vat_rate, item.line_vat);
+                // A credit note reduces reported sales VAT, so its VAT amount is negative.
+                let line_vat = if is_credit_note {
+                    -item.line_vat
+                } else {
+                    item.line_vat
+                };
+                rev_line = rev_line.with_vat(vc.clone(), item.vat_rate, line_vat);
             }
             lines.push(rev_line);
 

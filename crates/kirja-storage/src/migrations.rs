@@ -649,7 +649,17 @@ fn add_column_if_missing(
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 7;
+const MIGRATION_V8: &str = r#"
+INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
+SELECT 'ALV135', 'Kotimaan myynti 13,5 % (alennettu verokanta)', '13.5', direction, vat_account_code, 1
+FROM vat_codes WHERE code = 'ALV14';
+
+INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
+SELECT 'OSTO135', 'Kotimaan vähennettävä osto 13,5 %', '13.5', direction, vat_account_code, 1
+FROM vat_codes WHERE code = 'OSTO14';
+"#;
+
+pub const LATEST_SCHEMA_VERSION: i64 = 8;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -804,6 +814,25 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v7_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    // Schema version 8: 13.5 % reduced VAT rate (effective 1 Jan 2026) for existing ledgers.
+    // Each code copies the VAT account of its 14 % predecessor. New ledgers have no VAT codes
+    // yet at this point and receive the full set from `default_vat_codes()` instead.
+    let v8_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 8)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v8_applied {
+        conn.execute_batch(MIGRATION_V8)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }

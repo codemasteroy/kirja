@@ -691,18 +691,14 @@ pub fn build_alv_laskelma(
                 .entry(code.clone())
                 .or_insert((Decimal::ZERO, Decimal::ZERO));
 
-            // Sign of base follows normal posting side of the VAT direction:
-            // Sales/Exempt: Credit = positive, Debit = reversal/credit note (-)
-            // Purchase/ReverseCharge: Debit = positive, Credit = reversal/credit note (-)
-            let signed_base = match (vc.direction, l.side) {
-                (VatDirection::Sales | VatDirection::Exempt, Side::Credit) => l.amount,
-                (VatDirection::Sales | VatDirection::Exempt, Side::Debit) => -l.amount,
-                (VatDirection::Purchase | VatDirection::ReverseCharge, Side::Debit) => l.amount,
-                (VatDirection::Purchase | VatDirection::ReverseCharge, Side::Credit) => -l.amount,
-            };
-            let signed_vat = l
+            // Base and VAT both take their sign from the posting side, so credit notes reduce
+            // both. Vouchers committed by kirja <= 0.4.5 may carry a positive `vat_amount` on
+            // such lines and are immutable, so the stored sign is deliberately not trusted.
+            let signed_base = vc.direction.signed_amount(l.side, l.amount);
+            let vat_amount = l
                 .vat_amount
-                .unwrap_or_else(|| kirja_core::compute_vat_from_net(signed_base, vc.rate));
+                .unwrap_or_else(|| kirja_core::compute_vat_from_net(l.amount, vc.rate));
+            let signed_vat = vc.direction.signed_amount(l.side, vat_amount);
 
             entry.0 = checked_add(entry.0, signed_base)?;
             entry.1 = checked_add(entry.1, signed_vat)?;

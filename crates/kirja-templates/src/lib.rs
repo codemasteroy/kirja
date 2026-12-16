@@ -22,7 +22,7 @@ pub fn accounts_for_template(kind: TemplateKind) -> Vec<Account> {
 }
 
 /// Standard Finnish VAT codes including the current 25.5% general rate (effective 1 Sep 2024),
-/// reduced 14% and 10% rates, legacy 24% rate, EU reverse charge, and tax-exempt codes.
+/// reduced 13.5% (effective 1 Jan 2026) and 10% rates, legacy 24% and 14% rates, EU reverse charge, and tax-exempt codes.
 pub fn default_vat_codes() -> Vec<VatCode> {
     let d = |s: &str| Decimal::from_str(s).expect("valid decimal constant");
     vec![
@@ -35,8 +35,16 @@ pub fn default_vat_codes() -> Vec<VatCode> {
             is_active: true,
         },
         VatCode {
+            code: "ALV135".into(),
+            description: "Kotimaan myynti 13,5 % (alennettu verokanta)".into(),
+            rate: d("13.5"),
+            direction: VatDirection::Sales,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
             code: "ALV14".into(),
-            description: "Kotimaan myynti 14 % (alennettu verokanta)".into(),
+            description: "Kotimaan myynti 14 % (historiallinen alennettu verokanta)".into(),
             rate: d("14.0"),
             direction: VatDirection::Sales,
             vat_account_code: Some("2939".into()),
@@ -75,8 +83,16 @@ pub fn default_vat_codes() -> Vec<VatCode> {
             is_active: true,
         },
         VatCode {
+            code: "OSTO135".into(),
+            description: "Kotimaan vähennettävä osto 13,5 %".into(),
+            rate: d("13.5"),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        },
+        VatCode {
             code: "OSTO14".into(),
-            description: "Kotimaan vähennettävä osto 14 %".into(),
+            description: "Kotimaan vähennettävä osto 14 % (historiallinen)".into(),
             rate: d("14.0"),
             direction: VatDirection::Purchase,
             vat_account_code: Some("1763".into()),

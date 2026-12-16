@@ -296,7 +296,7 @@ impl McpServer {
             },
             "instructions": format!(
                 "kirja is a Finnish double-entry bookkeeping system compliant with Kirjanpitolaki 1336/1997. \
-                 Always use exact decimal strings for EUR amounts (e.g. \"125.50\", never floats) and call `compute_vat` for Finnish VAT splits (25.5%, 14%, 10%). \
+                 Always use exact decimal strings for EUR amounts (e.g. \"125.50\", never floats) and call `compute_vat` for Finnish VAT splits (25.5%, 13.5%, 10%; the reduced rate was 14% until 31 Dec 2025). \
                  PDF/JPEG/PNG receipts (kuitit) can be uploaded directly via `attach_staged_receipt` or inline in `create_staged_voucher` / `update_staged_voucher` using `filename` + `content_base64` (no --allow-dir required), or via `file_path` when --allow-dir is configured. \
                  Committed vouchers are strictly immutable and cannot be edited or deleted. {mode_note}"
             )
@@ -465,7 +465,7 @@ impl McpServer {
                     "type": "object",
                     "properties": {
                         "amount": { "type": "string", "description": "Monetary EUR string (e.g. \"125.50\" or \"125,50\")." },
-                        "vat_rate": { "type": "string", "description": "VAT percentage (e.g. \"25.5\", \"14\", \"10\", \"0\")." },
+                        "vat_rate": { "type": "string", "description": "VAT percentage (e.g. \"25.5\", \"13.5\", \"10\", \"0\")." },
                         "mode": { "type": "string", "enum": ["from_gross", "from_net"], "description": "Whether 'amount' is VAT-inclusive (from_gross, default) or VAT-exclusive (from_net)." }
                     },
                     "required": ["amount", "vat_rate"],
@@ -2373,24 +2373,26 @@ fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<Vouche
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let matched_vat = vat_code
+            .as_deref()
+            .and_then(|code| vat_codes.iter().find(|vc| vc.code == code));
+
         let vat_rate = match parsed.vat_rate.filter(|s| !s.trim().is_empty()) {
             Some(s) => Some(
                 Decimal::from_str(&s.trim().replace(',', "."))
                     .map_err(|e| anyhow!("invalid vat_rate '{s}' on line {}: {e}", idx + 1))?,
             ),
-            None => vat_code.as_deref().and_then(|code| {
-                vat_codes
-                    .iter()
-                    .find(|vc| vc.code == code)
-                    .map(|vc| vc.rate)
-            }),
+            None => matched_vat.map(|vc| vc.rate),
         };
 
         let vat_amount = match parsed.vat_amount.filter(|s| !s.trim().is_empty()) {
             Some(s) => Some(normalize_eur(parse_eur(&s).map_err(|e| {
                 anyhow!("invalid vat_amount '{s}' on line {}: {e}", idx + 1)
             })?)?),
-            None => vat_rate.map(|r| compute_vat_from_net(amount, r)),
+            None => vat_rate.map(|r| {
+                let vat = compute_vat_from_net(amount, r);
+                matched_vat.map_or(vat, |vc| vc.direction.signed_amount(side, vat))
+            }),
         };
 
         out.push(VoucherLineDraft {
@@ -2602,7 +2604,7 @@ fn line_item_schema() -> Value {
             "description": { "type": "string" },
             "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\")." },
             "vat_rate": { "type": "string", "description": "Optional VAT rate percent (auto-filled from vat_code if omitted)." },
-            "vat_amount": { "type": "string", "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted)." }
+            "vat_amount": { "type": "string", "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side)." }
         },
         "required": ["account_code", "side", "amount"],
         "additionalProperties": false
@@ -2653,7 +2655,7 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV14\", \"ALV0\")." },
+                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\")." },
                         "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
@@ -3887,5 +3889,54 @@ mod tests {
             }),
         );
         assert_eq!(overwrite_res["isError"], true);
+    }
+
+    #[test]
+    fn mcp_auto_filled_vat_is_negative_on_credit_notes_and_supports_reduced_rate() {
+        let (_dir, db) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: vec![],
+        });
+        let mut vat_of = |id: i64, side: &str, other: &str, vat_amount: Option<&str>| {
+            let mut base = json!({
+                "account_code": "4010", "side": side, "amount": "100.00", "vat_code": "OSTO135"
+            });
+            if let Some(v) = vat_amount {
+                base["vat_amount"] = json!(v);
+            }
+            let result = call_tool(
+                &mut server,
+                id,
+                "create_staged_voucher",
+                json!({
+                    "entry_date": "2026-03-05",
+                    "description": "Ruokaostos",
+                    "lines": [
+                        base,
+                        { "account_code": "1763", "side": side, "amount": "13.50" },
+                        { "account_code": "1910", "side": other, "amount": "113.50" }
+                    ]
+                }),
+            );
+            let payload: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["validation"]["valid"], json!(true));
+            let raw = payload["staged_voucher"]["lines"][0]["vat_amount"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            Decimal::from_str(&raw).unwrap()
+        };
+        let expected = Decimal::new(1350, 2);
+        assert_eq!(vat_of(1, "debit", "credit", None), expected);
+        assert_eq!(vat_of(2, "credit", "debit", None), -expected);
+        // An explicit amount is passed through unchanged.
+        assert_eq!(
+            vat_of(3, "credit", "debit", Some("-13.49")),
+            Decimal::new(-1349, 2)
+        );
     }
 }

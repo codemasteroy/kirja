@@ -1138,7 +1138,11 @@ function collectEntryFormLines() {
       if (vc) {
         vat_rate = vc.rate;
         const vatCents = computeVatCentsExact(cents, vc.rate);
-        vat_amount = centsToDecimalString(vatCents);
+        // Credit notes and refunds are posted opposite to the VAT code's normal side and reduce
+        // reported VAT (matches kirja_core::VatDirection::signed_amount).
+        const normalSide = ["purchase", "reverse_charge"].includes(vc.direction) ? "debit" : "credit";
+        const absAmount = centsToDecimalString(vatCents);
+        vat_amount = side !== normalSide && vatCents > 0 ? `-${absAmount}` : absAmount;
       }
     }
     lines.push({

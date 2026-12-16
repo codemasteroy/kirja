@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **13.5% Reduced VAT Rate (Schema v8):** Added `ALV135` (sales) and `OSTO135` (purchases) for the reduced rate that replaced 14% on 1 January 2026. Existing `.kirja` files receive both codes automatically when opened for writing; `ALV14` and `OSTO14` remain for supplies made before 2026. New *Liikekirjuri* ledgers use 13.5% on accounts `3010` and `4010`; in existing ledgers, update those accounts' name and default VAT code yourself. Also supported in Tappio `.tlk` import and the CSV import rate list.
+
+### Fixed
+- **Credit Notes in *ALV-laskelma*:** VAT on credit notes and refunds was added to the VAT totals instead of subtracted when the voucher was created through invoicing (`F9`), the desktop voucher form, `kirja voucher add` / `kirja draft add` without an explicit VAT amount, or MCP. New vouchers now store a negative VAT amount, and *ALV-laskelma* takes the sign from the posting side, so **vouchers already committed are also reported correctly**. Account balances were never affected. If you filed a VAT return from *ALV-laskelma* for a period containing credit notes, compare it with the recalculated report.
+
 ## [0.4.5] - 2026-12-16
 
 ### Changed
