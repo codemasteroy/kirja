@@ -2590,8 +2590,18 @@ $("new-ledger-form").addEventListener("submit", async (e) => {
       fy_start: requireDateInputIso($("nl-fy-start"), "tilikauden alkupäivä"),
       fy_end: requireDateInputIso($("nl-fy-end"), "tilikauden loppupäivä"),
     };
+    // The new ledger replaces the open one, so its pending input is dropped too
+    if (hasUnsavedInput("new-ledger-dialog")) {
+      const ok = await invoke("ask_confirm", {
+        title: "Uusi kirjanpito",
+        message: "Luodaanko uusi kirjanpito? Tallentamattomat syötöt menetetään.",
+        confirmLabel: "Luo",
+      });
+      if (!ok) return;
+    }
     const snap = await invoke("create_ledger", { req });
     $("new-ledger-dialog").close();
+    resetLedgerInput();
     applySnapshot(snap);
     showToast(`Kirjanpitotiedosto '${req.path}' luotu.`);
   } catch (err) {
@@ -2615,7 +2625,7 @@ async function openLedgerDialog() {
 }
 
 // Input that belongs to the open ledger and is lost when another one is opened
-function hasUnsavedInput() {
+function hasUnsavedInput(ignoredDialogId = "") {
   const entryInputs = document.querySelectorAll(
     "#v-desc, #v-ref, #v-lines-body input"
   );
@@ -2627,10 +2637,24 @@ function hasUnsavedInput() {
     Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
     $("csv-events-tbody").children.length > 0 ||
     Boolean(tlkReviewState) ||
-    Boolean(
-      document.querySelector("dialog[open]:not(#about-dialog):not(#receipt-preview-dialog)")
-    )
+    [
+      ...document.querySelectorAll(
+        "dialog[open]:not(#about-dialog):not(#receipt-preview-dialog)"
+      ),
+    ].some((d) => d.id !== ignoredDialogId)
   );
+}
+
+// Forget input that belonged to the previous ledger. Without a target file, a Tappio review
+// is committed to whichever ledger is active.
+function resetLedgerInput() {
+  closeInvoiceEditor();
+  $("csv-events-tbody").innerHTML = "";
+  $("csv-staging-section").classList.add("hidden");
+  tlkReviewState = null;
+  $("tlk-review-section").classList.add("hidden");
+  $("v-desc").value = "";
+  $("v-ref").value = "";
 }
 
 async function switchLedger(path) {
@@ -2646,32 +2670,33 @@ async function switchLedger(path) {
   }
   const snap = await invoke("open_ledger", { path });
   document.querySelectorAll("dialog[open]").forEach((d) => d.close());
-  closeInvoiceEditor();
-  $("csv-events-tbody").innerHTML = "";
-  $("csv-staging-section").classList.add("hidden");
-  // Without a target file, a Tappio review is committed to whichever ledger is active
-  tlkReviewState = null;
-  $("tlk-review-section").classList.add("hidden");
-  $("v-desc").value = "";
-  $("v-ref").value = "";
+  resetLedgerInput();
   applySnapshot(snap);
   showToast(`Avattiin '${fileBasename(path)}'.`);
 }
 
 // Ledgers double-clicked in the file manager, or opened with "Open with"
 let osOpenInFlight = false;
+let osOpenRerun = false;
 async function openRequestedLedgers() {
-  if (osOpenInFlight) return;
+  if (osOpenInFlight) {
+    // A request that arrives while the queue is being emptied must not be lost
+    osOpenRerun = true;
+    return;
+  }
   osOpenInFlight = true;
   try {
-    let path;
-    while ((path = await invoke("take_pending_open_path"))) {
-      try {
-        await switchLedger(path);
-      } catch (err) {
-        showToast(String(err), true);
+    do {
+      osOpenRerun = false;
+      let path;
+      while ((path = await invoke("take_pending_open_path"))) {
+        try {
+          await switchLedger(path);
+        } catch (err) {
+          showToast(String(err), true);
+        }
       }
-    }
+    } while (osOpenRerun);
   } finally {
     osOpenInFlight = false;
   }

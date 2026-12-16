@@ -64,10 +64,26 @@ fn first_ledger_path(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf
         // Resolve links first, so that the extension checked is that of the real file.
         .filter_map(|p| std::fs::canonicalize(p).ok())
         .find(|p| {
-            p.is_file()
+            // The UI gets the path as text, so a name that is not valid Unicode could not be
+            // matched against the approved path again.
+            p.to_str().is_some()
+                && p.is_file()
                 && p.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("kirja"))
         })
+}
+
+/// A command-line argument as a path. Some Linux file managers pass `file://` URIs, not paths.
+fn arg_to_path(arg: std::ffi::OsString) -> PathBuf {
+    if let Some(url) = arg
+        .to_str()
+        .filter(|a| a.starts_with("file:"))
+        .and_then(|a| tauri::Url::parse(a).ok())
+        .and_then(|u| u.to_file_path().ok())
+    {
+        return url;
+    }
+    PathBuf::from(arg)
 }
 
 /// Queue a ledger chosen by the user in the operating system's file manager. That choice is as
@@ -2861,7 +2877,7 @@ pub fn run() {
         })
         .setup(|app| {
             // Windows and Linux pass a double-clicked file as an argument to a new process.
-            let args = std::env::args_os().skip(1).map(PathBuf::from);
+            let args = std::env::args_os().skip(1).map(arg_to_path);
             queue_os_open(app.handle(), args);
             Ok(())
         })
@@ -2972,10 +2988,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        build_account_ledger, build_receipt_protocol_response, commit_staged_vouchers_in_store,
-        compute_account_summaries, first_ledger_path, import_camt_into_store,
-        parse_receipt_protocol_path, reverse_voucher_in_store, sanitize_disposition_filename,
-        ReceiptProtocolTarget,
+        arg_to_path, build_account_ledger, build_receipt_protocol_response,
+        commit_staged_vouchers_in_store, compute_account_summaries, first_ledger_path,
+        import_camt_into_store, parse_receipt_protocol_path, reverse_voucher_in_store,
+        sanitize_disposition_filename, ReceiptProtocolTarget,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -3116,6 +3132,20 @@ mod tests {
             std::os::unix::fs::symlink(dir.path().join("muu.sqlite"), &link).unwrap();
             assert_eq!(first_ledger_path([link]), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_open_arguments_may_be_file_uris() {
+        let dir = tempdir().unwrap();
+        let ledger = dir.path().join("Yritys Ä.kirja");
+        std::fs::write(&ledger, b"x").unwrap();
+        let uri = tauri::Url::from_file_path(&ledger).unwrap().to_string();
+        assert!(uri.contains("%20"));
+
+        assert_eq!(arg_to_path(uri.into()), ledger);
+        assert_eq!(arg_to_path(ledger.clone().into_os_string()), ledger);
+        assert_eq!(arg_to_path("--flag".into()), PathBuf::from("--flag"));
     }
 
     #[test]
