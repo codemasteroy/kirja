@@ -1,0 +1,55 @@
+---
+name: vat-review
+description: Check a kirja VAT period for errors before it is filed in OmaVero or locked, covering wrong rates, missing VAT codes or receipts, unapproved drafts and mismatched VAT accounts. Use when the user asks to check, review or prepare VAT (tarkista alv, alv-ilmoitus, kausiveroilmoitus) in their kirja ledger.
+---
+
+# Review a VAT period
+
+Find what would make the VAT return wrong while it can still be fixed cheaply. This is a read-only review: create drafts only if the user asks after seeing the findings. kirja does not file returns, and you cannot lock periods; the user does both.
+
+If no kirja tools are available, say that the kirja MCP server is not connected and stop. In Claude Desktop chat it has to be added separately from the plugin: kirja's F8 tab generates the configuration.
+
+## 1. Set the period
+
+Call `get_ledger_overview`. Confirm the organization, its VAT registration, and the exact start and end dates. If the user gave no period, propose the earliest unlocked one that has ended. VAT periods can be a month, a quarter or a year, so ask if the ledger does not show which.
+
+If the period is locked, say so: corrections then go into an open period.
+
+## 2. Collect
+
+- `get_report` with `report_type: "alv"` for the period
+- `get_report` with `report_type: "paakirja"` for the period
+- `list_vouchers` for the period with `limit: 500`. If `returned` is lower than `total_matching`, split the dates and repeat until you have all of them.
+- `list_staged_vouchers`, `list_vat_codes`, `list_accounts` and `check_integrity`
+
+## 3. Check
+
+1. **Integrity.** Any failure comes first in the report.
+2. **Pending drafts** dated in the period. They are missing from the VAT figures until approved.
+3. **Report against VAT accounts.** Compare the period's movements, not closing balances:
+   - Sales and reverse-charge VAT against the net credit on the VAT payable account.
+   - Deductible VAT against the net debit on the VAT receivable account.
+   - Leave out vouchers that settle or transfer earlier VAT. Trace every other difference to specific vouchers.
+4. **Base against VAT per row.** `tax_base` × `rate` should match `vat_amount` to within rounding of a cent or so per line. A larger gap usually has one of these causes:
+   - In kirja 0.4.5 and earlier, a credit note whose line has a positive `vat_amount`. A line posted opposite to its code's normal side (credit for purchases, debit for sales) reduces VAT, but those versions add it. Newer versions report such lines correctly whatever the stored sign, so suggest updating kirja rather than a correcting voucher.
+   - A line whose `vat_rate` differs from its code's rate.
+5. **Rates by date.** The general rate is 25.5% since 1 September 2024 (24% before). The reduced rate is 13.5% since 1 January 2026 (14% before). Newspapers and magazines are 10%. Flag 14% or `ALV14`/`OSTO14` lines dated 2026 or later. They can be right, because the rate follows delivery, completion or advance payment and not the invoice date, so call them "to check". kirja 0.4.5 and earlier have no 13.5% code, so genuine 13.5% items may sit under a 14% code; for sales, tell the user which row to report at 13.5%. Source: https://www.vero.fi/en/businesses-and-corporations/taxes-and-charges/vat/rates-of-vat/
+6. **Missing codes.** Sales or purchases with a posting on a VAT account but no VAT code, and codes with no matching VAT posting. The report ignores lines without a code.
+7. **Missing receipts** on vouchers that deduct VAT.
+8. **Deductions worth a look.** Entertainment (*edustus*), passenger cars, and foreign sellers booked with a domestic code.
+9. **Possible duplicates.** Same amount and seller close together.
+
+Use the exact figures the tools return. Do arithmetic in decimals and show it where a conclusion depends on it.
+
+## 4. Report
+
+Start with the result: whether the period looks ready, and `net_vat_payable` (positive means payable, negative means refundable). Then give:
+
+- **Fix before filing:** voucher number, what is wrong, the effect in euros, and the suggested correction
+- **Check:** items only the user can judge
+- **VAT summary** by code: base and VAT
+- **Not checked:** anything you could not verify
+
+Committed vouchers cannot be edited. A correction is a new voucher that references the original through `corrects_voucher_id`. If the user wants one, stage it with `create_staged_voucher`, series `KO` if available, for approval in F8. When reversing a line that has a VAT code, set its `vat_amount` to the opposite sign of the original.
+
+This review does not replace an accountant's or the Tax Administration's view. Say so only where a finding depends on interpretation.

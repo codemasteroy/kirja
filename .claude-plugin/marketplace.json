@@ -1,0 +1,12 @@
+{
+  "name": "kirja",
+  "owner": { "name": "codemasteroy", "url": "https://github.com/codemasteroy" },
+  "description": "Claude plugin for kirja, the local-first Finnish double-entry bookkeeping system",
+  "plugins": [
+    {
+      "name": "kirja",
+      "source": "./plugin",
+      "description": "Book receipts as reviewable drafts and check VAT periods in a local .kirja ledger"
+    }
+  ]
+}
