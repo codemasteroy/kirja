@@ -121,6 +121,8 @@ Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <fi
 
 Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, or T3 Code via `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it directly from the **`F8` Luonnokset & MCP** tab in the desktop app.
 
+**Claude plugin:** [`plugin/`](plugin/README.md) packages this server for Claude Code together with skills for booking receipts as drafts and reviewing VAT periods. The skills also work in Claude Desktop chat alongside the configuration above.
+
 ## Desktop Application
 
 Run the Tauri v2 desktop application locally:

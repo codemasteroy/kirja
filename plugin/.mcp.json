@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kirja": {
+      "command": "${user_config.kirja_binary}",
+      "args": ["mcp", "${user_config.ledger_file}", "--allow-dir", "${user_config.documents_dir}"]
+    }
+  }
+}

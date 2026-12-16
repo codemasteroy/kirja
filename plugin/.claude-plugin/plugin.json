@@ -1,0 +1,30 @@
+{
+  "name": "kirja",
+  "version": "0.1.0",
+  "description": "Book receipts as reviewable drafts and check VAT periods in a local .kirja ledger (Finnish double-entry bookkeeping)",
+  "author": { "name": "codemasteroy", "url": "https://github.com/codemasteroy" },
+  "homepage": "https://kirja.vinde.fi",
+  "repository": "https://github.com/codemasteroy/kirja",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["bookkeeping", "accounting", "finland", "kirjanpito", "alv"],
+  "userConfig": {
+    "kirja_binary": {
+      "type": "file",
+      "title": "kirja program",
+      "description": "Full path to the installed kirja or kirja-desktop executable. On macOS: /Applications/kirja.app/Contents/MacOS/kirja-desktop",
+      "required": true
+    },
+    "ledger_file": {
+      "type": "file",
+      "title": "Ledger (.kirja file)",
+      "description": "Full path to the .kirja file Claude may read and add drafts to",
+      "required": true
+    },
+    "documents_dir": {
+      "type": "directory",
+      "title": "Receipts folder",
+      "description": "Folder kirja may read receipts and bank statements from, and export reports to. Choose a dedicated folder, not your home folder",
+      "required": true
+    }
+  }
+}
