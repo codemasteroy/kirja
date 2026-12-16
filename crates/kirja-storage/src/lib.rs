@@ -35,8 +35,35 @@ mod tests {
             fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
         })
         .expect("create in-memory ledger");
+        let mut store = store;
+        // New ledgers default to a single series; most tests exercise multi-series behaviour.
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
         (store, fy_id)
+    }
+
+    #[test]
+    fn new_ledgers_default_to_single_mu_series() {
+        let store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Uusi Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "Tilikausi 2026".into(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        })
+        .unwrap();
+        assert_eq!(store.single_series_code().unwrap().as_deref(), Some("MU"));
+        assert_eq!(
+            store.organization().unwrap().single_series_code.as_deref(),
+            Some("MU")
+        );
     }
 
     #[test]
@@ -263,7 +290,7 @@ mod tests {
             store
                 .commit_voucher(VoucherDraft {
                     fiscal_year_id: fy_id,
-                    series_code: "PA".into(),
+                    series_code: "MU".into(), // new ledgers use a single MU series by default
                     entry_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
                     description: "Jäsenmaksut 2026".into(),
                     reference: None,
@@ -709,6 +736,12 @@ mod tests {
             },
         )
         .unwrap();
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
 
         assert_eq!(
             store.organization().unwrap().template_kind,
@@ -1267,7 +1300,7 @@ mod tests {
             conn.execute_batch(
                 "UPDATE accounts SET default_vat_code = NULL WHERE default_vat_code IN ('ALV135', 'OSTO135');
                  DELETE FROM vat_codes WHERE code IN ('ALV135', 'OSTO135');
-                 DELETE FROM schema_migrations WHERE version = 8;",
+                 DELETE FROM schema_migrations WHERE version >= 8;",
             )
             .unwrap();
         }
@@ -1275,5 +1308,167 @@ mod tests {
         let reopened = LedgerStore::open(&db_path).unwrap();
         assert_eq!(reopened.list_vat_codes().unwrap(), expected);
         assert!(reopened.verify_integrity().unwrap().ok);
+    }
+
+    fn simple_draft(fy_id: &str, series: &str, day: u32) -> VoucherDraft {
+        VoucherDraft {
+            fiscal_year_id: fy_id.to_string(),
+            series_code: series.into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, day).unwrap(),
+            description: format!("Tosite {series} {day}"),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("10.00")),
+                VoucherLineDraft::credit("3000", dec("10.00")),
+            ],
+        }
+    }
+
+    #[test]
+    fn single_series_mode_rejects_other_series_and_keeps_one_gapless_sequence() {
+        use kirja_core::OrganizationBillingUpdate;
+
+        let (mut store, fy_id) = test_ledger();
+        assert_eq!(store.organization().unwrap().single_series_code, None);
+
+        // Legacy multi-series vouchers committed before the switch are never renumbered.
+        let pa = store.commit_voucher(simple_draft(&fy_id, "PA", 1)).unwrap();
+        assert_eq!((pa.series_code.as_str(), pa.voucher_number), ("PA", 1));
+
+        // Reject malformed codes; enabling is case-insensitive and creates the series if needed.
+        assert!(store
+            .update_organization(&OrganizationBillingUpdate {
+                single_series_code: Some("bad code!".into()),
+                ..Default::default()
+            })
+            .is_err());
+        let org = store
+            .update_organization(&OrganizationBillingUpdate {
+                single_series_code: Some("mu".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(org.single_series_code.as_deref(), Some("MU"));
+
+        // A different requested series is an error on every commit path; nothing is rewritten.
+        for other in ["MY", "OS", "XX"] {
+            let err = store
+                .commit_voucher(simple_draft(&fy_id, other, 2))
+                .unwrap_err();
+            assert!(
+                matches!(&err, StorageError::SeriesNotAllowed { requested, required }
+                    if requested == other && required == "MU"),
+                "unexpected error: {err:?}"
+            );
+        }
+        let batch_err = store
+            .commit_vouchers_batch(vec![
+                simple_draft(&fy_id, "MU", 3),
+                simple_draft(&fy_id, "PA", 4),
+            ])
+            .unwrap_err();
+        assert!(batch_err.to_string().contains("single voucher series 'MU'"));
+        // The failed batch left the ledger untouched (atomic).
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+
+        // Requested == single series (case-insensitive) and the ledger default both work.
+        let a = store.commit_voucher(simple_draft(&fy_id, "mu", 5)).unwrap();
+        let default = store.default_series("PA").unwrap();
+        let b = store
+            .commit_voucher(simple_draft(&fy_id, &default, 6))
+            .unwrap();
+        assert_eq!((a.series_code.as_str(), a.voucher_number), ("MU", 1));
+        assert_eq!((b.series_code.as_str(), b.voucher_number), ("MU", 2));
+
+        // Switching back to multi-series restores caller-chosen series; PA continues at 2.
+        let org = store
+            .update_organization(&OrganizationBillingUpdate {
+                single_series_code: Some("".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(org.single_series_code, None);
+        assert_eq!(store.default_series("PA").unwrap(), "PA");
+        let pa2 = store.commit_voucher(simple_draft(&fy_id, "PA", 7)).unwrap();
+        assert_eq!((pa2.series_code.as_str(), pa2.voucher_number), ("PA", 2));
+
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn single_series_mode_validates_staged_drafts_and_defaults_omitted_series() {
+        use kirja_core::OrganizationBillingUpdate;
+
+        let (mut store, fy_id) = test_ledger();
+        store
+            .update_organization(&OrganizationBillingUpdate {
+                single_series_code: Some("MU".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let input = |series: &str| kirja_core::StagedVoucherInput {
+            fiscal_year_id: fy_id.clone(),
+            series_code: series.into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+            description: "Luonnos".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: Some("test".into()),
+            notes: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("10.00")),
+                VoucherLineDraft::credit("3000", dec("10.00")),
+            ],
+        };
+        // Explicit different series is rejected, never silently changed.
+        assert!(matches!(
+            store.create_staged_voucher(input("PA")).unwrap_err(),
+            StorageError::SeriesNotAllowed { .. }
+        ));
+        // Omitted series uses the ledger-wide one.
+        let staged = store.create_staged_voucher(input("")).unwrap();
+        assert_eq!(staged.series_code, "MU");
+        let committed = store.commit_staged_voucher(&staged.id).unwrap();
+        assert_eq!(
+            (committed.series_code.as_str(), committed.voucher_number),
+            ("MU", 1)
+        );
+    }
+
+    #[test]
+    fn single_series_mode_internal_defaults_follow_ledger_series() {
+        use kirja_core::OrganizationBillingUpdate;
+
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        store
+            .update_organization(&OrganizationBillingUpdate {
+                single_series_code: Some("MU".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        // Default reversal series is the ledger-wide series instead of KO.
+        let rev = store
+            .reverse_voucher(
+                &v.id,
+                NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rev.series_code, "MU");
+        // An explicit conflicting series is still an error.
+        assert!(matches!(
+            store
+                .reverse_voucher(
+                    &v.id,
+                    NaiveDate::from_ymd_opt(2026, 3, 3).unwrap(),
+                    Some("KO"),
+                    None
+                )
+                .unwrap_err(),
+            StorageError::SeriesNotAllowed { .. }
+        ));
     }
 }

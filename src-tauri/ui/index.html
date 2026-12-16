@@ -1262,6 +1262,19 @@
         </label>
       </div>
       <div class="modal-grid-2">
+        <label class="checkbox-row" style="align-self: end; padding-bottom: 8px;">
+          <input type="checkbox" id="bill-single-series" />
+          <span>Yksi tositesarja kaikille tositteille</span>
+        </label>
+        <label>
+          Tositesarjan tunnus
+          <input type="text" id="bill-single-series-code" placeholder="MU" maxlength="8" value="MU" />
+        </label>
+      </div>
+      <p class="muted" style="margin: -4px 0 8px; font-size: 12.5px;">
+        Kun käytössä, kaikki uudet tositteet (myös laskut, tilinavaus ja korjaustositteet) numeroidaan yhteen katkeamattomaan sarjaan. Aiemmin kirjattuja tositteita ei numeroida uudelleen.
+      </p>
+      <div class="modal-grid-2">
         <label>
           Sähköposti
           <input type="email" id="bill-email" placeholder="laskutus@yritys.fi" />

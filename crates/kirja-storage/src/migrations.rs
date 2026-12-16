@@ -659,7 +659,7 @@ SELECT 'OSTO135', 'Kotimaan vähennettävä osto 13,5 %', '13.5', direction, vat
 FROM vat_codes WHERE code = 'OSTO14';
 "#;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -833,6 +833,25 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         conn.execute_batch(MIGRATION_V8)?;
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    // Schema version 9: optional ledger-wide single voucher series on `organization`.
+    // `NULL` means multi-series (tositelajit); new ledgers are created with `'MU'`.
+    add_column_if_missing(conn, "organization", "single_series_code", "TEXT")?;
+
+    let v9_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 9)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v9_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }

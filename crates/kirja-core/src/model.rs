@@ -103,6 +103,13 @@ pub struct Organization {
     /// Optional Finnish e-invoice operator / intermediator code (*Välittäjätunnus* / BIC) for Finvoice 3.0.
     #[serde(default)]
     pub einvoice_operator: Option<String>,
+    /// Ledger-wide single voucher series (*yksi tositesarja*). When set, every newly committed
+    /// or staged voucher must use this series (a different explicit series is rejected with an
+    /// error; omitted series default to it), giving one gapless voucher-number sequence per
+    /// fiscal year. New ledgers default to `MU`; `None` means multi-series (*tositelajit*).
+    /// Existing vouchers are never renumbered.
+    #[serde(default)]
+    pub single_series_code: Option<String>,
 }
 
 fn default_vat_registered() -> bool {
@@ -134,6 +141,9 @@ pub struct OrganizationBillingUpdate {
     pub invoice_footer: Option<String>,
     pub einvoice_address: Option<String>,
     pub einvoice_operator: Option<String>,
+    /// `Some("MU")` enables ledger-wide single-series mode with that series code;
+    /// `Some("")` disables it (back to multi-series); `None` leaves it unchanged.
+    pub single_series_code: Option<String>,
 }
 
 /// Fundamental double-entry account class.

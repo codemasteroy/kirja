@@ -946,6 +946,19 @@ function applySnapshot(data, opts = {}) {
     csvSeriesEl.appendChild(csvOpt);
   }
 
+  // Ledger-wide single series: lock both selectors to that series (storage enforces it too)
+  const singleSeries = data.organization && data.organization.single_series_code;
+  for (const el of [seriesEl, csvSeriesEl]) {
+    if (singleSeries) {
+      el.value = singleSeries;
+      el.disabled = true;
+      el.title = "Kirjanpidossa on käytössä yksi tositesarja (Asetukset → Laskutustiedot)";
+    } else {
+      el.disabled = false;
+      el.title = "";
+    }
+  }
+
   // Smart-pick existing account codes for CSV import defaults (only on ledger open / full reset)
   if (ledgerChanged || !preserveEntryForm) {
     const postableCodes = new Set(
@@ -3328,7 +3341,12 @@ async function loadTlkPreview() {
   const tlkPath = $("imp-tlk-path").value.trim();
   const target = $("imp-tlk-target").value.trim() || null;
   const sortOrder = $("imp-tlk-sort") ? $("imp-tlk-sort").value : "chronological";
-  const separateOpeningSeries = !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
+  // New ledgers (no open ledger yet) default to a single series as well.
+  const ledgerSingleSeries = snapshot && snapshot.organization
+    ? Boolean(snapshot.organization.single_series_code)
+    : true;
+  const separateOpeningSeries =
+    !ledgerSingleSeries && !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
   if (!tlkPath) return showToast("Valitse ensin .tlk-tiedosto.", true);
   try {
     const plan = await invoke("preview_tlk_file", {
@@ -4590,6 +4608,10 @@ function openBillingDialog() {
   $("bill-city").value = org.city || org.domicile || "";
   $("bill-vat-id").value = org.vat_id || "";
   $("bill-vat-reg").checked = Boolean(org.vat_registered);
+  if ($("bill-single-series")) {
+    $("bill-single-series").checked = Boolean(org.single_series_code);
+    $("bill-single-series-code").value = org.single_series_code || "MU";
+  }
   $("bill-email").value = org.email || "";
   $("bill-phone").value = org.phone || "";
   $("bill-terms").value = org.default_payment_terms_days ?? 14;
@@ -4855,6 +4877,11 @@ $("billing-form")?.addEventListener("submit", async (e) => {
         city: $("bill-city").value.trim(),
         vat_id: $("bill-vat-id").value.trim(),
         vat_registered: $("bill-vat-reg").checked,
+        single_series_code: $("bill-single-series")
+          ? $("bill-single-series").checked
+            ? ($("bill-single-series-code").value.trim() || "MU")
+            : ""
+          : undefined,
         email: $("bill-email").value.trim(),
         phone: $("bill-phone").value.trim(),
         default_payment_terms_days: Number($("bill-terms").value) || 14,

@@ -629,7 +629,7 @@ impl McpServer {
                             "xml_path": { "type": "string" },
                             "bank_account": { "type": "string", "description": "Default: 1910" },
                             "default_contra": { "type": "string", "description": "Default: 2990" },
-                            "series_code": { "type": "string", "description": "Default: PA" },
+                            "series_code": { "type": "string", "description": "Default: PA (or the ledger's single series)" },
                             "rules": {
                                 "type": "array",
                                 "items": {
@@ -868,10 +868,23 @@ impl McpServer {
                         "properties": {
                             "voucher_id": { "type": "string" },
                             "reversal_date": { "type": "string", "description": "YYYY-MM-DD" },
-                            "series_code": { "type": "string", "description": "Default: KO" },
+                            "series_code": { "type": "string", "description": "Default: KO (or the ledger's single series)" },
                             "description": { "type": "string" }
                         },
                         "required": ["voucher_id", "reversal_date"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
+                    "set_voucher_series_mode",
+                    "Switch the ledger between one ledger-wide voucher series (mode 'single', default for new ledgers) and several tositelajit (mode 'multi'). Affects only vouchers committed afterwards; existing vouchers are never renumbered. In single mode, voucher tools reject any other series (omit series_code to use the ledger-wide one). Requires --allow-direct-commit.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "mode": { "type": "string", "enum": ["single", "multi"] },
+                            "series_code": { "type": "string", "description": "Series code for single mode (default: MU). Ignored for multi." }
+                        },
+                        "required": ["mode"],
                         "additionalProperties": false
                     }),
                 ),
@@ -1005,6 +1018,10 @@ impl McpServer {
             "reverse_voucher" => {
                 self.require_direct_commit(name)?;
                 self.tool_reverse_voucher(args)
+            }
+            "set_voucher_series_mode" => {
+                self.require_direct_commit(name)?;
+                self.tool_set_voucher_series_mode(args)
             }
             "attach_receipt" => {
                 self.require_direct_commit(name)?;
@@ -1566,12 +1583,10 @@ impl McpServer {
         let mut store = self.open_store()?;
         let fys = store.list_fiscal_years()?;
         let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
-        let series_code = args
-            .get("series_code")
-            .and_then(Value::as_str)
-            .unwrap_or("MU")
-            .trim()
-            .to_ascii_uppercase();
+        let series_code = match args.get("series_code").and_then(Value::as_str) {
+            Some(s) => s.trim().to_ascii_uppercase(),
+            None => store.default_series("MU")?,
+        };
         let entry_date = parse_required_date(args, "entry_date")?;
         let description = required_str(args, "description")?.to_string();
         let reference = opt_str(args, "reference");
@@ -1775,6 +1790,24 @@ impl McpServer {
         Ok(json!({
             "display_number": rev.display_number(),
             "voucher": rev,
+        }))
+    }
+
+    fn tool_set_voucher_series_mode(&self, args: &Value) -> Result<Value> {
+        let single_series_code = match required_str(args, "mode")? {
+            "single" => Some(opt_str(args, "series_code").unwrap_or_else(|| "MU".to_string())),
+            "multi" => Some(String::new()),
+            other => bail!("invalid mode '{other}'; expected 'single' or 'multi'"),
+        };
+        let mut store = self.open_store()?;
+        let org = store.update_organization(&kirja_core::OrganizationBillingUpdate {
+            single_series_code,
+            ..Default::default()
+        })?;
+        Ok(json!({
+            "mode": if org.single_series_code.is_some() { "single" } else { "multi" },
+            "single_series_code": org.single_series_code,
+            "voucher_series": store.list_voucher_series()?,
         }))
     }
 
@@ -2291,7 +2324,10 @@ impl McpServer {
         let fy_id = resolve_default_fy(&fys, None)?;
         let bank_account = opt_str(args, "bank_account").unwrap_or_else(|| "1910".into());
         let default_contra = opt_str(args, "default_contra").unwrap_or_else(|| "2990".into());
-        let series_code = opt_str(args, "series_code").unwrap_or_else(|| "PA".into());
+        let series_code = match opt_str(args, "series_code") {
+            Some(s) => s,
+            None => store.default_series("PA")?,
+        };
         let rules = parse_rules_from_args(args)?;
         let open_invoices = store.list_open_invoices(None)?;
         let vat_map: std::collections::HashMap<_, _> = store
@@ -2414,12 +2450,10 @@ fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<Vouche
 fn parse_voucher_draft_from_args(store: &LedgerStore, args: &Value) -> Result<VoucherDraft> {
     let fys = store.list_fiscal_years()?;
     let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
-    let series_code = args
-        .get("series_code")
-        .and_then(Value::as_str)
-        .unwrap_or("MU")
-        .trim()
-        .to_ascii_uppercase();
+    let series_code = match args.get("series_code").and_then(Value::as_str) {
+        Some(s) => s.trim().to_ascii_uppercase(),
+        None => store.default_series("MU")?,
+    };
     let entry_date = parse_required_date(args, "entry_date")?;
     let description = required_str(args, "description")?.to_string();
     let reference = opt_str(args, "reference");
@@ -3015,7 +3049,7 @@ mod tests {
     fn create_test_ledger() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("mcp_test.kirja");
-        LedgerStore::create(
+        let mut store = LedgerStore::create(
             &db,
             InitLedgerParams {
                 org_name: "MCP Testi Oy".into(),
@@ -3028,6 +3062,13 @@ mod tests {
             },
         )
         .unwrap();
+        // Most MCP tests exercise multi-series (tositelaji) behaviour.
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                single_series_code: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
         (dir, db)
     }
 
@@ -3938,5 +3979,93 @@ mod tests {
             vat_of(3, "credit", "debit", Some("-13.49")),
             Decimal::new(-1349, 2)
         );
+    }
+
+    #[test]
+    fn mcp_set_voucher_series_mode_requires_direct_commit_and_enforces_series() {
+        let (_dir, db) = create_test_ledger();
+
+        let mut staging = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: Vec::new(),
+        });
+        let denied = call_tool(
+            &mut staging,
+            1,
+            "set_voucher_series_mode",
+            json!({ "mode": "single" }),
+        );
+        assert_eq!(denied["isError"], true);
+
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db.clone(),
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: Vec::new(),
+        });
+        let bad = call_tool(
+            &mut server,
+            2,
+            "set_voucher_series_mode",
+            json!({ "mode": "sideways" }),
+        );
+        assert_eq!(bad["isError"], true);
+
+        let on = call_tool(
+            &mut server,
+            3,
+            "set_voucher_series_mode",
+            json!({ "mode": "single", "series_code": "mu" }),
+        );
+        assert_eq!(on["isError"], false, "{on}");
+        assert_eq!(on["structuredContent"]["mode"], "single");
+        assert_eq!(on["structuredContent"]["single_series_code"], "MU");
+
+        let overview = call_tool(&mut server, 4, "get_ledger_overview", json!({}));
+        assert_eq!(
+            overview["structuredContent"]["organization"]["single_series_code"],
+            "MU"
+        );
+
+        // Explicit other series is an error; an omitted series falls back to the ledger's.
+        let draft_args = |series: Option<&str>| {
+            let mut a = json!({
+                "entry_date": "2026-03-01",
+                "description": "Testi",
+                "lines": [
+                    { "account_code": "1910", "side": "debit", "amount": "10.00" },
+                    { "account_code": "3000", "side": "credit", "amount": "10.00" }
+                ]
+            });
+            if let Some(s) = series {
+                a["series_code"] = json!(s);
+            }
+            a
+        };
+        let rejected = call_tool(
+            &mut server,
+            40,
+            "create_staged_voucher",
+            draft_args(Some("PA")),
+        );
+        assert_eq!(rejected["isError"], true);
+        assert!(rejected.to_string().contains("single voucher series"));
+        let defaulted = call_tool(&mut server, 41, "create_staged_voucher", draft_args(None));
+        assert_eq!(defaulted["isError"], false, "{defaulted}");
+        assert_eq!(
+            defaulted["structuredContent"]["staged_voucher"]["series_code"],
+            "MU"
+        );
+
+        let off = call_tool(
+            &mut server,
+            5,
+            "set_voucher_series_mode",
+            json!({ "mode": "multi" }),
+        );
+        assert_eq!(off["structuredContent"]["mode"], "multi");
+        assert!(off["structuredContent"]["single_series_code"].is_null());
     }
 }

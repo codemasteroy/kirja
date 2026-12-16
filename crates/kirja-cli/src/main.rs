@@ -110,6 +110,9 @@ enum Commands {
         /// Fiscal year end date (YYYY-MM-DD)
         #[arg(long, default_value = "2026-12-31")]
         fy_end: NaiveDate,
+        /// Allow several voucher series (tositelajit) instead of the default single ledger-wide series
+        #[arg(long)]
+        multi_series: bool,
     },
 
     /// Import a legacy Windows-1252 Tappio .tlk file
@@ -122,9 +125,9 @@ enum Commands {
         /// Create the target .kirja file automatically from .tlk metadata
         #[arg(long)]
         create: bool,
-        /// Voucher series code assigned to imported documents
-        #[arg(long, default_value = "MU")]
-        series: String,
+        /// Voucher series code assigned to imported documents (default: the ledger's single series, else MU)
+        #[arg(long)]
+        series: Option<String>,
         /// Ordering of imported Tappio documents before assigning voucher numbers
         #[arg(long, value_enum, default_value_t = CliTlkSortOrder::Chronological)]
         sort_by: CliTlkSortOrder,
@@ -155,9 +158,9 @@ enum Commands {
         /// Default contra/suspense account when no mapping rule matches
         #[arg(long, default_value = "2990")]
         default_contra: String,
-        /// Voucher series code
-        #[arg(long, default_value = "PA")]
-        series: String,
+        /// Voucher series code (default: the ledger's single series, else PA)
+        #[arg(long)]
+        series: Option<String>,
         /// Mapping rule in `keyword=account_code` format (repeatable)
         #[arg(long = "rule")]
         rules: Vec<String>,
@@ -391,9 +394,9 @@ struct ImportCsvArgs {
     /// Target fiscal year ID (defaults to latest open fiscal year)
     #[arg(long)]
     fy: Option<String>,
-    /// Voucher series code
-    #[arg(long, default_value = "PA")]
-    series: String,
+    /// Voucher series code (default: the ledger's single series, else PA)
+    #[arg(long)]
+    series: Option<String>,
     /// Bank account code in the chart of accounts
     #[arg(long, default_value = "1910")]
     bank_account: String,
@@ -427,8 +430,9 @@ enum VoucherCommands {
         file: PathBuf,
         #[arg(long)]
         date: NaiveDate,
-        #[arg(long, default_value = "MU")]
-        series: String,
+        /// Voucher series (default: the ledger's single series, else MU)
+        #[arg(long)]
+        series: Option<String>,
         #[arg(long)]
         desc: String,
         #[arg(long = "ref")]
@@ -450,8 +454,9 @@ enum VoucherCommands {
         id: String,
         #[arg(long)]
         date: NaiveDate,
-        #[arg(long, default_value = "KO")]
-        series: String,
+        /// Series for the correcting voucher (default: the ledger's single series, else KO)
+        #[arg(long)]
+        series: Option<String>,
         #[arg(long)]
         desc: Option<String>,
     },
@@ -480,8 +485,9 @@ enum DraftCommands {
         file: PathBuf,
         #[arg(long)]
         date: NaiveDate,
-        #[arg(long, default_value = "MU")]
-        series: String,
+        /// Voucher series (default: the ledger's single series, else MU)
+        #[arg(long)]
+        series: Option<String>,
         #[arg(long)]
         desc: String,
         #[arg(long = "ref")]
@@ -686,6 +692,13 @@ struct OrgUpdateArgs {
     /// Seller e-invoice operator / intermediator code (Välittäjätunnus / BIC) for Finvoice 3.0
     #[arg(long)]
     einvoice_operator: Option<String>,
+    /// Use one ledger-wide voucher series (e.g. `MU`) for all new vouchers instead of separate
+    /// tositelajit. Existing vouchers are never renumbered.
+    #[arg(long, value_name = "CODE", conflicts_with = "multi_series")]
+    single_series: Option<String>,
+    /// Return to multi-series mode (each voucher keeps the series chosen by its creator)
+    #[arg(long)]
+    multi_series: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -961,8 +974,9 @@ fn run_cli(cli: Cli) -> Result<()> {
             fy_name,
             fy_start,
             fy_end,
+            multi_series,
         } => {
-            let store = LedgerStore::create(
+            let mut store = LedgerStore::create(
                 &file,
                 InitLedgerParams {
                     org_name: org,
@@ -974,6 +988,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     fiscal_year_end: fy_end,
                 },
             )?;
+            if multi_series {
+                store.update_organization(&OrganizationBillingUpdate {
+                    single_series_code: Some(String::new()),
+                    ..Default::default()
+                })?;
+            }
             let fy = &store.list_fiscal_years()?[0];
             let acc_count = store.list_accounts()?.len();
             println!(
@@ -999,9 +1019,21 @@ fn run_cli(cli: Cli) -> Result<()> {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
             let tlk = parse_tlk_bytes(&bytes)?;
+            // A ledger configured for one series never splits opening balances into `TP`.
+            // (`--create` ledgers are single-series by default.)
+            let ledger_single_code: Option<String> = if create {
+                Some("MU".to_string())
+            } else {
+                LedgerStore::open(&file)
+                    .ok()
+                    .and_then(|s| s.single_series_code().ok().flatten())
+            };
+            let series = series
+                .or_else(|| ledger_single_code.clone())
+                .unwrap_or_else(|| "MU".to_string());
             let options = TlkImportOptions {
                 sort_order: sort_by.into(),
-                separate_opening_series: !single_series,
+                separate_opening_series: !(single_series || ledger_single_code.is_some()),
             };
 
             if preview {
@@ -1211,6 +1243,10 @@ fn run_cli(cli: Cli) -> Result<()> {
             let stmt = parse_camt053(&xml)?;
             let mut store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let series = match series {
+                Some(s) => s,
+                None => store.default_series("PA")?,
+            };
 
             let parsed_rules: Vec<CamtMappingRule> = rules
                 .iter()
@@ -1449,6 +1485,10 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             let mut store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let series = match series {
+                Some(s) => s,
+                None => store.default_series("PA")?,
+            };
             let vat_codes = store.list_vat_codes()?;
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
@@ -1592,6 +1632,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     prepared_receipts.push(read_receipt_for_cli(rpath)?);
                 }
 
+                let series = match series {
+                    Some(s) => s,
+                    None => store.default_series("MU")?,
+                };
                 let (v, _) = store.commit_voucher_with_receipts(
                     VoucherDraft {
                         fiscal_year_id: fy_id,
@@ -1622,7 +1666,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let rev = store.reverse_voucher(&id, date, Some(&series), desc)?;
+                let rev = store.reverse_voucher(&id, date, series.as_deref(), desc)?;
                 println!(
                     "Committed correcting voucher {} (id={}) reversing {} on {}",
                     rev.display_number(),
@@ -2053,6 +2097,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     parsed_lines.push(parse_line_spec(raw, &vat_map)?);
                 }
 
+                let series = match series {
+                    Some(s) => s,
+                    None => store.default_series("MU")?,
+                };
                 let draft = store.create_staged_voucher(StagedVoucherInput {
                     fiscal_year_id: fy_id,
                     series_code: series,
@@ -2331,6 +2379,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     if let Some(ref bic) = org.bic {
                         println!("BIC:          {bic}");
                     }
+                    println!(
+                        "Voucher series: {}",
+                        match org.single_series_code.as_deref() {
+                            Some(code) => format!("single ({code})"),
+                            None => "multiple (tositelajit)".to_string(),
+                        }
+                    );
                     println!("Terms:        {} days", org.default_payment_terms_days);
                     if let Some(ref li) = org.default_late_interest_pct {
                         println!("Late int.:    {li} %");
@@ -2364,6 +2419,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     invoice_footer,
                     einvoice_address,
                     einvoice_operator,
+                    single_series,
+                    multi_series,
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
                 let updated = store.update_organization(&OrganizationBillingUpdate {
@@ -2385,6 +2442,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     invoice_footer,
                     einvoice_address,
                     einvoice_operator,
+                    single_series_code: if multi_series {
+                        Some(String::new())
+                    } else {
+                        single_series
+                    },
                 })?;
                 println!(
                     "Updated organization '{}' (IBAN: {}, terms: {} d)",
