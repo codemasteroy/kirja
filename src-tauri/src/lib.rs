@@ -3145,7 +3145,10 @@ mod tests {
 
         assert_eq!(arg_to_path(uri.into()), ledger);
         assert_eq!(arg_to_path(ledger.clone().into_os_string()), ledger);
-        assert_eq!(arg_to_path("--flag".into()), PathBuf::from("--flag"));
+        assert_eq!(
+            arg_to_path("--flag".into()),
+            std::path::PathBuf::from("--flag")
+        );
     }
 
     #[test]
