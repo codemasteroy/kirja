@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ominaisuudet — kirja, paikallinen suomalainen kirjanpito</title>
+  <meta name="description" content="Tilikartat ja ALV-koodit, CSV- ja CAMT.053-tuonti, Tappio-siirtymä, lakisääteiset raportit, SHA-256-kuittiholvi, tositeluonnokset ja suomalainen laskutus Finvoice-viennillä.">
+  <meta name="author" content="mohanjith">
+  <meta name="theme-color" content="#10243a">
+  <link rel="canonical" href="https://kirja.vinde.fi/ominaisuudet">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fi_FI">
+  <meta property="og:url" content="https://kirja.vinde.fi/ominaisuudet">
+  <meta property="og:title" content="Ominaisuudet — kirja, paikallinen suomalainen kirjanpito">
+  <meta property="og:description" content="Tilikartat ja ALV-koodit, CSV- ja CAMT.053-tuonti, Tappio-siirtymä, lakisääteiset raportit, SHA-256-kuittiholvi, tositeluonnokset ja suomalainen laskutus Finvoice-viennillä.">
+  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Ominaisuudet — kirja, paikallinen suomalainen kirjanpito">
+  <meta name="twitter:description" content="Tilikartat ja ALV-koodit, CSV- ja CAMT.053-tuonti, Tappio-siirtymä, lakisääteiset raportit, SHA-256-kuittiholvi, tositeluonnokset ja suomalainen laskutus Finvoice-viennillä.">
+  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+
+  <link rel="icon" href="assets/favicon.svg?v=0.4.0" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261216c">
+</head>
+<body>
+  <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span class="brand-text">
+          <span class="brand-name">kirja</span>
+          <span class="brand-tag">Suomalainen kirjanpito</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" id="paa-navigaatio" aria-label="Päänavigaatio">
+        <a href="/#kuvakaappaukset">Kuvakaappaukset</a>
+        <a href="/ominaisuudet" aria-current="page">Ominaisuudet</a>
+        <a href="/ai">Tekoäly &amp; MCP</a>
+        <a href="/lataa">Lataa &amp; CLI</a>
+        <a href="/#ukk">UKK</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-sm btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-sm btn-bright" href="/lataa">Lataa</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">
+          Valikko
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="sisalto">
+    <section class="page-head">
+      <div class="container">
+        <span class="page-kicker">Ominaisuudet</span>
+        <h1>Kaikki tarpeellinen suomalaisen kirjanpidon arkeen</h1>
+        <p>Tilikartat ja ALV-koodit, pankkituonnit, lakisääteiset raportit, kuittiholvi, tositeluonnokset ja laskutus — kaikki yhdessä paikallisessa <code>.kirja</code>-tiedostossa.</p>
+      </div>
+    </section>
+    <section class="section section-alt" id="ominaisuudet">
+      <div class="container">
+        <div class="features-grid">
+<article class="feature-card" id="tilikartat">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </div>
+              <h3>Valmiit suomalaiset tilikartat &amp; ALV-koodit</h3>
+            </div>
+            <p>
+              Aloita sekunneissa upotetuilla suomalaisilla tilikartoilla ja ajantasaisilla arvonlisäverokannoilla.
+              Tarkastele tilikohtaisia saldoja ja kirjauksia suoraan <code>F4</code> Tilikartasta juoksevalla saldolla,
+              ja avaa uudet tilikaudet samaan tiedostoon automaattisella tilinavauksella (<code>TP-0001</code>)
+              sekä edellisen tilikauden tuloksen siirrolla.
+            </p>
+            <ul class="pill-list">
+              <li>Liikekirjuri (Oy / Tmi)</li>
+              <li>Yhdistys ry</li>
+              <li>Asunto-osakeyhtiö</li>
+              <li>Vuokraustoiminta</li>
+              <li>Tilikohtaiset kirjaukset &amp; saldot</li>
+              <li>ALV 25,5 % / 13,5 % / 10 % / 0 %</li>
+              <li>Vanhat 24 % ja 14 %</li>
+              <li>EU-käännetty verovelvollisuus</li>
+            </ul>
+          </article>
+
+<article class="feature-card" id="tuonti">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </div>
+              <h3>Pankkitiliotteet &amp; Tappio-siirtymä</h3>
+            </div>
+            <p>
+              Tuo minkä tahansa suomalaisen pankin CSV-tiliote (UTF-8 / Windows-1252 ja erottimen automaattitunnistus),
+              muokkaa tilit ja ALV esikatselutaulukossa ennen kirjausta — tai tuo suoraan ISO&nbsp;20022 <code>CAMT.053</code> XML
+              ja vanhat Tappio <code>.tlk</code> -kirjanpidot. Tappio-tuonnin esikatselussa näet jokaisen tapahtuman ja
+              tositenumeron etukäteen, voit muokata vientirivejä, ja virheelliset tapahtumat ohjataan <code>F8</code>-luonnoksiin
+              sen sijaan, että ne jäisivät pois.
+            </p>
+            <ul class="pill-list">
+              <li>OP, Nordea, S-Pankki, Danske, Holvi, Wise</li>
+              <li>ISO 20022 CAMT.053 XML</li>
+              <li>Viitenumerot &amp; RF-viitteet</li>
+              <li>Tappio .tlk (Windows-1252)</li>
+              <li>Tuonnin esikatselu &amp; tuontiloki</li>
+            </ul>
+          </article>
+
+<article class="feature-card" id="raportit">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              </div>
+              <h3>Lakisääteiset raportit &amp; tilintarkastuspaketti</h3>
+            </div>
+            <p>
+              Tuota viralliset tulosteet yhdellä klikkauksella tai komennolla: offline Typst-PDF, Excel-yhteensopiva CSV,
+              JSON/TXT, yksittäisen tositteen PDF sekä valmis <code>.zip</code>-tilintarkastuspaketti kuitteineen ja tarkistussummineen.
+              <em>ALV-laskelma</em> vähentää hyvityslaskujen arvonlisäveron oikein, ja jokaisen tositteen tietokanta-ID
+              (<em>Tosite-ID</em>) näkyy Päiväkirjassa ja raporteissa.
+            </p>
+            <ul class="pill-list">
+              <li>Päiväkirja &amp; Pääkirja</li>
+              <li>Tuloslaskelma &amp; Tase</li>
+              <li>ALV-laskelma (OmaVero)</li>
+              <li>Yksittäinen tosite-PDF</li>
+              <li>CSV / JSON / TXT</li>
+              <li>Tilintarkastuspaketti (.zip)</li>
+            </ul>
+          </article>
+
+<article class="feature-card" id="kuittiholvi">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <h3>SHA-256-kuittiholvi &amp; kausilukot</h3>
+            </div>
+            <p>
+              Liitä alkuperäiset PDF-, JPEG- ja PNG-kuitit jo tositetta syöttäessä tai jälkikäteen Päiväkirjasta,
+              esikatsele niitä suoraan sovelluksessa ja pura levylle SHA-256-varmennettuna. Lukitse ALV-kaudet ja tilikaudet peruuttamattomasti.
+            </p>
+            <ul class="pill-list">
+              <li>Upotetut PDF/JPEG/PNG-kuitit</li>
+              <li>Esikatselu &amp; SHA-256-vienti</li>
+              <li>ALV-kausilukitus</li>
+              <li>Tilikauden sulkeminen</li>
+            </ul>
+          </article>
+
+<article class="feature-card" id="luonnokset">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </div>
+              <h3>Tositeluonnokset &amp; tarkistusjono</h3>
+            </div>
+            <p>
+              Tallenna keskeneräiset tai AI-avustajan ehdottamat viennit muokattavina <em>tositeluonnoksina</em>
+              (<code>F8</code>) varsinaisen muuttumattoman kirjanpidon ulkopuolelle. Esikatsele ja liitä luonnoskuitit,
+              muokkaa vientejä syötössä (<code>F2</code>) ja hyväksy valmiit luonnokset atomisesti pysyvään kirjanpitoon.
+            </p>
+            <ul class="pill-list">
+              <li>F8 Luonnokset</li>
+              <li>Muokattava ennen kirjausta</li>
+              <li>Luonnoskuitit → SHA-256-holvi</li>
+              <li>kirja draft commit</li>
+            </ul>
+            <a class="feature-link" href="/ai">Tekoäly-avustajat ja MCP →</a>
+          </article>
+
+<article class="feature-card" id="laskutus">
+            <div class="feature-head">
+              <div class="feature-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 3-2V8z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="14" y2="13"/></svg>
+              </div>
+              <h3>Suomalainen laskutus, viivakoodi &amp; myyntireskontra</h3>
+            </div>
+            <p>
+              Luo lainmukaisia suomalaisia laskuja ja hyvityslaskuja (<code>F9</code>) automaattisella kotimaisella
+              viitenumerolla tai ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
+              offline Typst-PDF:llä, joka noudattaa Finanssialan <em>Tilisiirto</em>-lomaketta (Code&nbsp;128C + <strong>EPC SEPA QR</strong>), sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskuviennillä.
+              Laskun voi laatia suomeksi, englanniksi tai ruotsiksi, ja pankin nimi tunnistetaan IBANista automaattisesti.
+              Hallitse muokattavia asiakastietoja, seuraa avoimia ja erääntyneitä saatavia sekä kuittaa maksut automaattisesti tiliotteelta.
+            </p>
+            <ul class="pill-list">
+              <li>Kotimainen viite &amp; RF-viite</li>
+              <li>Code 128C &amp; EPC SEPA QR</li>
+              <li>Finvoice 3.0 XML</li>
+              <li>Suomi · English · Svenska</li>
+              <li>Offline Typst lasku-PDF</li>
+              <li>Myyntireskontra &amp; ikäjakauma</li>
+              <li>Automaattinen tiliotetäsmäytys</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="shortcuts-band" aria-label="Työpöytäsovelluksen pikanäppäimet">
+          <div>
+            <h3>Näppäimistölähtöinen Tappio-työnkulku</h3>
+            <p>
+              Tauri v2 -työpöytäsovellus on suunniteltu nopeaan tositteiden kirjaamiseen ilman turhaa hiirellä klikkailua.
+            </p>
+          </div>
+          <div class="shortcuts-grid">
+            <div class="shortcut-item"><kbd>F2</kbd><span>Tositesyöttö</span></div>
+            <div class="shortcut-item"><kbd>F3</kbd><span>Päiväkirja</span></div>
+            <div class="shortcut-item"><kbd>F4</kbd><span>Tilikartta</span></div>
+            <div class="shortcut-item"><kbd>F5</kbd><span>Raportit &amp; PDF</span></div>
+            <div class="shortcut-item"><kbd>F6</kbd><span>CSV / CAMT / .tlk</span></div>
+            <div class="shortcut-item"><kbd>F7</kbd><span>Tarkistus &amp; Lukitus</span></div>
+            <div class="shortcut-item"><kbd>F8</kbd><span>Luonnokset &amp; MCP</span></div>
+            <div class="shortcut-item"><kbd>F9</kbd><span>Laskutus &amp; reskontra</span></div>
+            <div class="shortcut-item"><kbd>Ctrl+Enter</kbd><span>Tallenna tosite</span></div>
+            <div class="shortcut-item"><kbd>Alt+N</kbd><span>Lisää vientirivi</span></div>
+            <div class="shortcut-item"><kbd>Alt+B</kbd><span>Täsmäytä erotus</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="takeet">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Kirjanpitolaki (1336/1997)</span>
+          <h2>Takeet tarkemmin</h2>
+          <p>Jokainen invariantti varmistetaan sekä <code>kirja-core</code>-ydinkirjastossa että suoraan SQLite-tietokantatasolla.</p>
+        </div>
+
+        <div class="invariants-grid">
+<article class="invariant-card">
+            <span class="invariant-code">01 · DECIMAL</span>
+            <h3>Tarkka desimaaliaritmetiikka</h3>
+            <p>
+              Kaikki rahamäärät, ALV-perusteet, verokannat ja saldot lasketaan <code>rust_decimal::Decimal</code>-tyypillä.
+              Liukulukuja (<code>f32</code>/<code>f64</code>) ei käytetä koskaan, ja eurot tallennetaan kanonisena tekstinä
+              kahden desimaalin tarkkuudella (<code>MidpointAwayFromZero</code>).
+            </p>
+            <div class="invariant-formula tabular">100,00 € × 25,5 % = 25,50 €</div>
+          </article>
+
+<article class="invariant-card">
+            <span class="invariant-code">02 · NOLLASUMMA</span>
+            <h3>Kahdenkertaisen kirjanpidon takuu</h3>
+            <p>
+              Jokaisella kirjatulla tositteella on vähintään kaksi vientiriviä, aidosti positiiviset rivisummat,
+              aktiiviset kirjattavat tilit ja päiväys avoimella tilikaudella sekä avoimella ALV-kaudella.
+              Ainoa poikkeus on nollasummainen muistio- tai mitätöity tosite ilman vientirivejä (esim. Tappiosta tuotu).
+            </p>
+            <div class="invariant-formula tabular">Σ Debet = Σ Kredit &gt; 0,00 €</div>
+          </article>
+
+<article class="invariant-card">
+            <span class="invariant-code">03 · MUUTTUMATTOMUUS</span>
+            <h3>Kirjausketjun muuttumattomuusvaatimus</h3>
+            <p>
+              20 lakisääteistä SQLite-triggeriä (+ 5 laskutuksen muuttumattomuustriggeriä, <code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
+              vientirivien, kuittien, viimeisteltyjen laskujen ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
+              <em>korjaustositteella</em> tai hyvityslaskulla, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
+            </p>
+            <div class="invariant-formula">RAISE(ABORT, 'immutable')</div>
+          </article>
+
+<article class="invariant-card wide">
+            <span class="invariant-code">04 · YKSI TIEDOSTO</span>
+            <h3>Koko kirjanpito yhdessä <code>.kirja</code>-tiedostossa</h3>
+            <p>
+              Yrityksen tiedot, tilikartta, useat tilikaudet, tositteet, ALV-lukot ja SHA-256-tarkistetut PDF-, JPEG- ja
+              PNG-kuitit säilyvät yhdessä siirrettävässä SQLite-tiedostossa (<code>WAL</code>, <code>foreign_keys = ON</code>,
+              <code>synchronous = FULL</code>). Varmuuskopiointi onnistuu kopioimalla yksi tiedosto — ja <code>kirja check</code>
+              tarkistaa koko ketjun, triggerit ja kuittien tiivisteet milloin tahansa.
+            </p>
+            <div class="invariant-formula">yritys.kirja → tilikartta + tilikaudet + tositteet + SHA-256-kuitit</div>
+          </article>
+
+<article class="invariant-card">
+            <span class="invariant-code">05 · OFFLINE PDF</span>
+            <h3>100&nbsp;% offline Typst-raportit</h3>
+            <p>
+              Sisäänrakennettu <code>typst</code>-ladontamoottori ja upotetut fontit tuottavat siistit, arkistointikelpoiset
+              PDF-raportit ilman verkkoyhteyttä, selainta tai ulkoisia apuohjelmia.
+            </p>
+            <div class="invariant-formula">kirja report --format pdf</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="ukk">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Usein kysytyt kysymykset</span>
+          <h2>Pankkituonti, laskutus ja ALV</h2>
+        </div>
+        <div class="faq-list">
+<details class="faq-item">
+            <summary>Toimiiko CSV-tuonti oman pankkini tiliotteiden kanssa?</summary>
+            <div class="faq-body">
+              <p>
+                Kyllä. CSV-tuonti tunnistaa automaattisesti merkistön (UTF-8 / Windows-1252) ja erottimen
+                (<code>;</code>, <code>,</code>, sarkain) sekä antaa valita sarakkeet vapaasti otsikoiden mukaan
+                (esim. OP, Nordea, S-Pankki, Danske Bank, Holvi, Wise). Ennen kirjausta voit tarkistaa, muokata tai
+                poistaa yksittäisiä rivejä Tappio-tyylisessä taulukossa. Lisäksi tuettuna on standardi ISO&nbsp;20022
+                <code>CAMT.053</code> XML.
+              </p>
+            </div>
+          </details>
+
+<details class="faq-item">
+            <summary>Voiko kirjalla luoda suomalaisia laskuja viitenumerolla ja virtuaaliviivakoodilla?</summary>
+            <div class="faq-body">
+              <p>
+                Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat lainmukaisia
+                suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla (7-3-1-tarkistusnumero) tai
+                ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
+                offline Typst-PDF:llä (skannattava Code&nbsp;128C -viivakoodi + <strong>EPC SEPA QR</strong> -koodi)
+                sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskutiedostoina. Kun asiakas maksaa laskun,
+                pankin CSV- tai CAMT.053-tiliote täsmäyttää viitenumeron automaattisesti avoimeen laskuun ja kuittaa
+                myyntisaamisen (<code>1701</code>) maksetuksi. Lasku-PDF:n voi tuottaa suomeksi, englanniksi tai ruotsiksi.
+              </p>
+            </div>
+          </details>
+
+<details class="faq-item">
+            <summary>Mitä ALV-kantoja kirja tukee ja miten hyvityslaskut käsitellään?</summary>
+            <div class="faq-body">
+              <p>
+                Mukana ovat 25,5&nbsp;%, 13,5&nbsp;%, 10&nbsp;% ja 0&nbsp;% sekä EU-käännetty verovelvollisuus. Vanhat 24&nbsp;% ja 14&nbsp;%
+                -koodit säilyvät aiemmille kausille. Uudet <code>ALV135</code>- ja <code>OSTO135</code>-koodit lisätään vanhoihin
+                <code>.kirja</code>-tiedostoihin automaattisesti, kun ne avataan kirjoitettaviksi. <em>ALV-laskelma</em> vähentää hyvityslaskujen
+                ja palautusten arvonlisäveron kirjauspuolen mukaan, joten myös aiemmin kirjatut tositteet raportoidaan oikein.
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-tight">
+      <div class="container">
+        <div class="cta-band">
+          <div>
+            <h2>Valmis kokeilemaan?</h2>
+            <p>Lataa työpöytäsovellus ja komentorivityökalu ilmaiseksi.</p>
+          </div>
+          <div class="cta-actions">
+            <a class="btn btn-bright" href="/lataa">Lataa kirja</a>
+            <a class="btn btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi GitHubissa</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span class="brand-text">
+            <span class="brand-name">kirja</span>
+            <span class="brand-tag">Paikallinen suomalainen kirjanpito</span>
+          </span>
+        </a>
+        <p>
+          Avoin, paikallinen kahdenkertainen kirjanpito Rustilla. Kaksoislisensoitu MIT- ja Apache-2.0-lisensseillä.
+          Ei evästeitä, ei analytiikkaa, ei ulkoisia seurantaskriptejä.
+        </p>
+        <p class="footer-publisher">
+          Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a>
+        </p>
+      </div>
+
+      <nav class="footer-links" aria-label="Alatunnisteen linkit">
+        <a href="/ominaisuudet">Ominaisuudet</a>
+        <a href="/ai">Tekoäly &amp; MCP</a>
+        <a href="/lataa">Lataa</a>
+        <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js?v=20261216c" defer></script>
+</body>
+</html>

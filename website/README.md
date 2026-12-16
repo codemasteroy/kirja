@@ -2,13 +2,24 @@
 
 Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. Ei Node-riippuvuuksia, ei ulkoisia fontteja, ei seurantaskriptejä.
 
+## Sivut
+
+| URL | Tiedosto | Sisältö |
+|---|---|---|
+| `/` | `index.html` | Esittely, kuvakaappaukset, takeet, ominaisuuksien nostot, UKK |
+| `/ominaisuudet` | `ominaisuudet.html` | Kaikki ominaisuudet, pikanäppäimet, takeet tarkemmin |
+| `/ai` | `ai.html` | MCP-palvelin, Claude-lisäosa, käyttötilat |
+| `/lataa` | `lataa.html` | Lataukset, allekirjoitus, CLI-pikaopas |
+
+Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikissa neljässä. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`), kun muutat niitä.
+
 ## Paikallinen esikatselu
 
 ```bash
 python3 -m http.server 8080 --directory website
 ```
 
-Avaa selaimessa `http://localhost:8080`.
+Avaa selaimessa `http://localhost:8080`. Pelkkä `http.server` ei tunne siistejä osoitteita, joten alasivut avautuvat sillä muodossa `http://localhost:8080/ai.html`. Cloudflaren `wrangler dev` (kansiossa `website`) toimii kuten tuotanto.
 
 ## Julkaisu Cloudflareen
 

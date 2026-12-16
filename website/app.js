@@ -2,6 +2,13 @@
   const REPO = "codemasteroy/kirja";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 
+  // 0. Old single-page anchors now live on their own pages
+  const MOVED_ANCHORS = { "#lataa": "/lataa", "#ominaisuudet": "/ominaisuudet" };
+  if (window.location.pathname === "/" && MOVED_ANCHORS[window.location.hash]) {
+    window.location.replace(MOVED_ANCHORS[window.location.hash]);
+    return;
+  }
+
   // 1. Mobile navigation drawer
   const navToggle = document.getElementById("nav-toggle");
   const navLinks = document.getElementById("paa-navigaatio");
@@ -249,5 +256,7 @@
     }
   }
 
-  loadLatestRelease();
+  if (document.getElementById("release-tag")) {
+    loadLatestRelease();
+  }
 })();
