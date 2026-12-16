@@ -251,10 +251,10 @@ pub fn accounts() -> Vec<Account> {
         ),
         a(
             "3010",
-            "Myynti 14 %",
+            "Myynti 13,5 %",
             Revenue,
             "3000H",
-            Some("ALV14"),
+            Some("ALV135"),
             ReportGroup::Revenue,
         ),
         a(
@@ -307,10 +307,10 @@ pub fn accounts() -> Vec<Account> {
         ),
         a(
             "4010",
-            "Ostot 14 %",
+            "Ostot 13,5 %",
             Expense,
             "4000H",
-            Some("OSTO14"),
+            Some("OSTO135"),
             MaterialsAndServices,
         ),
         a(

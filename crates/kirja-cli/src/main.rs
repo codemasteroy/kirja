@@ -2960,7 +2960,8 @@ fn parse_line_spec(
         {
             parse_eur(va_raw)?
         } else {
-            compute_vat_from_net(amount, vc.rate)
+            vc.direction
+                .signed_amount(side, compute_vat_from_net(amount, vc.rate))
         };
         line = line.with_vat(vc.code.clone(), vc.rate, vat_amt);
     }

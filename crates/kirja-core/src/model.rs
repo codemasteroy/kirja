@@ -376,6 +376,24 @@ impl VatDirection {
             _ => None,
         }
     }
+
+    /// Posting side on which a base line increases this VAT treatment's reported amounts.
+    pub fn normal_side(&self) -> Side {
+        match self {
+            Self::Sales | Self::Exempt => Side::Credit,
+            Self::Purchase | Self::ReverseCharge => Side::Debit,
+        }
+    }
+
+    /// Sign an amount for VAT reporting: positive on [`Self::normal_side`], negative on the
+    /// opposite side (credit notes, refunds, and reversals). The sign of `amount` is ignored.
+    pub fn signed_amount(&self, side: Side, amount: Decimal) -> Decimal {
+        if side == self.normal_side() {
+            amount.abs()
+        } else {
+            -amount.abs()
+        }
+    }
 }
 
 /// Finnish VAT rate & reporting classification.
@@ -383,7 +401,7 @@ impl VatDirection {
 pub struct VatCode {
     pub code: String,
     pub description: String,
-    /// Tax rate in percentage points (e.g., `25.5`, `14`, `10`, `0`).
+    /// Tax rate in percentage points (e.g., `25.5`, `13.5`, `10`, `0`).
     #[serde(with = "rust_decimal::serde::str")]
     pub rate: Decimal,
     pub direction: VatDirection,

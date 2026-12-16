@@ -182,7 +182,7 @@ pub fn generate_report_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirja_core::{TemplateKind, VoucherDraft, VoucherLineDraft};
+    use kirja_core::{Side, TemplateKind, VoucherDraft, VoucherLineDraft};
     use kirja_storage::InitLedgerParams;
     use rust_decimal::Decimal;
     use std::str::FromStr;
@@ -666,5 +666,121 @@ mod tests {
         );
 
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    /// Credit notes must reduce both VAT base and VAT, including on immutable vouchers committed by
+    /// kirja <= 0.4.5 with a positive `vat_amount` on the reversed side.
+    #[test]
+    fn alv_laskelma_credit_notes_reduce_vat_regardless_of_stored_sign() {
+        for stored_sign in [dec("1"), dec("-1")] {
+            let (mut store, fy_id) = seeded_ledger();
+            for (bank, base, account, vat_account, code) in [
+                (Side::Credit, Side::Debit, "3000", "2939", "ALV255"),
+                (Side::Debit, Side::Credit, "7750", "1763", "OSTO255"),
+            ] {
+                let line = |account: &str, side: Side, amount: &str| match side {
+                    Side::Debit => VoucherLineDraft::debit(account, dec(amount)),
+                    Side::Credit => VoucherLineDraft::credit(account, dec(amount)),
+                };
+                store
+                    .commit_voucher(VoucherDraft {
+                        fiscal_year_id: fy_id.clone(),
+                        series_code: "MU".into(),
+                        entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                        description: "Hyvitys".into(),
+                        reference: None,
+                        corrects_voucher_id: None,
+                        lines: vec![
+                            line("1910", bank, "12.55"),
+                            line(account, base, "10.00").with_vat(
+                                code,
+                                dec("25.5"),
+                                dec("2.55") * stored_sign,
+                            ),
+                            line(vat_account, base, "2.55"),
+                        ],
+                    })
+                    .unwrap();
+            }
+            let alv = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+            assert_eq!(alv.total_sales_vat, dec("252.45"));
+            assert_eq!(alv.total_deductible_vat, dec("48.45"));
+            assert_eq!(alv.net_vat_payable, dec("204.00"));
+            let sales = alv.rows.iter().find(|r| r.vat_code == "ALV255").unwrap();
+            assert_eq!(sales.tax_base, dec("990.00"));
+        }
+    }
+
+    #[test]
+    fn booked_invoice_credit_note_cancels_invoice_vat() {
+        use kirja_core::{
+            InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+            ReferenceFormat,
+        };
+        let (mut store, fy_id) = seeded_ledger();
+        let before = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+        let invoice = store
+            .create_invoice(&InvoiceInput {
+                fiscal_year_id: fy_id.clone(),
+                buyer_name: "Asiakas Oy".into(),
+                issue_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+                due_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+                lines: vec![InvoiceLineInput {
+                    description: "Kirja".into(),
+                    quantity: dec("1"),
+                    unit: "kpl".into(),
+                    unit_price_net: dec("100.00"),
+                    vat_code: Some("ALV135".into()),
+                    vat_rate: dec("13.5"),
+                    account_code: "3010".into(),
+                }],
+                invoice_number: None,
+                kind: InvoiceKind::Invoice,
+                language: InvoiceLanguage::Fi,
+                credits_invoice_id: None,
+                contact_id: None,
+                buyer_business_id: None,
+                buyer_address: None,
+                buyer_postal_code: None,
+                buyer_city: None,
+                buyer_country: None,
+                buyer_email: None,
+                delivery_date: None,
+                payment_terms_days: 14,
+                late_interest_pct: None,
+                our_reference: None,
+                your_reference: None,
+                reference_format: ReferenceFormat::Finnish,
+                reference_number: None,
+                receivable_account_code: "1701".into(),
+                notes: None,
+            })
+            .unwrap();
+        finalize_invoice_with_pdf(&mut store, &invoice.id, InvoiceBookingMode::CommitVoucher)
+            .unwrap();
+        let issued = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+        assert_eq!(
+            issued.total_sales_vat,
+            before.total_sales_vat + dec("13.50")
+        );
+
+        let credit = store
+            .create_credit_note_draft(
+                &invoice.id,
+                NaiveDate::from_ymd_opt(2026, 3, 10).unwrap(),
+                None,
+            )
+            .unwrap();
+        let (finalized, _) =
+            finalize_invoice_with_pdf(&mut store, &credit.id, InvoiceBookingMode::CommitVoucher)
+                .unwrap();
+        let voucher = finalized.voucher.unwrap();
+        let base = voucher.lines.iter().find(|l| l.vat_code.is_some()).unwrap();
+        assert_eq!(base.side, Side::Debit);
+        assert_eq!(base.vat_amount, Some(dec("-13.50")));
+
+        let credited = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+        assert_eq!(credited.total_sales_vat, before.total_sales_vat);
+        assert_eq!(credited.net_vat_payable, before.net_vat_payable);
     }
 }

@@ -477,7 +477,8 @@ impl CsvStagingEvent {
 
                 let apply_vat_meta = |mut line: VoucherLineDraft| -> VoucherLineDraft {
                     if let Some(ref vc) = matched_vat {
-                        line = line.with_vat(vc.code.clone(), vc.rate, vat);
+                        let signed_vat = vc.direction.signed_amount(line.side, vat);
+                        line = line.with_vat(vc.code.clone(), vc.rate, signed_vat);
                     } else {
                         line.vat_rate = Some(self.vat_rate);
                         line.vat_amount = Some(vat);

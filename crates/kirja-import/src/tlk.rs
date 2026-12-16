@@ -1173,6 +1173,7 @@ fn parse_tappio_account_tree(
 /// Parse Tappio VAT tags such as:
 /// - `(vat sales 2400)` -> `Some("ALV24")`
 /// - `(vat sales 2550)` -> `Some("ALV255")`
+/// - `(vat sales 1350)` -> `Some("ALV135")`
 /// - `(vat sales 1400)` -> `Some("ALV14")`
 /// - `(vat sales 1000)` -> `Some("ALV10")`
 /// - `(vat sales 0)` -> `Some("ALV0")`
@@ -1201,11 +1202,13 @@ fn map_basis_points_to_vat_code(bps: i64, is_sales: bool) -> Option<String> {
     match (is_sales, bps) {
         (true, 2550) => Some("ALV255".into()),
         (true, 2400) => Some("ALV24".into()),
+        (true, 1350) => Some("ALV135".into()),
         (true, 1400) => Some("ALV14".into()),
         (true, 1000) => Some("ALV10".into()),
         (_, 0) => Some("ALV0".into()),
         (false, 2550) => Some("OSTO255".into()),
         (false, 2400) => Some("OSTO24".into()),
+        (false, 1350) => Some("OSTO135".into()),
         (false, 1400) => Some("OSTO14".into()),
         (false, 1000) => Some("OSTO10".into()),
         _ => None,
@@ -1222,6 +1225,7 @@ fn map_simple_vat_rate(node: &Sexp, ty: AccountType) -> Option<String> {
     match raw.as_str() {
         "25.5" | "255" | "2550" => Some(if is_sales { "ALV255" } else { "OSTO255" }.into()),
         "24" | "24.0" | "2400" => Some(if is_sales { "ALV24" } else { "OSTO24" }.into()),
+        "13.5" | "135" | "1350" => Some(if is_sales { "ALV135" } else { "OSTO135" }.into()),
         "14" | "14.0" | "1400" => Some(if is_sales { "ALV14" } else { "OSTO14" }.into()),
         "10" | "10.0" | "1000" => Some(if is_sales { "ALV10" } else { "OSTO10" }.into()),
         "0" | "0.0" => Some("ALV0".into()),

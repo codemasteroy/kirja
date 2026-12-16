@@ -1332,3 +1332,57 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
     assert!(ref_stdout
         .contains("BCD\n002\n1\nSCT\nNDEAFIHH\nKoodipaja Oy\nFI2112345600000785\nEUR1255.00"));
 }
+
+#[test]
+fn voucher_add_signs_default_vat_amount_by_posting_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hyvitys.kirja");
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let db_s = db.to_str().unwrap();
+    run(&[
+        "init",
+        "--org",
+        "Hyvitys Oy",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+        db_s,
+    ]);
+    for (base_side, bank_side) in [("D", "C"), ("C", "D")] {
+        run(&[
+            "voucher",
+            "add",
+            db_s,
+            "--date",
+            "2026-03-05",
+            "--series",
+            "OS",
+            "--desc",
+            "Ruokaostos",
+            "--line",
+            &format!("4010:{base_side}:100.00:OSTO135"),
+            "--line",
+            &format!("1763:{base_side}:13.50"),
+            "--line",
+            &format!("1910:{bank_side}:113.50"),
+        ]);
+    }
+
+    let store = kirja_storage::LedgerStore::open(&db).unwrap();
+    let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+    let vat: Vec<String> = store
+        .list_vouchers(&fy_id, None, None)
+        .unwrap()
+        .iter()
+        .map(|v| format!("{:.2}", v.lines[0].vat_amount.unwrap()))
+        .collect();
+    assert_eq!(vat, ["13.50", "-13.50"]);
+}

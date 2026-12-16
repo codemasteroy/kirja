@@ -1243,4 +1243,37 @@ mod tests {
             StorageError::Domain(kirja_core::DomainError::InsufficientLines(1))
         ));
     }
+
+    #[test]
+    fn migrates_v7_ledger_to_include_reduced_rate_13_5_vat_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v7.kirja");
+        let init = || InitLedgerParams {
+            org_name: "Migraatio Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "Tilikausi 2026".into(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        };
+        let fresh = LedgerStore::create(&db_path, init()).unwrap();
+        let expected = fresh.list_vat_codes().unwrap();
+        assert!(expected.iter().any(|v| v.code == "ALV135"));
+        drop(fresh);
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "UPDATE accounts SET default_vat_code = NULL WHERE default_vat_code IN ('ALV135', 'OSTO135');
+                 DELETE FROM vat_codes WHERE code IN ('ALV135', 'OSTO135');
+                 DELETE FROM schema_migrations WHERE version = 8;",
+            )
+            .unwrap();
+        }
+
+        let reopened = LedgerStore::open(&db_path).unwrap();
+        assert_eq!(reopened.list_vat_codes().unwrap(), expected);
+        assert!(reopened.verify_integrity().unwrap().ok);
+    }
 }
