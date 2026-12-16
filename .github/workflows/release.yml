@@ -51,6 +51,11 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      # scripts/release.sh syncs Cargo.lock with `cargo update --workspace --offline`, which
+      # needs the crates.io index and locked crates already present on the runner.
+      - name: Fetch locked Cargo dependencies
+        run: cargo fetch --locked
+
       - name: Promote CHANGELOG.md and bump versions
         id: promote
         env:
