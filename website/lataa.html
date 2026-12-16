@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lataa kirja ja CLI — macOS, Windows, Linux</title>
+  <meta name="description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <meta name="author" content="mohanjith">
+  <meta name="theme-color" content="#10243a">
+  <link rel="canonical" href="https://kirja.vinde.fi/lataa">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fi_FI">
+  <meta property="og:url" content="https://kirja.vinde.fi/lataa">
+  <meta property="og:title" content="Lataa kirja ja CLI — macOS, Windows, Linux">
+  <meta property="og:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Lataa kirja ja CLI — macOS, Windows, Linux">
+  <meta name="twitter:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+
+  <link rel="icon" href="assets/favicon.svg?v=0.4.0" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261216c">
+</head>
+<body>
+  <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span class="brand-text">
+          <span class="brand-name">kirja</span>
+          <span class="brand-tag">Suomalainen kirjanpito</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" id="paa-navigaatio" aria-label="Päänavigaatio">
+        <a href="/#kuvakaappaukset">Kuvakaappaukset</a>
+        <a href="/ominaisuudet">Ominaisuudet</a>
+        <a href="/ai">Tekoäly &amp; MCP</a>
+        <a href="/lataa" aria-current="page">Lataa &amp; CLI</a>
+        <a href="/#ukk">UKK</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-sm btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-sm btn-bright" href="/lataa">Lataa</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">
+          Valikko
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="sisalto">
+    <section class="page-head">
+      <div class="container">
+        <span class="page-kicker">Lataa &amp; pika-aloitus</span>
+        <h1>Työpöytäsovellus ja CLI kolmelle alustalle</h1>
+        <p>Valitse alustasi asennuspaketti (<code>.dmg</code>, <code>.exe</code>/<code>.msi</code>, <code>.deb</code>) tai siirrettävä paketti, joka sisältää sekä <code>kirja-desktop</code>-sovelluksen että <code>kirja</code>-komentorivityökalun. Ei taustapalveluita, ei tiliä, ei telemetriaa.</p>
+      </div>
+    </section>
+    <section class="section" id="lataa">
+      <div class="container">
+<div class="release-bar">
+          <div class="release-meta">
+            <span class="version-badge" id="release-tag">GitHub Releases</span>
+            <span id="release-summary">Valmiit binäärit rakennetaan automaattisesti GitHub Actionsilla ja tarkistetaan SHA-256-tiivisteillä.</span>
+          </div>
+          <a class="btn btn-sm btn-secondary" id="checksums-link" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+            Julkaisut &amp; SHA256SUMS.txt
+          </a>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card" data-os="macos">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>macOS</h3>
+            <span class="download-arch">Apple Silicon (arm64) · .dmg &amp; .tar.gz</span>
+            <p>Asenna <code>kirja.app</code> vetämällä Ohjelmat-kansioon, tai lataa siirrettävä <code>.tar.gz</code>-paketti (<code>kirja</code> CLI + työpöytäsovellus).</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-macos-arm64.dmg" data-fallback-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa macOS (.dmg)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-macos-arm64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.tar.gz)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="download-card" data-os="windows">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>Windows</h3>
+            <span class="download-arch">Windows x86_64 · .exe, .msi &amp; .zip</span>
+            <p>Windows-asennusohjelma (NSIS) työpöytäsovellukselle, yrityskäyttöön sopiva MSI tai siirrettävä <code>.zip</code>-paketti (<code>kirja</code> CLI + työpöytäsovellus).</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-windows-x86_64-setup.exe" data-fallback-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa Windows (.exe)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-windows-x86_64.msi" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">MSI-paketti (.msi)</a>
+                <span aria-hidden="true">·</span>
+                <a data-asset="kirja-windows-x86_64.zip" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.zip)</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="download-card" data-os="linux">
+            <span class="os-rec-tag">Sinun alustasi</span>
+            <h3>Linux</h3>
+            <span class="download-arch">Linux x86_64 · .deb &amp; .tar.gz</span>
+            <p>Debian/Ubuntu-paketti (<code>.deb</code>) työpöytäsovellukselle tai siirrettävä <code>.tar.gz</code>-paketti (GTK3 &amp; WebKit2GTK 4.1).</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" data-asset="kirja-linux-x86_64.deb" data-fallback-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+                Lataa Linux (.deb)
+              </a>
+              <div class="download-alt-links">
+                <a data-asset="kirja-linux-x86_64.tar.gz" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">CLI &amp; portable (.tar.gz)</a>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <details class="signing-note release-notes-card" id="release-notes-box">
+          <summary id="release-notes-summary">Julkaisutiedot &amp; muutoshistoria (CHANGELOG.md)</summary>
+          <div class="signing-note-body" id="release-notes-body">
+            <p>
+              Katso kaikki julkaisut ja tarkat muutoshistoriat tiedostosta
+              <a href="https://github.com/codemasteroy/kirja/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a>
+              tai <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">GitHub Releases</a> -sivulta.
+            </p>
+          </div>
+        </details>
+
+        <details class="signing-note">
+          <summary>Koodin allekirjoitus, tarkistussummat &amp; ensikäynnistys (macOS / Windows)</summary>
+          <div class="signing-note-body">
+            <p>
+              Viralliset julkaisut rakennetaan julkisesti GitHub Actionsilla ja varmennetaan <code>SHA256SUMS.txt</code>-tiivisteillä.
+              macOS-julkaisut allekirjoitetaan Apple Developer ID:llä ja notaroidaan Applen palvelussa.
+              Windows-koodiallekirjoituksen (Certum SimplySign) käyttöönoton tila ja käytäntö on kuvattu dokumentissa
+              <a href="https://github.com/codemasteroy/kirja/blob/main/docs/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener">CODE_SIGNING_POLICY.md</a>.
+            </p>
+            <ul>
+              <li>
+                <strong>macOS (esijulkaisut / allekirjoittamattomat koontiversiot):</strong> Jos Gatekeeper estää avaamisen, poista karanteeni komennolla
+                <code>xattr -dr com.apple.quarantine /Applications/kirja.app</code> (tai puretun kansion kohdalla <code>xattr -dr com.apple.quarantine kirja-macos-arm64/</code>) tai valitse <em>Järjestelmäasetukset → Tietosuoja ja suojaus → Avaa silti</em>.
+              </li>
+              <li>
+                <strong>Windows (SmartScreen):</strong> Jos SmartScreen näyttää varoituksen allekirjoittamattomasta tai uudesta julkaisusta, valitse <em>Lisätietoja → Suorita silti</em> (tai PowerShellissä <code>Unblock-File .\kirja-windows-x86_64-setup.exe</code>).
+              </li>
+            </ul>
+          </div>
+        </details>
+
+        <!-- CLI Quickstart -->
+        <div class="cli-box" aria-label="Komentorivin pikaopas">
+          <div class="cli-header">
+            <div class="cli-tabs" role="tablist" aria-label="CLI-esimerkit">
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-init" aria-selected="true" aria-controls="cli-panel-init" data-cli="init">
+                1. Aloita kirjanpito
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-voucher" aria-selected="false" aria-controls="cli-panel-voucher" data-cli="voucher">
+                2. Kirjaa tosite &amp; ALV
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-import" aria-selected="false" aria-controls="cli-panel-import" data-cli="import">
+                3. Tuo CSV / Tappio
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-reports" aria-selected="false" aria-controls="cli-panel-reports" data-cli="reports">
+                4. Tarkista &amp; PDF
+              </button>
+              <button class="cli-tab" role="tab" type="button" id="cli-tab-invoice" aria-selected="false" aria-controls="cli-panel-invoice" data-cli="invoice">
+                5. Laskutus &amp; viite
+              </button>
+            </div>
+            <button class="copy-btn" id="cli-copy-btn" type="button">Kopioi</button>
+          </div>
+
+          <pre class="cli-panel" id="cli-panel-init" role="tabpanel" aria-labelledby="cli-tab-init"><code><span class="cli-comment"># Luo uusi suomalaisen yrityksen kirjanpitotiedosto Liikekirjuri-tilikartalla</span>
+kirja init yritys.kirja \
+  --org "Koodipaja Oy" \
+  --business-id "1234567-8" \
+  --domicile "Helsinki" \
+  --template liikekirjuri \
+  --fy-name "Tilikausi 2026" \
+  --fy-start 2026-01-01 \
+  --fy-end 2026-12-31</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-voucher" role="tabpanel" aria-labelledby="cli-tab-voucher" hidden><code><span class="cli-comment"># Kirjaa tasapainoinen myyntitosite 25,5 % arvonlisäverolla</span>
+kirja voucher add yritys.kirja \
+  --date 2026-01-15 --series MY --desc "Konsultointilasku #1" \
+  --line 1910:D:125.50 \
+  --line 3000:C:100.00:ALV255:25.50 \
+  --line 2939:C:25.50</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-import" role="tabpanel" aria-labelledby="cli-tab-import" hidden><code><span class="cli-comment"># Tarkasta pankin CSV-sarakkeet ja tuo tapahtumat kirjanpitoon</span>
+kirja import-csv yritys.kirja --input tiliote.csv --inspect
+kirja import-csv yritys.kirja \
+  --input tiliote.csv \
+  --date-col "Kirjauspäivä" \
+  --amount-col "Määrä EUROA" \
+  --counterparty-col "Saaja/Maksaja" \
+  --desc-col "Viesti" \
+  --credit-account 3000 --debit-account 4000 --vat-rate 25.5 --commit
+
+<span class="cli-comment"># Tai tuo ISO 20022 CAMT.053 XML / vanha Tappio .tlk -tiedosto</span>
+kirja import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
+kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-reports" role="tabpanel" aria-labelledby="cli-tab-reports" hidden><code><span class="cli-comment"># Lukitse ALV-kausi ja tarkista kaikki Kirjanpitolain invariantit + SHA-256-kuitit</span>
+kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
+kirja check yritys.kirja
+
+<span class="cli-comment"># Luo offline Typst-PDF-raportit, CSV tai koko tilintarkastuspaketti (.zip)</span>
+kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
+kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
+kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
+
+          <pre class="cli-panel" id="cli-panel-invoice" role="tabpanel" aria-labelledby="cli-tab-invoice" hidden><code><span class="cli-comment"># Aseta myyjän IBAN &amp; OVT, luo lasku, vie PDF (Code 128C + EPC QR) &amp; Finvoice 3.0 XML</span>
+kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678
+kirja invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
+kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
+kirja invoice receivables yritys.kirja
+kirja invoice pay yritys.kirja --id inv-... --bank-account 1910
+
+<span class="cli-comment"># Laske kotimainen viite, RF-viite, 54-numeroinen virtuaaliviivakoodi ja EPC SEPA QR offline</span>
+kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH</code></pre>
+        </div>
+
+        <div class="source-note">
+          <span>
+            Haluatko kääntää lähdekoodista (Rust 1.94+)?
+            <code>git clone https://github.com/codemasteroy/kirja &amp;&amp; cd kirja &amp;&amp; cargo run -p kirja-desktop</code>
+          </span>
+          <a href="https://github.com/codemasteroy/kirja#quickstart-cli" target="_blank" rel="noopener">Kaikki CLI-komennot →</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span class="brand-text">
+            <span class="brand-name">kirja</span>
+            <span class="brand-tag">Paikallinen suomalainen kirjanpito</span>
+          </span>
+        </a>
+        <p>
+          Avoin, paikallinen kahdenkertainen kirjanpito Rustilla. Kaksoislisensoitu MIT- ja Apache-2.0-lisensseillä.
+          Ei evästeitä, ei analytiikkaa, ei ulkoisia seurantaskriptejä.
+        </p>
+        <p class="footer-publisher">
+          Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a>
+        </p>
+      </div>
+
+      <nav class="footer-links" aria-label="Alatunnisteen linkit">
+        <a href="/ominaisuudet">Ominaisuudet</a>
+        <a href="/ai">Tekoäly &amp; MCP</a>
+        <a href="/lataa">Lataa</a>
+        <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a>
+        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js?v=20261216c" defer></script>
+</body>
+</html>
