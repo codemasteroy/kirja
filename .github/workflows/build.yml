@@ -132,7 +132,6 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -148,106 +147,54 @@ jobs:
         shell: pwsh
         run: npm install -g --ignore-scripts @tauri-apps/cli@2
 
-      - name: Check Microsoft Artifact Signing configuration
-        id: azure_signing
+      - name: Check Certum SimplySign configuration
+        id: certum_signing
         shell: pwsh
         env:
-          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
         run: |
-          $hasProfile = (-not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ENDPOINT)) `
-            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ACCOUNT)) `
-            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CERTIFICATE_PROFILE)) `
-            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) `
-            -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID))
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:CERTUM_EMAIL)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:CERTUM_OTP))
 
-          $authMode = "none"
-          if ($hasProfile) {
-            if (-not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET)) {
-              $authMode = "secret"
-            } elseif (-not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID)) {
-              $authMode = "oidc"
-            }
-          }
-
-          $enabled = ($authMode -ne "none")
           "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "auth_mode=$authMode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
           if ($enabled) {
-            Write-Host "Microsoft Artifact Signing enabled (auth=$authMode, endpoint=$($env:AZURE_SIGNING_ENDPOINT), account=$($env:AZURE_SIGNING_ACCOUNT))."
+            Write-Host "Certum SimplySign cloud code signing enabled."
           } else {
-            Write-Host "::notice::Microsoft Artifact Signing secrets/vars not configured. Building unsigned Windows artifacts."
+            Write-Host "::notice::Certum SimplySign secrets not configured (CERTUM_EMAIL + CERTUM_OTP). Building unsigned Windows artifacts."
           }
-
-      - name: Authenticate to Azure via OIDC
-        id: azure_login
-        if: steps.azure_signing.outputs.auth_mode == 'oidc'
-        continue-on-error: true
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Build Windows release binaries (CLI + Desktop)
         run: cargo build --release -p kirja-cli -p kirja-desktop
 
-      - name: Sign Windows executables (Microsoft Artifact Signing via OIDC)
-        id: sign_exe_oidc
-        if: steps.azure_signing.outputs.auth_mode == 'oidc' && steps.azure_login.outcome == 'success'
+      - name: Sign Windows executables (Certum SimplySign)
+        id: sign_exe
+        if: steps.certum_signing.outputs.enabled == 'true'
         continue-on-error: true
-        uses: azure/artifact-signing-action@v2
+        uses: IvanHanloth/super-simply-sign@5cc1417f169e01640ae1627d5d3d9d687bb237c6 # 0.1.1
         with:
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
           files: |
-            ${{ github.workspace }}\target\release\kirja.exe
-            ${{ github.workspace }}\target\release\kirja-desktop.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-
-      - name: Sign Windows executables (Microsoft Artifact Signing via Client Secret)
-        id: sign_exe_secret
-        if: steps.azure_signing.outputs.auth_mode == 'secret'
-        continue-on-error: true
-        uses: azure/artifact-signing-action@v2
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
-          files: |
-            ${{ github.workspace }}\target\release\kirja.exe
-            ${{ github.workspace }}\target\release\kirja-desktop.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+            target/release/kirja.exe
+            target/release/kirja-desktop.exe
+          email: ${{ secrets.CERTUM_EMAIL }}
+          otp-seed: ${{ secrets.CERTUM_OTP }}
+          card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
+          timestamp-url: http://time.certum.pl/
+          description: kirja
+          url: https://kirja.vinde.fi/
+          verify: true
 
       - name: Verify signed Windows executables
         id: verify_exe_sig
-        if: steps.azure_signing.outputs.enabled == 'true'
+        if: steps.certum_signing.outputs.enabled == 'true'
         shell: pwsh
         env:
-          AUTH_MODE: ${{ steps.azure_signing.outputs.auth_mode }}
-          LOGIN_OUTCOME: ${{ steps.azure_login.outcome }}
-          SIGN_OIDC_OUTCOME: ${{ steps.sign_exe_oidc.outcome }}
-          SIGN_SECRET_OUTCOME: ${{ steps.sign_exe_secret.outcome }}
+          SIGN_EXE_OUTCOME: ${{ steps.sign_exe.outcome }}
         run: |
           $exeSigned = $false
-          if ($env:AUTH_MODE -eq "oidc" -and $env:LOGIN_OUTCOME -ne "success") {
-            Write-Host "::warning::Azure OIDC authentication failed (outcome=$($env:LOGIN_OUTCOME)). Continuing with unsigned Windows build."
-          } elseif (($env:AUTH_MODE -eq "oidc" -and $env:SIGN_OIDC_OUTCOME -ne "success") -or ($env:AUTH_MODE -eq "secret" -and $env:SIGN_SECRET_OUTCOME -ne "success")) {
-            Write-Host "::warning::Windows executable signing failed. Continuing with unsigned Windows build."
+          if ($env:SIGN_EXE_OUTCOME -ne "success") {
+            Write-Host "::warning::Windows executable signing failed (outcome=$($env:SIGN_EXE_OUTCOME)). Continuing with unsigned Windows build."
           } else {
             $allValid = $true
             foreach ($bin in @("target/release/kirja.exe", "target/release/kirja-desktop.exe")) {
@@ -286,57 +233,37 @@ jobs:
           Copy-Item $nsis.FullName dist/kirja-windows-x86_64-setup.exe -Force
           Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
 
-      - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via OIDC)
-        id: sign_inst_oidc
-        if: steps.azure_signing.outputs.auth_mode == 'oidc' && steps.verify_exe_sig.outputs.signed == 'true'
+      - name: Sign Windows NSIS & MSI installers (Certum SimplySign)
+        id: sign_inst
+        if: steps.certum_signing.outputs.enabled == 'true' && steps.verify_exe_sig.outputs.signed == 'true'
         continue-on-error: true
-        uses: azure/artifact-signing-action@v2
+        uses: IvanHanloth/super-simply-sign@5cc1417f169e01640ae1627d5d3d9d687bb237c6 # 0.1.1
         with:
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
           files: |
-            ${{ github.workspace }}\dist\kirja-windows-x86_64-setup.exe
-            ${{ github.workspace }}\dist\kirja-windows-x86_64.msi
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-
-      - name: Sign Windows NSIS & MSI installers (Microsoft Artifact Signing via Client Secret)
-        id: sign_inst_secret
-        if: steps.azure_signing.outputs.auth_mode == 'secret' && steps.verify_exe_sig.outputs.signed == 'true'
-        continue-on-error: true
-        uses: azure/artifact-signing-action@v2
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
-          files: |
-            ${{ github.workspace }}\dist\kirja-windows-x86_64-setup.exe
-            ${{ github.workspace }}\dist\kirja-windows-x86_64.msi
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+            dist/kirja-windows-x86_64-setup.exe
+            dist/kirja-windows-x86_64.msi
+          email: ${{ secrets.CERTUM_EMAIL }}
+          otp-seed: ${{ secrets.CERTUM_OTP }}
+          card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
+          timestamp-url: http://time.certum.pl/
+          description: kirja
+          url: https://kirja.vinde.fi/
+          verify: true
 
       - name: Verify signed Windows installers
         shell: pwsh
         env:
-          SIGNING_ENABLED: ${{ steps.azure_signing.outputs.enabled }}
-          AUTH_MODE: ${{ steps.azure_signing.outputs.auth_mode }}
+          SIGNING_ENABLED: ${{ steps.certum_signing.outputs.enabled }}
           EXE_SIGNED: ${{ steps.verify_exe_sig.outputs.signed }}
-          SIGN_INST_OIDC_OUTCOME: ${{ steps.sign_inst_oidc.outcome }}
-          SIGN_INST_SECRET_OUTCOME: ${{ steps.sign_inst_secret.outcome }}
+          SIGN_INST_OUTCOME: ${{ steps.sign_inst.outcome }}
         run: |
           if ($env:SIGNING_ENABLED -eq "true") {
             $allValid = $true
             if ($env:EXE_SIGNED -ne "true") {
               Write-Host "::warning::Windows signing failed earlier; uploading unsigned Windows artifacts to the release."
               $allValid = $false
-            } elseif (($env:AUTH_MODE -eq "oidc" -and $env:SIGN_INST_OIDC_OUTCOME -ne "success") -or ($env:AUTH_MODE -eq "secret" -and $env:SIGN_INST_SECRET_OUTCOME -ne "success")) {
-              Write-Host "::warning::Windows installer signing failed; uploading Windows artifacts without signed installers."
+            } elseif ($env:SIGN_INST_OUTCOME -ne "success") {
+              Write-Host "::warning::Windows installer signing failed (outcome=$($env:SIGN_INST_OUTCOME)); uploading Windows artifacts without signed installers."
               $allValid = $false
             } else {
               foreach ($inst in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {

@@ -53,47 +53,37 @@ In **GitHub → Settings → Secrets and variables → Actions → Secrets**, ad
 
 ---
 
-## 2. Windows Code Signing (Microsoft Artifact Signing — Osuuskunta Vinde)
+## 2. Windows Code Signing (Certum SimplySign Cloud HSM)
 
-Microsoft Artifact Signing (formerly Azure Trusted Signing) provides Public Trust Authenticode certificates with **immediate Windows SmartScreen trust** (~$9.99/month, 5,000 signatures/month).
+Windows executables and installers are Authenticode-signed over HTTPS directly against Certum's SimplySign cloud HSM using the SHA-pinned action `IvanHanloth/super-simply-sign` (`v0.1.1`) with RFC 3161 timestamping (`http://time.certum.pl/`). No SimplySign Desktop GUI, USB token, or self-hosted runner is required.
 
-### Azure Portal Setup
-1. In the **Azure Portal** (paid Pay-As-You-Go subscription), create an **Artifact Signing Account** in a supported European region:
-   - **West Europe** → endpoint `https://weu.codesigning.azure.net/`
-   - **North Europe** → endpoint `https://neu.codesigning.azure.net/`
-   *(The endpoint URI MUST match the exact region where the account was created.)*
-2. Under **Identity validations**, create a **Public Trust** organization validation for **Osuuskunta Vinde** (Finland / PRH registration details) and wait for approval.
-3. Under **Certificate profiles**, create a **Public Trust** certificate profile (e.g. `kirja-public-trust`) linked to the validated identity.
-4. Create a **Microsoft Entra ID → App registration** (e.g. `kirja-github-release-signer`).
-5. On the Artifact Signing Account (or the specific Certificate Profile) → **Access control (IAM)**, grant the App registration the **`Artifact Signing Certificate Profile Signer`** role.
-6. Configure authentication using **either** method:
-   - **Option A — Passwordless OIDC (Recommended):** In the App registration → **Certificates & secrets → Federated credentials → Add credential → GitHub Actions deploying Azure resources**, configure repository `codemasteroy/kirja` (add credentials for `Tag` / `Branch` `main` or the release environment).
-   - **Option B — Client Secret:** In **Certificates & secrets → Client secrets**, create a secret and store it in `AZURE_CLIENT_SECRET`.
+### Certum SimplySign Setup
+1. Complete identity verification and activate your **Certum Open Source / Code Signing in the Cloud (SimplySign)** certificate (**RSA 4096**, SHA-256).
+2. During SimplySign mobile token activation, Certum shows a **QR code** (or activation string) for the authenticator app:
+   - Scan/decode that QR code to save the **`otpauth://totp/...`** URI (or just its base32 `secret=` parameter).
+   - **Important:** Treat this TOTP seed like a private key — anyone with your e-mail + TOTP seed can sign code until you re-issue the SimplySign QR code in the Certum portal.
+   - *(Note: Certum SimplySign uses SHA-256 TOTP with 6 digits / 30s period; `super-simply-sign` handles both the full `otpauth://` URI and the bare base32 secret automatically.)*
 
-### Add GitHub Repository Variables & Secrets
+### Add GitHub Repository Secrets & Variables
 In **GitHub → Settings → Secrets and variables → Actions**:
-
-**Variables:**
-| Variable | Required | Example |
-|---|---|---|
-| `AZURE_SIGNING_ENDPOINT` | Yes | `https://weu.codesigning.azure.net/` (or `https://neu.codesigning.azure.net/`) |
-| `AZURE_SIGNING_ACCOUNT` | Yes | Your Artifact Signing Account name |
-| `AZURE_CERTIFICATE_PROFILE` | Yes | Your Certificate Profile name (e.g. `kirja-public-trust`) |
 
 **Secrets:**
 | Secret | Required | Value |
 |---|---|---|
-| `AZURE_TENANT_ID` | Yes | Microsoft Entra ID Directory (Tenant) ID |
-| `AZURE_CLIENT_ID` | Yes | App Registration Application (Client) ID |
-| `AZURE_SUBSCRIPTION_ID` | Yes *(for OIDC — Option A)* | Azure Subscription ID |
-| `AZURE_CLIENT_SECRET` | Yes *(for Client Secret — Option B)* | App Registration Client Secret value |
+| `CERTUM_EMAIL` | Yes | Your Certum SimplySign account e-mail address |
+| `CERTUM_OTP` | Yes | SimplySign TOTP seed (base32 secret or full `otpauth://totp/...` URI from the activation QR code) |
+
+**Variables:**
+| Variable | Required | Value |
+|---|---|---|
+| `CERTUM_CARD_SERIAL` | No | Optional SimplySign card serial (`cardno`), only needed if your Certum account has multiple virtual cards |
 
 ### What CI Does Automatically
-1. Builds `kirja.exe` and `kirja-desktop.exe` and signs both in place via `azure/artifact-signing-action@v2` (`SHA256` + `http://timestamp.acs.microsoft.com`), verifying `Get-AuthenticodeSignature` returns `Valid`.
-2. Packs the executables into `kirja-windows-x86_64.zip` and bundles `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI).
-3. Signs both installers via `azure/artifact-signing-action@v2` and verifies both return `Valid`.
-4. **Fallback on signing failure:** If Azure authentication, Microsoft Artifact Signing, or signature verification fails, the workflow emits GitHub Actions warnings (and a job summary warning) instead of failing the job, so the unsigned Windows artifacts are still uploaded to the GitHub Release.
+1. Builds `kirja.exe` and `kirja-desktop.exe` and signs both in place via Certum SimplySign (`SHA-256` + Certum Code Signing 2021 CA chain + `http://time.certum.pl/`), verifying `Get-AuthenticodeSignature` returns `Valid`.
+2. Packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI).
+3. Signs both installers via Certum SimplySign (automatically waiting for the next 30-second TOTP window if both signing stages fall inside the same window) and verifies both return `Valid`.
+4. **Fallback on signing failure:** If Certum authentication, signing, or signature verification fails, the workflow emits GitHub Actions warnings (and a job summary warning) instead of failing the job, so unsigned Windows artifacts are still uploaded to the GitHub Release.
 
 ### Testing Before a Tag Release
 1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to verify both macOS and Windows signing end-to-end.
-2. Push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to publish the signed GitHub Release.
+2. Push a version tag (e.g. `git tag v0.4.5 && git push origin v0.4.5`) to publish the signed GitHub Release.

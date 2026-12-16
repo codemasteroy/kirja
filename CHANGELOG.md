@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-16
+
+### Changed
+- **Windows Release Code Signing (Certum SimplySign):** Switched Windows release signing in CI to Certum SimplySign Cloud HSM (`kirja.exe`, `kirja-desktop.exe`, NSIS `-setup.exe`, and `.msi`) with Certum Code Signing 2021 CA chain embedding, RFC 3161 timestamping (`http://time.certum.pl/`), and `Get-AuthenticodeSignature` verification (#41).
+- **Website Publisher Metadata:** Updated publisher attribution on `kirja.vinde.fi` (#40).
+
 ## [0.4.4] - 2026-12-15
 
 ### Added

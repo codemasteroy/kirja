@@ -192,7 +192,7 @@ Full System / Light / Dark theme support synchronized with native window chrome 
 Pre-built native installers and portable CLI/desktop archives are published on [GitHub Releases](https://github.com/codemasteroy/kirja/releases) for every `v*` tag alongside `SHA256SUMS.txt`:
 
 - **macOS (Apple Silicon):** `kirja-macos-arm64.dmg` (`kirja.app`) + `kirja-macos-arm64.tar.gz` (signed with Apple Developer ID & notarized when CI secrets are configured).
-- **Windows (x86_64):** `kirja-windows-x86_64-setup.exe` (NSIS), `kirja-windows-x86_64.msi` (MSI) + `kirja-windows-x86_64.zip` (Authenticode-signed via Microsoft Artifact Signing under Osuuskunta Vinde when CI secrets are configured).
+- **Windows (x86_64):** `kirja-windows-x86_64-setup.exe` (NSIS), `kirja-windows-x86_64.msi` (MSI) + `kirja-windows-x86_64.zip` (Authenticode-signed via Certum SimplySign when CI secrets are configured).
 - **Linux (x86_64):** `kirja-linux-x86_64.deb` + `kirja-linux-x86_64.tar.gz`.
 
 > See [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) and [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md) for the code-signing policy and CI setup instructions.
