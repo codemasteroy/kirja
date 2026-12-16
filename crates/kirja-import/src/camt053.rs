@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use chrono::NaiveDate;
 use kirja_core::{
-    match_reference_to_open_invoice, Invoice, InvoicePaymentMatch, MatchConfidence, VatCode,
-    VoucherDraft, VoucherLineDraft,
+    match_reference_to_open_invoice, normalize_eur, Invoice, InvoicePaymentMatch, MatchConfidence,
+    VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -77,7 +77,63 @@ pub struct CamtReconciledDraft {
     pub matched_invoice: Option<InvoicePaymentMatch>,
 }
 
+/// A statement entry that is not turned into a voucher draft, with the reason why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamtSkippedEntry {
+    /// Zero-based position of the entry in [`CamtStatement::entries`].
+    pub index: usize,
+    pub entry_reference: Option<String>,
+    pub reason: String,
+}
+
+impl CamtEntry {
+    /// Why this entry must not be booked as a EUR voucher, or `None` when it is bookable.
+    pub fn skip_reason(&self) -> Option<String> {
+        if let Some(ref st) = self.status {
+            if !st.eq_ignore_ascii_case("BOOK") {
+                return Some(format!("entry status is '{st}', not BOOK"));
+            }
+        }
+        // The ledger is EUR-only: booking a foreign-currency amount 1:1 as EUR would silently
+        // misstate the bank account.
+        if !self.currency.trim().eq_ignore_ascii_case("EUR") {
+            return Some(format!(
+                "entry currency '{}' is not EUR",
+                self.currency.trim()
+            ));
+        }
+        if self.amount <= Decimal::ZERO {
+            return Some("entry amount is not positive".into());
+        }
+        if normalize_eur(self.amount).is_err() {
+            return Some(format!(
+                "entry amount {} is not a valid EUR amount (max 2 decimals, max {MAX_EUR_AMOUNT})",
+                self.amount
+            ));
+        }
+        if self.booking_date.or(self.value_date).is_none() {
+            return Some("entry has no booking or value date".into());
+        }
+        None
+    }
+}
+
 impl CamtStatement {
+    /// Entries that the voucher-draft builders leave out, with a human-readable reason each.
+    pub fn skipped_entries(&self) -> Vec<CamtSkippedEntry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                entry.skip_reason().map(|reason| CamtSkippedEntry {
+                    index,
+                    entry_reference: entry.entry_reference.clone(),
+                    reason,
+                })
+            })
+            .collect()
+    }
+
     /// Convert booked `CAMT.053` entries into balanced double-entry `VoucherDraft`s against `bank_account`.
     pub fn to_voucher_drafts(
         &self,
@@ -90,15 +146,13 @@ impl CamtStatement {
         let mut drafts = Vec::new();
         for entry in &self.entries {
             // Skip pending/info-only entries if status is explicitly non-BOOK
-            if let Some(ref st) = entry.status {
-                if !st.eq_ignore_ascii_case("BOOK") {
-                    continue;
-                }
-            }
-            if entry.amount <= Decimal::ZERO {
+            if entry.skip_reason().is_some() {
                 continue;
             }
             let Some(entry_date) = entry.booking_date.or(entry.value_date) else {
+                continue;
+            };
+            let Ok(amount) = normalize_eur(entry.amount) else {
                 continue;
             };
 
@@ -130,13 +184,13 @@ impl CamtStatement {
             let lines = match entry.direction {
                 // Incoming money: Debit bank, Credit contra
                 CamtDirection::Crdt => vec![
-                    VoucherLineDraft::debit(bank_account, entry.amount),
-                    VoucherLineDraft::credit(contra, entry.amount),
+                    VoucherLineDraft::debit(bank_account, amount),
+                    VoucherLineDraft::credit(contra, amount),
                 ],
                 // Outgoing money: Debit contra, Credit bank
                 CamtDirection::Dbit => vec![
-                    VoucherLineDraft::debit(contra, entry.amount),
-                    VoucherLineDraft::credit(bank_account, entry.amount),
+                    VoucherLineDraft::debit(contra, amount),
+                    VoucherLineDraft::credit(bank_account, amount),
                 ],
             };
 
@@ -180,15 +234,13 @@ impl CamtStatement {
         let mut consumed_invoices: HashSet<String> = HashSet::new();
 
         for entry in &self.entries {
-            if let Some(ref st) = entry.status {
-                if !st.eq_ignore_ascii_case("BOOK") {
-                    continue;
-                }
-            }
-            if entry.amount <= Decimal::ZERO {
+            if entry.skip_reason().is_some() {
                 continue;
             }
             let Some(entry_date) = entry.booking_date.or(entry.value_date) else {
+                continue;
+            };
+            let Ok(amount) = normalize_eur(entry.amount) else {
                 continue;
             };
 
@@ -210,9 +262,7 @@ impl CamtStatement {
                         .filter(|inv| !consumed_invoices.contains(&inv.id))
                         .cloned()
                         .collect();
-                    if let Some(m) =
-                        match_reference_to_open_invoice(ref_no, entry.amount, &remaining)
-                    {
+                    if let Some(m) = match_reference_to_open_invoice(ref_no, amount, &remaining) {
                         if m.confidence == MatchConfidence::Exact {
                             if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
                                 if let Ok(pay_draft) = inv.build_payment_voucher_draft(
@@ -250,8 +300,8 @@ impl CamtStatement {
                                     reference: Some(ref_no.clone()),
                                     corrects_voucher_id: None,
                                     lines: vec![
-                                        VoucherLineDraft::debit(bank_account, entry.amount),
-                                        VoucherLineDraft::credit(contra, entry.amount),
+                                        VoucherLineDraft::debit(bank_account, amount),
+                                        VoucherLineDraft::credit(contra, amount),
                                     ],
                                 },
                                 matched_invoice: Some(m),
@@ -278,12 +328,12 @@ impl CamtStatement {
 
             let lines = match entry.direction {
                 CamtDirection::Crdt => vec![
-                    VoucherLineDraft::debit(bank_account, entry.amount),
-                    VoucherLineDraft::credit(contra, entry.amount),
+                    VoucherLineDraft::debit(bank_account, amount),
+                    VoucherLineDraft::credit(contra, amount),
                 ],
                 CamtDirection::Dbit => vec![
-                    VoucherLineDraft::debit(contra, entry.amount),
-                    VoucherLineDraft::credit(bank_account, entry.amount),
+                    VoucherLineDraft::debit(contra, amount),
+                    VoucherLineDraft::credit(bank_account, amount),
                 ],
             };
 
@@ -353,8 +403,8 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                     cur_bal = Some(TempBalance::default());
                 } else if name == "Ntry" && has_ancestor(&path, "Stmt") {
                     cur_entry = Some(TempEntry::default());
-                } else if name == "Amt" {
-                    // Extract optional Ccy="EUR" attribute
+                } else if name == "Amt" && ends_with(&path, &["Ntry", "Amt"]) {
+                    // Extract the entry-level Ccy="EUR" attribute (not nested TxDtls amounts)
                     for attr in e.attributes().flatten() {
                         if local_name(attr.key.as_ref()) == "Ccy" {
                             if let Ok(val) = attr.normalized_value(xml_version) {
@@ -417,6 +467,17 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                     } else if ends_with(&path, &["Stmt", "Id"]) && stmt.statement_id.is_none() {
                         stmt.statement_id = Some(text);
                     } else if ends_with(&path, &["Stmt", "Acct", "Id", "IBAN"]) {
+                        // All entries are booked against one bank account, so a file that
+                        // bundles statements of different accounts must be split first.
+                        if stmt
+                            .account_iban
+                            .as_deref()
+                            .is_some_and(|prev| !prev.eq_ignore_ascii_case(&text))
+                        {
+                            return Err(ImportError::CamtXml(
+                                "file contains statements for more than one account (IBAN); import each account separately".into(),
+                            ));
+                        }
                         stmt.account_iban = Some(text);
                     } else if ends_with(&path, &["Stmt", "Acct", "Ccy"]) {
                         stmt.currency = Some(text);
@@ -537,7 +598,14 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 }
                 path.pop();
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                if let Some(open) = path.last() {
+                    return Err(ImportError::CamtXml(format!(
+                        "XML document is truncated: <{open}> is never closed"
+                    )));
+                }
+                break;
+            }
             Err(err) => return Err(ImportError::CamtXml(err.to_string())),
             _ => {}
         }
@@ -607,7 +675,14 @@ fn parse_direction(s: &str) -> Option<CamtDirection> {
 }
 
 fn parse_decimal(s: &str) -> Result<Decimal, ImportError> {
-    Decimal::from_str(s.trim()).map_err(|_| ImportError::InvalidDecimal(s.to_string()))
+    let trimmed = s.trim();
+    // ISO 20022 amounts are plain decimals. `Decimal::from_str` would also accept scientific
+    // notation (`1e28`) and digit separators (`1_000`).
+    let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err(ImportError::InvalidDecimal(s.to_string()));
+    }
+    Decimal::from_str(trimmed).map_err(|_| ImportError::InvalidDecimal(s.to_string()))
 }
 
 fn parse_iso_date(s: &str) -> Result<NaiveDate, ImportError> {

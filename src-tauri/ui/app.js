@@ -3591,7 +3591,11 @@ async function runCamtImport(commit) {
       const recNote = res.invoices_reconciled > 0
         ? ` (${res.invoices_reconciled} laskua täsmäytetty maksetuksi)`
         : "";
-      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}.`);
+      const skipped = Array.isArray(res.skipped_entries) ? res.skipped_entries.length : 0;
+      const skipNote = skipped > 0
+        ? ` ${skipped} tapahtumaa ohitettiin (esim. muu valuutta kuin EUR) — katso tuontiraportti.`
+        : "";
+      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}.${skipNote}`, skipped > 0);
     } else if (res.invoices_matched > 0) {
       showToast(`Esikatselu valmis — ${res.invoices_matched} avointa laskua täsmää viitenumerolla.`);
     }

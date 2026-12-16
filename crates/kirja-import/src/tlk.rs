@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     from_cents, Account, AccountType, ReportGroup, Side, VoucherDraft, VoucherLineDraft,
+    MAX_EUR_AMOUNT,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -623,6 +624,11 @@ impl Sexp {
 }
 
 const MAX_SEXP_DEPTH: usize = 128;
+/// Upper bound on parsed S-expression nodes. A 25 MiB file of two-byte tokens would otherwise
+/// expand into hundreds of megabytes of `Sexp` values.
+const MAX_SEXP_NODES: usize = 2_000_000;
+/// Upper bound on chart-of-accounts entries accepted from one `.tlk` file.
+const MAX_TLK_ACCOUNTS: usize = 20_000;
 const MAX_ACCOUNT_TREE_DEPTH: usize = 128;
 
 struct SexpParser<'a> {
@@ -630,6 +636,7 @@ struct SexpParser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
+    nodes: usize,
 }
 
 impl<'a> SexpParser<'a> {
@@ -639,6 +646,7 @@ impl<'a> SexpParser<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             depth: 0,
+            nodes: 0,
         }
     }
 
@@ -663,6 +671,13 @@ impl<'a> SexpParser<'a> {
             return Err(ImportError::TlkSyntax {
                 offset: self.pos,
                 message: "unexpected end of input".into(),
+            });
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_SEXP_NODES {
+            return Err(ImportError::TlkSyntax {
+                offset: self.pos,
+                message: format!("file exceeds the maximum of {MAX_SEXP_NODES} S-expression nodes"),
             });
         }
         match self.bytes[self.pos] {
@@ -1144,6 +1159,12 @@ fn parse_tappio_account_tree(
 
     // Avoid duplicate codes if a `.tlk` file defines the same number twice
     if !out.iter().any(|a| a.code == code) {
+        // Bounds the linear duplicate scan above (and the per-account upserts on import).
+        if out.len() >= MAX_TLK_ACCOUNTS {
+            return Err(ImportError::TlkStructure(format!(
+                "chart of accounts exceeds the maximum of {MAX_TLK_ACCOUNTS} accounts"
+            )));
+        }
         out.push(TlkAccount {
             code: code.clone(),
             name,
@@ -1344,15 +1365,20 @@ fn parse_sexp_date(node: &Sexp) -> Result<NaiveDate, ImportError> {
             "date must be (date YYYY MM DD)".into(),
         ));
     }
+    // Checked conversions: an `as` cast would silently wrap e.g. year 4294969322 to 2026.
     let y = list[1]
         .as_int()
-        .ok_or_else(|| ImportError::InvalidDate("invalid year".into()))? as i32;
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|v| (1900..=2200).contains(v))
+        .ok_or_else(|| ImportError::InvalidDate("invalid year".into()))?;
     let m = list[2]
         .as_int()
-        .ok_or_else(|| ImportError::InvalidDate("invalid month".into()))? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| ImportError::InvalidDate("invalid month".into()))?;
     let d = list[3]
         .as_int()
-        .ok_or_else(|| ImportError::InvalidDate("invalid day".into()))? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| ImportError::InvalidDate("invalid day".into()))?;
     NaiveDate::from_ymd_opt(y, m, d)
         .ok_or_else(|| ImportError::InvalidDate(format!("{y}-{m:02}-{d:02}")))
 }
@@ -1369,7 +1395,13 @@ fn parse_sexp_money(node: &Sexp) -> Result<Decimal, ImportError> {
     let cents = list[1]
         .as_int()
         .ok_or_else(|| ImportError::InvalidDecimal("money cents must be integer".into()))?;
-    Ok(from_cents(cents))
+    let amount = from_cents(cents);
+    if amount.abs() > MAX_EUR_AMOUNT {
+        return Err(ImportError::InvalidDecimal(format!(
+            "money amount {amount} is outside the supported range"
+        )));
+    }
+    Ok(amount)
 }
 
 fn parse_document_node(

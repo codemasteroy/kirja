@@ -925,6 +925,12 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
         }
     };
 
+    // Plain decimal notation only: `Decimal::from_str` would otherwise accept scientific
+    // notation (`1e28`) and digit separators (`1_000`).
+    if !canonical.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err(ImportError::InvalidDecimal(raw.to_string()));
+    }
+
     let signed_str = if negative {
         format!("-{canonical}")
     } else {
@@ -933,6 +939,12 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
 
     let parsed =
         Decimal::from_str(&signed_str).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))?;
+    // More than two decimals is never a valid EUR amount. Rejecting it (instead of dropping
+    // trailing zeros) also refuses an ambiguous thousands separator such as `1,500` / `1.500`,
+    // which would otherwise be booked as 1,50 EUR.
+    if parsed.scale() > 2 {
+        return Err(ImportError::InvalidDecimal(raw.to_string()));
+    }
     normalize_eur(parsed).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))
 }
 
@@ -1101,6 +1113,12 @@ fn count_unquoted_occurrences(line: &str, delim: char) -> usize {
     count
 }
 
+/// Upper bound on cells in one CSV row. Real bank exports have a few dozen columns; without a
+/// cap a file made only of delimiters expands to millions of heap-allocated cells and headers.
+const MAX_CSV_COLUMNS: usize = 1024;
+/// Upper bound on rows in one CSV statement file.
+const MAX_CSV_ROWS: usize = 500_000;
+
 /// Parse RFC 4180 CSV text into rows of string cells.
 pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, ImportError> {
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -1126,6 +1144,11 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
             in_quotes = true;
             field_started = true;
         } else if ch == delimiter {
+            if current_row.len() >= MAX_CSV_COLUMNS {
+                return Err(ImportError::Csv(format!(
+                    "CSV row has more than {MAX_CSV_COLUMNS} columns"
+                )));
+            }
             current_row.push(std::mem::take(&mut field));
             field_started = false;
         } else if ch == '\r' || ch == '\n' {
@@ -1135,6 +1158,11 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
             if field_started || !current_row.is_empty() {
                 current_row.push(std::mem::take(&mut field));
                 if current_row.iter().any(|c| !c.trim().is_empty()) {
+                    if rows.len() >= MAX_CSV_ROWS {
+                        return Err(ImportError::Csv(format!(
+                            "CSV file has more than {MAX_CSV_ROWS} rows"
+                        )));
+                    }
                     rows.push(std::mem::take(&mut current_row));
                 } else {
                     current_row.clear();

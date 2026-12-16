@@ -73,6 +73,9 @@ pub enum DomainError {
     #[error("monetary amount {0} has more than 2 decimal places")]
     ExcessivePrecision(Decimal),
 
+    #[error("monetary amount {0} is outside the supported range (max 999999999999.99)")]
+    AmountOutOfRange(Decimal),
+
     #[error(
         "unsupported receipt MIME type '{0}'; allowed: application/pdf, image/jpeg, image/png"
     )]

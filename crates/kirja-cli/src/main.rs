@@ -1298,7 +1298,31 @@ fn run_cli(cli: Cli) -> Result<()> {
                 exact_match_count
             );
 
+            for skipped in stmt.skipped_entries() {
+                println!(
+                    "  Skipped entry #{}{}: {}",
+                    skipped.index + 1,
+                    skipped
+                        .entry_reference
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default(),
+                    skipped.reason
+                );
+            }
+
             if commit {
+                // Committed vouchers are immutable: validate everything before writing anything
+                // so a bad entry cannot leave a half-imported statement.
+                for (idx, item) in reconciled.iter().enumerate() {
+                    store.validate_voucher_draft(&item.draft).with_context(|| {
+                        format!(
+                            "statement entry {} ({}) is not bookable; nothing was committed",
+                            idx + 1,
+                            item.draft.entry_date
+                        )
+                    })?;
+                }
                 for item in reconciled {
                     if let Some(ref m) = item.matched_invoice {
                         if m.confidence == MatchConfidence::Exact {

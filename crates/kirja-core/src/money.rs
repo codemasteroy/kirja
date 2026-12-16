@@ -12,8 +12,18 @@ pub fn round_eur(amount: Decimal) -> Decimal {
         .round_dp(2)
 }
 
+/// Largest absolute EUR amount accepted anywhere in the ledger (`999 999 999 999,99`).
+///
+/// Bounding amounts keeps every downstream `Decimal` product (VAT, totals, report sums) far
+/// away from the 96-bit mantissa limit, so untrusted import files or tool arguments cannot
+/// trigger an arithmetic-overflow panic or persist an absurd immutable voucher.
+pub const MAX_EUR_AMOUNT: Decimal = Decimal::from_parts(0x107A_3FFF, 0x5AF3, 0, false, 2);
+
 /// Normalize an exact EUR amount to canonical scale = 2 (e.g., `10` -> `10.00`).
 pub fn normalize_eur(amount: Decimal) -> Result<Decimal, DomainError> {
+    if amount.abs() > MAX_EUR_AMOUNT {
+        return Err(DomainError::AmountOutOfRange(amount));
+    }
     let normalized = amount.normalize();
     if normalized.scale() > 2 {
         return Err(DomainError::ExcessivePrecision(amount));
@@ -35,6 +45,12 @@ pub fn parse_eur(raw: &str) -> Result<Decimal, DomainError> {
         .trim_end_matches('€')
         .replace([' ', '\u{00A0}'], "")
         .replace(',', ".");
+    // Plain decimal notation only: `Decimal::from_str` would otherwise accept scientific
+    // notation (`1e28`) and digit separators (`1_000`).
+    let digits = cleaned.strip_prefix(['-', '+']).unwrap_or(&cleaned);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err(DomainError::InvalidMoney(raw.to_string()));
+    }
     let parsed =
         Decimal::from_str(&cleaned).map_err(|_| DomainError::InvalidMoney(raw.to_string()))?;
     normalize_eur(parsed)
@@ -71,8 +87,17 @@ pub fn compute_vat_from_net(net: Decimal, rate_percent: Decimal) -> Decimal {
     if rate_percent.is_zero() || net.is_zero() {
         return Decimal::new(0, 2);
     }
-    let hundred = Decimal::from(100);
-    round_eur((net * rate_percent) / hundred)
+    round_eur(mul_div_saturating(net, rate_percent, Decimal::ONE_HUNDRED))
+}
+
+/// `a * b / c` without panicking: out-of-range intermediate results saturate to
+/// `±Decimal::MAX`, which `normalize_eur` / voucher validation then rejects.
+fn mul_div_saturating(a: Decimal, b: Decimal, c: Decimal) -> Decimal {
+    let negative = (a.is_sign_negative() ^ b.is_sign_negative()) ^ c.is_sign_negative();
+    a.checked_mul(b)
+        .and_then(|p| p.checked_div(c))
+        .or_else(|| a.checked_div(c).and_then(|q| q.checked_mul(b)))
+        .unwrap_or(if negative { Decimal::MIN } else { Decimal::MAX })
 }
 
 /// Split a VAT-inclusive (gross) amount into `(net, vat)` such that `net + vat == gross` exactly.
@@ -83,8 +108,8 @@ pub fn split_gross_to_net_and_vat(gross: Decimal, rate_percent: Decimal) -> (Dec
     if rate_percent.is_zero() || gross_eur.is_zero() {
         return (gross_eur, Decimal::new(0, 2));
     }
-    let hundred = Decimal::from(100);
-    let vat = round_eur((gross_eur * rate_percent) / (hundred + rate_percent));
-    let net = round_eur(gross_eur - vat);
+    let divisor = Decimal::ONE_HUNDRED.saturating_add(rate_percent);
+    let vat = round_eur(mul_div_saturating(gross_eur, rate_percent, divisor));
+    let net = round_eur(gross_eur.saturating_sub(vat));
     (net, vat)
 }
