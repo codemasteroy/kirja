@@ -3,54 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lataa kirja ja CLI — macOS, Windows, Linux</title>
-  <meta name="description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <title>Lataa kirja — macOS, Windows, Linux</title>
+  <meta name="description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: suomalainen kirjanpitosovellus työpöydälle, SHA-256-tarkistussummat ja ohjeet alkuun. Avoin lähdekoodi, MIT / Apache-2.0.">
   <meta name="author" content="mohanjith">
-  <meta name="theme-color" content="#10243a">
+  <meta name="theme-color" content="#f5f8fa">
   <link rel="canonical" href="https://kirja.vinde.fi/lataa">
 
   <meta property="og:type" content="website">
   <meta property="og:locale" content="fi_FI">
   <meta property="og:url" content="https://kirja.vinde.fi/lataa">
-  <meta property="og:title" content="Lataa kirja ja CLI — macOS, Windows, Linux">
-  <meta property="og:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
-  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+  <meta property="og:title" content="Lataa kirja — macOS, Windows, Linux">
+  <meta property="og:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: suomalainen kirjanpitosovellus työpöydälle, SHA-256-tarkistussummat ja ohjeet alkuun. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.5.1">
 
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Lataa kirja ja CLI — macOS, Windows, Linux">
-  <meta name="twitter:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: työpöytäsovellus ja komentorivityökalu, SHA-256-tarkistussummat ja CLI-pikaopas. Avoin lähdekoodi, MIT / Apache-2.0.">
-  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+  <meta name="twitter:title" content="Lataa kirja — macOS, Windows, Linux">
+  <meta name="twitter:description" content="Lataa kirja macOS:lle, Windowsille tai Linuxille: suomalainen kirjanpitosovellus työpöydälle, SHA-256-tarkistussummat ja ohjeet alkuun. Avoin lähdekoodi, MIT / Apache-2.0.">
+  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.5.1">
 
-  <link rel="icon" href="assets/favicon.svg?v=0.4.0" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261216c">
+  <link rel="icon" href="assets/favicon.svg?v=20261216d" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261216d">
 </head>
 <body>
   <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
 
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">K</span>
-        <span class="brand-text">
-          <span class="brand-name">kirja</span>
-          <span class="brand-tag">Suomalainen kirjanpito</span>
-        </span>
-      </a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
 
       <nav class="nav-links" id="paa-navigaatio" aria-label="Päänavigaatio">
         <a href="/#kuvakaappaukset">Kuvakaappaukset</a>
         <a href="/ominaisuudet">Ominaisuudet</a>
         <a href="/ai">Tekoäly &amp; MCP</a>
-        <a href="/lataa" aria-current="page">Lataa &amp; CLI</a>
+        <a href="/lataa" aria-current="page">Lataa</a>
         <a href="/#ukk">UKK</a>
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-sm btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-sm btn-bright" href="/lataa">Lataa</a>
-        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">
-          Valikko
-        </button>
+        <a class="btn btn-sm" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">Valikko</button>
       </div>
     </div>
   </header>
@@ -58,19 +49,18 @@
   <main id="sisalto">
     <section class="page-head">
       <div class="container">
-        <span class="page-kicker">Lataa &amp; pika-aloitus</span>
-        <h1>Työpöytäsovellus ja CLI kolmelle alustalle</h1>
-        <p>Valitse alustasi asennuspaketti (<code>.dmg</code>, <code>.exe</code>/<code>.msi</code>, <code>.deb</code>) tai siirrettävä paketti, joka sisältää sekä <code>kirja-desktop</code>-sovelluksen että <code>kirja</code>-komentorivityökalun. Ei taustapalveluita, ei tiliä, ei telemetriaa.</p>
+        <h1>Lataa kirja macOS:lle, Windowsille tai Linuxille</h1>
+        <p>Asenna työpöytäsovellus ja aloita kirjaaminen. Ei taustapalveluita, ei tiliä, ei telemetriaa.</p>
       </div>
     </section>
     <section class="section" id="lataa">
       <div class="container">
-<div class="release-bar">
+        <div class="release-bar">
           <div class="release-meta">
             <span class="version-badge" id="release-tag">GitHub Releases</span>
             <span id="release-summary">Valmiit binäärit rakennetaan automaattisesti GitHub Actionsilla ja tarkistetaan SHA-256-tiivisteillä.</span>
           </div>
-          <a class="btn btn-sm btn-secondary" id="checksums-link" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
+          <a class="btn btn-sm" id="checksums-link" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
             Julkaisut &amp; SHA256SUMS.txt
           </a>
         </div>
@@ -156,7 +146,20 @@
           </div>
         </details>
 
-        <!-- CLI Quickstart -->
+        <div class="section-head section-head-gap" id="alkuun">
+          <h2>Ensimmäinen tosite</h2>
+        </div>
+        <ol class="steps">
+          <li><strong>Luo kirjanpito</strong> Valitse Tiedosto → Uusi .kirja…, anna yrityksen tiedot ja tilikausi ja valitse tilikartta.</li>
+          <li><strong>Kirjaa tosite</strong> Syötä viennit Tositesyötössä (<kbd>F2</kbd>). Kun erotus on 0,00 €, tallenna painamalla <kbd>Ctrl+Enter</kbd>.</li>
+          <li><strong>Vie raportti</strong> Avaa Raportit (<kbd>F5</kbd>), valitse raportti ja paina Vie PDF.</li>
+        </ol>
+        <p class="section-more">Onko sinulla vanha Tappio-kirjanpito tai pankin tiliote? Aloita Tuonnista (<kbd>F6</kbd>).</p>
+
+        <div class="section-head section-head-gap" id="komentorivi">
+          <h2>Komentorivi, jos haluat automatisoida</h2>
+          <p>Siirrettävissä paketeissa on mukana myös <code>kirja</code>-komento. Se käyttää samaa <code>.kirja</code>-tiedostoa, eikä sitä tarvita sovelluksen käyttöön.</p>
+        </div>
         <div class="cli-box" aria-label="Komentorivin pikaopas">
           <div class="cli-header">
             <div class="cli-tabs" role="tablist" aria-label="CLI-esimerkit">
@@ -191,7 +194,7 @@ kirja init yritys.kirja \
 
           <pre class="cli-panel" id="cli-panel-voucher" role="tabpanel" aria-labelledby="cli-tab-voucher" hidden><code><span class="cli-comment"># Kirjaa tasapainoinen myyntitosite 25,5 % arvonlisäverolla</span>
 kirja voucher add yritys.kirja \
-  --date 2026-01-15 --series MY --desc "Konsultointilasku #1" \
+  --date 2026-01-15 --desc "Konsultointilasku #1" \
   --line 1910:D:125.50 \
   --line 3000:C:100.00:ALV255:25.50 \
   --line 2939:C:25.50</code></pre>
@@ -243,37 +246,45 @@ kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
+    <div class="container footer-cols">
       <div class="footer-brand">
-        <a class="brand" href="/">
-          <span class="brand-mark" aria-hidden="true">K</span>
-          <span class="brand-text">
-            <span class="brand-name">kirja</span>
-            <span class="brand-tag">Paikallinen suomalainen kirjanpito</span>
-          </span>
-        </a>
-        <p>
-          Avoin, paikallinen kahdenkertainen kirjanpito Rustilla. Kaksoislisensoitu MIT- ja Apache-2.0-lisensseillä.
-          Ei evästeitä, ei analytiikkaa, ei ulkoisia seurantaskriptejä.
-        </p>
-        <p class="footer-publisher">
-          Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a>
-        </p>
+        <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
+        <p>Avoin, paikallinen kahdenkertainen kirjanpito. Sivustolla ei ole evästeitä, analytiikkaa eikä seurantaskriptejä.</p>
+        <p>Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a></p>
       </div>
 
-      <nav class="footer-links" aria-label="Alatunnisteen linkit">
-        <a href="/ominaisuudet">Ominaisuudet</a>
-        <a href="/ai">Tekoäly &amp; MCP</a>
-        <a href="/lataa">Lataa</a>
-        <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a>
+      <nav aria-labelledby="alatunniste-tuote">
+        <h2 id="alatunniste-tuote">kirja</h2>
+        <ul>
+          <li><a href="/ominaisuudet">Ominaisuudet</a></li>
+          <li><a href="/ai">Tekoäly &amp; MCP</a></li>
+          <li><a href="/lataa">Lataa</a></li>
+          <li><a href="/#ukk">Usein kysyttyä</a></li>
+        </ul>
+      </nav>
+
+      <nav aria-labelledby="alatunniste-ohjeet">
+        <h2 id="alatunniste-ohjeet">Dokumentaatio</h2>
+        <ul>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/README.md" target="_blank" rel="noopener">README &amp; pikaopas</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Muutoshistoria</a></li>
+        </ul>
+      </nav>
+
+      <nav aria-labelledby="alatunniste-projekti">
+        <h2 id="alatunniste-projekti">Projekti</h2>
+        <ul>
+          <li><a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/issues" target="_blank" rel="noopener">Virheet &amp; ideat</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a></li>
+        </ul>
       </nav>
     </div>
   </footer>
 
-  <script src="app.js?v=20261216c" defer></script>
+  <script src="app.js?v=20261216d" defer></script>
 </body>
 </html>

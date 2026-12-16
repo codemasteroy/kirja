@@ -83,7 +83,7 @@ Several rates on one receipt: one net line per rate.
 ## 6. Validate and stage
 
 1. Call `validate_voucher` and fix what it rejects.
-2. Call `create_staged_voucher`. Normally use series `OS`, if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
+2. Call `create_staged_voucher`. Leave out `series_code` when `organization.single_series_code` in the overview is set: such a ledger rejects every other series, even ones it lists. If it is null or missing, use `OS` if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
 3. Attach the original:
    - File in the allowed folder: pass its full path in `receipt_paths`.
    - Image or PDF only pasted into the chat: you cannot reliably reproduce its bytes, so do not write base64 by hand. Stage the draft without it and tell the user to attach the original in F8 before approving.

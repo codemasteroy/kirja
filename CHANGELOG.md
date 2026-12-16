@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-16
+
+### Fixed
+- **Correcting Vouchers & CAMT.053 Import in Single-Series Ledgers (Desktop):** *Korjaa* (`F3`) and the CAMT.053 import (`F6`) always requested series `KO` and `PA`, which ledgers with a single voucher series (the default for new ledgers since 0.5.0) reject. Both now use the ledger's own series.
+
+### Changed
+- **Website (`kirja.vinde.fi`):** Redesigned around the desktop app, with self-hosted fonts and new screenshots. The command line is now an optional section on `/lataa`.
+- **Documentation:** Checked against the code and corrected for the default single `MU` series, 0-line vouchers, schema v9, the MCP permission modes and the release pipeline. The README quickstart no longer uses `--series MY`, which new ledgers reject. Agents must now bump the version in each PR with `scripts/release.sh --prepare-only` and run a security check before opening it.
+- **Claude Plugin Skills:** `book-receipts` and `vat-review` no longer name a voucher series in single-series ledgers, which rejected the resulting draft.
+
 ## [0.5.1] - 2026-12-16
 
 ### Security

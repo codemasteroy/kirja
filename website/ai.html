@@ -6,7 +6,7 @@
   <title>Tekoäly, MCP & Claude-lisäosa — kirja</title>
   <meta name="description" content="Paikallinen stdio MCP -palvelin ja Claude-lisäosa kirjaavat kuitit tositeluonnoksiksi ja tarkistavat ALV-kauden. Muuttumattomaan kirjanpitoon ei kirjata ilman sinun hyväksyntääsi.">
   <meta name="author" content="mohanjith">
-  <meta name="theme-color" content="#10243a">
+  <meta name="theme-color" content="#f5f8fa">
   <link rel="canonical" href="https://kirja.vinde.fi/ai">
 
   <meta property="og:type" content="website">
@@ -14,43 +14,34 @@
   <meta property="og:url" content="https://kirja.vinde.fi/ai">
   <meta property="og:title" content="Tekoäly, MCP & Claude-lisäosa — kirja">
   <meta property="og:description" content="Paikallinen stdio MCP -palvelin ja Claude-lisäosa kirjaavat kuitit tositeluonnoksiksi ja tarkistavat ALV-kauden. Muuttumattomaan kirjanpitoon ei kirjata ilman sinun hyväksyntääsi.">
-  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+  <meta property="og:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.5.1">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Tekoäly, MCP & Claude-lisäosa — kirja">
   <meta name="twitter:description" content="Paikallinen stdio MCP -palvelin ja Claude-lisäosa kirjaavat kuitit tositeluonnoksiksi ja tarkistavat ALV-kauden. Muuttumattomaan kirjanpitoon ei kirjata ilman sinun hyväksyntääsi.">
-  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.4.0">
+  <meta name="twitter:image" content="https://kirja.vinde.fi/assets/screenshots/01-voucher-entry.png?v=0.5.1">
 
-  <link rel="icon" href="assets/favicon.svg?v=0.4.0" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261216c">
+  <link rel="icon" href="assets/favicon.svg?v=20261216d" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261216d">
 </head>
 <body>
   <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
 
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">K</span>
-        <span class="brand-text">
-          <span class="brand-name">kirja</span>
-          <span class="brand-tag">Suomalainen kirjanpito</span>
-        </span>
-      </a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
 
       <nav class="nav-links" id="paa-navigaatio" aria-label="Päänavigaatio">
         <a href="/#kuvakaappaukset">Kuvakaappaukset</a>
         <a href="/ominaisuudet">Ominaisuudet</a>
         <a href="/ai" aria-current="page">Tekoäly &amp; MCP</a>
-        <a href="/lataa">Lataa &amp; CLI</a>
+        <a href="/lataa">Lataa</a>
         <a href="/#ukk">UKK</a>
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-sm btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-sm btn-bright" href="/lataa">Lataa</a>
-        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">
-          Valikko
-        </button>
+        <a class="btn btn-sm" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">Valikko</button>
       </div>
     </div>
   </header>
@@ -58,21 +49,20 @@
   <main id="sisalto">
     <section class="page-head">
       <div class="container">
-        <span class="page-kicker">Tekoäly &amp; MCP</span>
         <h1>Tekoälyavustaja kirjanpitosi apuna — luonnokset hyväksyt itse</h1>
         <p>Paikallinen MCP-palvelin ja Claude-lisäosa antavat avustajalle tarkat luvut ja kirjaavat ehdotukset luonnoksiin. Muuttumaton kirjanpito pysyy sinun hallinnassasi.</p>
       </div>
     </section>
-    <section class="section section-alt" id="mcp">
+    <section class="section" id="mcp">
       <div class="container">
+        <figure class="shot shot-lead">
+          <img src="assets/screenshots/draft-review.png?v=0.5.1" alt="Avustajan tekemä tositeluonnos Luonnokset-näkymässä: perustelu tilivalinnalle, viennit, liitetty PDF-lasku ja painikkeet Hyväksy, Muokkaa, Liitä kuitti ja Poista" width="2048" height="682">
+          <figcaption>Avustajan ehdotus Luonnokset-näkymässä (F8). Kirjanpitoon se menee vasta, kun painat Hyväksy.</figcaption>
+        </figure>
+
         <div class="features-grid">
-<article class="feature-card" id="mcp-palvelin">
-            <div class="feature-head">
-              <div class="feature-icon" aria-hidden="true">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-              </div>
-              <h3>Paikallinen MCP-palvelin AI-avustajille</h3>
-            </div>
+          <article class="feature-card" id="mcp-palvelin">
+            <h3>Paikallinen MCP-palvelin AI-avustajille</h3>
             <p>
               Sisäänrakennettu 100&nbsp;% paikallinen <code>stdio</code> MCP-palvelin toimii sekä CLI:ssä (<code>kirja mcp</code>)
               että työpöytäsovelluksessa (<code>kirja-desktop mcp</code>). Oletustilassa varsinainen kirjanpito on
@@ -87,13 +77,8 @@
             </ul>
           </article>
 
-<article class="feature-card" id="claude">
-            <div class="feature-head">
-              <div class="feature-icon" aria-hidden="true">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 5.6L20 10l-5.6 2.4L12 18l-2.4-5.6L4 10l5.6-2.4z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>
-              </div>
-              <h3>Claude-lisäosa: kuittien kirjaus &amp; ALV-tarkistus</h3>
-            </div>
+          <article class="feature-card" id="claude">
+            <h3>Claude-lisäosa: kuittien kirjaus &amp; ALV-tarkistus</h3>
             <p>
               Asenna kirjan <strong>Claude-lisäosa</strong> (<code>plugin/</code>), niin Claude Code osaa käyttää paikallista
               MCP-palvelinta ja kaksi valmista taitoa. <code>book-receipts</code> muuttaa kuitit ja ostolaskut tositeluonnoksiksi:
@@ -119,7 +104,6 @@
         </div>
 
         <div class="section-head section-head-gap">
-          <span class="section-kicker">Käyttötilat</span>
           <h2>Päätä, mitä avustaja saa tehdä</h2>
           <p>MCP-palvelimen oikeudet rajataan käynnistysvalinnoilla. Oletus on turvallisin.</p>
         </div>
@@ -131,17 +115,17 @@
 
           <article class="feature-card">
             <h3><code>--allow-dir &lt;KANSIO&gt;</code></h3>
-            <p>Valinnainen, toistettava rajaus: antaa MCP:lle pääsyn vain nimettyihin kansioihin kuittien lukemiseen, tiliotteiden esikatseluun ja PDF-raporttien vientiin.</p>
+            <p>Valinnainen, toistettava rajaus: antaa MCP:lle pääsyn vain nimettyihin kansioihin kuittien lukemiseen, tiliotteiden esikatseluun sekä raporttien, laskujen ja Finvoice-tiedostojen vientiin.</p>
           </article>
 
           <article class="feature-card">
             <h3><code>--read-only</code></h3>
-            <p>Täysin vain luku: luonnokset, kuittien lataus ja PDF-viennit on poistettu käytöstä.</p>
+            <p>Täysin vain luku: luonnokset, asiakastiedot, kuittien lataus ja tiedostoviennit on poistettu käytöstä.</p>
           </article>
 
           <article class="feature-card">
             <h3><code>--allow-direct-commit</code></h3>
-            <p>Valinnainen: sallii suorat kirjaukset, korjaustositteet ja kuittiliitteet. Peruuttamattomat kausilukot eivät koskaan ole MCP:n kautta käytettävissä.</p>
+            <p>Valinnainen: sallii suorat kirjaukset, korjaustositteet, kuittiliitteet, laskujen viimeistelyn ja maksut sekä tositesarjan vaihdon. Peruuttamattomat kausilukot eivät koskaan ole MCP:n kautta käytettävissä.</p>
           </article>
         </div>
       </div>
@@ -150,9 +134,8 @@
     <section class="section" id="asennus">
       <div class="container">
         <div class="section-head">
-          <span class="section-kicker">Pika-aloitus</span>
           <h2>Ota MCP ja Claude-lisäosa käyttöön</h2>
-          <p>Tulosta valmis <code>mcpServers</code>-asetus komennolla tai kopioi se työpöytäsovelluksen <code>F8</code>-näkymästä.</p>
+          <p>Avaa työpöytäsovelluksessa Luonnokset (<code>F8</code>), paina Kopioi MCP-asetus (JSON) ja liitä se avustajasi asetuksiin. Saman voi tehdä komentoriviltä:</p>
         </div>
 
         <div class="cli-box" aria-label="Komentorivin MCP-esimerkit">
@@ -194,14 +177,13 @@ claude plugin install kirja@kirja \
       </div>
     </section>
 
-    <section class="section section-alt" id="ukk">
+    <section class="section" id="ukk">
       <div class="container">
         <div class="section-head">
-          <span class="section-kicker">Usein kysytyt kysymykset</span>
           <h2>Turvallisuus ja yksityisyys</h2>
         </div>
         <div class="faq-list">
-<details class="faq-item">
+          <details class="faq-item">
             <summary>Miten paikallinen MCP-palvelin toimii turvallisesti Kirjanpitolain kanssa?</summary>
             <div class="faq-body">
               <p>
@@ -217,7 +199,7 @@ claude plugin install kirja@kirja \
             </div>
           </details>
 
-<details class="faq-item">
+          <details class="faq-item">
             <summary>Voinko käyttää kirjaa Clauden kanssa?</summary>
             <div class="faq-body">
               <p>
@@ -236,16 +218,16 @@ claude plugin install kirja@kirja \
       </div>
     </section>
 
-    <section class="section section-tight">
+    <section class="section">
       <div class="container">
         <div class="cta-band">
           <div>
             <h2>Kokeile kirjaa omalla koneellasi</h2>
             <p>Lataa kirja ja liitä avustaja vasta, kun olet tarkistanut, mitä sen annetaan lukea.</p>
           </div>
-          <div class="cta-actions">
-            <a class="btn btn-bright" href="/lataa">Lataa kirja</a>
-            <a class="btn btn-ghost-dark" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi GitHubissa</a>
+          <div class="btn-row">
+            <a class="btn btn-primary" href="/lataa">Lataa kirja</a>
+            <a class="btn" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi GitHubissa</a>
           </div>
         </div>
       </div>
@@ -253,37 +235,45 @@ claude plugin install kirja@kirja \
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
+    <div class="container footer-cols">
       <div class="footer-brand">
-        <a class="brand" href="/">
-          <span class="brand-mark" aria-hidden="true">K</span>
-          <span class="brand-text">
-            <span class="brand-name">kirja</span>
-            <span class="brand-tag">Paikallinen suomalainen kirjanpito</span>
-          </span>
-        </a>
-        <p>
-          Avoin, paikallinen kahdenkertainen kirjanpito Rustilla. Kaksoislisensoitu MIT- ja Apache-2.0-lisensseillä.
-          Ei evästeitä, ei analytiikkaa, ei ulkoisia seurantaskriptejä.
-        </p>
-        <p class="footer-publisher">
-          Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a>
-        </p>
+        <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
+        <p>Avoin, paikallinen kahdenkertainen kirjanpito. Sivustolla ei ole evästeitä, analytiikkaa eikä seurantaskriptejä.</p>
+        <p>Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a></p>
       </div>
 
-      <nav class="footer-links" aria-label="Alatunnisteen linkit">
-        <a href="/ominaisuudet">Ominaisuudet</a>
-        <a href="/ai">Tekoäly &amp; MCP</a>
-        <a href="/lataa">Lataa</a>
-        <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a>
-        <a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a>
+      <nav aria-labelledby="alatunniste-tuote">
+        <h2 id="alatunniste-tuote">kirja</h2>
+        <ul>
+          <li><a href="/ominaisuudet">Ominaisuudet</a></li>
+          <li><a href="/ai">Tekoäly &amp; MCP</a></li>
+          <li><a href="/lataa">Lataa</a></li>
+          <li><a href="/#ukk">Usein kysyttyä</a></li>
+        </ul>
+      </nav>
+
+      <nav aria-labelledby="alatunniste-ohjeet">
+        <h2 id="alatunniste-ohjeet">Dokumentaatio</h2>
+        <ul>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/README.md" target="_blank" rel="noopener">README &amp; pikaopas</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Arkkitehtuuri</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Muutoshistoria</a></li>
+        </ul>
+      </nav>
+
+      <nav aria-labelledby="alatunniste-projekti">
+        <h2 id="alatunniste-projekti">Projekti</h2>
+        <ul>
+          <li><a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/releases" target="_blank" rel="noopener">Julkaisut</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/issues" target="_blank" rel="noopener">Virheet &amp; ideat</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-MIT" target="_blank" rel="noopener">MIT</a></li>
+          <li><a href="https://github.com/codemasteroy/kirja/blob/main/LICENSE-APACHE" target="_blank" rel="noopener">Apache-2.0</a></li>
+        </ul>
       </nav>
     </div>
   </footer>
 
-  <script src="app.js?v=20261216c" defer></script>
+  <script src="app.js?v=20261216d" defer></script>
 </body>
 </html>

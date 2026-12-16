@@ -23,6 +23,7 @@ This repository implements **`kirja`**, an open-source, local-first Finnish doub
    - Immutability is enforced in **both** `kirja-core` (type-level / domain API) and `kirja-storage` (SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers with `RAISE(ABORT, ...)`).
    - Corrections MUST be recorded as a new reversing/adjusting voucher (*korjaustosite*) referencing `corrects_voucher_id`.
    - Voucher numbers MUST be gapless and strictly monotonic (`1, 2, ..., N`) per `(fiscal_year_id, series_code)`, allocated atomically inside a `BEGIN IMMEDIATE` SQLite transaction.
+   - New ledgers use one ledger-wide series (`organization.single_series_code = 'MU'`). Code that creates vouchers MUST NOT hard-code a series: use `LedgerStore::default_series(fallback)` when the caller gives none.
 
 4. **Single-File Portability & Zero SaaS**
    - All organization data, vouchers, VAT locks, and binary receipt attachments (PDF/JPEG/PNG + SHA-256 checksums) live inside a single `.kirja` SQLite database (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`).
@@ -35,7 +36,7 @@ This repository implements **`kirja`**, an open-source, local-first Finnish doub
 | Crate | Purpose | Allowed Internal Dependencies |
 |---|---|---|
 | `kirja-core` | Pure domain models, validation, VAT math, reversal builders | *(none — pure Rust, zero I/O)* |
-| `kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`), VAT codes, series | `kirja-core` |
+| `kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, series | `kirja-core` |
 | `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
 | `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine | `kirja-core`, `kirja-storage` |
@@ -70,3 +71,34 @@ cargo run -p kirja-cli -- --help
 - `kirja-storage`: SQLite `BEFORE UPDATE`/`BEFORE DELETE` trigger rejection on committed vouchers, voucher lines, receipts, locked fiscal years, locked VAT periods; gapless voucher numbering; SHA-256 receipt tamper detection.
 - `kirja-import`: Windows-1252 encoded Finnish Tappio `.tlk` import (preserving `ä/ö/å/€`, exact cent-to-Decimal conversion) and ISO 20022 `CAMT.053` Finnish bank statement parsing (IBAN, `CRDT`/`DBIT`, *viitenumero* / RF reference).
 - `kirja-reports`: offline Typst PDF compilation producing valid `%PDF-` bytes for all 5 statutory reports, plus exact balance sheet equality (*Vastaavaa == Vastattavaa*).
+
+---
+
+## 4. Release Bump in Every PR
+
+Each PR carries its own version bump, so no separate release PR is needed. Before opening a PR, agents MUST:
+
+1. Describe the change under `## [Unreleased]` in `CHANGELOG.md`. The script refuses an empty section.
+2. Run `./scripts/release.sh <patch|minor> --prepare-only`: `patch` for fixes, docs and CI, `minor` for new features. Ask the user before a `major` bump.
+3. Run the commands in section 3, then commit the changed `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock` and `src-tauri/tauri.conf.json` with the rest of the PR.
+
+Run the script once per PR. For later changes on the same branch, edit the new version's changelog section by hand. If another PR has taken the version in the meantime, rebase and move to the next one.
+
+Always use `--prepare-only` here. Without it the script creates a tag on the branch commit, but PRs are squash-merged, so the tag must be made on `main` after the merge. Pushing a `v*` tag publishes the release and cannot be undone: do it only when the user asks.
+
+---
+
+## 5. Security Check Before Every PR
+
+Before opening a PR, and again before pushing further code changes to it, agents MUST review the full branch diff for security problems. This applies to every PR, including docs, CI and dependency changes.
+
+1. **Review the diff against `origin/main`.** In Claude Code, run `/security-review`. With other tools, review `git diff origin/main...HEAD` by hand. Commit first, so that nothing is left out of the diff.
+2. **Check the areas that matter most in `kirja`:**
+   - **Untrusted input:** `.kirja`, `.tlk`, CAMT.053, CSV and receipt files, and MCP arguments. Keep size, depth and amount limits, and never panic on bad input.
+   - **Ledger integrity:** no way around the immutability triggers, period locks, gapless numbering or receipt SHA-256 checks.
+   - **MCP permissions:** `--read-only`, `--allow-dir` and `--allow-direct-commit` still hold, and period locks are never exposed.
+   - **Output and UI:** SQL parameters, Typst and HTML escaping, CSV formula neutralization, Tauri path approval and CSP.
+   - **Supply chain:** new dependencies are justified, GitHub Actions are pinned to commit SHAs where third-party, and signing secrets stay out of reach of build scripts.
+   - **Private data:** no secrets, real ledgers, receipts or personal data in code, fixtures, screenshots or logs.
+3. **Fix confirmed findings before opening the PR.** If one cannot be fixed, stop and ask the user. Do not describe an unfixed vulnerability in a public PR or issue; follow [.github/SECURITY.md](.github/SECURITY.md).
+4. **Record it in the PR** by ticking the security item in the template. If the check was not run, say so and leave it unticked.
