@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **MCP Settings on Windows:** The MCP configuration shown in the desktop app and printed by `--print-config` now has ordinary paths (`C:\\Users\\…`). Paths started with `\\\\?\\` before, which some AI assistants could not use. If you copied the old settings, copy them again. The desktop app also shows ledger paths without this prefix.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added
