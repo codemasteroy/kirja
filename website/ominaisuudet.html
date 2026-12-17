@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kirjanpito-ohjelman ominaisuudet: ALV ja laskutus — kirja</title>
-  <meta name="description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja lakisääteiset raportit yhdessä ohjelmassa.">
+  <meta name="description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja kirjanpidon raportit yhdessä ohjelmassa.">
   <meta name="author" content="mohanjith">
   <meta name="theme-color" content="#f5f8fa">
   <link rel="canonical" href="https://kirja.vinde.fi/ominaisuudet">
@@ -13,7 +13,7 @@
   <meta property="og:locale" content="fi_FI">
   <meta property="og:url" content="https://kirja.vinde.fi/ominaisuudet">
   <meta property="og:title" content="Kirjanpito-ohjelman ominaisuudet: ALV ja laskutus — kirja">
-  <meta property="og:description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja lakisääteiset raportit yhdessä ohjelmassa.">
+  <meta property="og:description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja kirjanpidon raportit yhdessä ohjelmassa.">
   <meta property="og:image" content="https://kirja.vinde.fi/assets/og-image.png?v=20261217b">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -21,7 +21,7 @@
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Kirjanpito-ohjelman ominaisuudet: ALV ja laskutus — kirja">
-  <meta name="twitter:description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja lakisääteiset raportit yhdessä ohjelmassa.">
+  <meta name="twitter:description" content="Suomalaiset tilikartat ja ALV-kannat, tiliotteiden tuonti, laskutus viitenumerolla, Finvoice, kuitit ja kirjanpidon raportit yhdessä ohjelmassa.">
   <meta name="twitter:image" content="https://kirja.vinde.fi/assets/og-image.png?v=20261217b">
 
   <script type="application/ld+json">
@@ -76,7 +76,7 @@
     <section class="page-head">
       <div class="container">
         <h1>Kirjanpito-ohjelman ominaisuudet suomalaisen kirjanpidon arkeen</h1>
-        <p>Tilikartat ja ALV-koodit, pankkituonnit, lakisääteiset raportit, kuittiholvi, tositeluonnokset ja laskutus — kaikki yhdessä paikallisessa <code>.kirja</code>-tiedostossa.</p>
+        <p>Tilikartat ja ALV-koodit, pankkituonnit, kirjanpidon raportit, kuittiholvi, tositeluonnokset ja laskutus — kaikki yhdessä paikallisessa <code>.kirja</code>-tiedostossa.</p>
       </div>
     </section>
     <section class="section" id="ominaisuudet">
@@ -91,14 +91,14 @@
               sekä edellisen tilikauden tuloksen siirrolla.
             </p>
             <ul class="pill-list">
-              <li>Liikekirjuri (Oy / Tmi)</li>
+              <li>Yritys (Oy / Tmi)</li>
               <li>Yhdistys ry</li>
               <li>Asunto-osakeyhtiö</li>
               <li>Vuokraustoiminta</li>
               <li>Tilikohtaiset kirjaukset &amp; saldot</li>
               <li>ALV 25,5 % / 13,5 % / 10 % / 0 %</li>
               <li>Vanhat 24 % ja 14 %</li>
-              <li>EU-käännetty verovelvollisuus</li>
+              <li>EU-ostot, käännetty verovelvollisuus</li>
             </ul>
           </article>
 
@@ -121,10 +121,11 @@
           </article>
 
           <article class="feature-card" id="raportit">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#reports"></use></svg><span>Lakisääteiset raportit &amp; tilintarkastuspaketti</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#reports"></use></svg><span>Kirjanpidon raportit &amp; tilintarkastuspaketti</span></h2>
             <p>
-              Tuota viralliset tulosteet yhdellä klikkauksella: offline Typst-PDF, Excel-yhteensopiva CSV,
+              Tuota raportit yhdellä klikkauksella: offline Typst-PDF, Excel-yhteensopiva CSV,
               JSON/TXT, yksittäisen tositteen PDF sekä valmis <code>.zip</code>-tilintarkastuspaketti kuitteineen ja tarkistussummineen.
+              Virallinen tilinpäätös vaatii yleensä lisäksi liitetiedot, jotka teet itse.
               <em>ALV-laskelma</em> vähentää hyvityslaskujen arvonlisäveron oikein, ja jokaisen tositteen tietokanta-ID
               (<em>Tosite-ID</em>) näkyy Päiväkirjassa ja raporteissa.
             </p>
@@ -177,11 +178,12 @@
           <article class="feature-card" id="laskutus">
             <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#invoices"></use></svg><span>Suomalainen laskutus, viivakoodi &amp; myyntireskontra</span></h2>
             <p>
-              Luo lainmukaisia suomalaisia laskuja ja hyvityslaskuja (<code>F9</code>) automaattisella kotimaisella
+              Luo suomalaisia laskuja ja hyvityslaskuja (<code>F9</code>) automaattisella kotimaisella
               viitenumerolla tai ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
               offline Typst-PDF:llä, joka noudattaa Finanssialan <em>Tilisiirto</em>-lomaketta (Code&nbsp;128C + <strong>EPC SEPA QR</strong>), sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskuviennillä.
               Laskun voi laatia suomeksi, englanniksi tai ruotsiksi, ja pankin nimi tunnistetaan IBANista automaattisesti.
               Hallitse muokattavia asiakastietoja, seuraa avoimia ja erääntyneitä saatavia sekä kuittaa maksut automaattisesti tiliotteelta.
+              Tarkista ennen lähettämistä, että laskulla on kaikki arvonlisäverolain vaatimat tiedot, kuten ostajan nimi ja osoite: kirja ei estä puutteellisen laskun viimeistelyä.
             </p>
             <ul class="pill-list">
               <li>Kotimainen viite &amp; RF-viite</li>
@@ -257,11 +259,11 @@
           <article class="invariant-card">
             <h3>Kirjausketjun muuttumattomuusvaatimus</h3>
             <p>
-              20 lakisääteistä SQLite-triggeriä (+ 5 laskutuksen muuttumattomuustriggeriä, <code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
+              20 kirjanpidon SQLite-triggeriä (+ 5 laskutuksen muuttumattomuustriggeriä, <code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
               vientirivien, kuittien, viimeisteltyjen laskujen ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
               <em>korjaustositteella</em> tai hyvityslaskulla, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
             </p>
-            <div class="invariant-formula">Committed vouchers are immutable (Kirjanpitolaki)</div>
+            <div class="invariant-formula">Kirjattu tosite ei muutu</div>
           </article>
 
           <article class="invariant-card">
@@ -310,13 +312,17 @@
             <summary>Voiko kirjalla luoda suomalaisia laskuja viitenumerolla ja virtuaaliviivakoodilla?</summary>
             <div class="faq-body">
               <p>
-                Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat lainmukaisia
+                Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat
                 suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla (7-3-1-tarkistusnumero) tai
                 ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
                 offline Typst-PDF:llä (skannattava Code&nbsp;128C -viivakoodi + <strong>EPC SEPA QR</strong> -koodi)
                 sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskutiedostoina. Kun asiakas maksaa laskun,
                 pankin CSV- tai CAMT.053-tiliote täsmäyttää viitenumeron automaattisesti avoimeen laskuun ja kuittaa
                 myyntisaamisen (<code>1701</code>) maksetuksi. Lasku-PDF:n voi tuottaa suomeksi, englanniksi tai ruotsiksi.
+              </p>
+              <p>
+                Vastaat itse laskun sisällöstä. <a href="https://www.finlex.fi/fi/lainsaadanto/1993/1501" target="_blank" rel="noopener">Arvonlisäverolain 209 e §</a>
+                luettelee pakolliset tiedot, joihin kuuluu myös ostajan nimi ja osoite. Ostajan osoite on kirjassa vapaaehtoinen kenttä, joten täytä se itse.
               </p>
             </div>
           </details>
@@ -325,7 +331,7 @@
             <summary>Mitä ALV-kantoja kirja tukee ja miten hyvityslaskut käsitellään?</summary>
             <div class="faq-body">
               <p>
-                Mukana ovat 25,5&nbsp;%, 13,5&nbsp;%, 10&nbsp;% ja 0&nbsp;% sekä EU-käännetty verovelvollisuus. Vanhat 24&nbsp;% ja 14&nbsp;%
+                Mukana ovat 25,5&nbsp;%, 13,5&nbsp;%, 10&nbsp;% ja 0&nbsp;% sekä EU-ostojen käännetty verovelvollisuus (25,5&nbsp;%). Vanhat 24&nbsp;% ja 14&nbsp;%
                 -koodit säilyvät aiemmille kausille. Uudet <code>ALV135</code>- ja <code>OSTO135</code>-koodit lisätään vanhoihin
                 <code>.kirja</code>-tiedostoihin automaattisesti, kun ne avataan kirjoitettaviksi. <em>ALV-laskelma</em> vähentää hyvityslaskujen
                 ja palautusten arvonlisäveron kirjauspuolen mukaan, joten myös aiemmin kirjatut tositteet raportoidaan oikein.
@@ -357,6 +363,7 @@
       <div class="footer-brand">
         <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
         <p>Avoin, paikallinen kahdenkertainen kirjanpito. Sivustolla ei ole evästeitä, analytiikkaa eikä seurantaskriptejä.</p>
+        <p>Sivuston välittää Cloudflare, joka käsittelee kävijöiden IP-osoitteita. Lataussivu hakee uusimman version tiedot GitHubista, jolloin myös GitHub saa IP-osoitteesi.</p>
         <p>Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a></p>
       </div>
 

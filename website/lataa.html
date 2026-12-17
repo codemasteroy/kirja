@@ -255,7 +255,7 @@ kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
 
           <pre class="cli-panel" id="cli-panel-invoice" role="tabpanel" aria-labelledby="cli-tab-invoice" hidden><code><span class="cli-comment"># Aseta myyjän IBAN &amp; OVT, luo lasku, vie PDF (Code 128C + EPC QR) &amp; Finvoice 3.0 XML</span>
 kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678
-kirja invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+kirja invoice create yritys.kirja --buyer "Asiakas Oy" --buyer-address "Asiakaskatu 1" --buyer-postal-code 00100 --buyer-city Helsinki --line "Konsultointi|10|h|95.00|ALV255|3000"
 kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
 kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
 kirja invoice receivables yritys.kirja
@@ -281,6 +281,7 @@ kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-
       <div class="footer-brand">
         <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
         <p>Avoin, paikallinen kahdenkertainen kirjanpito. Sivustolla ei ole evästeitä, analytiikkaa eikä seurantaskriptejä.</p>
+        <p>Sivuston välittää Cloudflare, joka käsittelee kävijöiden IP-osoitteita. Lataussivu hakee uusimman version tiedot GitHubista, jolloin myös GitHub saa IP-osoitteesi.</p>
         <p>Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a></p>
       </div>
 
