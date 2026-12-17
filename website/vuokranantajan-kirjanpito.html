@@ -76,7 +76,7 @@
     <section class="page-head">
       <div class="container">
         <h1>Ilmainen kirjanpito-ohjelma vuokranantajalle</h1>
-        <p><strong>kirja</strong> on ilmainen kirjanpito-ohjelma myös yksityiselle vuokranantajalle. Vuokrat, vastikkeet, lainat ja kuitit pysyvät yhdessä tiedostossa, ja veroilmoituksen luvut löytyvät valmiiksi ryhmiteltyinä.</p>
+        <p><strong>kirja</strong> on ilmainen kirjanpito-ohjelma myös yksityiselle vuokranantajalle. Vuokrat, vastikkeet, lainat ja kuitit pysyvät yhdessä tiedostossa, ja vuoden tulot ja kulut löytyvät tileittäin veroilmoitusta varten.</p>
         <div class="btn-row page-head-actions">
           <a class="btn btn-primary" href="/lataa"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#download"></use></svg>Lataa kirja</a>
           <a class="btn" href="/ominaisuudet">Tutustu ominaisuuksiin</a>
@@ -113,7 +113,7 @@
 
           <article class="feature-card">
             <h2>Laina ja vakuudet erillään tuloksesta</h2>
-            <div><p>Lainan lyhennys pienentää velkaa ja korko kirjataan kuluksi. Vuokralaisen maksama vakuus on velkaa, ei vuokratuloa, ja sille on oma tili.</p></div>
+            <div><p>Lainan lyhennys pienentää velkaa ja korko kirjataan omalle tililleen. Verotuksessa korkoa ei vähennetä vuokratulosta vaan erikseen pääomatuloista. Vuokralaisen maksama vakuus on velkaa, ei vuokratuloa, ja sille on oma tili.</p></div>
             <ul class="pill-list">
               <li>Asunto- tai sijoituslaina</li>
               <li>Taloyhtiölainaosuus</li>
@@ -178,6 +178,27 @@
           </details>
 
           <details class="faq-item">
+            <summary>Vähennetäänkö asuntolainan korko vuokratulosta?</summary>
+            <div class="faq-body">
+              <p>Ei suoraan. Vuokratulon hankkimiseen otetun lainan korko vähennetään erikseen kaikista pääomatuloistasi, joten älä laske sitä vuokratulon kuluihin veroilmoituksessa. kirjan tuloslaskelmassa korko on mukana kuluna. Tarkista ehdot <a href="https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/49336/vuokratulojen-verotus8/" target="_blank" rel="noopener">Verohallinnon ohjeesta</a>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Voiko remontin vähentää heti?</summary>
+            <div class="faq-body">
+              <p>Vuosikorjauksen voi yleensä vähentää maksuvuonna. Osakehuoneiston perusparannusta ei voi vähentää vuosikuluna: se lisätään hankintamenoon tai vähennetään vaatimuksesta tasapoistoina. Myös heti oston jälkeen ennen vuokrausta tehty remontti lisätään hankintamenoon. kirja ei laske poistoja. Tarkista <a href="https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/49336/vuokratulojen-verotus8/" target="_blank" rel="noopener">Verohallinnon ohjeesta</a>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Kuinka kauan muistiinpanot ja kuitit pitää säilyttää?</summary>
+            <div class="faq-body">
+              <p>Kuusi vuotta verovuoden päättymistä seuraavan vuoden alusta. Jos vuokraus on elinkeinotoimintaa, noudata kirjanpitolain säilytysaikoja. Tarkista <a href="https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/49336/vuokratulojen-verotus8/" target="_blank" rel="noopener">Verohallinnon ohjeesta</a>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
             <summary>Minkä päivän mukaan vuokrat ja kulut kirjataan?</summary>
             <div class="faq-body">
               <p>Yksityishenkilön verotuksessa tulo kuuluu vuoteen, jona sait sen, ja kulu vuoteen, jona maksoit sen. Helpointa on siis käyttää tositteen päivänä maksupäivää.</p>
@@ -215,6 +236,7 @@
       <div class="footer-brand">
         <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">K</span>kirja</a>
         <p>Avoin, paikallinen kahdenkertainen kirjanpito. Sivustolla ei ole evästeitä, analytiikkaa eikä seurantaskriptejä.</p>
+        <p>Sivuston välittää Cloudflare, joka käsittelee kävijöiden IP-osoitteita. Lataussivu hakee uusimman version tiedot GitHubista, jolloin myös GitHub saa IP-osoitteesi.</p>
         <p>Julkaisija: <a href="https://github.com/mohanjith" target="_blank" rel="noopener">mohanjith</a></p>
       </div>
 

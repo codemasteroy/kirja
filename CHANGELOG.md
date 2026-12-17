@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
 ### Added
 - **Website Guides by Audience:** New Finnish pages for sole traders (*toiminimi*), limited companies (*osakeyhtiö*), associations (*yhdistys*), small housing companies (*taloyhtiö*), private landlords and people moving from Tappio. Each page says what kirja covers and what it does not.
+
+### Changed
+- **Copyright Holder:** The MIT and Apache-2.0 license files and the desktop app's copyright notice now name Mohanjith Sudirikku Hannadige. They named Code Master Oy and Osuuskunta Vinde before.
+
+### Fixed
+- **Website Legal Wording:** The site no longer says that every invoice meets the legal requirements, that the Accounting Act requires a correcting voucher for every error, or that the database triggers are statutory. It now covers loan interest, renovations and record keeping for landlords, how an association adopts light bookkeeping, and the 13-year retention of VAT documents for property investments. Reverse-charge support is described as EU purchases only, and the footer says which services receive visitor IP addresses.
 
 ## [0.8.2] - 2026-12-17
 
