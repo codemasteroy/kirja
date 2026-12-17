@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tauri cannot set a document icon, and these keys replace the ones it generates from
+     bundle.fileAssociations. Keep them in sync with tauri.conf.json. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>kirja</string></array>
+      <key>CFBundleTypeIconFile</key>
+      <string>document.icns</string>
+      <key>CFBundleTypeName</key>
+      <string>Kirja-kirjanpito</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array><string>fi.kirja.ledger</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>fi.kirja.ledger</string>
+      <key>UTTypeDescription</key>
+      <string>Kirja-kirjanpito</string>
+      <key>UTTypeIconFile</key>
+      <string>document.icns</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>kirja</string></array>
+        <key>public.mime-type</key>
+        <string>application/x-kirja</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

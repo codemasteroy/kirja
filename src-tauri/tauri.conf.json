@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "kirja",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "identifier": "fi.kirja.desktop",
   "build": {
     "frontendDist": "ui"
@@ -55,17 +55,33 @@
     "linux": {
       "deb": {
         "files": {
-          "/usr/share/mime/packages/fi.kirja.desktop.xml": "linux/fi.kirja.desktop.xml"
+          "/usr/share/mime/packages/fi.kirja.desktop.xml": "linux/fi.kirja.desktop.xml",
+          "/usr/share/icons/hicolor/16x16/mimetypes/application-x-kirja.png": "icons/document/16.png",
+          "/usr/share/icons/hicolor/24x24/mimetypes/application-x-kirja.png": "icons/document/24.png",
+          "/usr/share/icons/hicolor/32x32/mimetypes/application-x-kirja.png": "icons/document/32.png",
+          "/usr/share/icons/hicolor/48x48/mimetypes/application-x-kirja.png": "icons/document/48.png",
+          "/usr/share/icons/hicolor/64x64/mimetypes/application-x-kirja.png": "icons/document/64.png",
+          "/usr/share/icons/hicolor/128x128/mimetypes/application-x-kirja.png": "icons/document/128.png",
+          "/usr/share/icons/hicolor/256x256/mimetypes/application-x-kirja.png": "icons/document/256.png",
+          "/usr/share/icons/hicolor/512x512/mimetypes/application-x-kirja.png": "icons/document/512.png"
         }
       }
     },
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "files": {
+        "Resources/document.icns": "icons/document/document.icns"
+      }
     },
     "windows": {
       "nsis": {
-        "languages": ["Finnish", "English"]
+        "languages": ["Finnish", "English"],
+        "installerHooks": "windows/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["windows/file-icon.wxs"],
+        "componentRefs": ["KirjaFileIcon"]
       }
     }
   }
