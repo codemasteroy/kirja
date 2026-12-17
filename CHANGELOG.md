@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
+### Changed
+- **Dependency Updates:** `rusqlite` 0.44, `base64` 0.23, `tauri` 2.13.1 and `tauri-build` 2.8.1. Release builds use `actions/setup-node` v7.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added
