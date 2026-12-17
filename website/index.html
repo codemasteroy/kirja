@@ -47,8 +47,8 @@
   }
   </script>
 
-  <link rel="icon" href="assets/favicon.svg?v=20261216e" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261216e">
+  <link rel="icon" href="assets/favicon.svg?v=20261217a" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261217a">
 </head>
 <body>
   <a class="skip-link" href="#sisalto">Siirry sisältöön</a>
@@ -66,8 +66,8 @@
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-sm" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHub</a>
-        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio">Valikko</button>
+        <a class="btn btn-sm" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#github"></use></svg>GitHub</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="paa-navigaatio"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#menu"></use></svg>Valikko</button>
       </div>
     </div>
   </header>
@@ -83,7 +83,7 @@
             raportit samassa sovelluksessa, ilman verkkoyhteyttä.
           </p>
           <div class="btn-row">
-            <a class="btn btn-primary" id="hero-download-btn" href="/lataa">Lataa kirja</a>
+            <a class="btn btn-primary" id="hero-download-btn" href="/lataa"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#download"></use></svg><span id="hero-download-label">Lataa kirja</span></a>
             <a class="btn" href="/ominaisuudet">Tutustu ominaisuuksiin</a>
           </div>
           <p class="hero-note">Ilmainen ja avointa lähdekoodia. Ei tiliä, ei kuukausimaksua.</p>
@@ -93,35 +93,35 @@
       <section class="showcase" id="kuvakaappaukset" aria-label="Sovelluksen kuvakaappaukset">
         <div class="showcase-tabs" role="tablist" aria-label="Näkymät">
             <button class="showcase-tab" role="tab" type="button" id="tab-voucher" aria-selected="true" aria-controls="panel-voucher" data-panel="voucher">
-              Tositesyöttö
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#entry"></use></svg>Tositesyöttö
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-journal" aria-selected="false" aria-controls="panel-journal" data-panel="journal">
-              Päiväkirja
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#journal"></use></svg>Päiväkirja
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-accounts" aria-selected="false" aria-controls="panel-accounts" data-panel="accounts">
-              Tilikartta
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#accounts"></use></svg>Tilikartta
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-panel="reports">
-              Raportit &amp; PDF
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#reports"></use></svg>Raportit &amp; PDF
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-import" aria-selected="false" aria-controls="panel-import" data-panel="import">
-              CSV-tuonti
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#import"></use></svg>CSV-tuonti
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-drafts" aria-selected="false" aria-controls="panel-drafts" data-panel="drafts">
-              Luonnokset &amp; MCP
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#drafts"></use></svg>Luonnokset &amp; MCP
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-invoicing" aria-selected="false" aria-controls="panel-invoicing" data-panel="invoicing">
-              Laskutus
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#invoices"></use></svg>Laskutus
             </button>
             <button class="showcase-tab" role="tab" type="button" id="tab-dark" aria-selected="false" aria-controls="panel-dark" data-panel="dark">
-              Tumma tila
+              <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#moon"></use></svg>Tumma tila
             </button>
           </div>
 
         <figure class="showcase-panel" id="panel-voucher" role="tabpanel" aria-labelledby="tab-voucher">
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/01-voucher-entry.png?v=0.6.0" data-zoom-title="Tositesyöttö (F2)">
               <img src="assets/screenshots/01-voucher-entry.png?v=0.6.0" alt="kirja-sovelluksen Tositesyöttö-näkymä, jossa kahdenkertainen vienti täsmää sentilleen" width="2560" height="1280">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Tositesyöttö (F2)</strong> Nopea näppäimistölähtöinen kirjaus reaaliaikaisella nollasummatarkistuksella, ALV-koodeilla ja suoralla PDF/JPEG/PNG-kuittiliitteellä.</span>
@@ -132,7 +132,7 @@
         <figure class="showcase-panel" id="panel-journal" role="tabpanel" aria-labelledby="tab-journal" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/02-journal.png?v=0.6.0" data-zoom-title="Päiväkirja (F3)">
               <img src="assets/screenshots/02-journal.png?v=0.6.0" alt="kirja-sovelluksen Päiväkirja-näkymä muuttumattomine tositteineen ja korjaustositteen luontipainikkeineen" width="2560" height="1800" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Päiväkirja (F3)</strong> Lajittelu tositenumeron tai päiväyksen mukaan, tositesarjasuodatus ja haku (tosite-ID, viite, tili), liitettyjen SHA-256-kuittien esikatselu, yksittäisen tositteen PDF, korjaustosite sekä CSV/JSON-vienti ja tilintarkastuspaketti (<code>.zip</code>).</span>
@@ -143,7 +143,7 @@
         <figure class="showcase-panel" id="panel-accounts" role="tabpanel" aria-labelledby="tab-accounts" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/06-accounts-ledger.png?v=0.6.0" data-zoom-title="Tilikartta ja tilikohtaiset kirjaukset (F4)">
               <img src="assets/screenshots/06-accounts-ledger.png?v=0.6.0" alt="kirja-sovelluksen Tilikartta-näkymä, jossa näkyvät tilikohtaiset kirjausmäärät, saldot sekä valitun Pankkitilin juokseva tiliote" width="2560" height="1960" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Tilikartta (F4)</strong> Näe tilikohtaiset kirjausmäärät ja tarkat <code>Decimal</code>-saldot suoraan tilikartasta, suodata käytetyt tilit ja avaa minkä tahansa tilin kirjaukset juoksevalla saldolla, aikavälisuodatuksella ja suoralla Päiväkirja-linkillä.</span>
@@ -154,7 +154,7 @@
         <figure class="showcase-panel" id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/03-reports.png?v=0.6.0" data-zoom-title="Lakisääteiset raportit ja Offline Typst PDF (F5)">
               <img src="assets/screenshots/03-reports.png?v=0.6.0" alt="kirja-sovelluksen Raportit ja PDF -näkymä, jossa näkyy Tuloslaskelman esikatselu ja PDF-vienti" width="2560" height="1480" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Raportit &amp; PDF (F5)</strong> Päiväkirja, Pääkirja, Tuloslaskelma, Tase ja ALV-laskelma — offline Typst-PDF, JSON, TXT sekä koko tilikauden tilintarkastuspaketti (<code>.zip</code>).</span>
@@ -165,7 +165,7 @@
         <figure class="showcase-panel" id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/04-csv-import.png?v=0.6.0" data-zoom-title="Pankin CSV-tiliotteen tuonti ja laskujen täsmäytys (F6)">
               <img src="assets/screenshots/04-csv-import.png?v=0.6.0" alt="kirja-sovelluksen CSV-tuontinäkymä sarakkeiden valinnalla, ALV-oletuksilla ja automaattisella avoimien laskujen viitenumerotäsmäytyksellä" width="2720" height="2320" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Tuonti &amp; viitetäsmäytys (F6)</strong> Kaikkien pankkien CSV- ja CAMT.053-tiliotteet dynaamisella sarakevalinnalla ja automaattisella avoimien laskujen viitenumerotäsmäytyksellä (tili <code>1701</code> → maksettu) — sekä Tappio <code>.tlk</code> muokattavalla esikatselutaulukolla ennen kirjausta.</span>
@@ -176,7 +176,7 @@
         <figure class="showcase-panel" id="panel-drafts" role="tabpanel" aria-labelledby="tab-drafts" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/05-drafts-mcp.png?v=0.6.0" data-zoom-title="Tositeluonnokset &amp; MCP (F8)">
               <img src="assets/screenshots/05-drafts-mcp.png?v=0.6.0" alt="kirja-sovelluksen Luonnokset ja MCP -näkymä, jossa näkyvät AI-avustajan luomat tositeluonnokset, liitetty PDF-kuitti ja paikallinen MCP-asetus" width="2560" height="2700" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Luonnokset &amp; MCP (F8)</strong> Tarkasta AI-avustajan, laskutuksen tai käsin syötetyt tositeluonnokset kuitteineen ennen pysyvää kirjausta ja kopioi valmis paikallinen MCP-asetus (JSON).</span>
@@ -187,7 +187,7 @@
         <figure class="showcase-panel" id="panel-invoicing" role="tabpanel" aria-labelledby="tab-invoicing" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/08-invoicing.png?v=0.6.0" data-zoom-title="Suomalainen laskutus, viivakoodi &amp; myyntireskontra (F9)">
               <img src="assets/screenshots/08-invoicing.png?v=0.6.0" alt="kirja-sovelluksen Laskutus-näkymä myyntireskontran ikäjakaumalla, kotimaisella viitenumerolla, 54-numeroisella virtuaaliviivakoodilla ja skannattavalla Code 128C -viivakoodilla" width="2720" height="2520" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Laskutus &amp; myyntireskontra (F9)</strong> Luo suomalaisia laskuja ja hyvityslaskuja (suomi, englanti tai ruotsi) kotimaisella viitenumerolla tai ISO <code>RF</code> -viitteellä. PDF noudattaa Finanssialan <em>Tilisiirto</em>-lomaketta virtuaaliviivakoodin, Code&nbsp;128C:n ja EPC SEPA QR:n kera. Mukana Finvoice 3.0 XML -vienti ja avoimien saatavien ikäseuranta.</span>
@@ -198,7 +198,7 @@
         <figure class="showcase-panel" id="panel-dark" role="tabpanel" aria-labelledby="tab-dark" hidden>
             <button class="showcase-frame" type="button" data-zoom-src="assets/screenshots/07-dark-mode.png?v=0.6.0" data-zoom-title="Tumma tila — Tilikartta (F4)">
               <img src="assets/screenshots/07-dark-mode.png?v=0.6.0" alt="kirja-sovelluksen tumma tila Tilikartta-näkymässä tilikohtaisine saldoineen ja Pankkitilin juoksevine tapahtumineen" width="2560" height="1960" loading="lazy">
-              <span class="showcase-zoom-hint">Suurenna kuva</span>
+              <span class="showcase-zoom-hint"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#zoom"></use></svg>Suurenna kuva</span>
             </button>
             <figcaption class="showcase-caption">
               <span><strong>Tumma tila (Järjestelmä / Vaalea / Tumma)</strong> Rauhallinen, kontrastiltaan tasapainotettu tumma teema pitkien kirjanpitoistuntojen tueksi — seuraa automaattisesti käyttöjärjestelmän asetusta.</span>
@@ -413,8 +413,8 @@
             <p>Lataa sovellus, luo uusi kirjanpito ja kirjaa ensimmäinen tosite. Lähdekoodi on avoin, jos haluat lukea sen ensin.</p>
           </div>
           <div class="btn-row">
-            <a class="btn btn-primary" href="/lataa">Lataa kirja</a>
-            <a class="btn" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">Lähdekoodi GitHubissa</a>
+            <a class="btn btn-primary" href="/lataa"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#download"></use></svg>Lataa kirja</a>
+            <a class="btn" href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#github"></use></svg>Lähdekoodi GitHubissa</a>
           </div>
         </div>
       </section>
@@ -467,12 +467,12 @@
     <div class="lightbox-inner">
       <div class="lightbox-head">
         <span id="lightbox-title">Kuvakaappaus</span>
-        <button class="lightbox-close" id="lightbox-close" type="button">Sulje (Esc)</button>
+        <button class="lightbox-close" id="lightbox-close" type="button"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#close"></use></svg>Sulje (Esc)</button>
       </div>
       <img id="lightbox-img" src="" alt="">
     </div>
   </dialog>
 
-  <script src="app.js?v=20261216e" defer></script>
+  <script src="app.js?v=20261217a" defer></script>
 </body>
 </html>

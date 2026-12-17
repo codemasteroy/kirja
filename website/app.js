@@ -9,6 +9,12 @@
     return;
   }
 
+  // Swap the sprite symbol shown inside a button, keeping the ?v= cache token
+  function setIcon(button, name) {
+    const use = button.querySelector("use");
+    if (use) use.setAttribute("href", use.getAttribute("href").replace(/#.*$/, `#${name}`));
+  }
+
   // 1. Mobile navigation drawer
   const navToggle = document.getElementById("nav-toggle");
   const navLinks = document.getElementById("paa-navigaatio");
@@ -16,11 +22,13 @@
     navToggle.addEventListener("click", () => {
       const open = navLinks.classList.toggle("open");
       navToggle.setAttribute("aria-expanded", String(open));
+      setIcon(navToggle, open ? "close" : "menu");
     });
     navLinks.querySelectorAll("a").forEach((link) => {
       link.addEventListener("click", () => {
         navLinks.classList.remove("open");
         navToggle.setAttribute("aria-expanded", "false");
+        setIcon(navToggle, "menu");
       });
     });
   }
@@ -73,6 +81,13 @@
   const cliTabs = Array.from(document.querySelectorAll(".cli-tab"));
   const cliPanels = Array.from(document.querySelectorAll(".cli-panel"));
   const copyBtn = document.getElementById("cli-copy-btn");
+  const copyLabel = document.getElementById("cli-copy-label");
+
+  function setCopyState(label, copied) {
+    copyLabel.textContent = label;
+    copyBtn.classList.toggle("copied", copied);
+    setIcon(copyBtn, copied ? "check" : "copy");
+  }
 
   function activateCli(key) {
     cliTabs.forEach((tab) => {
@@ -82,8 +97,7 @@
       panel.hidden = panel.id !== `cli-panel-${key}`;
     });
     if (copyBtn) {
-      copyBtn.textContent = "Kopioi";
-      copyBtn.classList.remove("copied");
+      setCopyState("Kopioi", false);
     }
   }
 
@@ -98,14 +112,10 @@
       const text = activePanel.innerText.trim();
       try {
         await navigator.clipboard.writeText(text);
-        copyBtn.textContent = "Kopioitu!";
-        copyBtn.classList.add("copied");
-        setTimeout(() => {
-          copyBtn.textContent = "Kopioi";
-          copyBtn.classList.remove("copied");
-        }, 2000);
+        setCopyState("Kopioitu!", true);
+        setTimeout(() => setCopyState("Kopioi", false), 2000);
       } catch {
-        copyBtn.textContent = "Valitse ja kopioi";
+        setCopyState("Valitse ja kopioi", false);
       }
     });
   }
@@ -125,14 +135,14 @@
     if (card) {
       card.classList.add("recommended");
     }
-    const heroBtn = document.getElementById("hero-download-btn");
+    const heroLabel = document.getElementById("hero-download-label");
     const labels = {
       macos: "Lataa kirja macOS:lle",
       windows: "Lataa kirja Windowsille",
       linux: "Lataa kirja Linuxille",
     };
-    if (heroBtn && labels[detectedOS]) {
-      heroBtn.textContent = labels[detectedOS];
+    if (heroLabel && labels[detectedOS]) {
+      heroLabel.textContent = labels[detectedOS];
     }
   }
 
