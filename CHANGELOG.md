@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Website Guides by Audience:** New Finnish pages for sole traders (*toiminimi*), associations (*yhdistys*), small housing companies (*taloyhtiö*) and people moving from Tappio. Each page says what kirja covers and what it does not.
+- **Website Guides by Audience:** New Finnish pages for sole traders (*toiminimi*), limited companies (*osakeyhtiö*), associations (*yhdistys*), small housing companies (*taloyhtiö*), private landlords and people moving from Tappio. Each page says what kirja covers and what it does not.
 
 ## [0.8.2] - 2026-12-17
 
