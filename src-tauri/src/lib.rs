@@ -63,6 +63,7 @@ fn first_ledger_path(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf
         .into_iter()
         // Resolve links first, so that the extension checked is that of the real file.
         .filter_map(|p| std::fs::canonicalize(p).ok())
+        .map(|p| kirja_mcp::plain_path(&p))
         .find(|p| {
             // The UI gets the path as text, so a name that is not valid Unicode could not be
             // matched against the approved path again.
@@ -106,7 +107,7 @@ fn queue_os_open(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
 }
 
 fn normalize_dialog_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    kirja_mcp::canonical_plain_path(path)
 }
 
 fn approve_read_path(state: &State<'_, AppState>, path: &Path) {
@@ -3119,7 +3120,7 @@ mod tests {
                 missing.clone(),
                 ledger.clone(),
             ]),
-            Some(std::fs::canonicalize(&ledger).unwrap())
+            Some(kirja_mcp::canonical_plain_path(&ledger))
         );
         assert_eq!(
             first_ledger_path(["mcp".into(), other_db, folder, missing]),

@@ -9,6 +9,10 @@
 //! - `--allow-direct-commit` explicitly opts into direct immutable commits/reversals.
 //! - Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
 
+mod win_path;
+
+pub use win_path::{canonical_plain_path, plain_path};
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -87,7 +91,7 @@ impl McpServerConfig {
 }
 
 /// Build a ready-to-paste MCP client configuration snippet (`mcpServers`) for Claude Desktop,
-/// Cursor, T3 Code, or other local `stdio` MCP hosts.
+/// Cursor, T3 Code, or other local `stdio` MCP hosts. Windows `\\?\` prefixes are removed.
 pub fn build_client_config_json(
     command: &str,
     ledger_path: &Path,
@@ -95,7 +99,8 @@ pub fn build_client_config_json(
     allow_direct_commit: bool,
     allowed_dirs: &[PathBuf],
 ) -> Value {
-    let mut args = vec!["mcp".to_string(), ledger_path.display().to_string()];
+    let plain = |path: &Path| plain_path(path).display().to_string();
+    let mut args = vec!["mcp".to_string(), plain(ledger_path)];
     if read_only {
         args.push("--read-only".to_string());
     } else if allow_direct_commit {
@@ -103,12 +108,12 @@ pub fn build_client_config_json(
     }
     for dir in allowed_dirs {
         args.push("--allow-dir".to_string());
-        args.push(dir.display().to_string());
+        args.push(plain(dir));
     }
     json!({
         "mcpServers": {
             "kirja": {
-                "command": command,
+                "command": plain(Path::new(command)),
                 "args": args
             }
         }
@@ -3046,6 +3051,29 @@ mod tests {
     use super::*;
     use kirja_core::TemplateKind;
     use kirja_storage::InitLedgerParams;
+
+    #[test]
+    fn client_config_has_no_windows_verbatim_prefix() {
+        let cfg = build_client_config_json(
+            r"\\?\C:\Program Files\kirja\kirja-desktop.exe",
+            Path::new(r"\\?\C:\Users\a\yritys.kirja"),
+            false,
+            false,
+            &[PathBuf::from(r"\\?\UNC\palvelin\kuitit")],
+        );
+        assert_eq!(
+            cfg["mcpServers"]["kirja"],
+            json!({
+                "command": r"C:\Program Files\kirja\kirja-desktop.exe",
+                "args": [
+                    "mcp",
+                    r"C:\Users\a\yritys.kirja",
+                    "--allow-dir",
+                    r"\\palvelin\kuitit"
+                ]
+            })
+        );
+    }
 
     fn create_test_ledger() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
