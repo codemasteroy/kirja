@@ -17,7 +17,13 @@ Official macOS release bundles (`kirja-macos-arm64.dmg` containing `kirja.app`) 
 
 ## 3. Linux Signing (GPG)
 
-When the signing key is configured in CI, the Linux release files (`kirja-linux-x86_64.deb`, `kirja-linux-x86_64.tar.gz`) are published with detached GPG signatures (`.asc`) and the public key (`kirja-linux-signing-key.asc`). They are signed in a separate job that compiles nothing, in [.github/workflows/build.yml](../.github/workflows/build.yml).
+From v0.8.0, the Linux release files (`kirja-linux-x86_64.deb`, `kirja-linux-x86_64.tar.gz`) are published with detached GPG signatures (`.asc`) and the public key (`kirja-linux-signing-key.asc`). They are signed in a separate job that compiles nothing, in [.github/workflows/build.yml](../.github/workflows/build.yml).
+
+Signing key fingerprint, also published at [kirja.vinde.fi/lataa](https://kirja.vinde.fi/lataa):
+
+```text
+8C5E6131B27F5A5F18B6D9A136291D00EFB5FBA1
+```
 
 - **`apt` does not check these signatures.** `apt` and `dpkg` verify signed package repositories, not a downloaded `.deb`, so check the signature by hand before installing (section 4).
 - **If signing fails:** The release workflow publishes the Linux files without `.asc` files and logs a warning.
@@ -28,6 +34,6 @@ Every GitHub Release includes a `SHA256SUMS.txt` file covering all release artif
 
 - **SHA-256 (macOS / Linux):** `shasum -a 256 -c SHA256SUMS.txt`
 - **SHA-256 (Windows PowerShell):** `Get-FileHash kirja-windows-x86_64-setup.exe -Algorithm SHA256`
-- **Linux GPG:** `gpg --import kirja-linux-signing-key.asc`, then `gpg --verify kirja-linux-x86_64.deb.asc kirja-linux-x86_64.deb`
+- **Linux GPG:** `gpg --import kirja-linux-signing-key.asc`, then `gpg --verify kirja-linux-x86_64.deb.asc kirja-linux-x86_64.deb`. The output must say `Good signature` and show the fingerprint from section 3. GnuPG also warns that the key is not certified until you mark it as trusted.
 - **macOS Gatekeeper:** `spctl -a -vv /Applications/kirja.app` and `xcrun stapler validate kirja-macos-arm64.dmg`
 - **Windows Authenticode:** `Get-AuthenticodeSignature .\kirja-windows-x86_64-setup.exe`

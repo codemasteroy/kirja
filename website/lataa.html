@@ -126,7 +126,7 @@
         </details>
 
         <details class="signing-note">
-          <summary>Koodin allekirjoitus, tarkistussummat &amp; ensikäynnistys (macOS / Windows)</summary>
+          <summary>Koodin allekirjoitus, tarkistussummat &amp; ensikäynnistys</summary>
           <div class="signing-note-body">
             <p>
               Viralliset julkaisut rakennetaan julkisesti GitHub Actionsilla ja varmennetaan <code>SHA256SUMS.txt</code>-tiivisteillä.
@@ -141,6 +141,11 @@
               </li>
               <li>
                 <strong>Windows (SmartScreen):</strong> Jos SmartScreen näyttää varoituksen allekirjoittamattomasta tai uudesta julkaisusta, valitse <em>Lisätietoja → Suorita silti</em> (tai PowerShellissä <code>Unblock-File .\kirja-windows-x86_64-setup.exe</code>).
+              </li>
+              <li>
+                <strong>Linux (GPG, versiosta 0.8.0 alkaen):</strong> Lataa julkaisusivulta myös <code>.asc</code>-tiedostot ja tarkista paketti komennoilla
+                <code>gpg --import kirja-linux-signing-key.asc</code> ja <code>gpg --verify kirja-linux-x86_64.deb.asc kirja-linux-x86_64.deb</code>.
+                Tulosteessa pitää näkyä avaimen sormenjälki <code>8C5E6131B27F5A5F18B6D9A136291D00EFB5FBA1</code>.
               </li>
             </ul>
           </div>
