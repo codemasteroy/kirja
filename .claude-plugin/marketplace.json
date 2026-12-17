@@ -1,6 +1,6 @@
 {
   "name": "kirja",
-  "owner": { "name": "codemasteroy", "url": "https://github.com/codemasteroy" },
+  "owner": { "name": "mohanjith", "url": "https://github.com/mohanjith" },
   "description": "Claude plugin for kirja, the local-first Finnish double-entry bookkeeping system",
   "plugins": [
     {
