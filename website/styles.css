@@ -256,7 +256,14 @@ code {
 
 .btn {
   display: inline-flex;
+  gap: 0.5em;
   padding: 0.65rem 1.1rem;
+}
+
+.icon {
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
 }
 
 .btn-sm,
@@ -882,6 +889,9 @@ kbd {
 }
 
 .download-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
   font-size: 1.3rem;
   letter-spacing: normal;
 }

@@ -125,14 +125,14 @@
     if (card) {
       card.classList.add("recommended");
     }
-    const heroBtn = document.getElementById("hero-download-btn");
+    const heroLabel = document.getElementById("hero-download-label");
     const labels = {
       macos: "Lataa kirja macOS:lle",
       windows: "Lataa kirja Windowsille",
       linux: "Lataa kirja Linuxille",
     };
-    if (heroBtn && labels[detectedOS]) {
-      heroBtn.textContent = labels[detectedOS];
+    if (heroLabel && labels[detectedOS]) {
+      heroLabel.textContent = labels[detectedOS];
     }
   }
 

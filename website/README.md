@@ -11,7 +11,7 @@ Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. E
 | `/ai` | `ai.html` | MCP-palvelin, Claude-lisäosa, käyttötilat |
 | `/lataa` | `lataa.html` | Lataukset, ensimmäinen tosite, allekirjoitus, CLI-pikaopas |
 
-Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikissa neljässä. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`), kun muutat niitä.
+Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikissa neljässä. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`, `assets/icons.svg`), kun muutat niitä.
 
 Sivusto esittelee ensisijaisesti työpöytäsovelluksen; komentorivi on sivuosassa (`/lataa#komentorivi`). Etusivun päiväkirjan luvut ovat `kirja report --type paivakirja` -tulosteesta keksitylle yritykselle (tammikuu, sama aineisto kuin kuvakaappauksissa). Jos muutat niitä, tuota raportti uudelleen. `journal-voucher.png` ja `draft-review.png` on rajattu kuvista `02-journal.png` ja `05-drafts-mcp.png`.
 
