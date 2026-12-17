@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-17
+
+### Fixed
+- **`.kirja` File Icon (Desktop):** `.kirja` files now have their own document icon on macOS, Windows and Linux (`.deb`). On Linux they were shown as generic files, and the Windows `.msi` set no icon.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tauri's MSI template registers the kirja.kirja ProgId without an icon. document.ico is
+     installed through bundle.resources in tauri.windows.conf.json. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="KirjaFileIcon" Guid="9D0C1B52-6C1E-4B7B-9C55-0B6A5D7F2E31">
+        <RegistryValue Root="HKLM" Key="Software\Classes\kirja.kirja\DefaultIcon" Type="string" Value="&quot;[INSTALLDIR]document.ico&quot;,0" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
