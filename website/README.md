@@ -10,8 +10,12 @@ Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. E
 | `/ominaisuudet` | `ominaisuudet.html` | Kaikki ominaisuudet, pikanäppäimet, takeet tarkemmin |
 | `/ai` | `ai.html` | MCP-palvelin, Claude-lisäosa, käyttötilat |
 | `/lataa` | `lataa.html` | Lataukset, ensimmäinen tosite, allekirjoitus, CLI-pikaopas |
+| `/tappio-kirjanpito` | `tappio-kirjanpito.html` | Siirtyminen Tappiosta (`.tlk`) |
+| `/yhdistyksen-kirjanpito` | `yhdistyksen-kirjanpito.html` | Yhdistyksen kirjanpito |
+| `/toiminimen-kirjanpito` | `toiminimen-kirjanpito.html` | Toiminimen kirjanpito |
+| `/taloyhtion-kirjanpito` | `taloyhtion-kirjanpito.html` | Pienen taloyhtiön kirjanpito |
 
-Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikissa neljässä. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`, `assets/icons.svg`), kun muutat niitä.
+Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta), joten yläpalkki ja alatunniste on kopioitu jokaiselle sivulle: päivitä ne kaikilla sivuilla. Kohderyhmäsivuilla on lakisääteisiä euro- ja aikarajoja (kevennetty tilinpito, toiminimen rajat, säilytysajat): tarkista ne vuosittain. Cloudflare tarjoaa `ai.html`-tiedoston osoitteessa `/ai`. Lisää uusi sivu myös `sitemap.xml`-tiedostoon ja päivitä `?v=`-välimuistitunniste (`styles.css`, `app.js`, `assets/icons.svg`), kun muutat niitä.
 
 Sivusto esittelee ensisijaisesti työpöytäsovelluksen; komentorivi on sivuosassa (`/lataa#komentorivi`). Etusivun päiväkirjan luvut ovat `kirja report --type paivakirja` -tulosteesta keksitylle yritykselle (tammikuu, sama aineisto kuin kuvakaappauksissa). Jos muutat niitä, tuota raportti uudelleen. `journal-voucher.png` ja `draft-review.png` on rajattu kuvista `02-journal.png` ja `05-drafts-mcp.png`.
 
