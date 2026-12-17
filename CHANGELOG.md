@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-17
+
 ### Changed
 - **Website Icons:** The GitHub and download buttons now have icons, and the download page shows the macOS, Windows and Linux logos. Screenshot tabs and feature headings use the same icons as the desktop app's sidebar, and the AI page marks each permission mode, with a warning on `--allow-direct-commit`.
+- **Website Search Visibility:** Page titles, descriptions and headings now use the term people search for, *kirjanpito-ohjelma*. Screenshots load as smaller WebP images, the features page shows the reports and invoicing views, and links shared on social media get their own preview image. Subpages have breadcrumb data, and browsers without SVG icon support get a `favicon.ico`.
 
 ## [0.8.1] - 2026-12-17
 

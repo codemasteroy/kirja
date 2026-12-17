@@ -789,6 +789,11 @@ main {
   vertical-align: middle;
 }
 
+.feature-card .feature-shot {
+  max-width: 40rem;
+  margin-top: 1.3rem;
+}
+
 .feature-card .feature-link {
   margin-top: 0.9rem;
 }
