@@ -255,6 +255,7 @@ Built with `clap` derive subcommands: `init`, `voucher {add, reverse, list, pdf}
 
 ### Desktop App (`src-tauri`)
 - **Backend (`src-tauri/src/lib.rs`):** Thin Tauri v2 command layer holding `AppState { active_path, active_fy_id }` behind `Mutex` guards. Opens `LedgerStore` per command and delegates all validation, decimal parsing, VAT math, invoicing, and persistence to the Rust crates.
+- **File association:** `bundle.fileAssociations` in `tauri.conf.json` registers `.kirja` in the installers (Linux also needs `src-tauri/linux/fi.kirja.desktop.xml` for the MIME type). macOS delivers opened files as `RunEvent::Opened`, Windows and Linux as a process argument. Both queue the path in `AppState.pending_open_path` and approve it for reading, and the UI collects it with `take_pending_open_path`.
 - **Frontend (`src-tauri/ui/`):** Zero-bundler vanilla HTML, CSS, and JavaScript (`index.html`, `styles.css`, `app.js`) designed for fast keyboard-driven bookkeeping (`F2`–`F9`, `Ctrl+Enter`, `Alt+N`, `Alt+B`, `Ctrl+O`, `<datalist>` account completion, light/dark/system themes). The ruled-ledger design follows `website/styles.css`; fonts are bundled in `ui/fonts/` (SIL OFL 1.1). Raw decimal strings are forwarded to Rust for authoritative `Decimal` parsing and validation.
 
 ---

@@ -1293,6 +1293,7 @@ async function submitVoucher(e) {
     const ok = await invoke("ask_confirm", {
       title: "Tallenna tyhjä muistiotosite",
       message: "Tositteella ei ole yhtään vientiriviä (0,00 €). Tallennetaanko se muistiotositteena kirjanpitoon?",
+      confirmLabel: "Tallenna pysyvästi",
     });
     if (!ok) return;
   }
@@ -2589,8 +2590,18 @@ $("new-ledger-form").addEventListener("submit", async (e) => {
       fy_start: requireDateInputIso($("nl-fy-start"), "tilikauden alkupäivä"),
       fy_end: requireDateInputIso($("nl-fy-end"), "tilikauden loppupäivä"),
     };
+    // The new ledger replaces the open one, so its pending input is dropped too
+    if (hasUnsavedInput("new-ledger-dialog")) {
+      const ok = await invoke("ask_confirm", {
+        title: "Uusi kirjanpito",
+        message: "Luodaanko uusi kirjanpito? Tallentamattomat syötöt menetetään.",
+        confirmLabel: "Luo",
+      });
+      if (!ok) return;
+    }
     const snap = await invoke("create_ledger", { req });
     $("new-ledger-dialog").close();
+    resetLedgerInput();
     applySnapshot(snap);
     showToast(`Kirjanpitotiedosto '${req.path}' luotu.`);
   } catch (err) {
@@ -2607,12 +2618,95 @@ async function openLedgerDialog() {
       extensions: ["kirja"],
     });
     if (!picked) return;
-    const snap = await invoke("open_ledger", { path: picked });
-    applySnapshot(snap);
-    showToast(`Avattiin '${fileBasename(picked)}'.`);
+    await switchLedger(picked);
   } catch (err) {
     showToast(String(err), true);
   }
+}
+
+// Input that belongs to the open ledger and is lost when another one is opened
+function hasUnsavedInput(ignoredDialogId = "") {
+  const entryInputs = document.querySelectorAll(
+    "#v-desc, #v-ref, #v-lines-body input"
+  );
+  const invoiceEditor = $("invoice-editor-card");
+  return (
+    Boolean(editingDraftId) ||
+    pendingReceiptPaths.length > 0 ||
+    [...entryInputs].some((el) => el.value.trim()) ||
+    Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
+    $("csv-events-tbody").children.length > 0 ||
+    Boolean(tlkReviewState) ||
+    [
+      ...document.querySelectorAll(
+        "dialog[open]:not(#about-dialog):not(#receipt-preview-dialog)"
+      ),
+    ].some((d) => d.id !== ignoredDialogId)
+  );
+}
+
+// Forget input that belonged to the previous ledger. Without a target file, a Tappio review
+// is committed to whichever ledger is active.
+function resetLedgerInput() {
+  closeInvoiceEditor();
+  $("csv-events-tbody").innerHTML = "";
+  $("csv-staging-section").classList.add("hidden");
+  tlkReviewState = null;
+  $("tlk-review-section").classList.add("hidden");
+  $("v-desc").value = "";
+  $("v-ref").value = "";
+}
+
+async function switchLedger(path) {
+  // Already open: keep whatever the user is typing
+  if (snapshot && snapshot.file_path === path) return;
+  if (hasUnsavedInput()) {
+    const ok = await invoke("ask_confirm", {
+      title: "Avaa kirjanpito",
+      message: `Avataanko '${fileBasename(path)}'? Tallentamattomat syötöt menetetään.`,
+      confirmLabel: "Avaa",
+    });
+    if (!ok) return;
+  }
+  const snap = await invoke("open_ledger", { path });
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  resetLedgerInput();
+  applySnapshot(snap);
+  showToast(`Avattiin '${fileBasename(path)}'.`);
+}
+
+// Ledgers double-clicked in the file manager, or opened with "Open with"
+let osOpenInFlight = false;
+let osOpenRerun = false;
+async function openRequestedLedgers() {
+  if (osOpenInFlight) {
+    // A request that arrives while the queue is being emptied must not be lost
+    osOpenRerun = true;
+    return;
+  }
+  osOpenInFlight = true;
+  try {
+    do {
+      osOpenRerun = false;
+      let path;
+      while ((path = await invoke("take_pending_open_path"))) {
+        try {
+          await switchLedger(path);
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      }
+    } while (osOpenRerun);
+  } finally {
+    osOpenInFlight = false;
+  }
+}
+
+async function initOsFileOpen() {
+  if (!window.__TAURI__ || !window.__TAURI__.event) return;
+  // Listen first, so that no request falls between the startup check and the listener
+  await window.__TAURI__.event.listen("kirja-open-requested", openRequestedLedgers);
+  await openRequestedLedgers();
 }
 
 $("btn-open-ledger").addEventListener("click", openLedgerDialog);
@@ -4012,6 +4106,7 @@ $("btn-lock-fy").addEventListener("click", async () => {
     const ok = await invoke("ask_confirm", {
       title: "Lukitse tilikausi",
       message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
+      confirmLabel: "Lukitse pysyvästi",
     });
     if (!ok) return;
     await invoke("lock_fiscal_year", { fiscalYearId: fy.id });
@@ -4531,6 +4626,7 @@ function renderInvoices() {
         const ok = await invoke("ask_confirm", {
           title: "Poista laskuluonnos",
           message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
+          confirmLabel: "Poista",
         });
         if (!ok) return;
         const snap = await invoke("delete_invoice_draft", { invoiceId: inv.id });
@@ -4547,6 +4643,7 @@ function renderInvoices() {
         const ok = await invoke("ask_confirm", {
           title: "Luo hyvityslasku",
           message: `Luodaanko hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
+          confirmLabel: "Luo hyvityslasku",
         });
         if (!ok) return;
         const res = await invoke("create_credit_note_cmd", {
@@ -5009,3 +5106,4 @@ applyThemePreference(readSavedTheme(), false);
 loadAppInfo();
 initFiDateInputs();
 resetEntryLines();
+initOsFileOpen();

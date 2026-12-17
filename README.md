@@ -144,6 +144,8 @@ Run the Tauri v2 desktop application locally:
 cargo run -p kirja-desktop
 ```
 
+The installers associate `.kirja` files with the app, so a ledger opens with a double-click or *Open with*. The portable builds do not register the file type, but accept a path: `kirja-desktop yritys.kirja`.
+
 ### Screenshots
 
 #### Voucher Entry (*Tositesyöttö* — `F2`)
