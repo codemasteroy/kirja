@@ -78,7 +78,7 @@ jobs:
           toolchain: stable
 
       - name: Setup Node.js (for Tauri CLI bundler)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -229,7 +229,7 @@ jobs:
           toolchain: stable
 
       - name: Setup Node.js (for Tauri CLI bundler)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -396,7 +396,7 @@ jobs:
           toolchain: stable
 
       - name: Setup Node.js (for Tauri CLI bundler)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
