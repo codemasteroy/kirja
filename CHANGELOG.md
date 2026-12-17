@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+### Added
+- **Linux Release Signing (GPG):** The `.deb` and `.tar.gz` are now published with detached GPG signatures (`.asc`) and the public key. The key fingerprint and the verification commands are in `docs/CODE_SIGNING_POLICY.md` and on the download page.
+
+### Fixed
+- **Linux Package Details:** The `.deb` now links to the kirja website and has a full description, which was shown as `(none)`.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

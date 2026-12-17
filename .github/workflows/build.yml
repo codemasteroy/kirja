@@ -130,6 +130,91 @@ jobs:
             dist/kirja-linux-x86_64.tar.gz
             dist/kirja-linux-x86_64.deb
 
+  # Separate job on a fresh runner: dependency build scripts run in build-linux and must not
+  # be able to reach the GPG key. Nothing from the repository is checked out or compiled here.
+  sign-linux:
+    needs: [build-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check Linux GPG signing secrets
+        id: gpg_signing
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$LINUX_GPG_PRIVATE_KEY" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Linux GPG signing enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Linux GPG signing secret not configured (LINUX_GPG_PRIVATE_KEY). Linux artifacts stay unsigned."
+          fi
+
+      - name: Download Linux release artifacts
+        if: steps.gpg_signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: kirja-linux-x86_64
+          path: dist
+
+      - name: Sign & verify Linux release assets (detached GPG signatures)
+        if: steps.gpg_signing.outputs.enabled == 'true'
+        working-directory: dist
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          sign_home="$(mktemp -d)"
+          verify_home="$(mktemp -d)"
+          cleanup() {
+            gpgconf --homedir "$sign_home" --kill all || true
+            gpgconf --homedir "$verify_home" --kill all || true
+            rm -rf "$sign_home" "$verify_home"
+          }
+          trap cleanup EXIT
+
+          # Accept the key as ASCII armor or base64, like APPLE_API_KEY_P8.
+          if [[ "$LINUX_GPG_PRIVATE_KEY" == *"BEGIN PGP PRIVATE KEY BLOCK"* ]]; then
+            printf '%s\n' "$LINUX_GPG_PRIVATE_KEY"
+          else
+            printf '%s' "$LINUX_GPG_PRIVATE_KEY" | base64 --decode
+          fi | gpg --homedir "$sign_home" --batch --import
+
+          mapfile -t keys < <(gpg --homedir "$sign_home" --batch --with-colons --list-secret-keys |
+            awk -F: '$1 == "sec" { primary=1 } $1 == "fpr" && primary { print $10; primary=0 }')
+          if [[ ${#keys[@]} -ne 1 ]]; then
+            echo "::error::LINUX_GPG_PRIVATE_KEY must contain exactly one key, found ${#keys[@]}."
+            exit 1
+          fi
+          echo "Signing with key ${keys[0]}"
+
+          assets=(kirja-linux-x86_64.deb kirja-linux-x86_64.tar.gz)
+          for asset in "${assets[@]}"; do
+            printf '%s\n' "$LINUX_GPG_PASSPHRASE" |
+              gpg --homedir "$sign_home" --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                --local-user "${keys[0]}" --digest-algo SHA512 --armor --detach-sign "$asset"
+          done
+          gpg --homedir "$sign_home" --batch --armor --export "${keys[0]}" > kirja-linux-signing-key.asc
+
+          # Verify as a user would: a clean keyring holding only the published public key.
+          gpg --homedir "$verify_home" --batch --import kirja-linux-signing-key.asc
+          for asset in "${assets[@]}"; do
+            gpg --homedir "$verify_home" --batch --verify "$asset.asc" "$asset"
+          done
+
+      - name: Upload Linux signatures
+        if: steps.gpg_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kirja-linux-x86_64-signatures
+          if-no-files-found: error
+          path: |
+            dist/kirja-linux-x86_64.deb.asc
+            dist/kirja-linux-x86_64.tar.gz.asc
+            dist/kirja-linux-signing-key.asc
+
   build-windows:
     needs: [verify-version]
     runs-on: windows-latest
@@ -524,7 +609,7 @@ jobs:
       (needs.build-linux.result == 'success' ||
       needs.build-windows.result == 'success' ||
       needs.build-macos.result == 'success')
-    needs: [build-linux, build-windows, build-macos]
+    needs: [build-linux, sign-linux, build-windows, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -532,6 +617,7 @@ jobs:
       - name: Check platform build outcomes
         env:
           LINUX_RESULT: ${{ needs.build-linux.result }}
+          LINUX_SIGN_RESULT: ${{ needs.sign-linux.result }}
           WINDOWS_RESULT: ${{ needs.build-windows.result }}
           MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
@@ -543,6 +629,9 @@ jobs:
               echo "::warning::$platform build did not succeed (result=$result); publishing only the succeeded platform artifacts."
             fi
           done
+          if [[ "$LINUX_RESULT" == "success" && "$LINUX_SIGN_RESULT" != "success" ]]; then
+            echo "::warning::Linux GPG signing did not succeed (result=$LINUX_SIGN_RESULT); publishing Linux artifacts without signatures."
+          fi
 
       - name: Checkout repository (for CHANGELOG.md release notes)
         uses: actions/checkout@v7

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "kirja",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "identifier": "fi.kirja.desktop",
   "build": {
     "frontendDist": "ui"
@@ -26,8 +26,10 @@
     "targets": "all",
     "category": "Finance",
     "publisher": "Osuuskunta Vinde",
+    "homepage": "https://kirja.vinde.fi/",
     "copyright": "Copyright (c) Osuuskunta Vinde & kirja contributors (MIT OR Apache-2.0)",
     "shortDescription": "Local-first Finnish double-entry bookkeeping (Kirjanpitolaki 1336/1997)",
+    "longDescription": "kirja is an open-source bookkeeping application for Finnish companies, associations and housing companies. Each ledger is a single local file with its vouchers, receipts and VAT periods, and statutory reports are produced as PDF without a network connection.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
