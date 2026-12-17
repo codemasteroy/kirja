@@ -254,9 +254,20 @@ code {
   cursor: pointer;
 }
 
-.btn {
+.btn,
+.copy-btn,
+.lightbox-close {
   display: inline-flex;
+}
+
+.btn,
+.nav-toggle,
+.copy-btn,
+.lightbox-close {
   gap: 0.5em;
+}
+
+.btn {
   padding: 0.65rem 1.1rem;
 }
 
@@ -563,6 +574,12 @@ main {
   cursor: pointer;
 }
 
+.showcase-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+}
+
 .showcase-tab:hover,
 .cli-tab:hover {
   color: var(--ink);
@@ -601,6 +618,9 @@ main {
   position: absolute;
   right: 0.6rem;
   bottom: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
   padding: 0.2rem 0.55rem;
   border-radius: 3px;
   background: var(--ink);
@@ -723,6 +743,22 @@ main {
 .feature-card > h2 {
   font-size: 1.08rem;
   letter-spacing: normal;
+}
+
+.feature-card > h2:has(> .icon),
+.feature-card > h3:has(> .icon) {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6em;
+}
+
+.feature-card > :is(h2, h3) > .icon {
+  margin-top: 0.05em;
+  color: var(--blue);
+}
+
+.feature-card > :is(h2, h3) > .icon-warning {
+  color: var(--red);
 }
 
 .feature-card p,

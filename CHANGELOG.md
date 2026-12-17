@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
-- **Website Icons:** The GitHub and download buttons now have icons, and the download page shows the macOS, Windows and Linux logos.
+- **Website Icons:** The GitHub and download buttons now have icons, and the download page shows the macOS, Windows and Linux logos. Screenshot tabs and feature headings use the same icons as the desktop app's sidebar, and the AI page marks each permission mode, with a warning on `--allow-direct-commit`.
 
 ## [0.8.1] - 2026-12-17
 
