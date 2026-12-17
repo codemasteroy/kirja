@@ -15,6 +15,8 @@ Sivut ovat käsin kirjoitettuja staattisia HTML-tiedostoja (ei rakennusvaihetta)
 
 Sivusto esittelee ensisijaisesti työpöytäsovelluksen; komentorivi on sivuosassa (`/lataa#komentorivi`). Etusivun päiväkirjan luvut ovat `kirja report --type paivakirja` -tulosteesta keksitylle yritykselle (tammikuu, sama aineisto kuin kuvakaappauksissa). Jos muutat niitä, tuota raportti uudelleen. `journal-voucher.png` ja `draft-review.png` on rajattu kuvista `02-journal.png` ja `05-drafts-mcp.png`.
 
+Sivut näyttävät kuvakaappauksista WebP-versiot (`<nimi>-800.webp`, `-1200.webp` ja `-1760.webp`, laatu 85); PNG on varakuva ja suurennoksen lähde. Kun vaihdat PNG-kuvan, tee WebP-versiot uudelleen ja päivitä kuvien `?v=`. Jakokuva on `assets/og-image.png` (1200 × 630), ja `favicon.ico` sekä `assets/apple-touch-icon.png` on tehty `assets/favicon.svg`-tiedostosta.
+
 ## Paikallinen esikatselu
 
 ```bash
