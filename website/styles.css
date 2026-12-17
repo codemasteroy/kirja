@@ -532,6 +532,20 @@ main {
   font-size: 1.1rem;
 }
 
+.page-head .page-head-actions {
+  margin-top: 1.5rem;
+}
+
+.step-list {
+  margin: 0 0 1rem;
+  padding-left: 1.3rem;
+  color: var(--ink-2);
+}
+
+.step-list li {
+  margin-bottom: 0.35rem;
+}
+
 .split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
@@ -1163,7 +1177,7 @@ summary:hover {
 
 .footer-cols {
   display: grid;
-  grid-template-columns: 1.7fr repeat(3, minmax(0, 1fr));
+  grid-template-columns: 1.7fr repeat(4, minmax(0, 1fr));
   gap: 2rem;
 }
 
@@ -1249,7 +1263,7 @@ summary:hover {
   }
 
   .footer-cols {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .footer-brand {
