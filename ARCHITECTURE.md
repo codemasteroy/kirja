@@ -1,6 +1,8 @@
 # `kirja` Architecture
 
-This document describes the technical architecture, crate boundaries, accounting invariants, storage format, import pipelines, reporting engine, and desktop/CLI interfaces of **`kirja`** — an open-source, local-first Finnish double-entry bookkeeping system compliant with the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**.
+This document describes the technical architecture, crate boundaries, accounting invariants, storage format, import pipelines, reporting engine, and desktop/CLI interfaces of **`kirja`** — an open-source, local-first Finnish double-entry bookkeeping system built around the requirements of the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**.
+
+For installation, features and the user guide, see the [README](README.md) and [kirja.vinde.fi](https://kirja.vinde.fi/).
 
 ---
 

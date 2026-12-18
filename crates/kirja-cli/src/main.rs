@@ -412,7 +412,7 @@ struct ImportCsvArgs {
     /// Sales VAT payable account code (ALV-velka)
     #[arg(long, default_value = "2939")]
     vat_credit_account: String,
-    /// Default VAT percentage applied to transactions (e.g. 0, 10, 14, 24, 25.5)
+    /// Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5)
     #[arg(long, default_value = "0")]
     vat_rate: String,
     /// Mapping rule in `keyword=account_code` format (repeatable)
