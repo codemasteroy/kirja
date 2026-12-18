@@ -48,8 +48,9 @@ pub struct OpenNewFiscalYearParams {
     /// Optional previous fiscal year ID whose closing balance sheet & net result will be carried forward.
     pub carry_forward_from_fy_id: Option<String>,
     /// Optional equity account code to receive the previous fiscal year's net profit/loss.
-    /// When `None`, selects the first active equity account among `2280`, `2250`, `2370` and `2010`,
-    /// then one whose name suggests retained earnings, then any active equity account.
+    /// When `None`, selects the first active, postable (non-heading) equity account among
+    /// `2280`, `2250`, `2370` and `2010`, then one whose name suggests retained earnings,
+    /// then any active postable equity account. Heading accounts are never selected.
     pub retained_earnings_account: Option<String>,
 }
 

@@ -81,29 +81,17 @@ If you run an unsigned pre-release build:
 
 ## Quickstart (CLI)
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:b63a2633df9e59f382b75500fc324b7b09b6dfba42ba641941a25b0c9b0de9e2 -->
-
-After extracting a portable archive, change into the directory containing `kirja` (or `kirja.exe` on Windows) and add it to `PATH` for the current shell:
-
-macOS, Linux, or Windows Git Bash:
+The examples use `kirja` from a portable archive. Extracting the archive does not put `kirja` on your `PATH`, so first change into the folder that contains `kirja` (`kirja.exe` on Windows) and add it for the current shell:
 
 ```bash
-export PATH="$PWD:$PATH"
+export PATH="$PWD:$PATH"        # macOS, Linux, Git Bash
 ```
-
-Windows PowerShell:
 
 ```powershell
-$env:Path = "$PWD;$env:Path"
+$env:Path = "$PWD;$env:Path"    # Windows PowerShell
 ```
 
-The examples below use Bash syntax. In PowerShell, replace each line-ending `\` with a backtick.
-
-<!-- /coderabbit-ai-generated:v1 -->
-
-The examples use `kirja` from a portable archive. From a source checkout, use `cargo run -p kirja-cli --` instead of `kirja`. Run `kirja --help` or `kirja <command> --help` for every option.
+From a source checkout, use `cargo run -p kirja-cli --` instead of `kirja`. The examples use Bash syntax; in PowerShell, end continued lines with a backtick instead of `\`. Run `kirja --help` or `kirja <command> --help` for every option.
 
 ```bash
 # 1. Create a ledger for a Finnish company
@@ -259,7 +247,7 @@ System, light and dark themes, matched by the native window frame:
 - **Exact decimal arithmetic:** Amounts, VAT and balances use `rust_decimal::Decimal`, never floating point, and are rounded to the cent half away from zero.
 - **Double entry:** Every committed voucher (*tosite*) balances, $\sum \text{Debit} = \sum \text{Credit} > 0$, uses active postable accounts and falls in an open fiscal year outside locked VAT periods. The only exception is a voucher with no lines (0.00 €), such as a voided voucher imported from Tappio.
 - **Audit trail that cannot be edited:** Committed vouchers, their lines, receipts and locked periods cannot be changed or deleted. This is enforced in the Rust code and by 20 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers, plus 5 triggers that protect finalized invoices. Errors are fixed with a correcting voucher (*korjaustosite*) that refers to the original. Voucher numbers are gapless per fiscal year and series.
-- **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). Back it up like any other document.
+- **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). To back it up, close kirja and any MCP server using the ledger, then copy the file. If a `-wal` file (such as `yritys.kirja-wal`) remains next to it, it may hold recent entries: copy both files together.
 - **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja makes no network connections and collects no telemetry.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema, triggers and import pipelines.
