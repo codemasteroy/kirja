@@ -81,6 +81,28 @@ If you run an unsigned pre-release build:
 
 ## Quickstart (CLI)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b63a2633df9e59f382b75500fc324b7b09b6dfba42ba641941a25b0c9b0de9e2 -->
+
+After extracting a portable archive, change into the directory containing `kirja` (or `kirja.exe` on Windows) and add it to `PATH` for the current shell:
+
+macOS, Linux, or Windows Git Bash:
+
+```bash
+export PATH="$PWD:$PATH"
+```
+
+Windows PowerShell:
+
+```powershell
+$env:Path = "$PWD;$env:Path"
+```
+
+The examples below use Bash syntax. In PowerShell, replace each line-ending `\` with a backtick.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 The examples use `kirja` from a portable archive. From a source checkout, use `cargo run -p kirja-cli --` instead of `kirja`. Run `kirja --help` or `kirja <command> --help` for every option.
 
 ```bash
@@ -138,7 +160,7 @@ kirja mcp yritys.kirja --print-config
 
 # 9. Invoicing: reference number, virtual barcode, EPC SEPA QR, PDF, Finvoice 3.0 XML and receivables
 kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678 --einvoice-operator 003721291126
-kirja invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+kirja invoice create yritys.kirja --date 2026-02-01 --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
 kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
 kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
 kirja invoice receivables yritys.kirja
