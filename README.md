@@ -1,64 +1,91 @@
-# `kirja` — Local-First Finnish Double-Entry Bookkeeping in Rust
+# kirja: free, open-source Finnish bookkeeping software (kirjanpito-ohjelma)
 
-**`kirja`** is an open-source, cross-platform, local-first double-entry bookkeeping desktop application and CLI written in **Rust**, inspired by classic Finnish **Tappio** and compliant with the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**.
+[![CI](https://github.com/codemasteroy/kirja/actions/workflows/ci.yml/badge.svg)](https://github.com/codemasteroy/kirja/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/codemasteroy/kirja)](https://github.com/codemasteroy/kirja/releases/latest)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-> For a deep dive into crate boundaries, SQLite immutability triggers, import pipelines, and report calculations, see [ARCHITECTURE.md](ARCHITECTURE.md) and [AGENTS.md](AGENTS.md).
+**kirja** is a free, open-source **double-entry bookkeeping program for Finland**. It runs on **macOS, Windows and Linux** as a keyboard-first desktop app and a command-line tool (`kirja`), and keeps the whole ledger in one local file on your own computer. No account, no subscription, no cloud.
 
-## Core Principles
+It is built around the requirements of the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**: balanced vouchers, gapless voucher numbers, an audit trail that cannot be edited, and the statutory reports (*päiväkirja*, *pääkirja*, *tuloslaskelma*, *tase*) plus the VAT summary (*ALV-laskelma*). It is inspired by the classic Finnish bookkeeping program **Tappio** and imports its `.tlk` files.
 
-- **Exact Decimal Arithmetic Only:** Uses `rust_decimal::Decimal` everywhere (`f32`/`f64` are never used for money, VAT, or balances).
-- **Double-Entry Zero-Sum Guarantee:** Every committed voucher (*tosite*) satisfies $\sum \text{Debit} = \sum \text{Credit} > 0$, references active postable accounts, and falls within an open fiscal year & open VAT period. The only exception is a 0-line memo or voided voucher (total 0.00 €), e.g. imported from Tappio.
-- **Immutable Audit Trail (*Muuttumattomuusvaatimus*):** Enforced both in `kirja-core` and via 20 statutory SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers (+ 5 finalized-invoice immutability triggers) in `kirja-storage`. Corrections use explicit reversing vouchers (*korjaustosite*) referencing `corrects_voucher_id`, with gapless monotonic numbering per `(fiscal_year_id, series_code)`.
-- **Single-File Portability:** Organization metadata, chart of accounts, multiple fiscal years, vouchers, VAT period locks, and SHA-256 verified PDF/JPEG/PNG receipts live inside a single `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`).
-- **100% Local-First & Offline:** Bundled `libsqlite3` and embedded `typst` + `typst-pdf` + `typst-assets` fonts generate statutory Finnish PDFs completely offline with zero external services.
+**Suomeksi:** kirja on ilmainen ja avoimen lähdekoodin kirjanpito-ohjelma toiminimelle, osakeyhtiölle, yhdistykselle, taloyhtiölle ja vuokranantajalle. Se toimii Macissa, Windowsissa ja Linuxissa ilman pilvipalvelua. Lue lisää: **[kirja.vinde.fi](https://kirja.vinde.fi/)**.
 
-## Key Features
+**[Website](https://kirja.vinde.fi/) · [Download](https://github.com/codemasteroy/kirja/releases/latest) · [Features](https://kirja.vinde.fi/ominaisuudet) · [AI assistants (MCP)](#ai-assistants-local-mcp-server) · [Architecture](ARCHITECTURE.md)**
 
-- **Finnish Chart-of-Accounts Templates & Interactive Account Ledger:** Embedded charts for commercial companies / sole proprietors (*Liikekirjuri* — Oy / Tmi), registered associations (*Yhdistys ry*), housing companies (*Asunto-osakeyhtiö*), and rental property bookkeeping (*Vuokraustoiminta*), plus standard Finnish VAT codes (`25.5%`, `13.5%`, `10%`, legacy `24%` and `14%`, `0%`, EU reverse charge), live per-account balances & posting counts, and instant drill-down into each account's chronological records and running balance (`F4`).
-- **Multi-Period Accounting:** Create new fiscal years (*tilikausi*) in the same `.kirja` file with automatic closing balance and profit/loss carry-forward (*tilinavaus*), plus irreversible fiscal year and VAT period locks.
-- **One Voucher Series by Default:** New ledgers number every voucher in one gapless `MU` series per fiscal year. Separate series (*tositelajit* `MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`) are optional: use `kirja init --multi-series`, `kirja org update --multi-series` / `--single-series MU`, or the billing dialog in the desktop app. Switching never renumbers existing vouchers.
-- **Bank Statement & Legacy Importers:**
-  - **Configurable CSV Bank Statements:** Works with any bank's CSV format (OP, Nordea, S-Pankki, Danske, Holvi, Wise, etc.) with UTF-8 / Windows-1252 detection, delimiter auto-detection (`;`, `,`, `\t`), dynamic column header selection, optional VAT splitting, and a Tappio-inspired interactive review/edit table before committing.
-  - **ISO 20022 `CAMT.053` XML:** Parses Finnish bank statements (`IBAN`, `CRDT`/`DBIT`, *viitenumero* / RF creditor references) with keyword-to-account mapping rules.
-  - **Legacy Tappio `.tlk`:** Imports Windows-1252 S-expression `.tlk` ledgers (including authentic Tappio 0.22 `account-map` trees) with exact cent-to-`Decimal` conversion and an editable review table before committing.
-- **SHA-256 Receipt Vault:** Embeds source PDF/JPEG/PNG receipts directly into the `.kirja` file with content-addressed SHA-256 tamper verification.
-- **Statutory Finnish Reports (Text, JSON & Offline Typst PDF; CSV for *Päiväkirja*):**
-  - *Päiväkirja* (General Journal)
-  - *Pääkirja* (General Ledger)
-  - *Tuloslaskelma* (Income Statement)
-  - *Tase* (Balance Sheet, with verified *Vastaavaa == Vastattavaa* check)
-  - *ALV-laskelma* (OmaVero VAT Summary)
-  - *Tilintarkastuspaketti*: all five reports, JSON/CSV data, the integrity report and receipts in one `.zip` (`kirja export-audit`)
-- **Finnish Invoicing, Virtual Barcode, EPC SEPA QR, Finvoice 3.0 XML & Open Receivables (`F9` *Laskutus*):** Create and finalize Finnish sales invoices (*lasku*) and credit notes (*hyvityslasku*) with domestic *viitenumero* (7-3-1 Mod-10) or ISO 11649 `RF` references, 54-digit virtual barcodes (v4/v5), offline Typst PDFs in Finnish, English or Swedish with vector Code 128 Set C barcodes and **EPC069-12 SEPA QR** codes, offline **Finvoice 3.0 XML** e-invoice export, editable customer contacts (including OVT/operator routing), *Myyntireskontra* aging summaries, one-click payment settlement (*Kirjaa maksu*), and automatic reference matching in CSV & CAMT.053 bank statement imports.
-- **Keyboard-First Desktop UI (Tauri v2):** Rapid Tappio-style bookkeeping with function keys (`F2`–`F9`), `Ctrl+Enter` voucher commit, `Alt+N` add posting line, and `Alt+B` auto-balance difference.
-- **Staging Drafts (*Tositeluonnokset*) & Local MCP Server:** Mutable staging drafts live cleanly outside the immutable statutory ledger so AI assistants (Claude Desktop, Cursor, T3 Code) can query exact `Decimal` reports and propose categorized vouchers + receipts via local `stdio` MCP (`kirja mcp` or `kirja-desktop mcp`), while the human bookkeeper reviews and commits them in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
+![kirja desktop app: voucher entry with Finnish VAT codes and a live debit/credit balance](docs/screenshots/01-voucher-entry.png)
 
-## Workspace Layout
+## Contents
 
-```text
-├── Cargo.toml
-├── ARCHITECTURE.md           # System architecture, schema, pipelines, & design decisions
-├── AGENTS.md                 # Architecture rules, invariants, & verification commands
-├── crates/
-│   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
-│   ├── kirja-templates/      # Embedded Finnish charts (Liikekirjuri, Yhdistys, AsuntoOy, Vuokraustoiminta) & VAT codes
-│   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
-│   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML, & configurable CSV parsers
-│   ├── kirja-reports/        # Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma + Typst PDF
-│   ├── kirja-mcp/            # Local stdio Model Context Protocol (MCP) server for AI assistants
-│   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
-├── src-tauri/                # Tauri v2 desktop application + keyboard-first UI (also supports `kirja-desktop mcp`)
-├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
-├── website/                  # Static website (kirja.vinde.fi)
-├── docs/                     # Code signing policy, release signing guide, & screenshots
-└── scripts/release.sh        # Version bump & changelog promotion
-```
+- [Who kirja is for](#who-kirja-is-for)
+- [Features](#features)
+- [Download and install](#download-and-install)
+- [Quickstart (CLI)](#quickstart-cli)
+- [AI assistants (local MCP server)](#ai-assistants-local-mcp-server)
+- [Desktop app and screenshots](#desktop-app)
+- [How kirja protects your books](#how-kirja-protects-your-books)
+- [FAQ](#faq)
+- [Building from source](#building-from-source)
+- [License](#license)
+
+## Who kirja is for
+
+kirja suits small Finnish organizations that keep their own books or have them kept by a bookkeeper:
+
+| Organization | Chart of accounts | Guide (in Finnish) |
+|---|---|---|
+| Sole trader (*toiminimi*, Tmi) | *Liikekirjuri* | [Toiminimen kirjanpito](https://kirja.vinde.fi/toiminimen-kirjanpito) |
+| Small limited company (*osakeyhtiö*, Oy) | *Liikekirjuri* | [Osakeyhtiön kirjanpito](https://kirja.vinde.fi/osakeyhtion-kirjanpito) |
+| Registered association (*yhdistys*, ry) | *Yhdistys* | [Yhdistyksen kirjanpito](https://kirja.vinde.fi/yhdistyksen-kirjanpito) |
+| Housing company (*asunto-osakeyhtiö*, As Oy) | *AsuntoOy* | [Taloyhtiön kirjanpito](https://kirja.vinde.fi/taloyhtion-kirjanpito) |
+| Private landlord (*vuokranantaja*) | *Vuokraustoiminta* | [Vuokranantajan kirjanpito](https://kirja.vinde.fi/vuokranantajan-kirjanpito) |
+| Former Tappio users | Imported from `.tlk` | [Siirtyminen Tappiosta](https://kirja.vinde.fi/tappio-kirjanpito) |
+
+## Features
+
+- **Finnish charts of accounts and VAT codes:** Ready charts for companies and sole traders (*Liikekirjuri*), associations (*Yhdistys*), housing companies (*AsuntoOy*) and rental property (*Vuokraustoiminta*). VAT codes for the current Finnish rates, 25.5% (since 1 September 2024), 13.5% (since 1 January 2026) and 10%, plus 0%, tax-exempt, EU reverse charge and the earlier 24% and 14% rates for older entries. Live account balances, posting counts and drill-down into each account's postings and running balance (`F4`).
+- **Several fiscal years in one file:** Open the next fiscal year (*tilikausi*) with balances and the result carried forward (*tilinavaus*), then lock the old year and finished VAT periods. Locks cannot be undone.
+- **One voucher series by default:** New ledgers number every voucher in one gapless `MU` series per fiscal year. Separate voucher series (*tositelajit* `MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`) are optional: `kirja init --multi-series`, `kirja org update --multi-series` / `--single-series MU`, or the billing dialog in the desktop app. Switching never renumbers existing vouchers.
+- **Bank statement and Tappio import:**
+  - **CSV bank statements** from any bank (for example OP, Nordea, S-Pankki, Danske Bank, Holvi or Wise): UTF-8 and Windows-1252 detection, delimiter detection (`;`, `,`, tab), column selection by header, optional VAT split, and an editable review table before anything is booked.
+  - **ISO 20022 `CAMT.053` XML** statements (`camt.053.001.02` to `.08`): IBAN, `CRDT`/`DBIT` entries, Finnish reference numbers (*viitenumero*) and `RF` creditor references, with keyword rules for choosing accounts.
+  - **Tappio `.tlk` ledgers** in Windows-1252, including Tappio 0.22 `account-map` trees, with exact cent amounts, Finnish letters (`ä`, `ö`, `å`, `€`) intact and an editable review table.
+- **Receipts inside the ledger:** PDF, JPEG and PNG receipts (*kuitit*) are stored in the `.kirja` file and checked against their SHA-256 hash.
+- **Reports as text, JSON and PDF** (CSV for *päiväkirja*), with PDFs made offline:
+  - *Päiväkirja* (general journal)
+  - *Pääkirja* (general ledger)
+  - *Tuloslaskelma* (income statement)
+  - *Tase* (balance sheet, checked that *Vastaavaa* equals *Vastattavaa*)
+  - *ALV-laskelma* (VAT summary for the OmaVero VAT return)
+  - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
+- **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices, saved customers with e-invoice addresses (OVT and operator), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
+- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line and `Alt+B` to balance the difference.
+- **AI assistants without giving up control:** A local MCP server lets Claude, Cursor or other assistants read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
+
+## Download and install
+
+Installers and portable archives for every release are on [GitHub Releases](https://github.com/codemasteroy/kirja/releases/latest), with `SHA256SUMS.txt`:
+
+| Platform | Installer | Portable (CLI `kirja` + desktop `kirja-desktop`) | Signing |
+|---|---|---|---|
+| macOS (Apple Silicon) | `kirja-macos-arm64.dmg` | `kirja-macos-arm64.tar.gz` | Apple Developer ID, notarized |
+| Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Certum) |
+| Linux (x86_64) | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` | Detached GPG signature (`.asc`) |
+
+Release files are signed when the signing secrets are available in CI; otherwise they are published unsigned, and the build log says so. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirja.vinde.fi/lataa) for a first-voucher walkthrough.
+
+The installers register `.kirja` files with the app, so a ledger opens with a double-click or *Open with*. The portable builds do not register the file type, but accept a path: `kirja-desktop yritys.kirja`.
+
+If you run an unsigned pre-release build:
+- **macOS:** `xattr -dr com.apple.quarantine /Applications/kirja.app` (or *System Settings → Privacy & Security → Open Anyway*).
+- **Windows:** Choose *More info → Run anyway* in SmartScreen (or `Unblock-File .\kirja-windows-x86_64-setup.exe`).
 
 ## Quickstart (CLI)
 
+The examples use `kirja` from a portable archive. From a source checkout, use `cargo run -p kirja-cli --` instead of `kirja`. Run `kirja --help` or `kirja <command> --help` for every option.
+
 ```bash
-# 1. Initialize a new Finnish company ledger
-cargo run -p kirja-cli -- init yritys.kirja \
+# 1. Create a ledger for a Finnish company
+kirja init yritys.kirja \
   --org "Koodipaja Oy" \
   --business-id "1234567-8" \
   --domicile "Helsinki" \
@@ -68,15 +95,15 @@ cargo run -p kirja-cli -- init yritys.kirja \
   --fy-end 2026-12-31
 
 # 2. Commit a balanced voucher with 25.5% Finnish VAT
-cargo run -p kirja-cli -- voucher add yritys.kirja \
+kirja voucher add yritys.kirja \
   --date 2026-01-15 --desc "Konsultointilasku #1" \
   --line 1910:D:125.50 \
   --line 3000:C:100.00:ALV255:25.50 \
   --line 2939:C:25.50
 
-# 3. Inspect and import any bank's CSV statement (select headers by name or index)
-cargo run -p kirja-cli -- import-csv yritys.kirja --input tiliote.csv --inspect
-cargo run -p kirja-cli -- import-csv yritys.kirja \
+# 3. Inspect and import any bank's CSV statement (select columns by name or index)
+kirja import-csv yritys.kirja --input tiliote.csv --inspect
+kirja import-csv yritys.kirja \
   --input tiliote.csv \
   --date-col "Kirjauspäivä" \
   --amount-col "Määrä EUROA" \
@@ -87,139 +114,193 @@ cargo run -p kirja-cli -- import-csv yritys.kirja \
   --vat-rate 25.5 \
   --commit
 
-# 4. Import ISO 20022 CAMT.053 XML or legacy Tappio .tlk
-cargo run -p kirja-cli -- import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
-cargo run -p kirja-cli -- import-tlk tuotu.kirja --input tilikausi2025.tlk --create
+# 4. Import an ISO 20022 CAMT.053 XML statement or a Tappio .tlk ledger
+kirja import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
+kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create
 
 # 5. Lock a VAT period (irreversible)
-cargo run -p kirja-cli -- lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
+kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
 
-# 6. Verify all Kirjanpitolaki invariants, SQLite triggers, and SHA-256 receipts
-cargo run -p kirja-cli -- check yritys.kirja
+# 6. Verify balances, voucher numbering, database triggers and receipt hashes
+kirja check yritys.kirja
 
-# 7. Generate offline Typst PDF reports (paivakirja, paakirja, tuloslaskelma, tase, alv)
-cargo run -p kirja-cli -- report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
-cargo run -p kirja-cli -- report yritys.kirja --type tase --format pdf --output tase.pdf
-cargo run -p kirja-cli -- report yritys.kirja --type alv --format pdf --output alv.pdf
-cargo run -p kirja-cli -- report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
-cargo run -p kirja-cli -- export-audit yritys.kirja --output tilintarkastus-2026.zip
+# 7. Reports as offline PDF or CSV (paivakirja, paakirja, tuloslaskelma, tase, alv), and the audit package
+kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
+kirja report yritys.kirja --type tase --format pdf --output tase.pdf
+kirja report yritys.kirja --type alv --format pdf --output alv.pdf
+kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
+kirja export-audit yritys.kirja --output tilintarkastus-2026.zip
 
-# 8. Manage staging drafts (tositeluonnokset) & run the local stdio MCP server
-cargo run -p kirja-cli -- draft list yritys.kirja
-cargo run -p kirja-cli -- draft commit yritys.kirja --all
-cargo run -p kirja-cli -- mcp yritys.kirja --print-config
+# 8. Review drafts (tositeluonnokset) and print the MCP configuration for an AI assistant
+kirja draft list yritys.kirja
+kirja draft commit yritys.kirja --all
+kirja mcp yritys.kirja --print-config
 
-# 9. Finnish invoicing with reference number, virtual barcode, EPC SEPA QR, offline PDF, Finvoice 3.0 XML & Myyntireskontra
-cargo run -p kirja-cli -- org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678 --einvoice-operator 003721291126
-cargo run -p kirja-cli -- invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
-cargo run -p kirja-cli -- invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
-cargo run -p kirja-cli -- invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
-cargo run -p kirja-cli -- invoice receivables yritys.kirja
-cargo run -p kirja-cli -- ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH
+# 9. Invoicing: reference number, virtual barcode, EPC SEPA QR, PDF, Finvoice 3.0 XML and receivables
+kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678 --einvoice-operator 003721291126
+kirja invoice create yritys.kirja --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
+kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
+kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
+kirja invoice receivables yritys.kirja
+kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH
 
-# 10. Open the next fiscal year and carry balances forward, then lock the old one once it is final (irreversible)
+# 10. Open the next fiscal year with balances carried forward, then lock the old one when it is final (irreversible)
 #     Invoices and audit packages then default to the new year; pass --fy <ID> to use the old one
-cargo run -p kirja-cli -- new-period yritys.kirja --name "Tilikausi 2027" --start 2027-01-01 --end 2027-12-31
-cargo run -p kirja-cli -- lock-period yritys.kirja --fy fy-...
+kirja new-period yritys.kirja --name "Tilikausi 2027" --start 2027-01-01 --end 2027-12-31
+kirja lock-period yritys.kirja --fy fy-...
 ```
 
-## Local MCP Server (AI Assistants)
+## AI assistants (local MCP server)
 
-Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a 100% local `stdio` Model Context Protocol (MCP) server with zero cloud dependencies:
+Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a local `stdio` [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server. The server itself makes no network connections.
 
-- **Default mode (recommended):** Read-only on the immutable statutory ledger; AI assistants can query exact `Decimal` reports (`Tuloslaskelma`, `Tase`, `ALV-laskelma`), compute exact VAT splits, create/edit **mutable staging drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts (*kuitit*) directly over MCP via base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`) for human approval in the desktop app (`F8` *Luonnokset & MCP*) or via `kirja draft commit`.
-- **`--allow-dir <DIR>` (repeatable, opt-in):** Grants confined local filesystem access inside explicit directories so MCP tools can also read receipt files by local path (`file_path` / `receipt_paths`), inspect/preview CSV & CAMT.053 bank statements, and export offline Typst PDF reports, invoice PDFs and Finvoice 3.0 XML. Existing files are never overwritten.
-- **`--read-only`:** Strictly read-only (disables staging and invoice drafts, contacts, receipt uploads, and file exports).
-- **`--allow-direct-commit`:** Opt-in flag enabling direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), direct immutable receipt attachments (`attach_receipt`), invoice finalization and payments (`finalize_invoice`, `record_invoice_payment`), and switching the voucher series mode (`set_voucher_series_mode`). Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
+- **Default mode (recommended):** The committed ledger is read-only. An assistant can read exact reports (*tuloslaskelma*, *tase*, *ALV-laskelma*), compute VAT splits, create and edit **voucher drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts as base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`). You approve drafts in the desktop app (`F8` *Luonnokset & MCP*) or with `kirja draft commit`.
+- **`--allow-dir <DIR>` (repeatable, opt-in):** Lets MCP tools read and write files only inside the given folders: read receipts by path (`file_path` / `receipt_paths`), preview CSV and CAMT.053 statements, and export PDF reports, invoice PDFs and Finvoice 3.0 XML. Existing files are never overwritten.
+- **`--read-only`:** No drafts, contacts, receipt uploads or file exports.
+- **`--allow-direct-commit`:** Opt-in. Adds direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), receipt attachments to committed vouchers (`attach_receipt`), invoice finalization and payments (`finalize_invoice`, `record_invoice_payment`), and switching the voucher series mode (`set_voucher_series_mode`). Locking fiscal years or VAT periods is never possible over MCP.
 
-Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, or T3 Code via `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it directly from the **`F8` Luonnokset & MCP** tab in the desktop app.
+Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from the **`F8` Luonnokset & MCP** tab in the desktop app.
 
 **Claude plugin:** [`plugin/`](plugin/README.md) packages this server for Claude Code together with skills for booking receipts as drafts and reviewing VAT periods. The skills also work in Claude Desktop chat alongside the configuration above.
 
-## Desktop Application
+**Privacy:** What an assistant reads through the server (vouchers, reports, receipts) is sent to that assistant's provider as part of the conversation. Check that this suits your organization before you connect a real ledger.
 
-Run the Tauri v2 desktop application locally:
+## Desktop app
+
+The desktop app is built with [Tauri v2](https://tauri.app/). To run it from source:
 
 ```bash
 cargo run -p kirja-desktop
 ```
 
-The installers associate `.kirja` files with the app, so a ledger opens with a double-click or *Open with*. The portable builds do not register the file type, but accept a path: `kirja-desktop yritys.kirja`.
-
 ### Screenshots
 
-#### Voucher Entry (*Tositesyöttö* — `F2`)
-Keyboard-first double-entry voucher entry with live zero-sum balance verification, Finnish VAT codes, and direct PDF/JPEG/PNG receipt attachment:
+#### Voucher entry (*Tositesyöttö*, `F2`)
+Keyboard-first voucher entry with a live debit/credit balance, Finnish VAT codes and PDF/JPEG/PNG receipt attachments:
 
-![Voucher Entry (Tositesyöttö)](docs/screenshots/01-voucher-entry.png)
+![kirja voucher entry (Tositesyöttö) with Finnish VAT codes and receipt attachment](docs/screenshots/01-voucher-entry.png)
 
-#### Journal (*Päiväkirja* — `F3`)
-Immutable committed vouchers with attached SHA-256 receipt preview & export, single-voucher Typst PDF export, correcting voucher (*korjaustosite*) creation, CSV/JSON export, and full audit package (`.zip`) export:
+#### Journal (*Päiväkirja*, `F3`)
+Committed vouchers with receipt preview and export, voucher PDFs, correcting vouchers (*korjaustosite*), CSV/JSON export and the audit package (`.zip`):
 
-![Journal (Päiväkirja)](docs/screenshots/02-journal.png)
+![kirja general journal (Päiväkirja) with committed vouchers and receipts](docs/screenshots/02-journal.png)
 
-#### Chart of Accounts & Account Records (*Tilikartta* — `F4`)
-Live per-account posting counts and exact `Decimal` fiscal-year balances, *"Vain käytetyt tilit"* (used accounts only) filter, and interactive drill-down into any account's chronological postings, running balance, date-range opening balance, and direct voucher links to *Päiväkirja*:
+#### Chart of accounts and account postings (*Tilikartta*, `F4`)
+Posting counts and fiscal-year balances for every account, a *Vain käytetyt tilit* (used accounts only) filter, and each account's postings with a running balance, an opening balance for the chosen dates and links to the vouchers:
 
-![Chart of Accounts and Account Records (Tilikartta)](docs/screenshots/06-accounts-ledger.png)
+![kirja chart of accounts (Tilikartta) with account balances and postings](docs/screenshots/06-accounts-ledger.png)
 
-#### Statutory Reports & Offline Typst PDF (*Raportit & PDF* — `F5`)
-Instant text preview and 100% offline Typst PDF, JSON, TXT, and audit package (`.zip`) export for *Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, and *ALV-laskelma*:
+#### Reports and PDF (*Raportit & PDF*, `F5`)
+Text preview and offline PDF, JSON, TXT and audit package (`.zip`) export for *päiväkirja*, *pääkirja*, *tuloslaskelma*, *tase* and *ALV-laskelma*:
 
-![Statutory Reports (Tuloslaskelma)](docs/screenshots/03-reports.png)
+![kirja income statement (Tuloslaskelma) report preview with PDF export](docs/screenshots/03-reports.png)
 
-#### Configurable CSV Bank Statement Import (*Tuonti* — `F6`)
-Dynamic CSV column header selection, default accounts & VAT setup, and an interactive Tappio-inspired staging table to edit or drop rows before committing:
+#### CSV bank statement import (*Tuonti*, `F6`)
+Column selection, default accounts and VAT, and a review table to edit or drop rows before committing:
 
-![CSV Bank Statement Import](docs/screenshots/04-csv-import.png)
+![kirja CSV bank statement import with editable review table](docs/screenshots/04-csv-import.png)
 
-#### Staging Drafts & Local MCP Server (*Luonnokset & MCP* — `F8`)
-Review AI-proposed or saved voucher drafts with rationale notes, live Kirjanpitolaki validation, staged PDF/JPEG/PNG receipts, one-click approval into the immutable ledger, and a built-in `mcpServers` JSON config generator:
+#### Drafts and MCP (*Luonnokset & MCP*, `F8`)
+Review drafts proposed by an AI assistant or saved earlier, with notes, live validation and receipts, approve them into the ledger, and copy the `mcpServers` configuration:
 
-![Staging Drafts and MCP Server (Luonnokset & MCP)](docs/screenshots/05-drafts-mcp.png)
+![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
-#### Finnish Invoicing, Virtual Barcode & Open Receivables (*Laskutus* — `F9`)
-Create Finnish sales invoices and credit notes with domestic *viitenumero* or ISO 11649 `RF` references, live 54-digit virtual barcode & vector Code 128 Set C preview, offline Typst PDF export, *Myyntireskontra* aging KPIs, and automatic CSV/CAMT.053 bank payment reconciliation:
+#### Invoicing and receivables (*Laskutus*, `F9`)
+Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:
 
-![Finnish Invoicing and Open Receivables (Laskutus)](docs/screenshots/08-invoicing.png)
+![kirja Finnish invoicing (Laskutus) with reference number, virtual barcode and receivables](docs/screenshots/08-invoicing.png)
 
-#### Dark Mode (*Tumma tila*)
-Full System / Light / Dark theme support synchronized with native window chrome across all views, modals, tables, and the calendar popover:
+#### Dark mode (*Tumma tila*)
+System, light and dark themes, matched by the native window frame:
 
-![Dark Mode (Tilikartta)](docs/screenshots/07-dark-mode.png)
+![kirja chart of accounts in dark mode](docs/screenshots/07-dark-mode.png)
 
-### Keyboard Shortcuts
+### Keyboard shortcuts
 
 | Shortcut | Action |
 |---|---|
 | `F2` | Voucher entry (*Tositesyöttö*) |
 | `F3` | Journal (*Päiväkirja*) |
 | `F4` | Chart of accounts (*Tilikartta*) |
-| `F5` | Statutory reports & offline Typst PDF (*Raportit & PDF*) |
-| `F6` | Importers — CSV, CAMT.053, & Tappio `.tlk` (*Tuonti*) |
-| `F7` | Integrity audit & period locking (*Tarkistus & Lukitus*) |
-| `F8` | Staging drafts & MCP assistant config (*Luonnokset & MCP*) |
-| `F9` | Finnish invoicing, barcode PDF & open receivables (*Laskutus*) |
+| `F5` | Reports and PDF (*Raportit & PDF*) |
+| `F6` | Import CSV, CAMT.053 and Tappio `.tlk` (*Tuonti*) |
+| `F7` | Integrity check and period locks (*Tarkistus & Lukitus*) |
+| `F8` | Drafts and MCP configuration (*Luonnokset & MCP*) |
+| `F9` | Invoicing and receivables (*Laskutus*) |
 | `Ctrl+Enter` / `⌘Enter` | Commit voucher |
 | `Alt+N` | Add posting line |
-| `Alt+B` | Auto-balance remaining debit/credit difference |
+| `Alt+B` | Balance the remaining debit/credit difference |
 | `Ctrl+O` / `⌘O` | Open a `.kirja` file |
 
-## Releases & Code Signing
+## How kirja protects your books
 
-Pre-built native installers and portable CLI/desktop archives are published on [GitHub Releases](https://github.com/codemasteroy/kirja/releases) for every `v*` tag alongside `SHA256SUMS.txt`:
+- **Exact decimal arithmetic:** Amounts, VAT and balances use `rust_decimal::Decimal`, never floating point, and are rounded to the cent half away from zero.
+- **Double entry:** Every committed voucher (*tosite*) balances, $\sum \text{Debit} = \sum \text{Credit} > 0$, uses active postable accounts and falls in an open fiscal year outside locked VAT periods. The only exception is a voucher with no lines (0.00 €), such as a voided voucher imported from Tappio.
+- **Audit trail that cannot be edited:** Committed vouchers, their lines, receipts and locked periods cannot be changed or deleted. This is enforced in the Rust code and by 20 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers, plus 5 triggers that protect finalized invoices. Errors are fixed with a correcting voucher (*korjaustosite*) that refers to the original. Voucher numbers are gapless per fiscal year and series.
+- **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). Back it up like any other document.
+- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja makes no network connections and collects no telemetry.
 
-- **macOS (Apple Silicon):** `kirja-macos-arm64.dmg` (`kirja.app`) + `kirja-macos-arm64.tar.gz` (signed with Apple Developer ID & notarized when CI secrets are configured).
-- **Windows (x86_64):** `kirja-windows-x86_64-setup.exe` (NSIS), `kirja-windows-x86_64.msi` (MSI) + `kirja-windows-x86_64.zip` (Authenticode-signed via Certum SimplySign when CI secrets are configured).
-- **Linux (x86_64):** `kirja-linux-x86_64.deb` + `kirja-linux-x86_64.tar.gz` (with detached GPG signatures, `.asc`, when CI secrets are configured).
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema, triggers and import pipelines.
 
-> See [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) and [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md) for the code-signing policy and CI setup instructions.
+## FAQ
 
-If you run an unsigned pre-release build:
-- **macOS:** `xattr -dr com.apple.quarantine /Applications/kirja.app` (or *System Settings → Privacy & Security → Open Anyway*).
-- **Windows:** Choose *More info → Run anyway* in SmartScreen (or `Unblock-File .\kirja-windows-x86_64-setup.exe`).
+**Is kirja free?**
+Yes. kirja is open source under the MIT or Apache-2.0 license, with no paid tier and no account.
 
-### Cutting a Release
+**Does kirja need an internet connection?**
+No. Everything runs on your computer and the ledger stays in one local file. Only an AI assistant you connect yourself sends data out, to that assistant's provider.
+
+**Can kirja replace Tappio?**
+kirja imports Tappio `.tlk` files, keeps Finnish letters and exact cent amounts, and lets you review and edit every entry before booking. Its keyboard-first entry follows Tappio's style.
+
+**Which Finnish VAT rates does kirja support?**
+25.5% (general rate since 1 September 2024), 13.5% (since 1 January 2026, replacing 14%), 10% and 0%, plus EU reverse charge and tax-exempt sales. The earlier 24% and 14% rates remain for entries dated before those changes.
+
+**Does kirja file the VAT return or the financial statements for me?**
+No. kirja calculates the *ALV-laskelma* that you enter in OmaVero, and produces the income statement, balance sheet and audit package. It does not connect to the Tax Administration or the Finnish Patent and Registration Office, and it has no payroll.
+
+**Is kirja certified or approved by an authority?**
+No. kirja is designed around the Finnish Accounting Act, but it is not certified or endorsed by any authority. The organization and its bookkeeper remain responsible for the bookkeeping.
+
+**Which platforms are supported?**
+macOS on Apple Silicon, Windows on x86_64 and Linux on x86_64. Intel Macs and ARM builds of Windows and Linux are not published.
+
+## Building from source
+
+kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](Cargo.toml) declares Rust 1.94 (`rust-version`).
+
+```text
+├── Cargo.toml
+├── ARCHITECTURE.md           # System architecture, schema, pipelines and design decisions
+├── AGENTS.md                 # Architecture rules, invariants and verification commands
+├── crates/
+│   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
+│   ├── kirja-templates/      # Embedded Finnish charts (Liikekirjuri, Yhdistys, AsuntoOy, Vuokraustoiminta) and VAT codes
+│   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
+│   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML and configurable CSV parsers
+│   ├── kirja-reports/        # Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma + Typst PDF
+│   ├── kirja-mcp/            # Local stdio Model Context Protocol (MCP) server for AI assistants
+│   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
+├── src-tauri/                # Tauri v2 desktop application and keyboard-first UI (also `kirja-desktop mcp`)
+├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
+├── website/                  # Static website (kirja.vinde.fi)
+├── docs/                     # Code signing policy, release signing guide and screenshots
+└── scripts/release.sh        # Version bump and changelog promotion
+```
+
+Run these checks before opening a pull request:
+
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p kirja-cli -- --help
+```
+
+Report security issues privately as described in [SECURITY.md](.github/SECURITY.md).
+
+### Cutting a release
 
 Each PR carries its own version bump. Describe the change under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), then promote it and bump the version on the PR branch:
 
@@ -239,17 +320,7 @@ git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-**Actions → Cut Release PR** still opens a separate release PR if changes were merged without a bump.
-
-## Verification
-
-```bash
-cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p kirja-cli -- --help
-```
+**Actions → Cut Release PR** still opens a separate release PR if changes were merged without a bump. Signing setup is described in [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md).
 
 ## License
 

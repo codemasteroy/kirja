@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **README for Search and New Users:** The README now opens with what kirja is and who it is for, in English and Finnish, with links to the website's guides for sole traders, companies, associations, housing companies, landlords and Tappio users. It adds a download table, an FAQ and descriptive screenshot captions, and the quickstart uses the `kirja` command. The plugin README and `ARCHITECTURE.md` link back to the user documentation.
+
 ### Fixed
+- **Documentation Accuracy:** The docs no longer call kirja "compliant" with the Accounting Act; it is built around the Act's requirements but is not certified by any authority, as the new FAQ says. The README notes that unsigned release files are published when signing secrets are missing, and that what an AI assistant reads is sent to its provider. The `import-csv --vat-rate` help now lists the current rates (13.5% instead of 14% and 24%), and the retained earnings account rule is described correctly in the code.
 - **Claude Plugin Owner:** The plugin marketplace and plugin manifest now name mohanjith as owner and author. They named codemasteroy before.
 
 ## [0.9.1] - 2026-12-17
