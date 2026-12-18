@@ -3,6 +3,7 @@ name = "kirja-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Tauri v2 keyboard-first desktop application for kirja"
 
 [lib]

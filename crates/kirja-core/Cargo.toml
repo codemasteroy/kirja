@@ -3,6 +3,7 @@ name = "kirja-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Pure domain models and Finnish Accounting Act invariants for kirja"
 
 [dependencies]

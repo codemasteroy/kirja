@@ -3,6 +3,7 @@ name = "kirja-templates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Embedded Finnish charts of accounts (Liikekirjuri, Yhdistys, Asunto-Oy, Vuokraustoiminta) and VAT codes"
 
 [dependencies]

@@ -1,0 +1,61 @@
+[package]
+name = "kirja-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+chrono = "0.4"
+serde_json = "1.0"
+tempfile = "3.20"
+kirja-import = { path = "../crates/kirja-import" }
+kirja-storage = { path = "../crates/kirja-storage" }
+kirja-core = { path = "../crates/kirja-core" }
+kirja-mcp = { path = "../crates/kirja-mcp" }
+
+# Not part of the main workspace: cargo-fuzz needs nightly and its own profile.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tlk"
+path = "fuzz_targets/tlk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "camt053"
+path = "fuzz_targets/camt053.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csv"
+path = "fuzz_targets/csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_message"
+path = "fuzz_targets/mcp_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_file"
+path = "fuzz_targets/ledger_file.rs"
+test = false
+doc = false
+bench = false
