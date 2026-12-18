@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"create_staged_voucher","arguments":{"entry_date":"2026-01-12","description":"Toimistotarvikkeet","lines":[{"account_code":"4000","side":"Debit","amount":"10.00"},{"account_code":"1910","side":"Credit","amount":"10.00"}]}}}

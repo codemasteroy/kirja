@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"compute_vat","arguments":{"amount":"125.50","rate":"25.5","amount_includes_vat":true}}}

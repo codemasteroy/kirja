@@ -10,14 +10,18 @@ members = [
     "crates/kirja-cli",
     "src-tauri",
 ]
+# Fuzz targets build on nightly with cargo-fuzz; see fuzz/README.md.
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
 repository = "https://github.com/codemasteroy/kirja"
 rust-version = "1.94"
+# Internal crates are not published to crates.io.
+publish = false
 
 [workspace.dependencies]
 # Internal crates

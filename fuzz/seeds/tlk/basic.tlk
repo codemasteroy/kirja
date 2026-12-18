@@ -1,0 +1,22 @@
+(identity "Tappio"
+ version "versio 0.22"
+ finances
+ (fiscal-year
+   "Esimerkki ry — Tilikausi 2025"
+   (date 2025 1 1)
+   (date 2025 12 31)
+   (
+     (title 0 "VASTAAVAA")
+     (asset "1910" "Pankkitili" (money 100000))
+     (equity "2010" "Oma pääoma" (money -100000))
+     (income "3500" "Jäsenmaksut")
+     (expense "7100" "Kokouskulut" (vat 14))
+   )
+   (
+     (document 1 (date 2025 2 14) "Jäsenmaksut (Åbo)"
+       (entry "1910" (money 25000))
+       (entry "3500" (money -25000)))
+     (document 2 (date 2025 3 10) "Kahvit €"
+       (entry "7100" (money 4250))
+       (entry "1910" (money -4250)))
+   )))

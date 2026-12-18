@@ -3,6 +3,7 @@ name = "kirja-import"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Legacy Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML, and configurable CSV bank statement parsers for kirja"
 
 [dependencies]

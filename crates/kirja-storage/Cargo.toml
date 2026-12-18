@@ -3,6 +3,7 @@ name = "kirja-storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Single-file .kirja SQLite storage with immutability triggers and SHA-256 receipt vault"
 
 [dependencies]

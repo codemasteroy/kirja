@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-18
+
+### Security
+- **Fuzz Testing:** New cargo-fuzz targets for Tappio `.tlk`, CAMT.053 and CSV imports, MCP requests and damaged `.kirja` files. They run for a minute each on pull requests that touch these parts and for 15 minutes every night. The MCP target also checks that no request in the default draft mode can add a voucher to the ledger.
+- **Dependency Policy:** `cargo-deny` checks every pull request and runs weekly. It fails on known vulnerabilities, yanked crates, licenses not allowed in `deny.toml` and crates from outside crates.io. Three advisories are ignored, each with a recorded reason: two in an XML library that Typst uses only for bibliographies, which kirja does not use, and one that marks `chrono` as unmaintained.
+- **CodeQL:** GitHub CodeQL scans the Rust code and the GitHub Actions workflows on pull requests and weekly.
+
+### Changed
+- **Internal Crates:** The workspace crates are marked `publish = false`. They are not published to crates.io.
+
 ### Fixed
 - **Claude Plugin Owner:** The plugin marketplace and plugin manifest now name mohanjith as owner and author. They named codemasteroy before.
 
