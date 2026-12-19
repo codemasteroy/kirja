@@ -173,7 +173,7 @@ Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor or T
 
 **Claude plugin:** [`plugin/`](plugin/README.md) packages this server for Claude Code together with skills for booking receipts as drafts and reviewing VAT periods. The skills also work in Claude Desktop chat alongside the configuration above.
 
-**Glama:** kirja's MCP server is listed on [Glama](https://glama.ai/mcp/servers/codemasteroy/kirja), where you can browse its tools, see its quality score and try it online with the [MCP Inspector](https://glama.ai/mcp/inspector) before you install it.
+**Glama:** kirja's MCP server is listed on [Glama](https://glama.ai/mcp/servers/codemasteroy/kirja), where you can browse its tools and see its quality score.
 
 [![Kirja MCP Server on Glama](https://glama.ai/mcp/servers/codemasteroy/kirja/badges/card.svg)](https://glama.ai/mcp/servers/codemasteroy/kirja)
 
