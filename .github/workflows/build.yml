@@ -273,7 +273,7 @@ jobs:
           card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
           timestamp-url: http://time.certum.pl/
           description: kirja
-          url: https://kirja.vinde.fi/
+          url: https://kirjanpito.work/
           verify: true
 
       - name: Verify signed Windows executables
@@ -338,7 +338,7 @@ jobs:
           card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
           timestamp-url: http://time.certum.pl/
           description: kirja
-          url: https://kirja.vinde.fi/
+          url: https://kirjanpito.work/
           verify: true
 
       - name: Verify signed Windows installers

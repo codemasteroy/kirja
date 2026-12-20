@@ -19,7 +19,7 @@ Official macOS release bundles (`kirja-macos-arm64.dmg` containing `kirja.app`) 
 
 From v0.8.0, the Linux release files (`kirja-linux-x86_64.deb`, `kirja-linux-x86_64.tar.gz`) are published with detached GPG signatures (`.asc`) and the public key (`kirja-linux-signing-key.asc`). They are signed in a separate job that compiles nothing, in [.github/workflows/build.yml](../.github/workflows/build.yml).
 
-Signing key fingerprint, also published at [kirja.vinde.fi/lataa](https://kirja.vinde.fi/lataa):
+Signing key fingerprint, also published at [kirjanpito.work/lataa](https://kirjanpito.work/lataa):
 
 ```text
 8C5E6131B27F5A5F18B6D9A136291D00EFB5FBA1

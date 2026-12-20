@@ -8,9 +8,9 @@
 
 It is built around the requirements of the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**: balanced vouchers, gapless voucher numbers, an audit trail that cannot be edited, and the statutory reports (*päiväkirja*, *pääkirja*, *tuloslaskelma*, *tase*) plus the VAT summary (*ALV-laskelma*). It is inspired by the classic Finnish bookkeeping program **Tappio** and imports its `.tlk` files.
 
-**Suomeksi:** kirja on ilmainen ja avoimen lähdekoodin kirjanpito-ohjelma toiminimelle, osakeyhtiölle, yhdistykselle, taloyhtiölle ja vuokranantajalle. Se toimii Macissa, Windowsissa ja Linuxissa ilman pilvipalvelua. Lue lisää: **[kirja.vinde.fi](https://kirja.vinde.fi/)**.
+**Suomeksi:** kirja on ilmainen ja avoimen lähdekoodin kirjanpito-ohjelma toiminimelle, osakeyhtiölle, yhdistykselle, taloyhtiölle ja vuokranantajalle. Se toimii Macissa, Windowsissa ja Linuxissa ilman pilvipalvelua. Lue lisää: **[kirjanpito.work](https://kirjanpito.work/)**.
 
-**[Website](https://kirja.vinde.fi/) · [Download](https://github.com/codemasteroy/kirja/releases/latest) · [Features](https://kirja.vinde.fi/ominaisuudet) · [AI assistants (MCP)](#ai-assistants-local-mcp-server) · [Architecture](ARCHITECTURE.md)**
+**[Website](https://kirjanpito.work/) · [Download](https://github.com/codemasteroy/kirja/releases/latest) · [Features](https://kirjanpito.work/ominaisuudet) · [AI assistants (MCP)](#ai-assistants-local-mcp-server) · [Architecture](ARCHITECTURE.md)**
 
 ![kirja desktop app: voucher entry with Finnish VAT codes and a live debit/credit balance](docs/screenshots/01-voucher-entry.png)
 
@@ -33,12 +33,12 @@ kirja suits small Finnish organizations that keep their own books or have them k
 
 | Organization | Chart of accounts | Guide (in Finnish) |
 |---|---|---|
-| Sole trader (*toiminimi*, Tmi) | *Liikekirjuri* | [Toiminimen kirjanpito](https://kirja.vinde.fi/toiminimen-kirjanpito) |
-| Small limited company (*osakeyhtiö*, Oy) | *Liikekirjuri* | [Osakeyhtiön kirjanpito](https://kirja.vinde.fi/osakeyhtion-kirjanpito) |
-| Registered association (*yhdistys*, ry) | *Yhdistys* | [Yhdistyksen kirjanpito](https://kirja.vinde.fi/yhdistyksen-kirjanpito) |
-| Housing company (*asunto-osakeyhtiö*, As Oy) | *AsuntoOy* | [Taloyhtiön kirjanpito](https://kirja.vinde.fi/taloyhtion-kirjanpito) |
-| Private landlord (*vuokranantaja*) | *Vuokraustoiminta* | [Vuokranantajan kirjanpito](https://kirja.vinde.fi/vuokranantajan-kirjanpito) |
-| Former Tappio users | Imported from `.tlk` | [Siirtyminen Tappiosta](https://kirja.vinde.fi/tappio-kirjanpito) |
+| Sole trader (*toiminimi*, Tmi) | *Liikekirjuri* | [Toiminimen kirjanpito](https://kirjanpito.work/toiminimen-kirjanpito) |
+| Small limited company (*osakeyhtiö*, Oy) | *Liikekirjuri* | [Osakeyhtiön kirjanpito](https://kirjanpito.work/osakeyhtion-kirjanpito) |
+| Registered association (*yhdistys*, ry) | *Yhdistys* | [Yhdistyksen kirjanpito](https://kirjanpito.work/yhdistyksen-kirjanpito) |
+| Housing company (*asunto-osakeyhtiö*, As Oy) | *AsuntoOy* | [Taloyhtiön kirjanpito](https://kirjanpito.work/taloyhtion-kirjanpito) |
+| Private landlord (*vuokranantaja*) | *Vuokraustoiminta* | [Vuokranantajan kirjanpito](https://kirjanpito.work/vuokranantajan-kirjanpito) |
+| Former Tappio users | Imported from `.tlk` | [Siirtyminen Tappiosta](https://kirjanpito.work/tappio-kirjanpito) |
 
 ## Features
 
@@ -71,7 +71,7 @@ Installers and portable archives for every release are on [GitHub Releases](http
 | Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Certum) |
 | Linux (x86_64) | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` | Detached GPG signature (`.asc`) |
 
-Release files are signed when the signing secrets are available in CI; otherwise they are published unsigned, and the build log says so. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirja.vinde.fi/lataa) for a first-voucher walkthrough.
+Release files are signed when the signing secrets are available in CI; otherwise they are published unsigned, and the build log says so. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirjanpito.work/lataa) for a first-voucher walkthrough.
 
 The installers register `.kirja` files with the app, so a ledger opens with a double-click or *Open with*. The portable builds do not register the file type, but accept a path: `kirja-desktop yritys.kirja`.
 
@@ -297,7 +297,7 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 │   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
 ├── src-tauri/                # Tauri v2 desktop application and keyboard-first UI (also `kirja-desktop mcp`)
 ├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
-├── website/                  # Static website (kirja.vinde.fi)
+├── website/                  # Static website (kirjanpito.work)
 ├── docs/                     # Code signing policy, release signing guide and screenshots
 └── scripts/release.sh        # Version bump and changelog promotion
 ```

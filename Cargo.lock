@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-cli"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-core"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-desktop"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "kirja-core",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-import"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-mcp"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-reports"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "kirja-core",
@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-storage"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "hex",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-templates"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "kirja-core",
  "rust_decimal",
