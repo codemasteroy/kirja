@@ -50,4 +50,10 @@ cd website
 npx wrangler deploy
 ```
 
-`wrangler.jsonc` ja `.assetsignore` ovat valmiina tätä varten (ja `.assetsignore` jättää `wrangler.jsonc`- ja `README.md`-tiedostot pois julkaistusta paketista).
+`wrangler.jsonc` ja `.assetsignore` ovat valmiina tätä varten (ja `.assetsignore` jättää `wrangler.jsonc`-, `README.md`- ja `worker.js`-tiedostot pois julkaistusta paketista).
+
+### Osoitteet
+
+Sivuston pääosoite on `https://kirjanpito.work/`. `worker.js` ohjaa vanhan osoitteen `kirja.vinde.fi` ja osoitteen `www.kirjanpito.work` pysyvästi (301) pääosoitteeseen niin, että polku ja kyselymerkkijono säilyvät. Muut osoitteet saavat sivuston sellaisenaan. Ohjaus toimii vain Workers-julkaisussa (vaihtoehto B), ei Pagesissa.
+
+Kaikki kolme osoitetta liitetään Workeriin Cloudflaren hallintapaneelissa: **Workers & Pages** → Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain**. Jos lisäät uuden vanhan osoitteen, lisää se myös `worker.js`-tiedoston `REDIRECT_HOSTS`-listaan.

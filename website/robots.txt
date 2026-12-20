@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://kirja.vinde.fi/sitemap.xml
+Sitemap: https://kirjanpito.work/sitemap.xml

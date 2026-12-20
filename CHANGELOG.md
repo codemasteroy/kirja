@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-20
+
+### Changed
+- **Website Address:** The website moves to `https://kirjanpito.work/`. The old address `kirja.vinde.fi` and `www.kirjanpito.work` redirect there permanently, keeping the page path. The desktop app's and the Claude plugin's homepage links, the Windows code-signing URL, the README and the website's canonical links and sitemap use the new address.
+
 ## [0.9.2] - 2026-12-18
 
 ### Security
