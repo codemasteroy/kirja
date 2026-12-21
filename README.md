@@ -68,7 +68,7 @@ Installers and portable archives for every release are on [GitHub Releases](http
 | Platform | Installer | Portable (CLI `kirja` + desktop `kirja-desktop`) | Signing |
 |---|---|---|---|
 | macOS (Apple Silicon) | `kirja-macos-arm64.dmg` | `kirja-macos-arm64.tar.gz` | Apple Developer ID, notarized |
-| Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Certum) |
+| Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Azure Artifact Signing) |
 | Linux (x86_64) | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` | Detached GPG signature (`.asc`) |
 
 Release files are signed when the signing secrets are available in CI; otherwise they are published unsigned, and the build log says so. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirjanpito.work/lataa) for a first-voucher walkthrough.

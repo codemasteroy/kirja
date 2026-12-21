@@ -1,6 +1,6 @@
 # Release Signing & Notarization Setup Guide
 
-[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS. Signing is **opt-in via GitHub Secrets & Variables**: if credentials are not configured yet, builds still succeed cleanly (producing unsigned artifacts with a CI notice). Once configured, every release is automatically signed and notarized.
+[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS. Signing is **opt-in via GitHub Secrets & Variables** (Windows: variables of the `release` environment): if credentials are not configured yet, builds still succeed cleanly (producing unsigned artifacts with a CI notice). Once configured, every release is automatically signed and notarized.
 
 ---
 
@@ -55,36 +55,45 @@ In **GitHub → Settings → Secrets and variables → Actions → Secrets**, ad
 
 ---
 
-## 2. Windows Code Signing (Certum SimplySign Cloud HSM)
+## 2. Windows Code Signing (Azure Artifact Signing)
 
-Windows executables and installers are Authenticode-signed over HTTPS directly against Certum's SimplySign cloud HSM using the SHA-pinned action `IvanHanloth/super-simply-sign` (`0.1.1`) with RFC 3161 timestamping (`http://time.certum.pl/`). No SimplySign Desktop GUI, USB token, or self-hosted runner is required.
+Windows executables and installers are Authenticode-signed with [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/) (formerly Trusted Signing) through the SHA-pinned action `azure/artifact-signing-action` (`v2.0.0`), with SHA-256 digests and RFC 3161 timestamps from `http://timestamp.acs.microsoft.com`. CI logs in to Azure with GitHub OIDC (`azure/login`, `v3.1.0`), so no Azure secret is stored in GitHub.
 
-### Certum SimplySign Setup
-1. Complete identity verification and activate your **Certum Open Source / Code Signing in the Cloud (SimplySign)** certificate (**RSA 4096**, SHA-256).
-2. During SimplySign mobile token activation, Certum shows a **QR code** (or activation string) for the authenticator app:
-   - Scan/decode that QR code to save the **`otpauth://totp/...`** URI (or just its base32 `secret=` parameter).
-   - **Important:** Treat this TOTP seed like a private key — anyone with your e-mail + TOTP seed can sign code until you re-issue the SimplySign QR code in the Certum portal.
-   - *(Note: Certum SimplySign uses SHA-256 TOTP with 6 digits / 30s period; `super-simply-sign` handles both the full `otpauth://` URI and the bare base32 secret automatically.)*
+Artifact Signing certificates are valid for only a few days and are renewed automatically. Signatures stay valid after that because every file is timestamped.
 
-### Add GitHub Repository Secrets & Variables
-In **GitHub → Settings → Secrets and variables → Actions**:
+### Azure Setup
+1. Register the `Microsoft.CodeSigning` resource provider in the subscription.
+2. Create an **Artifact Signing account** in an EU region (Basic SKU is enough). Note its **Account URI**, for example `https://neu.codesigning.azure.net/` (North Europe) or `https://weu.codesigning.azure.net/` (West Europe). It must match the account's region.
+3. Give yourself the **Artifact Signing Identity Verifier** role on the account and complete a **Public** identity validation in the portal. The legal name and address must match the trade register; the validated name is the publisher Windows shows.
+4. Create a **Public Trust** certificate profile (program type **None**) from the validated identity.
+5. In **Entra ID → App registrations**, create an app (for example `kirja-release-signing`) and add a **federated credential** for GitHub Actions:
+   - Organization `codemasteroy`, repository `kirja`, entity type **Environment**, environment `release`.
+   - The repository uses GitHub's immutable subject claims, so the subject is `repo:codemasteroy@3074467/kirja@1491718551:environment:release`.
+6. On the **certificate profile**, give the app the **Artifact Signing Certificate Profile Signer** role. It needs no other role and no subscription access.
 
-**Secrets:**
-| Secret | Required | Value |
-|---|---|---|
-| `CERTUM_EMAIL` | Yes | Your Certum SimplySign account e-mail address |
-| `CERTUM_OTP` | Yes | SimplySign TOTP seed (base32 secret or full `otpauth://totp/...` URI from the activation QR code) |
+### GitHub `release` Environment
+The federated credential trusts every job that runs in the `release` environment, so that environment decides who can sign as the publisher. In **GitHub → Settings → Environments**, create `release` before the first run (GitHub otherwise creates it without restrictions) and set:
+- **Deployment branches and tags:** selected branches and tags only, with branch `main` and tag pattern `v*`.
+- **Required reviewers** (optional): a person must approve each signing run.
 
-**Variables:**
+### Add GitHub Variables
+These are identifiers, not secrets. Add them as variables of the `release` environment (or of the repository):
+
 | Variable | Required | Value |
 |---|---|---|
-| `CERTUM_CARD_SERIAL` | No | Optional SimplySign card serial (`cardno`), only needed if your Certum account has multiple virtual cards |
+| `AZURE_CLIENT_ID` | Yes | Application (client) ID of the Entra app |
+| `AZURE_TENANT_ID` | Yes | Directory (tenant) ID |
+| `AZURE_SIGNING_ENDPOINT` | Yes | Account URI of the Artifact Signing account |
+| `AZURE_SIGNING_ACCOUNT` | Yes | Artifact Signing account name |
+| `AZURE_CERT_PROFILE` | Yes | Certificate profile name, for example `kirja-release-signing` |
 
 ### What CI Does Automatically
-1. Builds `kirja.exe` and `kirja-desktop.exe` and signs both in place via Certum SimplySign (`SHA-256` + Certum Code Signing 2021 CA chain + `http://time.certum.pl/`), verifying `Get-AuthenticodeSignature` returns `Valid`.
-2. Packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI).
-3. Signs both installers via Certum SimplySign (automatically waiting for the next 30-second TOTP window if both signing stages fall inside the same window) and verifies both return `Valid`.
-4. **Fallback on signing failure:** If Certum authentication, signing, or signature verification fails, the workflow emits GitHub Actions warnings (and a job summary warning) instead of failing the job, so unsigned Windows artifacts are still uploaded to the GitHub Release.
+1. The `build-windows` job compiles `kirja.exe` and `kirja-desktop.exe`. It has no `id-token` permission, so dependency build scripts cannot get an Azure token.
+2. The `sign-windows` job runs on a fresh runner in the `release` environment and compiles nothing. It downloads the binaries, logs in to Azure, signs both executables and checks that `Get-AuthenticodeSignature` returns `Valid`.
+3. It packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI). `tauri bundle` runs with `--no-binary-patching`, because patching would change the signed executable and break its signature.
+4. It signs both installers and checks that they return `Valid`.
+5. The signing tools are downloaded fresh on each run (`cache-dependencies: false`), so a cache entry from another run cannot replace them.
+6. **Fallback on signing failure:** If the variables are missing, the Azure login fails, or signing or verification fails, the job logs GitHub Actions warnings (and a job summary warning) instead of failing, and the Windows files are published unsigned.
 
 ---
 

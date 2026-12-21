@@ -228,63 +228,126 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Build Windows release binaries (CLI + Desktop)
+        run: cargo build --release --locked -p kirja-cli -p kirja-desktop
+
+      - name: Collect unsigned Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path unsigned | Out-Null
+          Copy-Item target/release/kirja.exe, target/release/kirja-desktop.exe unsigned/
+          if (Test-Path target/release/WebView2Loader.dll) {
+            Copy-Item target/release/WebView2Loader.dll unsigned/
+          }
+
+      # Not named kirja-*: the release job publishes every kirja-* artifact.
+      - name: Upload unsigned Windows binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-unsigned-binaries
+          if-no-files-found: error
+          retention-days: 1
+          path: unsigned/
+
+  # Separate job on a fresh runner: dependency build scripts run in build-windows and must not
+  # be able to get an Azure token. Only this job has `id-token: write` and the `release`
+  # environment that the Azure federated credential trusts. Nothing is compiled here:
+  # `tauri bundle` only packs the signed binaries that build-windows produced.
+  sign-windows:
+    needs: [build-windows]
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Setup Node.js (for Tauri CLI bundler)
         uses: actions/setup-node@v7
         with:
           node-version: "22"
 
-      - name: Install Tauri CLI bundler (before signing auth)
+      - name: Install Tauri CLI bundler
         shell: pwsh
         # Exact version: keep on the same minor as the `tauri` crate in Cargo.lock (2.13.x).
         run: npm install -g --ignore-scripts @tauri-apps/cli@2.13.1
 
-      - name: Check Certum SimplySign configuration
-        id: certum_signing
+      - name: Download unsigned Windows binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-unsigned-binaries
+          path: target/release
+
+      - name: Check Azure Artifact Signing configuration
+        id: azure_signing
         shell: pwsh
         env:
-          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
-          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
         run: |
-          $enabled = (-not [string]::IsNullOrWhiteSpace($env:CERTUM_EMAIL)) `
-            -and (-not [string]::IsNullOrWhiteSpace($env:CERTUM_OTP))
+          $names = @("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_CERT_PROFILE")
+          $missing = @($names | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
+          $enabled = $missing.Count -eq 0
 
           "enabled=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
           if ($enabled) {
-            Write-Host "Certum SimplySign cloud code signing enabled."
+            Write-Host "Azure Artifact Signing enabled."
           } else {
-            Write-Host "::notice::Certum SimplySign secrets not configured (CERTUM_EMAIL + CERTUM_OTP). Building unsigned Windows artifacts."
+            Write-Host "::notice::Azure Artifact Signing variables not configured ($($missing -join ', ')). Building unsigned Windows artifacts."
           }
 
-      - name: Build Windows release binaries (CLI + Desktop)
-        run: cargo build --release --locked -p kirja-cli -p kirja-desktop
-
-      - name: Sign Windows executables (Certum SimplySign)
-        id: sign_exe
-        if: steps.certum_signing.outputs.enabled == 'true'
+      - name: Log in to Azure (GitHub OIDC)
+        id: azure_login
+        if: steps.azure_signing.outputs.enabled == 'true'
         continue-on-error: true
-        uses: IvanHanloth/super-simply-sign@5cc1417f169e01640ae1627d5d3d9d687bb237c6 # 0.1.1
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      # cache-dependencies is off: a cache entry written by another workflow run must not be
+      # able to replace the signing tools.
+      - name: Sign Windows executables (Azure Artifact Signing)
+        id: sign_exe
+        if: steps.azure_signing.outputs.enabled == 'true' && steps.azure_login.outcome == 'success'
+        continue-on-error: true
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
           files: |
-            target/release/kirja.exe
-            target/release/kirja-desktop.exe
-          email: ${{ secrets.CERTUM_EMAIL }}
-          otp-seed: ${{ secrets.CERTUM_OTP }}
-          card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
-          timestamp-url: http://time.certum.pl/
+            ${{ github.workspace }}\target\release\kirja.exe
+            ${{ github.workspace }}\target\release\kirja-desktop.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
           description: kirja
-          url: https://kirjanpito.work/
-          verify: true
+          description-url: https://kirjanpito.work/
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
 
       - name: Verify signed Windows executables
         id: verify_exe_sig
-        if: steps.certum_signing.outputs.enabled == 'true'
+        if: steps.azure_signing.outputs.enabled == 'true'
         shell: pwsh
         env:
+          LOGIN_OUTCOME: ${{ steps.azure_login.outcome }}
           SIGN_EXE_OUTCOME: ${{ steps.sign_exe.outcome }}
         run: |
           $exeSigned = $false
-          if ($env:SIGN_EXE_OUTCOME -ne "success") {
+          if ($env:LOGIN_OUTCOME -ne "success") {
+            Write-Host "::warning::Azure login failed (outcome=$($env:LOGIN_OUTCOME)). Continuing with unsigned Windows build."
+          } elseif ($env:SIGN_EXE_OUTCOME -ne "success") {
             Write-Host "::warning::Windows executable signing failed (outcome=$($env:SIGN_EXE_OUTCOME)). Continuing with unsigned Windows build."
           } else {
             $allValid = $true
@@ -311,10 +374,13 @@ jobs:
           }
           Compress-Archive -Path dist/kirja-windows-x86_64/* -DestinationPath dist/kirja-windows-x86_64.zip -Force
 
+      # --no-binary-patching: by default the bundler writes the package type into
+      # kirja-desktop.exe, which would break the signature made above. kirja has no updater,
+      # the only reader of that value.
       - name: Build Windows NSIS & MSI installers (Tauri v2)
         shell: pwsh
         run: |
-          tauri bundle --bundles 'nsis,msi'
+          tauri bundle --bundles 'nsis,msi' --no-binary-patching
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed with exit code $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
@@ -324,27 +390,31 @@ jobs:
           Copy-Item $nsis.FullName dist/kirja-windows-x86_64-setup.exe -Force
           Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
 
-      - name: Sign Windows NSIS & MSI installers (Certum SimplySign)
+      - name: Sign Windows NSIS & MSI installers (Azure Artifact Signing)
         id: sign_inst
-        if: steps.certum_signing.outputs.enabled == 'true' && steps.verify_exe_sig.outputs.signed == 'true'
+        if: steps.azure_signing.outputs.enabled == 'true' && steps.verify_exe_sig.outputs.signed == 'true'
         continue-on-error: true
-        uses: IvanHanloth/super-simply-sign@5cc1417f169e01640ae1627d5d3d9d687bb237c6 # 0.1.1
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
           files: |
-            dist/kirja-windows-x86_64-setup.exe
-            dist/kirja-windows-x86_64.msi
-          email: ${{ secrets.CERTUM_EMAIL }}
-          otp-seed: ${{ secrets.CERTUM_OTP }}
-          card-serial: ${{ vars.CERTUM_CARD_SERIAL }}
-          timestamp-url: http://time.certum.pl/
+            ${{ github.workspace }}\dist\kirja-windows-x86_64-setup.exe
+            ${{ github.workspace }}\dist\kirja-windows-x86_64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
           description: kirja
-          url: https://kirjanpito.work/
-          verify: true
+          description-url: https://kirjanpito.work/
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
 
       - name: Verify signed Windows installers
         shell: pwsh
         env:
-          SIGNING_ENABLED: ${{ steps.certum_signing.outputs.enabled }}
+          SIGNING_ENABLED: ${{ steps.azure_signing.outputs.enabled }}
           EXE_SIGNED: ${{ steps.verify_exe_sig.outputs.signed }}
           SIGN_INST_OUTCOME: ${{ steps.sign_inst.outcome }}
         run: |
@@ -607,9 +677,9 @@ jobs:
       !cancelled() &&
       startsWith(github.ref, 'refs/tags/v') &&
       (needs.build-linux.result == 'success' ||
-      needs.build-windows.result == 'success' ||
+      needs.sign-windows.result == 'success' ||
       needs.build-macos.result == 'success')
-    needs: [build-linux, sign-linux, build-windows, build-macos]
+    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -618,7 +688,7 @@ jobs:
         env:
           LINUX_RESULT: ${{ needs.build-linux.result }}
           LINUX_SIGN_RESULT: ${{ needs.sign-linux.result }}
-          WINDOWS_RESULT: ${{ needs.build-windows.result }}
+          WINDOWS_RESULT: ${{ needs.sign-windows.result }}
           MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
           echo "Build outcomes: linux=$LINUX_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT"

@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-21
+
 ### Added
 - **Developer Onboarding:** `ONBOARDING.md` covers setup, a first walkthrough, where code lives and the pull request steps. `crates/kirja-mcp`, `crates/kirja-storage` and `src-tauri` have their own `AGENTS.md` with the rules for those areas, and each `AGENTS.md` has a `CLAUDE.md` that imports it for Claude Code. `AGENTS.md` now lists `cargo fmt --all -- --check`, which CI already runs.
+
+### Changed
+- **Windows Signing:** Windows executables and installers are signed with Azure Artifact Signing instead of Certum SimplySign. CI logs in to Azure with GitHub OIDC, so no signing secret is stored in GitHub. Signing moves out of `build-windows` into a separate `sign-windows` job that compiles nothing and is the only job that can get an Azure token. It runs in the `release` GitHub environment. `docs/RELEASE_SIGNING.md` describes the Azure and GitHub setup.
+
+### Fixed
+- **Signed Executable in Windows Installers:** `tauri bundle` wrote the package type into `kirja-desktop.exe` after the executable was signed, which broke the signature of the copy inside the NSIS and MSI installers. The bundler now runs with `--no-binary-patching`. kirja has no updater, the only reader of that value.
 
 ## [0.9.5] - 2026-12-21
 
