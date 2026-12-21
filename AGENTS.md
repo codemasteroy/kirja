@@ -64,12 +64,24 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # 4. Run CLI integrity & report smoke test
 cargo run -p kirja-cli -- --help
+
+# 5. UI tests (when src-tauri/ui changes; needs Node.js)
+(cd src-tauri/ui-tests && npm ci --ignore-scripts && npx playwright test)
 ```
+
+Contract snapshots fail on purpose when a public interface changes. If the change is intended, regenerate them with `UPDATE_SNAPSHOTS=1` and review the diff:
+- `cargo test -p kirja-mcp --test tools_list_snapshot`: MCP tool names and input schemas per permission mode.
+- `cargo test -p kirja-cli --test cli_contract`: `kirja --help` for every subcommand.
+- `cargo test -p kirja-desktop ui_test_fixture`: the ledger snapshot the UI tests use.
+
+A new MCP tool must also get a call in `crates/kirja-mcp/tests/tool_matrix.rs`, which checks that each tool works in the modes that list it and is refused in the others.
 
 ### Key Regression Tests That Must Always Pass
 - `kirja-core`: exact `Decimal` VAT rounding, zero-sum rejection of unbalanced vouchers, closed period rejection, reversal voucher construction.
 - `kirja-storage`: SQLite `BEFORE UPDATE`/`BEFORE DELETE` trigger rejection on committed vouchers, voucher lines, receipts, locked fiscal years, locked VAT periods; gapless voucher numbering; SHA-256 receipt tamper detection.
 - `kirja-import`: Windows-1252 encoded Finnish Tappio `.tlk` import (preserving `ä/ö/å/€`, exact cent-to-Decimal conversion) and ISO 20022 `CAMT.053` Finnish bank statement parsing (IBAN, `CRDT`/`DBIT`, *viitenumero* / RF reference).
+- `kirja-mcp`: every tool works in the modes whose `tools/list` shows it and is refused in the others; junk arguments never panic; paths outside `--allow-dir` are refused.
+- `kirja-desktop`: every `invoke` in `ui/app.js` names a registered command with its required arguments; file commands need a dialog-approved path.
 - `kirja-reports`: offline Typst PDF compilation producing valid `%PDF-` bytes for all 5 statutory reports, plus exact balance sheet equality (*Vastaavaa == Vastattavaa*).
 
 ---

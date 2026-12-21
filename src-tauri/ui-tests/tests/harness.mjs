@@ -1,0 +1,132 @@
+// Loads src-tauri/ui in the browser with a fake `window.__TAURI__`.
+//
+// The fake backend starts from fixtures/snapshot.json, which a Rust test generates from the
+// real `get_ledger_snapshot` command (see src-tauri/src/ipc_tests.rs), so the data has the
+// same shape as in the app. Every `invoke` is recorded in `window.__kirjaTest.calls`.
+
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test as base, expect } from "@playwright/test";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const uiDir = path.resolve(here, "../../ui");
+const fixturePath = path.resolve(here, "../fixtures/snapshot.json");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+
+/** Runs in the page before app.js. `snapshot` is the fixture, `opts` per-test overrides. */
+function installFakeTauri({ snapshot, opts }) {
+  const state = {
+    snapshot,
+    calls: [],
+    pendingOpen: opts.openLedger === false ? [] : [snapshot.file_path],
+    confirm: opts.confirm ?? true,
+    nextNumber: Math.max(0, ...snapshot.vouchers.map((v) => v.voucher_number)) + 1,
+  };
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const handlers = {
+    take_pending_open_path: () => state.pendingOpen.shift() ?? null,
+    open_ledger: () => clone(state.snapshot),
+    get_ledger_snapshot: () => clone(state.snapshot),
+    select_fiscal_year: () => clone(state.snapshot),
+    get_app_info: () => ({
+      version: "0.0.0-test",
+      schema_version: 1,
+      license: "MIT OR Apache-2.0",
+      repository: "https://example.invalid/kirja",
+      releases: [],
+    }),
+    set_window_theme: () => null,
+    ask_confirm: () => state.confirm,
+    check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
+    commit_voucher: ({ draft }) => {
+      // Same rule as kirja-core: debits equal credits (compared in cents, as strings).
+      const cents = (amount) => {
+        const negative = amount.startsWith("-");
+        const [int, frac = ""] = amount.replace("-", "").split(".");
+        const value = BigInt(int || "0") * 100n + BigInt((frac + "00").slice(0, 2));
+        return negative ? -value : value;
+      };
+      const sum = (side) =>
+        draft.lines.filter((l) => l.side === side).reduce((t, l) => t + cents(l.amount), 0n);
+      if (sum("debit") !== sum("credit")) {
+        throw "Tosite ei täsmää: debet ja kredit eroavat";
+      }
+      const id = `v-test-${state.nextNumber}`;
+      const voucher = {
+        ...draft,
+        id,
+        voucher_number: state.nextNumber++,
+        committed_at: "2026-03-01T09:00:00Z",
+        lines: draft.lines.map((l, i) => ({ ...l, id: `${id}-l${i}`, voucher_id: id })),
+      };
+      state.snapshot.vouchers.push(voucher);
+      return clone(voucher);
+    },
+  };
+  window.__kirjaTest = state;
+  window.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args = {}) => {
+        state.calls.push({ cmd, args: clone(args) });
+        const handler = handlers[cmd];
+        if (!handler) throw `fake backend: no handler for '${cmd}'`;
+        return handler(args);
+      },
+      convertFileSrc: (p, protocol) => `${protocol}://localhost/${p}`,
+    },
+    event: { listen: async () => () => {} },
+  };
+}
+
+export const test = base.extend({
+  /** Options for the fake backend; override with `test.use({ backend: {...} })`. */
+  backend: [{}, { option: true }],
+
+  app: async ({ page, backend }, use) => {
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    // Serve the UI from disk under a fake origin; anything else is blocked, as the CSP
+    // would in the app.
+    await page.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.host !== "kirja.test") return route.abort();
+      const rel = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+      const file = path.resolve(uiDir, "." + rel);
+      if (!file.startsWith(uiDir + path.sep)) return route.abort();
+      try {
+        const body = await readFile(file);
+        await route.fulfill({ body, contentType: MIME[path.extname(file)] ?? "application/octet-stream" });
+      } catch {
+        await route.fulfill({ status: 404, body: "not found" });
+      }
+    });
+    const snapshot = JSON.parse(await readFile(fixturePath, "utf8"));
+    await page.addInitScript(installFakeTauri, { snapshot, opts: backend });
+    await page.goto("/");
+
+    const app = {
+      page,
+      errors,
+      /** All recorded invoke calls, optionally filtered by command. */
+      calls: async (cmd) => {
+        const all = await page.evaluate(() => window.__kirjaTest.calls);
+        return cmd ? all.filter((c) => c.cmd === cmd) : all;
+      },
+      snapshot,
+    };
+    await use(app);
+    expect(errors, "page errors / console errors").toEqual([]);
+  },
+});
+
+export { expect };

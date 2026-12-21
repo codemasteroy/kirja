@@ -34,7 +34,7 @@ use kirja_reports::{
 use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
@@ -2166,8 +2166,8 @@ fn export_audit_package_zip(
 }
 
 #[tauri::command]
-async fn pick_open_file(
-    app: AppHandle,
+async fn pick_open_file<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     title: String,
     filter_name: Option<String>,
@@ -2200,8 +2200,8 @@ async fn pick_open_file(
 }
 
 #[tauri::command]
-async fn pick_save_file(
-    app: AppHandle,
+async fn pick_save_file<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     title: String,
     default_name: Option<String>,
@@ -2239,7 +2239,10 @@ async fn pick_save_file(
 }
 
 #[tauri::command]
-async fn pick_directory(app: AppHandle, title: String) -> Result<Option<String>, String> {
+async fn pick_directory<R: Runtime>(
+    app: AppHandle<R>,
+    title: String,
+) -> Result<Option<String>, String> {
     let picked_path = tauri::async_runtime::spawn_blocking(move || {
         let picked = app.dialog().file().set_title(&title).blocking_pick_folder();
         match picked {
@@ -2257,8 +2260,8 @@ async fn pick_directory(app: AppHandle, title: String) -> Result<Option<String>,
 }
 
 #[tauri::command]
-async fn ask_confirm(
-    app: AppHandle,
+async fn ask_confirm<R: Runtime>(
+    app: AppHandle<R>,
     title: String,
     message: String,
     confirm_label: String,
@@ -2405,7 +2408,10 @@ fn get_app_info() -> AppInfoDto {
 }
 
 #[tauri::command]
-fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<(), String> {
+fn set_window_theme<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    theme: Option<String>,
+) -> Result<(), String> {
     let target = match theme.as_deref() {
         Some("light") => Some(tauri::Theme::Light),
         Some("dark") => Some(tauri::Theme::Dark),
@@ -2866,16 +2872,87 @@ fn preview_invoice_payment_codes(
     }
 }
 
-pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(AppState {
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
             active_path: Mutex::new(None),
             active_fy_id: Mutex::new(None),
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
             pending_open_path: Mutex::new(None),
-        })
+        }
+    }
+}
+
+/// Every command the UI can `invoke`. Shared by `run` and the IPC tests, which drive it
+/// through Tauri's mock runtime.
+fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        pick_open_file,
+        pick_save_file,
+        pick_directory,
+        ask_confirm,
+        get_app_info,
+        set_window_theme,
+        create_ledger,
+        open_ledger,
+        take_pending_open_path,
+        get_ledger_snapshot,
+        select_fiscal_year,
+        start_new_fiscal_year,
+        commit_voucher,
+        save_staged_voucher,
+        commit_staged_voucher,
+        commit_all_staged_vouchers,
+        delete_staged_voucher,
+        attach_staged_receipt_file,
+        delete_staged_receipt,
+        get_staged_receipt_preview,
+        get_mcp_config,
+        reverse_voucher,
+        attach_receipt_file,
+        list_voucher_receipts,
+        get_receipt_preview,
+        export_receipt_file,
+        preview_tlk_file,
+        commit_tlk_review,
+        import_tlk_file,
+        import_camt_file,
+        inspect_csv_statement,
+        preview_csv_statement,
+        commit_csv_events,
+        check_integrity,
+        lock_fiscal_year,
+        lock_vat_period,
+        create_account,
+        update_account,
+        get_account_ledger,
+        preview_report,
+        export_report_pdf,
+        export_report_file,
+        export_voucher_pdf,
+        export_vouchers_csv,
+        export_audit_package_zip,
+        update_organization_billing,
+        save_contact,
+        delete_contact,
+        save_invoice_draft,
+        delete_invoice_draft,
+        finalize_invoice_cmd,
+        mark_invoice_paid_cmd,
+        record_invoice_payment_cmd,
+        create_credit_note_cmd,
+        export_invoice_pdf_cmd,
+        export_invoice_finvoice_cmd,
+        preview_invoice_payment_codes,
+    ]
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .invoke_handler(command_handler())
         .setup(|app| {
             // Windows and Linux pass a double-clicked file as an argument to a new process.
             let args = std::env::args_os().skip(1).map(arg_to_path);
@@ -2905,65 +2982,6 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .invoke_handler(tauri::generate_handler![
-            pick_open_file,
-            pick_save_file,
-            pick_directory,
-            ask_confirm,
-            get_app_info,
-            set_window_theme,
-            create_ledger,
-            open_ledger,
-            take_pending_open_path,
-            get_ledger_snapshot,
-            select_fiscal_year,
-            start_new_fiscal_year,
-            commit_voucher,
-            save_staged_voucher,
-            commit_staged_voucher,
-            commit_all_staged_vouchers,
-            delete_staged_voucher,
-            attach_staged_receipt_file,
-            delete_staged_receipt,
-            get_staged_receipt_preview,
-            get_mcp_config,
-            reverse_voucher,
-            attach_receipt_file,
-            list_voucher_receipts,
-            get_receipt_preview,
-            export_receipt_file,
-            preview_tlk_file,
-            commit_tlk_review,
-            import_tlk_file,
-            import_camt_file,
-            inspect_csv_statement,
-            preview_csv_statement,
-            commit_csv_events,
-            check_integrity,
-            lock_fiscal_year,
-            lock_vat_period,
-            create_account,
-            update_account,
-            get_account_ledger,
-            preview_report,
-            export_report_pdf,
-            export_report_file,
-            export_voucher_pdf,
-            export_vouchers_csv,
-            export_audit_package_zip,
-            update_organization_billing,
-            save_contact,
-            delete_contact,
-            save_invoice_draft,
-            delete_invoice_draft,
-            finalize_invoice_cmd,
-            mark_invoice_paid_cmd,
-            record_invoice_payment_cmd,
-            create_credit_note_cmd,
-            export_invoice_pdf_cmd,
-            export_invoice_finvoice_cmd,
-            preview_invoice_payment_codes,
-        ])
         .build(tauri::generate_context!())
         .expect("error while running kirja desktop application")
         .run(|_app, _event| {
@@ -2974,6 +2992,9 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod ipc_tests;
 
 #[cfg(test)]
 mod tests {

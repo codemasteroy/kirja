@@ -87,3 +87,37 @@ jobs:
 
       - name: CLI smoke test
         run: cargo run -p kirja-cli -- --help
+
+  ui:
+    name: UI tests (Playwright)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: src-tauri/ui-tests
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src-tauri/ui-tests/package-lock.json
+
+      # `npm ci` installs exactly what package-lock.json pins, and `--ignore-scripts`
+      # keeps package install scripts from running.
+      - name: Install test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install browsers
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Run UI tests
+        run: npx playwright test
+
+      - name: Upload report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: src-tauri/ui-tests/playwright-report
+          retention-days: 7

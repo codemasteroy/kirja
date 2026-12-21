@@ -1,0 +1,391 @@
+//! Calls every MCP tool once in each permission mode.
+//!
+//! For each mode the rule is: a tool that `tools/list` shows must work with valid
+//! arguments, and a tool that it hides must be refused. This keeps the advertised list
+//! and the dispatcher's permission checks from drifting apart, and makes sure a new tool
+//! cannot be added without being classified here.
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use common::{call, text, tool_names, Fixture, Mode};
+use kirja_storage::LedgerStore;
+use serde_json::{json, Value};
+
+const PDF: &[u8] = b"%PDF-1.4\n% kirja test receipt\n%%EOF\n";
+
+const CSV: &str = "P\u{e4}iv\u{e4}ys;Summa EUR;Osapuoli;Lis\u{e4}tieto;Viitenro\n\
+10.02.2026;+1 255,00;Asiakas Oy;Konsultointi helmikuu;RF18539007547034\n\
+14.02.2026;-251,00;Pilvipalvelu Oy;Palvelinmaksu;998877\n";
+
+const CAMT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt>
+    <Stmt>
+      <Id>STMT-2026-01</Id>
+      <Acct><Id><IBAN>FI2112345600000785</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Ntry>
+        <Amt Ccy="EUR">49.90</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2026-01-22</Dt></BookgDt>
+        <NtryDtls><TxDtls>
+          <RltdPties><Cdtr><Nm>Elisa Oyj</Nm></Cdtr></RltdPties>
+          <RmtInf><Ustrd>Puhelinlasku</Ustrd></RmtInf>
+        </TxDtls></NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>"#;
+
+fn lines(amount: &str) -> Value {
+    json!([
+        { "account_code": "4000", "side": "debit", "amount": amount },
+        { "account_code": "1910", "side": "credit", "amount": amount }
+    ])
+}
+
+fn ok(result: &Value, what: &str) -> Value {
+    assert_eq!(result["isError"], false, "{what} failed: {}", text(result));
+    result["structuredContent"].clone()
+}
+
+fn id_at(value: &Value, path: &[&str]) -> String {
+    let mut cur = value;
+    for key in path {
+        cur = &cur[*key];
+    }
+    cur.as_str()
+        .unwrap_or_else(|| panic!("no string at {path:?} in {value}"))
+        .to_string()
+}
+
+/// Ids of records the matrix operates on. Each destructive tool gets its own record so
+/// the order of calls does not matter.
+struct Seed {
+    voucher_id: String,
+    fiscal_year_id: String,
+    staged_id: String,
+    staged_to_delete: String,
+    staged_to_commit: String,
+    staged_receipt_id: String,
+    contact_id: String,
+    invoice_id: String,
+    invoice_to_delete: String,
+}
+
+fn seed(fx: &Fixture) -> Seed {
+    {
+        let mut store = LedgerStore::open(&fx.ledger).unwrap();
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                iban: Some("FI21 1234 5600 0007 85".into()),
+                bic: Some("NDEAFIHH".into()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    std::fs::write(fx.allowed.join("tiliote.csv"), CSV).unwrap();
+    std::fs::write(fx.allowed.join("tiliote.xml"), CAMT).unwrap();
+    std::fs::write(fx.allowed.join("kuitti.pdf"), PDF).unwrap();
+
+    let mut s = fx.server(Mode::DirectCommit);
+    let committed = ok(
+        &call(
+            &mut s,
+            "commit_voucher",
+            json!({ "entry_date": "2026-02-01", "description": "Seed", "lines": lines("10.00") }),
+        ),
+        "seed commit_voucher",
+    );
+    let voucher_id = id_at(&committed, &["voucher", "id"]);
+    let fiscal_year_id = id_at(&committed, &["voucher", "fiscal_year_id"]);
+
+    let mut staged = |desc: &str| {
+        let r = ok(
+            &call(
+                &mut s,
+                "create_staged_voucher",
+                json!({
+                    "entry_date": "2026-02-02",
+                    "description": desc,
+                    "lines": lines("20.00"),
+                    "receipts": [{ "filename": "kuitti.pdf", "content_base64": B64.encode(PDF) }]
+                }),
+            ),
+            "seed create_staged_voucher",
+        );
+        (
+            id_at(&r, &["staged_voucher", "id"]),
+            id_at(&r["receipts"][0], &["id"]),
+        )
+    };
+    let (staged_id, _) = staged("Staged A");
+    let (staged_to_delete, _) = staged("Staged B");
+    let (staged_to_commit, _) = staged("Staged C");
+    let (_, staged_receipt_id) = staged("Staged D");
+
+    let contact = ok(
+        &call(&mut s, "create_contact", json!({ "name": "Asiakas Oy" })),
+        "seed create_contact",
+    );
+    let contact_id = id_at(&contact, &["id"]);
+
+    let mut invoice = || {
+        let r = ok(
+            &call(
+                &mut s,
+                "create_invoice_draft",
+                json!({
+                    "contact_id": contact_id,
+                    "issue_date": "2026-05-01",
+                    "due_date": "2026-05-15",
+                    "lines": [{
+                        "description": "Konsultointi",
+                        "quantity": "2",
+                        "unit": "h",
+                        "unit_price_net": "100.00",
+                        "vat_code": "ALV255"
+                    }]
+                }),
+            ),
+            "seed create_invoice_draft",
+        );
+        id_at(&r, &["invoice", "id"])
+    };
+    let invoice_id = invoice();
+    let invoice_to_delete = invoice();
+
+    Seed {
+        voucher_id,
+        fiscal_year_id,
+        staged_id,
+        staged_to_delete,
+        staged_to_commit,
+        staged_receipt_id,
+        contact_id,
+        invoice_id,
+        invoice_to_delete,
+    }
+}
+
+/// Every tool with valid arguments, in an order where dependent calls come after the
+/// call they depend on (`finalize_invoice` before `record_invoice_payment`).
+fn calls(fx: &Fixture, seed: &Seed) -> Vec<(&'static str, Value)> {
+    let path = |name: &str| fx.allowed.join(name).display().to_string();
+    vec![
+        ("get_ledger_overview", json!({})),
+        ("list_accounts", json!({ "search": "pankki" })),
+        ("list_vat_codes", json!({})),
+        ("list_vouchers", json!({ "limit": 10 })),
+        ("get_voucher", json!({ "voucher_id": seed.voucher_id })),
+        (
+            "get_report",
+            json!({ "report_type": "tase", "format": "json" }),
+        ),
+        ("check_integrity", json!({})),
+        (
+            "compute_vat",
+            json!({ "amount": "125.50", "vat_rate": "25.5", "mode": "from_gross" }),
+        ),
+        (
+            "validate_voucher",
+            json!({ "entry_date": "2026-03-01", "description": "Check", "lines": lines("5.00") }),
+        ),
+        ("list_staged_vouchers", json!({ "status": "all" })),
+        (
+            "get_staged_voucher",
+            json!({ "staged_voucher_id": seed.staged_id }),
+        ),
+        ("compute_finnish_reference", json!({ "base": "123456" })),
+        ("list_contacts", json!({})),
+        ("list_invoices", json!({})),
+        ("get_invoice", json!({ "invoice_id": seed.invoice_id })),
+        ("get_receivables_summary", json!({ "as_of": "2026-12-31" })),
+        (
+            "inspect_csv_statement",
+            json!({ "csv_path": path("tiliote.csv") }),
+        ),
+        (
+            "preview_csv_statement",
+            json!({
+                "csv_path": path("tiliote.csv"),
+                "date_col": "Päiväys",
+                "amount_col": "Summa EUR",
+                "counterparty_col": "Osapuoli",
+                "desc_col": "Lisätieto",
+                "ref_col": "Viitenro"
+            }),
+        ),
+        (
+            "preview_camt053",
+            json!({ "xml_path": path("tiliote.xml") }),
+        ),
+        (
+            "create_staged_voucher",
+            json!({ "entry_date": "2026-03-02", "description": "New draft", "lines": lines("7.00") }),
+        ),
+        (
+            "update_staged_voucher",
+            json!({ "staged_voucher_id": seed.staged_id, "notes": "Updated by the matrix test" }),
+        ),
+        (
+            "delete_staged_voucher",
+            json!({ "staged_voucher_id": seed.staged_to_delete }),
+        ),
+        (
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": seed.staged_id,
+                "filename": "toinen.pdf",
+                "content_base64": B64.encode(PDF)
+            }),
+        ),
+        (
+            "delete_staged_receipt",
+            json!({ "staged_receipt_id": seed.staged_receipt_id }),
+        ),
+        ("create_contact", json!({ "name": "Toinen Oy" })),
+        (
+            "update_contact",
+            json!({ "contact_id": seed.contact_id, "city": "Tampere" }),
+        ),
+        (
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Kolmas Oy",
+                "lines": [{ "description": "Työ", "quantity": "1", "unit_price_net": "50.00", "vat_code": "ALV255" }]
+            }),
+        ),
+        (
+            "delete_invoice_draft",
+            json!({ "invoice_id": seed.invoice_to_delete }),
+        ),
+        (
+            "export_report_pdf",
+            json!({ "report_type": "tase", "output_path": path("tase.pdf") }),
+        ),
+        (
+            "export_invoice_pdf",
+            json!({ "invoice_id": seed.invoice_id, "output_path": path("lasku.pdf") }),
+        ),
+        (
+            "export_invoice_finvoice",
+            json!({ "invoice_id": seed.invoice_id, "output_path": path("lasku.xml") }),
+        ),
+        (
+            "finalize_invoice",
+            json!({ "invoice_id": seed.invoice_id, "booking_mode": "commit" }),
+        ),
+        (
+            "record_invoice_payment",
+            json!({ "invoice_id": seed.invoice_id, "paid_at": "2026-05-10", "create_voucher": true }),
+        ),
+        (
+            "commit_staged_voucher",
+            json!({ "staged_voucher_id": seed.staged_to_commit }),
+        ),
+        (
+            "commit_voucher",
+            json!({ "entry_date": "2026-03-03", "description": "Direct", "lines": lines("3.00") }),
+        ),
+        (
+            "reverse_voucher",
+            json!({ "voucher_id": seed.voucher_id, "reversal_date": "2026-03-04" }),
+        ),
+        ("set_voucher_series_mode", json!({ "mode": "single" })),
+        (
+            "attach_receipt",
+            json!({
+                "voucher_id": seed.voucher_id,
+                "filename": "kuitti.pdf",
+                "content_base64": B64.encode(PDF)
+            }),
+        ),
+        // `fiscal_year_id` is accepted by many tools; make sure a real one works too.
+        (
+            "list_vouchers",
+            json!({ "fiscal_year_id": seed.fiscal_year_id }),
+        ),
+    ]
+}
+
+/// Words that show a refusal came from the permission layer, not from bad arguments.
+const REFUSAL_MARKERS: [&str; 4] = [
+    "--read-only",
+    "--allow-direct-commit",
+    "--allow-dir",
+    "read-only",
+];
+
+#[test]
+fn every_tool_works_when_listed_and_is_refused_when_hidden() {
+    for mode in Mode::ALL {
+        let fx = Fixture::new();
+        let seed = seed(&fx);
+        let mut server = fx.server(mode);
+        let listed: BTreeSet<String> = tool_names(&mut server).into_iter().collect();
+
+        for (name, args) in calls(&fx, &seed) {
+            let result = call(&mut server, name, args);
+            let msg = text(&result);
+            if listed.contains(name) {
+                assert_eq!(
+                    result["isError"],
+                    false,
+                    "[{}] listed tool {name} failed: {msg}",
+                    mode.slug()
+                );
+            } else {
+                assert_eq!(
+                    result["isError"],
+                    true,
+                    "[{}] hidden tool {name} was allowed to run",
+                    mode.slug()
+                );
+                assert!(
+                    REFUSAL_MARKERS.iter().any(|m| msg.contains(m)),
+                    "[{}] hidden tool {name} failed, but not with a permission error: {msg}",
+                    mode.slug()
+                );
+            }
+        }
+
+        // The ledger must stay consistent whatever the mode allowed.
+        let integrity = call(&mut server, "check_integrity", json!({}));
+        assert_eq!(
+            integrity["structuredContent"]["ok"],
+            true,
+            "[{}] integrity check failed after the matrix: {}",
+            mode.slug(),
+            text(&integrity)
+        );
+    }
+}
+
+#[test]
+fn matrix_covers_every_tool_the_server_can_list() {
+    let fx = Fixture::new();
+    let seed = seed(&fx);
+    let covered: BTreeSet<&str> = calls(&fx, &seed).iter().map(|(n, _)| *n).collect();
+    let mut server = fx.server(Mode::DirectCommit);
+    for name in tool_names(&mut server) {
+        assert!(
+            covered.contains(name.as_str()),
+            "tool '{name}' is not covered by tool_matrix.rs: add a call with valid arguments"
+        );
+    }
+}
+
+#[test]
+fn unknown_tool_is_a_tool_error_not_a_crash() {
+    let fx = Fixture::new();
+    for mode in Mode::ALL {
+        let mut server = fx.server(mode);
+        let r = call(&mut server, "drop_all_tables", json!({}));
+        assert_eq!(r["isError"], true);
+        assert!(text(&r).contains("unknown tool"));
+    }
+}

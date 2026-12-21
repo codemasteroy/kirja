@@ -1,0 +1,978 @@
+===== kirja  --help =====
+Open-source, local-first Finnish double-entry bookkeeping CLI (Kirjanpitolaki 1336/1997)
+
+Usage: kirja <COMMAND>
+
+Commands:
+  init          Initialize a new self-contained .kirja accounting file
+  import-tlk    Import a legacy Windows-1252 Tappio .tlk file
+  import-camt   Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
+  import-csv    Inspect, preview, or commit a configurable CSV bank statement
+  voucher       Create, reverse, or list immutable vouchers (tositteet)
+  draft         Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable commit
+  mcp           Start a local stdio Model Context Protocol (MCP) server for AI assistants
+  accounts      List the chart of accounts (tilikartta)
+  account       Add, update, or list accounts in the chart of accounts (tilikartta)
+  receipt       Manage SHA-256 verified receipt attachments inside .kirja
+  org           Show or update organization profile & seller billing details (IBAN, BIC, address, VAT ID)
+  contact       Manage saved customer contacts (asiakkaat) for invoicing
+  invoice       Create, finalize, export PDF, mark paid, or credit Finnish invoices with virtual barcode & reference number
+  ref           Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, 54-digit virtual barcodes, and EPC SEPA QR payloads
+  new-period    Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
+  lock-period   Irreversibly lock a fiscal year (tilikausi)
+  lock-vat      Irreversibly lock a VAT reporting period (ALV-verokausi)
+  check         Verify Kirjanpitolaki invariants, triggers, zero-sum balances, gapless numbering, and SHA-256 receipts
+  report        Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma)
+  export-audit  Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+===== kirja init --help =====
+Initialize a new self-contained .kirja accounting file
+
+Usage: kirja init [OPTIONS] --org <ORG> <FILE>
+
+Arguments:
+  <FILE>  Path to the new .kirja file
+
+Options:
+      --org <ORG>                  Organization name
+      --business-id <BUSINESS_ID>  Finnish Business ID (Y-tunnus), e.g. 1234567-8
+      --domicile <DOMICILE>        Domicile (Kotipaikka), e.g. Helsinki
+      --template <TEMPLATE>        Finnish chart-of-accounts template [default: liikekirjuri] [possible values: liikekirjuri, yhdistys, asunto-oy, vuokraustoiminta]
+      --fy-name <FY_NAME>          Fiscal year display name [default: "Tilikausi 2026"]
+      --fy-start <FY_START>        Fiscal year start date (YYYY-MM-DD) [default: 2026-01-01]
+      --fy-end <FY_END>            Fiscal year end date (YYYY-MM-DD) [default: 2026-12-31]
+      --multi-series               Allow several voucher series (tositelajit) instead of the default single ledger-wide series
+  -h, --help                       Print help
+
+===== kirja import-tlk --help =====
+Import a legacy Windows-1252 Tappio .tlk file
+
+Usage: kirja import-tlk [OPTIONS] --input <INPUT> <FILE>
+
+Arguments:
+  <FILE>
+          Target .kirja file path
+
+Options:
+      --input <INPUT>
+          Source legacy .tlk file path
+
+      --create
+          Create the target .kirja file automatically from .tlk metadata
+
+      --series <SERIES>
+          Voucher series code assigned to imported documents (default: the ledger's single series, else MU)
+
+      --sort-by <SORT_BY>
+          Ordering of imported Tappio documents before assigning voucher numbers
+
+          Possible values:
+          - chronological:   Sort chronologically by (date, Tappio number) so voucher numbers stay sequential in date order
+          - original-number: Preserve original Tappio document number order
+          
+          [default: chronological]
+
+      --single-series
+          Put all imported vouchers (including opening balances) into a single series instead of separating TP
+
+      --preview
+          Preview all parsed Tappio events (including any flagged for attention) without modifying the ledger
+
+      --stage-invalid
+          Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== kirja import-camt --help =====
+Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
+
+Usage: kirja import-camt [OPTIONS] --input <INPUT> <FILE>
+
+Arguments:
+  <FILE>  Target .kirja file path
+
+Options:
+      --input <INPUT>
+          Source CAMT.053 XML file path
+      --fy <FY>
+          Target fiscal year ID (defaults to first open fiscal year)
+      --bank-account <BANK_ACCOUNT>
+          Bank account code in the chart of accounts [default: 1910]
+      --default-contra <DEFAULT_CONTRA>
+          Default contra/suspense account when no mapping rule matches [default: 2990]
+      --series <SERIES>
+          Voucher series code (default: the ledger's single series, else PA)
+      --rule <RULES>
+          Mapping rule in `keyword=account_code` format (repeatable)
+      --commit
+          Commit parsed vouchers to the ledger (omit for dry-run preview)
+  -h, --help
+          Print help
+
+===== kirja import-csv --help =====
+Inspect, preview, or commit a configurable CSV bank statement
+
+Usage: kirja import-csv [OPTIONS] --input <INPUT> <FILE>
+
+Arguments:
+  <FILE>  Target .kirja file path
+
+Options:
+      --input <INPUT>
+          Source CSV bank statement file path
+      --inspect
+          Inspect detected delimiter, encoding, headers, and sample rows without importing
+      --delimiter <DELIMITER>
+          Column delimiter override (';', ',', or 'tab'; auto-detected when omitted)
+      --no-header
+          Treat the first row as data instead of column headers
+      --date-col <DATE_COL>
+          Date column (header name or 0-based index; auto-detected when omitted)
+      --amount-col <AMOUNT_COL>
+          Signed amount column (header name or 0-based index; positive=incoming, negative=outgoing)
+      --debit-col <DEBIT_COL>
+          Separate outgoing/debit amount column (header name or 0-based index)
+      --credit-col <CREDIT_COL>
+          Separate incoming/credit amount column (header name or 0-based index)
+      --direction-col <DIRECTION_COL>
+          Direction column (header name or 0-based index, e.g. CRDT/DBIT or Pano/Otto)
+      --counterparty-col <COUNTERPARTY_COL>
+          Counterparty column (header name or 0-based index, e.g. Saaja/Maksaja)
+      --desc-col <DESC_COL>
+          Description / message column (header name or 0-based index, e.g. Viesti)
+      --type-col <TYPE_COL>
+          Transaction type column (header name or 0-based index, e.g. Selitys / Tapahtumalaji)
+      --ref-col <REF_COL>
+          Reference number column (header name or 0-based index, e.g. Viite)
+      --fy <FY>
+          Target fiscal year ID (defaults to latest open fiscal year)
+      --series <SERIES>
+          Voucher series code (default: the ledger's single series, else PA)
+      --bank-account <BANK_ACCOUNT>
+          Bank account code in the chart of accounts [default: 1910]
+      --credit-account <CREDIT_ACCOUNT>
+          Default contra account for incoming (positive) transactions (Kredit) [default: 2990]
+      --debit-account <DEBIT_ACCOUNT>
+          Default contra account for outgoing (negative) transactions (Debet) [default: 2990]
+      --vat-debit-account <VAT_DEBIT_ACCOUNT>
+          Purchase VAT receivable account code (ALV-saamiset) [default: 1763]
+      --vat-credit-account <VAT_CREDIT_ACCOUNT>
+          Sales VAT payable account code (ALV-velka) [default: 2939]
+      --vat-rate <VAT_RATE>
+          Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5) [default: 0]
+      --rule <RULES>
+          Mapping rule in `keyword=account_code` format (repeatable)
+      --commit
+          Commit parsed vouchers to the ledger (omit for dry-run preview)
+  -h, --help
+          Print help
+
+===== kirja voucher --help =====
+Create, reverse, or list immutable vouchers (tositteet)
+
+Usage: kirja voucher <COMMAND>
+
+Commands:
+  add      Commit a new balanced voucher
+  reverse  Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
+  list     List committed vouchers
+  pdf      Export a single committed voucher (*tosite*) as an offline Typst PDF
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja voucher add --help =====
+Commit a new balanced voucher
+
+Usage: kirja voucher add [OPTIONS] --date <DATE> --desc <DESC> --line <LINES> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --date <DATE>         
+      --series <SERIES>     Voucher series (default: the ledger's single series, else MU)
+      --desc <DESC>         
+      --ref <REFERENCE>     
+      --fy <FY>             
+      --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
+      --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to store & attach
+  -h, --help                Print help
+
+===== kirja voucher reverse --help =====
+Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
+
+Usage: kirja voucher reverse [OPTIONS] --id <ID> --date <DATE> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>          
+      --date <DATE>      
+      --series <SERIES>  Series for the correcting voucher (default: the ledger's single series, else KO)
+      --desc <DESC>      
+  -h, --help             Print help
+
+===== kirja voucher list --help =====
+List committed vouchers
+
+Usage: kirja voucher list [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>  
+  -h, --help     Print help
+
+===== kirja voucher pdf --help =====
+Export a single committed voucher (*tosite*) as an offline Typst PDF
+
+Usage: kirja voucher pdf --id <ID> --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>          
+  -o, --output <OUTPUT>  
+  -h, --help             Print help
+
+===== kirja draft --help =====
+Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable commit
+
+Usage: kirja draft <COMMAND>
+
+Commands:
+  add     Save a new mutable staging voucher draft (tositeluonnos)
+  list    List staging voucher drafts (defaults to pending drafts)
+  show    Show details and live validation status of a single staging draft
+  commit  Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
+  delete  Discard and delete a pending staging draft
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja draft add --help =====
+Save a new mutable staging voucher draft (tositeluonnos)
+
+Usage: kirja draft add [OPTIONS] --date <DATE> --desc <DESC> --line <LINES> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --date <DATE>         
+      --series <SERIES>     Voucher series (default: the ledger's single series, else MU)
+      --desc <DESC>         
+      --ref <REFERENCE>     
+      --notes <NOTES>       
+      --source <SOURCE>     [default: cli]
+      --fy <FY>             
+      --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
+      --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
+  -h, --help                Print help
+
+===== kirja draft list --help =====
+List staging voucher drafts (defaults to pending drafts)
+
+Usage: kirja draft list [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>  
+      --all      Include already-committed drafts
+      --json     Emit machine-readable JSON
+  -h, --help     Print help
+
+===== kirja draft show --help =====
+Show details and live validation status of a single staging draft
+
+Usage: kirja draft show [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+      --json     Emit machine-readable JSON
+  -h, --help     Print help
+
+===== kirja draft commit --help =====
+Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
+
+Usage: kirja draft commit [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+      --all      Commit all pending drafts in the selected fiscal year
+      --fy <FY>  
+  -h, --help     Print help
+
+===== kirja draft delete --help =====
+Discard and delete a pending staging draft
+
+Usage: kirja draft delete --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+  -h, --help     Print help
+
+===== kirja mcp --help =====
+Start a local stdio Model Context Protocol (MCP) server for AI assistants
+
+Usage: kirja mcp [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Path to the .kirja accounting file
+
+Options:
+      --read-only               Strict read-only mode (disables staging draft creation/edits and PDF export; opens SQLite read-only)
+      --allow-direct-commit     Opt-in: allow direct immutable commits, reversals, and receipt attachments
+      --allow-dir <ALLOW_DIRS>  Opt-in: permit MCP file tools (CSV/CAMT preview, receipts, PDF export) within this directory (repeatable)
+      --print-config            Print a ready-to-paste mcpServers JSON config snippet and exit
+  -h, --help                    Print help
+
+===== kirja accounts --help =====
+List the chart of accounts (tilikartta)
+
+Usage: kirja accounts [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --all   Include structural headings
+  -h, --help  Print help
+
+===== kirja account --help =====
+Add, update, or list accounts in the chart of accounts (tilikartta)
+
+Usage: kirja account <COMMAND>
+
+Commands:
+  list    List accounts in the chart of accounts (tilikartta)
+  add     Add a new account to the chart of accounts
+  update  Update an existing account in the chart of accounts
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja account list --help =====
+List accounts in the chart of accounts (tilikartta)
+
+Usage: kirja account list [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --all   Include structural headings
+  -h, --help  Print help
+
+===== kirja account add --help =====
+Add a new account to the chart of accounts
+
+Usage: kirja account add [OPTIONS] --code <CODE> --name <NAME> --type <ACCOUNT_TYPE> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --code <CODE>          Account code (e.g. "4020")
+      --name <NAME>          Account name (e.g. "Hoitovastike - Asunto B")
+      --type <ACCOUNT_TYPE>  Account type: asset, liability, equity, revenue, or expense
+      --group <GROUP>        Optional report group (defaults to standard group for the account type)
+      --parent <PARENT>      Optional parent heading account code (e.g. "4000H")
+      --vat <VAT>            Optional default VAT code (e.g. "VEROTON", "ALV255", "OSTO255")
+      --heading              Create as a non-postable structural heading
+      --inactive             Create as inactive
+  -h, --help                 Print help
+
+===== kirja account update --help =====
+Update an existing account in the chart of accounts
+
+Usage: kirja account update [OPTIONS] --code <CODE> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --code <CODE>          Existing account code to update
+      --name <NAME>          New account name
+      --type <ACCOUNT_TYPE>  New account type (only allowed if the account has no committed vouchers)
+      --group <GROUP>        New report group (only allowed if the account has no committed vouchers)
+      --parent <PARENT>      New parent account code
+      --clear-parent         Clear parent account code
+      --vat <VAT>            New default VAT code
+      --clear-vat            Clear default VAT code
+      --heading <HEADING>    Set structural heading flag (true/false; only allowed if unused) [possible values: true, false]
+      --active <ACTIVE>      Set active flag (true/false) [possible values: true, false]
+  -h, --help                 Print help
+
+===== kirja receipt --help =====
+Manage SHA-256 verified receipt attachments inside .kirja
+
+Usage: kirja receipt <COMMAND>
+
+Commands:
+  attach  Store a receipt (PDF/JPEG/PNG) in the SHA-256 vault and attach it to a voucher
+  list    List receipts attached to a voucher
+  export  Export a SHA-256 verified receipt from .kirja back to disk
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja receipt attach --help =====
+Store a receipt (PDF/JPEG/PNG) in the SHA-256 vault and attach it to a voucher
+
+Usage: kirja receipt attach --voucher <VOUCHER> --input <INPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --voucher <VOUCHER>  
+      --input <INPUT>      
+  -h, --help               Print help
+
+===== kirja receipt list --help =====
+List receipts attached to a voucher
+
+Usage: kirja receipt list --voucher <VOUCHER> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --voucher <VOUCHER>  
+  -h, --help               Print help
+
+===== kirja receipt export --help =====
+Export a SHA-256 verified receipt from .kirja back to disk
+
+Usage: kirja receipt export --id <ID> --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>          
+      --output <OUTPUT>  
+  -h, --help             Print help
+
+===== kirja org --help =====
+Show or update organization profile & seller billing details (IBAN, BIC, address, VAT ID)
+
+Usage: kirja org <COMMAND>
+
+Commands:
+  show    Display organization metadata and seller billing profile
+  update  Update organization profile and seller billing details (address, IBAN, BIC, VAT ID)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja org show --help =====
+Display organization metadata and seller billing profile
+
+Usage: kirja org show [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json  
+  -h, --help  Print help
+
+===== kirja org update --help =====
+Update organization profile and seller billing details (address, IBAN, BIC, VAT ID)
+
+Usage: kirja org update [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --name <NAME>
+          
+      --business-id <BUSINESS_ID>
+          
+      --domicile <DOMICILE>
+          
+      --street <STREET>
+          
+      --postal-code <POSTAL_CODE>
+          
+      --city <CITY>
+          
+      --iban <IBAN>
+          
+      --bic <BIC>
+          
+      --bank-name <BANK_NAME>
+          Optional bank display name on the SEPA Credit Transfer slip (auto-detected from BIC/IBAN when omitted)
+      --vat-id <VAT_ID>
+          
+      --vat-registered <VAT_REGISTERED>
+          [possible values: true, false]
+      --email <EMAIL>
+          
+      --phone <PHONE>
+          
+      --payment-terms <PAYMENT_TERMS>
+          
+      --late-interest <LATE_INTEREST>
+          
+      --invoice-footer <INVOICE_FOOTER>
+          
+      --einvoice-address <EINVOICE_ADDRESS>
+          Seller Finnish e-invoice address (Verkkolaskuosoite / OVT-tunnus) for Finvoice 3.0
+      --einvoice-operator <EINVOICE_OPERATOR>
+          Seller e-invoice operator / intermediator code (Välittäjätunnus / BIC) for Finvoice 3.0
+      --single-series <CODE>
+          Use one ledger-wide voucher series (e.g. `MU`) for all new vouchers instead of separate tositelajit. Existing vouchers are never renumbered
+      --multi-series
+          Return to multi-series mode (each voucher keeps the series chosen by its creator)
+  -h, --help
+          Print help
+
+===== kirja contact --help =====
+Manage saved customer contacts (asiakkaat) for invoicing
+
+Usage: kirja contact <COMMAND>
+
+Commands:
+  list    List saved customer contacts
+  add     Add a saved customer contact
+  update  Edit an existing saved customer contact in place (unspecified fields are preserved)
+  delete  Delete a saved customer contact
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja contact list --help =====
+List saved customer contacts
+
+Usage: kirja contact list [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json  
+  -h, --help  Print help
+
+===== kirja contact add --help =====
+Add a saved customer contact
+
+Usage: kirja contact add [OPTIONS] --name <NAME> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --name <NAME>
+          
+      --business-id <BUSINESS_ID>
+          
+      --street <STREET>
+          
+      --postal-code <POSTAL_CODE>
+          
+      --city <CITY>
+          
+      --country <COUNTRY>
+          
+      --email <EMAIL>
+          
+      --phone <PHONE>
+          
+      --reference-note <REFERENCE_NOTE>
+          
+      --payment-terms <PAYMENT_TERMS>
+          
+      --einvoice-address <EINVOICE_ADDRESS>
+          Buyer e-invoice address (Verkkolaskuosoite / OVT-tunnus) for Finvoice 3.0
+      --einvoice-operator <EINVOICE_OPERATOR>
+          Buyer e-invoice operator / intermediator code (Välittäjätunnus / BIC) for Finvoice 3.0
+  -h, --help
+          Print help
+
+===== kirja contact update --help =====
+Edit an existing saved customer contact in place (unspecified fields are preserved)
+
+Usage: kirja contact update [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>                                Saved contact ID to edit (e.g. cust-...)
+      --name <NAME>                            
+      --business-id <BUSINESS_ID>              
+      --street <STREET>                        
+      --postal-code <POSTAL_CODE>              
+      --city <CITY>                            
+      --country <COUNTRY>                      
+      --email <EMAIL>                          
+      --phone <PHONE>                          
+      --reference-note <REFERENCE_NOTE>        
+      --payment-terms <PAYMENT_TERMS>          
+      --einvoice-address <EINVOICE_ADDRESS>    
+      --einvoice-operator <EINVOICE_OPERATOR>  
+  -h, --help                                   Print help
+
+===== kirja contact delete --help =====
+Delete a saved customer contact
+
+Usage: kirja contact delete --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+  -h, --help     Print help
+
+===== kirja invoice --help =====
+Create, finalize, export PDF, mark paid, or credit Finnish invoices with virtual barcode & reference number
+
+Usage: kirja invoice <COMMAND>
+
+Commands:
+  list         List invoices (optionally filtered by fiscal year or status)
+  show         Show detailed invoice information including reference number & 54-digit virtual barcode
+  create       Create a new mutable draft invoice (laskuluonnos)
+  finalize     Finalize a draft invoice (draft -> issued), render offline PDF with barcode, and optionally stage/commit MY voucher
+  pdf          Export an invoice or credit note as an offline Typst PDF with Finnish barcode & EPC SEPA QR code
+  finvoice     Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
+  mark-paid    Mark an issued invoice as paid (without creating a payment voucher; see `pay` to also book PA voucher)
+  pay          Record customer payment on an issued invoice and commit the balanced PA bank settlement voucher
+  receivables  Show open accounts receivable (Myyntireskontra) with overdue aging buckets
+  credit       Create a draft credit note (hyvityslasku) reversing an issued or paid invoice
+  delete       Delete a draft invoice (finalized invoices cannot be deleted)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja invoice list --help =====
+List invoices (optionally filtered by fiscal year or status)
+
+Usage: kirja invoice list [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>          
+      --status <STATUS>  Filter by status: draft, issued, paid, credited
+      --json             
+  -h, --help             Print help
+
+===== kirja invoice show --help =====
+Show detailed invoice information including reference number & 54-digit virtual barcode
+
+Usage: kirja invoice show [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+      --json     
+  -h, --help     Print help
+
+===== kirja invoice create --help =====
+Create a new mutable draft invoice (laskuluonnos)
+
+Usage: kirja invoice create [OPTIONS] --line <LINES> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>
+          
+      --contact <CONTACT>
+          Optional saved contact ID (populates buyer details automatically)
+      --buyer <BUYER>
+          Buyer name (required unless --contact is given)
+      --buyer-id <BUYER_ID>
+          
+      --buyer-address <BUYER_ADDRESS>
+          
+      --buyer-postal-code <BUYER_POSTAL_CODE>
+          
+      --buyer-city <BUYER_CITY>
+          
+      --buyer-country <BUYER_COUNTRY>
+          
+      --buyer-email <BUYER_EMAIL>
+          
+      --date <DATE>
+          Issue date (YYYY-MM-DD, defaults to today)
+      --due <DUE>
+          Due date (YYYY-MM-DD, defaults to date + payment terms)
+      --terms <TERMS>
+          Payment terms in days (defaults to organization default, e.g. 14)
+      --ref-format <REF_FORMAT>
+          Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode) [default: finnish]
+      --language <LANGUAGE>
+          Invoice PDF & SEPA Credit Transfer slip language: fi (default), en, or sv [default: fi]
+      --ref <REFERENCE>
+          Optional explicit reference number (auto-generated when omitted)
+      --number <NUMBER>
+          Optional explicit invoice number (sequential when omitted)
+      --receivable <RECEIVABLE>
+          Receivable/bank account code (defaults to 1701 or 1910)
+      --our-ref <OUR_REF>
+          
+      --your-ref <YOUR_REF>
+          
+      --notes <NOTES>
+          
+      --line <LINES>
+          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+  -h, --help
+          Print help
+
+===== kirja invoice finalize --help =====
+Finalize a draft invoice (draft -> issued), render offline PDF with barcode, and optionally stage/commit MY voucher
+
+Usage: kirja invoice finalize [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>            
+      --booking <BOOKING>  Bookkeeping mode: stage (default), commit, or none (PDF only) [default: stage]
+  -o, --output <OUTPUT>    Optional path to write the rendered offline Typst PDF
+  -h, --help               Print help
+
+===== kirja invoice pdf --help =====
+Export an invoice or credit note as an offline Typst PDF with Finnish barcode & EPC SEPA QR code
+
+Usage: kirja invoice pdf --id <ID> --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>          
+  -o, --output <OUTPUT>  
+  -h, --help             Print help
+
+===== kirja invoice finvoice --help =====
+Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
+
+Usage: kirja invoice finvoice --id <ID> --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>          
+  -o, --output <OUTPUT>  
+  -h, --help             Print help
+
+===== kirja invoice mark-paid --help =====
+Mark an issued invoice as paid (without creating a payment voucher; see `pay` to also book PA voucher)
+
+Usage: kirja invoice mark-paid [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>      
+      --date <DATE>  Payment date (YYYY-MM-DD, defaults to today)
+  -h, --help         Print help
+
+===== kirja invoice pay --help =====
+Record customer payment on an issued invoice and commit the balanced PA bank settlement voucher
+
+Usage: kirja invoice pay [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>                      
+      --date <DATE>                  Payment date (YYYY-MM-DD, defaults to today)
+      --bank-account <BANK_ACCOUNT>  Bank account code (defaults to 1910)
+      --no-voucher                   Only mark the invoice paid without creating a PA ledger voucher
+  -h, --help                         Print help
+
+===== kirja invoice receivables --help =====
+Show open accounts receivable (Myyntireskontra) with overdue aging buckets
+
+Usage: kirja invoice receivables [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>        
+      --as-of <AS_OF>  Reference date for overdue calculation (YYYY-MM-DD, defaults to today)
+      --json           
+  -h, --help           Print help
+
+===== kirja invoice credit --help =====
+Create a draft credit note (hyvityslasku) reversing an issued or paid invoice
+
+Usage: kirja invoice credit [OPTIONS] --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>        
+      --date <DATE>    
+      --notes <NOTES>  
+  -h, --help           Print help
+
+===== kirja invoice delete --help =====
+Delete a draft invoice (finalized invoices cannot be deleted)
+
+Usage: kirja invoice delete --id <ID> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --id <ID>  
+  -h, --help     Print help
+
+===== kirja ref --help =====
+Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, 54-digit virtual barcodes, and EPC SEPA QR payloads
+
+Usage: kirja ref [OPTIONS] <BASE>
+
+Arguments:
+  <BASE>  Numeric base (e.g. 1001 or 123456)
+
+Options:
+      --rf                   Generate ISO 11649 RF creditor reference (v5 virtual barcode)
+      --iban <IBAN>          Optional Finnish IBAN (e.g. FI2112345600000785) to compute the 54-digit virtual barcode
+      --amount <AMOUNT>      Optional EUR amount (e.g. 125.50) for virtual barcode / EPC SEPA QR
+      --due <DUE>            Optional due date (YYYY-MM-DD) for virtual barcode
+      --epc-name <EPC_NAME>  Optional beneficiary name to also emit an EPC069-12 v002 SEPA QR payload
+      --bic <BIC>            Optional BIC/SWIFT code (e.g. NDEAFIHH) for EPC SEPA QR payload
+  -h, --help                 Print help
+
+===== kirja new-period --help =====
+Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
+
+Usage: kirja new-period [OPTIONS] --name <NAME> --start <START> --end <END> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --name <NAME>
+          New fiscal year display name (e.g. "Tilikausi 2026")
+      --start <START>
+          Start date (YYYY-MM-DD)
+      --end <END>
+          End date (YYYY-MM-DD)
+      --from-fy <FROM_FY>
+          Source fiscal year ID to carry forward closing balances from (defaults to latest existing period)
+      --retained-earnings <RETAINED_EARNINGS>
+          Equity account code for prior-year profit/loss (defaults to 2280 / 2250 / 2010)
+      --no-carry-forward
+          Create an empty period without carrying forward closing balances
+  -h, --help
+          Print help
+
+===== kirja lock-period --help =====
+Irreversibly lock a fiscal year (tilikausi)
+
+Usage: kirja lock-period [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>  
+  -h, --help     Print help
+
+===== kirja lock-vat --help =====
+Irreversibly lock a VAT reporting period (ALV-verokausi)
+
+Usage: kirja lock-vat [OPTIONS] --start <START> --end <END> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --fy <FY>        
+      --start <START>  
+      --end <END>      
+  -h, --help           Print help
+
+===== kirja check --help =====
+Verify Kirjanpitolaki invariants, triggers, zero-sum balances, gapless numbering, and SHA-256 receipts
+
+Usage: kirja check [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json  Emit machine-readable JSON
+  -h, --help  Print help
+
+===== kirja report --help =====
+Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma)
+
+Usage: kirja report [OPTIONS] --type <REPORT_TYPE> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --type <REPORT_TYPE>  Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
+      --format <FORMAT>     Output format: text, json, or offline embedded Typst pdf [default: text] [possible values: text, json, pdf, csv]
+  -o, --output <OUTPUT>     Output file path (required for pdf, optional for text/json)
+      --fy <FY>             Fiscal year ID (defaults to first fiscal year)
+      --start <START>       Inclusive period start date (YYYY-MM-DD)
+      --end <END>           Inclusive period end date (YYYY-MM-DD)
+  -h, --help                Print help
+
+===== kirja export-audit --help =====
+Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
+
+Usage: kirja export-audit [OPTIONS] --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+  -o, --output <OUTPUT>  Output ZIP archive path
+      --fy <FY>          Fiscal year ID (defaults to latest open fiscal year)
+  -h, --help             Print help
+

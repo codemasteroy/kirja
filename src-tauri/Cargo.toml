@@ -29,3 +29,5 @@ rust_decimal.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# `test` adds Tauri's mock runtime, used by src/ipc_tests.rs to drive commands over IPC.
+tauri = { workspace = true, features = ["test"] }

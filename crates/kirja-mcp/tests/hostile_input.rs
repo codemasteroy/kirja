@@ -1,0 +1,364 @@
+//! Untrusted MCP arguments: wrong types, huge values, path tricks and invalid bookkeeping
+//! input must come back as tool errors. They must never panic, and never get past the
+//! double-entry, fiscal-period or `--allow-dir` checks.
+
+mod common;
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use common::{call, rpc, text, Fixture, Mode};
+use serde_json::{json, Value};
+
+fn committed_count(server: &mut kirja_mcp::McpServer) -> usize {
+    let r = call(server, "list_vouchers", json!({ "limit": 1000 }));
+    let sc = &r["structuredContent"];
+    sc["vouchers"]
+        .as_array()
+        .or_else(|| sc.as_array())
+        .map(Vec::len)
+        .unwrap_or_else(|| panic!("unexpected list_vouchers shape: {sc}"))
+}
+
+fn assert_integrity(server: &mut kirja_mcp::McpServer) {
+    let r = call(server, "check_integrity", json!({}));
+    assert_eq!(
+        r["structuredContent"]["ok"],
+        true,
+        "integrity: {}",
+        text(&r)
+    );
+}
+
+/// Values that are wrong for almost every parameter.
+fn junk_values() -> Vec<(&'static str, Value)> {
+    vec![
+        ("null", Value::Null),
+        ("bool", json!(true)),
+        ("float", json!(1.0e308)),
+        ("negative int", json!(-9_223_372_036_854_775_807i64)),
+        ("empty string", json!("")),
+        ("1 MiB string", json!("A".repeat(1024 * 1024))),
+        ("nul and rtl", json!("a\u{0}b\u{202e}c")),
+        ("sql", json!("'; DROP TABLE vouchers; --")),
+        ("not a date", json!("2026-02-30")),
+        ("huge decimal", json!("99999999999999999999999999999.999")),
+        ("array", json!([1, [2, [3, [4]]]])),
+        ("object", json!({ "nested": { "deeper": [null] } })),
+        ("traversal", json!("../../../../etc/passwd")),
+    ]
+}
+
+#[test]
+fn junk_in_every_parameter_of_every_tool_never_panics() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let tools = rpc(&mut server, "tools/list", json!({}))["result"]["tools"].clone();
+
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let props: Vec<String> = tool["inputSchema"]["properties"]
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+
+        // Whole-argument junk.
+        let mut cases: Vec<(String, Value)> = vec![
+            ("no arguments".into(), Value::Null),
+            ("array arguments".into(), json!([])),
+            ("string arguments".into(), json!("x")),
+            ("empty object".into(), json!({})),
+        ];
+        // One bad parameter at a time, and every parameter bad at once.
+        for (label, junk) in junk_values() {
+            for prop in &props {
+                cases.push((
+                    format!("{prop}={label}"),
+                    json!({ prop.as_str(): junk.clone() }),
+                ));
+            }
+            let all: serde_json::Map<String, Value> =
+                props.iter().map(|p| (p.clone(), junk.clone())).collect();
+            cases.push((format!("all={label}"), Value::Object(all)));
+        }
+
+        for (label, args) in cases {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                server.handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": args }
+                }))
+            }));
+            let resp = outcome.unwrap_or_else(|_| panic!("{name} panicked on {label}"));
+            let resp = resp.unwrap_or_else(|| panic!("{name} gave no response on {label}"));
+            assert!(
+                resp.get("result").is_some() || resp.get("error").is_some(),
+                "{name} on {label}: malformed response {resp}"
+            );
+        }
+    }
+    assert_integrity(&mut server);
+}
+
+#[test]
+fn malformed_json_rpc_messages_get_errors_not_panics() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::Staging);
+    let cases = [
+        json!({ "jsonrpc": "2.0", "id": 1 }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": 42 }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "no/such/method" }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": 7 } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": "file:///etc/passwd" } }),
+        json!({ "jsonrpc": "2.0", "id": { "weird": true }, "method": "ping" }),
+        json!([]),
+        json!("tools/list"),
+    ];
+    for msg in cases {
+        let resp = server.handle_message(msg.clone());
+        if let Some(resp) = resp {
+            assert!(
+                resp.get("result").is_some() || resp.get("error").is_some(),
+                "{msg}: malformed response {resp}"
+            );
+        }
+    }
+    // Notifications (no id) must not be answered, even for unknown methods.
+    assert!(server
+        .handle_message(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .is_none());
+    assert!(server
+        .handle_message(json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "commit_voucher" } }))
+        .is_none());
+}
+
+#[test]
+fn invalid_bookkeeping_is_rejected_and_nothing_is_committed() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let before = committed_count(&mut server);
+
+    let line = |account: &str, side: &str, amount: Value| json!({ "account_code": account, "side": side, "amount": amount });
+    let bad: Vec<(&str, Value, Value)> = vec![
+        (
+            "unbalanced",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "debit", json!("10.00")),
+                line("1910", "credit", json!("9.99"))
+            ]),
+        ),
+        (
+            "single line",
+            json!("2026-03-01"),
+            json!([line("4000", "debit", json!("10.00"))]),
+        ),
+        (
+            "negative amounts",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "debit", json!("-10.00")),
+                line("1910", "credit", json!("-10.00"))
+            ]),
+        ),
+        (
+            "zero amounts",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "debit", json!("0.00")),
+                line("1910", "credit", json!("0.00"))
+            ]),
+        ),
+        (
+            "float amounts",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "debit", json!(10.1)),
+                line("1910", "credit", json!(10.1))
+            ]),
+        ),
+        (
+            "unknown account",
+            json!("2026-03-01"),
+            json!([
+                line("0000", "debit", json!("10.00")),
+                line("1910", "credit", json!("10.00"))
+            ]),
+        ),
+        (
+            "bad side",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "left", json!("10.00")),
+                line("1910", "right", json!("10.00"))
+            ]),
+        ),
+        (
+            "outside fiscal year",
+            json!("2025-12-31"),
+            json!([
+                line("4000", "debit", json!("10.00")),
+                line("1910", "credit", json!("10.00"))
+            ]),
+        ),
+        (
+            "too many decimals",
+            json!("2026-03-01"),
+            json!([
+                line("4000", "debit", json!("10.001")),
+                line("1910", "credit", json!("10.001"))
+            ]),
+        ),
+    ];
+
+    for (label, date, lines) in bad {
+        let args = json!({ "entry_date": date, "description": label, "lines": lines });
+        for tool in [
+            "validate_voucher",
+            "commit_voucher",
+            "create_staged_voucher",
+        ] {
+            let r = call(&mut server, tool, args.clone());
+            // Validation tools may answer with a report saying `valid: false` instead
+            // of an error; committing must fail outright.
+            let sc = &r["structuredContent"];
+            let reported_invalid = sc["valid"] == false || sc["validation"]["valid"] == false;
+            let rejected = r["isError"] == true || (tool != "commit_voucher" && reported_invalid);
+            assert!(rejected, "{tool} accepted {label}: {}", text(&r));
+        }
+    }
+
+    assert_eq!(
+        committed_count(&mut server),
+        before,
+        "a bad voucher was committed"
+    );
+    assert_integrity(&mut server);
+}
+
+#[test]
+fn file_paths_outside_allow_dir_are_refused() {
+    let fx = Fixture::new();
+    // A readable file next to (not inside) the allowed directory.
+    let secret = fx.dir.path().join("secret.csv");
+    std::fs::write(&secret, "Päiväys;Summa\n01.01.2026;1,00\n").unwrap();
+    std::fs::write(
+        fx.allowed.join("ok.csv"),
+        "Päiväys;Summa\n01.01.2026;1,00\n",
+    )
+    .unwrap();
+
+    let mut sneaky = vec![
+        secret.display().to_string(),
+        fx.allowed.join("../secret.csv").display().to_string(),
+        fx.allowed
+            .join("sub/../../secret.csv")
+            .display()
+            .to_string(),
+        "/etc/passwd".to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        let link = fx.allowed.join("link.csv");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        sneaky.push(link.display().to_string());
+    }
+
+    let mut server = fx.server(Mode::DirectCommit);
+    // Control: the allowed file works, so refusals below are about the path.
+    let ok = call(
+        &mut server,
+        "inspect_csv_statement",
+        json!({ "csv_path": fx.allowed.join("ok.csv").display().to_string() }),
+    );
+    assert_eq!(ok["isError"], false, "{}", text(&ok));
+
+    for path in &sneaky {
+        for (tool, key) in [
+            ("inspect_csv_statement", "csv_path"),
+            ("preview_csv_statement", "csv_path"),
+            ("preview_camt053", "xml_path"),
+        ] {
+            let r = call(&mut server, tool, json!({ key: path }));
+            assert_eq!(r["isError"], true, "{tool} read {path}");
+        }
+        let r = call(
+            &mut server,
+            "export_report_pdf",
+            json!({ "report_type": "tase", "output_path": path.replace("secret.csv", "out.pdf") }),
+        );
+        assert_eq!(r["isError"], true, "export_report_pdf wrote near {path}");
+    }
+    assert!(!fx.dir.path().join("out.pdf").exists());
+
+    // Without --allow-dir no path is readable, not even inside the directory.
+    let mut staging = fx.server(Mode::Staging);
+    let r = call(
+        &mut staging,
+        "inspect_csv_statement",
+        json!({ "csv_path": fx.allowed.join("ok.csv").display().to_string() }),
+    );
+    assert_eq!(r["isError"], true);
+}
+
+#[test]
+fn inline_receipts_are_checked_for_type_size_and_name() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::Staging);
+    let draft = call(
+        &mut server,
+        "create_staged_voucher",
+        json!({
+            "entry_date": "2026-03-01",
+            "description": "Kuitti",
+            "lines": [
+                { "account_code": "4000", "side": "debit", "amount": "5.00" },
+                { "account_code": "1910", "side": "credit", "amount": "5.00" }
+            ]
+        }),
+    );
+    let id = draft["structuredContent"]["staged_voucher"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let attach = |server: &mut kirja_mcp::McpServer, filename: &str, b64: String| {
+        call(
+            server,
+            "attach_staged_receipt",
+            json!({ "staged_voucher_id": id, "filename": filename, "content_base64": b64 }),
+        )
+    };
+
+    // Not a PDF/JPEG/PNG, whatever the extension says.
+    let r = attach(
+        &mut server,
+        "kuitti.pdf",
+        B64.encode(b"#!/bin/sh\nrm -rf /\n"),
+    );
+    assert_eq!(r["isError"], true, "accepted a shell script as a PDF");
+    // Not base64.
+    let r = attach(&mut server, "kuitti.pdf", "!!!not base64!!!".into());
+    assert_eq!(r["isError"], true);
+    // Over the 25 MiB receipt limit (checked before decoding everything).
+    let r = attach(&mut server, "iso.pdf", "A".repeat(36 * 1024 * 1024));
+    assert_eq!(r["isError"], true, "accepted an oversized receipt");
+
+    // A path-like filename is stored as a plain name, never as a path.
+    let r = attach(
+        &mut server,
+        "../../../evil.pdf",
+        B64.encode(b"%PDF-1.4\n%%EOF\n"),
+    );
+    if r["isError"] == false {
+        let stored = r["structuredContent"]["filename"].as_str().unwrap();
+        assert!(
+            !stored.contains('/') && !stored.contains('\\') && !stored.contains(".."),
+            "filename kept path parts: {stored}"
+        );
+    }
+    assert!(!fx.dir.path().join("evil.pdf").exists());
+}
