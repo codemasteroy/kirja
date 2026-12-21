@@ -2,6 +2,13 @@
 
 This repository implements **`kirja`**, an open-source, local-first Finnish double-entry bookkeeping system in Rust compliant with the **Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)**.
 
+These rules apply everywhere. Some directories have their own `AGENTS.md` with more rules, which apply on top of these when working there:
+- [`crates/kirja-mcp/AGENTS.md`](crates/kirja-mcp/AGENTS.md): permission modes and adding MCP tools
+- [`crates/kirja-storage/AGENTS.md`](crates/kirja-storage/AGENTS.md): migrations, triggers and untrusted `.kirja` files
+- [`src-tauri/AGENTS.md`](src-tauri/AGENTS.md): desktop commands, path approval and UI tests
+
+Each of these directories, and the root, also has a `CLAUDE.md` that only imports its `AGENTS.md`, for Claude Code. Edit the `AGENTS.md`, not the `CLAUDE.md`. New developers start with [ONBOARDING.md](ONBOARDING.md).
+
 ---
 
 ## 1. Non-Negotiable Accounting Invariants
@@ -53,6 +60,9 @@ Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja
 Run these commands from the repository root before committing or opening a PR:
 
 ```bash
+# 0. Formatting (CI fails on any diff; run `cargo fmt --all` to fix)
+cargo fmt --all -- --check
+
 # 1. Build entire workspace (all crates + Tauri backend)
 cargo check --workspace --all-targets
 
@@ -64,17 +74,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # 4. Run CLI integrity & report smoke test
 cargo run -p kirja-cli -- --help
-
-# 5. UI tests (when src-tauri/ui changes; needs Node.js)
-(cd src-tauri/ui-tests && npm ci --ignore-scripts && npx playwright install chromium webkit && npx playwright test)
 ```
+
+When `src-tauri/ui` changes, also run the Playwright UI tests (see [`src-tauri/AGENTS.md`](src-tauri/AGENTS.md)).
 
 Contract snapshots fail on purpose when a public interface changes. If the change is intended, regenerate them with `UPDATE_SNAPSHOTS=1` and review the diff:
 - `cargo test -p kirja-mcp --test tools_list_snapshot`: MCP tool names and input schemas per permission mode.
 - `cargo test -p kirja-cli --test cli_contract`: `kirja --help` for every subcommand.
 - `cargo test -p kirja-desktop ui_test_fixture`: the ledger snapshot the UI tests use.
 
-A new MCP tool must also get a call in `crates/kirja-mcp/tests/tool_matrix.rs`, which checks that each tool works in the modes that list it and is refused in the others.
+A new MCP tool also needs a call in `crates/kirja-mcp/tests/tool_matrix.rs` (see [`crates/kirja-mcp/AGENTS.md`](crates/kirja-mcp/AGENTS.md)).
 
 ### Key Regression Tests That Must Always Pass
 - `kirja-core`: exact `Decimal` VAT rounding, zero-sum rejection of unbalanced vouchers, closed period rejection, reversal voucher construction.

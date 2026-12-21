@@ -286,7 +286,8 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 ```text
 ├── Cargo.toml
 ├── ARCHITECTURE.md           # System architecture, schema, pipelines and design decisions
-├── AGENTS.md                 # Architecture rules, invariants and verification commands
+├── AGENTS.md                 # Architecture rules, invariants and verification commands (CLAUDE.md imports it)
+├── ONBOARDING.md             # Getting started as a contributor
 ├── crates/
 │   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
 │   ├── kirja-templates/      # Embedded Finnish charts (Liikekirjuri, Yhdistys, AsuntoOy, Vuokraustoiminta) and VAT codes

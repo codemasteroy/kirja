@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Developer Onboarding:** `ONBOARDING.md` covers setup, a first walkthrough, where code lives and the pull request steps. `crates/kirja-mcp`, `crates/kirja-storage` and `src-tauri` have their own `AGENTS.md` with the rules for those areas, and each `AGENTS.md` has a `CLAUDE.md` that imports it for Claude Code. `AGENTS.md` now lists `cargo fmt --all -- --check`, which CI already runs.
+
 ## [0.9.5] - 2026-12-21
 
 ### Changed
