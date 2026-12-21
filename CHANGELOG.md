@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.10.0] - 2026-12-21
 
 ### Added
-- **Update Notice:** The desktop app checks once a day whether a newer kirja release exists and shows a notice with a button that opens the download page. A release with security fixes gets a highlighted notice, which returns on the next start even after it is dismissed. The app reads only the version number from `https://kirjanpito.work/version.json`, sends nothing about the ledger and never downloads or installs anything itself, so the user decides when a new version migrates their files. The check can be turned off, or run on demand, in the About dialog. The website serves `/version.json` from the latest GitHub release. The download page explains the check.
+- **Update Notice:** The desktop app checks once a day whether a newer kirja release exists and shows a notice with a button that opens the download page. A release with security fixes gets a highlighted notice, which returns on the next start even after it is dismissed. The notice is also highlighted when a skipped release had security fixes, and the last found update stays visible while offline. The app reads only the version number from `https://kirjanpito.work/version.json`, sends nothing about the ledger and never downloads or installs anything itself, so the user decides when a new version migrates their files. The check can be turned off, or run on demand, in the About dialog. The website serves `/version.json` from the GitHub releases and caches it. The download page and the README explain the check.
 
 ## [0.9.6] - 2026-12-21
 

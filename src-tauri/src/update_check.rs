@@ -26,6 +26,10 @@ struct LatestRelease {
     published_at: Option<String>,
     #[serde(default)]
     security: bool,
+    /// Newest release with security fixes. Lets a user who skipped a security release
+    /// still get the highlighted notice when a later routine release is the latest.
+    #[serde(default)]
+    latest_security_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -34,7 +38,8 @@ pub struct UpdateInfoDto {
     pub latest_version: String,
     /// Release date as `YYYY-MM-DD`, when the server sent a valid timestamp.
     pub published_at: Option<String>,
-    /// The release notes have a Security section.
+    /// The update includes security fixes: the latest release, or one between the
+    /// installed version and it, has a Security section in its notes.
     pub security: bool,
     pub update_available: bool,
 }
@@ -52,6 +57,8 @@ fn fetch(url: &str) -> Result<String, String> {
         .timeout_global(Some(TIMEOUT))
         // A redirect could lead to plain HTTP or another host; the endpoint never redirects.
         .max_redirects(0)
+        // Handle every non-200 status below, with a Finnish message.
+        .http_status_as_error(false)
         .user_agent(concat!("kirja-desktop/", env!("CARGO_PKG_VERSION")))
         .tls_config(
             TlsConfig::builder()
@@ -102,12 +109,21 @@ fn evaluate(body: &str, current_version: &str) -> Result<UpdateInfoDto, String> 
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.date_naive().format("%Y-%m-%d").to_string());
 
+    let update_available = is_newer(&latest_parsed, &current_parsed);
+    // A malformed security version is ignored rather than failing the whole check.
+    let skipped_security_release = latest
+        .latest_security_version
+        .as_deref()
+        .map(|v| v.trim().trim_start_matches('v'))
+        .and_then(parse_version)
+        .is_some_and(|v| is_newer(&v, &current_parsed));
+
     Ok(UpdateInfoDto {
         current_version: current_version.to_string(),
         latest_version: latest_version.to_string(),
         published_at,
-        security: latest.security,
-        update_available: is_newer(&latest_parsed, &current_parsed),
+        security: update_available && (latest.security || skipped_security_release),
+        update_available,
     })
 }
 
@@ -170,18 +186,29 @@ pub fn open_download_page() -> Result<(), String> {
 
 #[cfg(not(test))]
 fn open_in_browser(url: &str) -> Result<(), String> {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
-    // `url` is always the constant above, never user or server input.
+    // `url` is always the constant above, never user or server input. The launcher is named
+    // by absolute path where it has a fixed location: on Windows a bare name is searched
+    // first in the app's folder and the current folder, where a downloaded file could sit.
     #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("open");
+    let mut cmd = Command::new("/usr/bin/open");
     #[cfg(target_os = "windows")]
-    let mut cmd = Command::new("explorer.exe");
+    let mut cmd = Command::new(
+        std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()),
+        )
+        .join("explorer.exe"),
+    );
+    // Linux searches only PATH, never the current folder.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let mut cmd = Command::new("xdg-open");
 
     let mut child = cmd
         .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Selaimen avaaminen epäonnistui: {e}. Avaa {url}"))?;
     // Reap the launcher in the background; explorer.exe exits with 1 even on success.
@@ -293,6 +320,28 @@ mod tests {
             }
         );
 
+        // A skipped security release keeps the notice highlighted.
+        let skipped = evaluate(
+            r#"{"version":"0.10.2","security":false,"latest_security_version":"0.10.1"}"#,
+            "0.10.0",
+        )
+        .unwrap();
+        assert!(skipped.update_available && skipped.security);
+        let installed = evaluate(
+            r#"{"version":"0.10.2","security":false,"latest_security_version":"0.10.1"}"#,
+            "0.10.1",
+        )
+        .unwrap();
+        assert!(installed.update_available && !installed.security);
+        let junk_security = evaluate(
+            r#"{"version":"0.10.2","latest_security_version":"<b>"}"#,
+            "0.10.0",
+        )
+        .unwrap();
+        assert!(junk_security.update_available && !junk_security.security);
+        let up_to_date = evaluate(r#"{"version":"0.9.5","security":true}"#, "0.9.5").unwrap();
+        assert!(!up_to_date.security, "no highlight without an update");
+
         let same = evaluate(r#"{"version":"0.9.5"}"#, "0.9.5").unwrap();
         assert!(!same.update_available);
         assert_eq!(same.published_at, None);
@@ -328,7 +377,8 @@ mod tests {
 
     #[test]
     fn refuses_errors_redirects_and_large_bodies() {
-        assert!(check(&serve(500, "{}"), "0.9.5").is_err());
+        let err = check(&serve(500, "{}"), "0.9.5").unwrap_err();
+        assert!(err.contains("palvelin vastasi 500"), "{err}");
         assert!(check(&serve(404, r#"{"version":"99.0.0"}"#), "0.9.5").is_err());
 
         let redirect = serve_raw(

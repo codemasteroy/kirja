@@ -46,7 +46,8 @@ function installFakeTauri({ snapshot, opts }) {
     }),
     set_window_theme: () => null,
     // `opts.update` is what check_for_update answers; a string is thrown as an error.
-    check_for_update: () => {
+    check_for_update: async () => {
+      if (opts.updateDelayMs) await new Promise((r) => setTimeout(r, opts.updateDelayMs));
       if (typeof opts.update === "string") throw opts.update;
       return clone(
         opts.update ?? {

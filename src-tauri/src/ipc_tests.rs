@@ -676,13 +676,14 @@ fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
     assert!(!h.err("check_for_update", json!({})).is_empty());
 
     // The UI cannot choose the page: extra arguments are ignored.
+    let before = OPENED_URLS.lock().unwrap().len();
     h.ok(
         "open_download_page",
         json!({ "url": "https://example.invalid/" }),
     );
     let opened = OPENED_URLS.lock().unwrap();
     assert!(opened.iter().all(|u| u == "https://kirjanpito.work/lataa"));
-    assert!(!opened.is_empty());
+    assert!(opened.len() > before, "open_download_page opened nothing");
 }
 
 // ---------------------------------------------------------------------------

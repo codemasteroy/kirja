@@ -225,6 +225,7 @@ async function openAboutDialog() {
   const info = await loadAppInfo();
   renderAboutDialog(info);
   syncUpdateSettings();
+  if ($("update-check-status")) $("update-check-status").textContent = "";
   const dlg = $("about-dialog");
   if (dlg && !dlg.open) dlg.showModal();
 }
@@ -286,6 +287,8 @@ async function checkForUpdate({ manual = false } = {}) {
   const info = await invoke("check_for_update");
   storageSet(UPDATE_LAST_CHECK_KEY, String(Date.now()));
   storageSet(UPDATE_LATEST_KEY, JSON.stringify(info));
+  // The user may have turned the check off while this request was running.
+  if (!manual && !updateCheckEnabled()) return info;
   if (manual) updateDismissedThisSession = false;
   renderUpdateBanner(info, { force: manual });
   return info;
@@ -300,16 +303,19 @@ async function autoCheckForUpdate() {
   } catch (_) {
     cached = null;
   }
+  const cachedApplies = !!(cached && info && cached.current_version === info.version);
   const last = Number(storageGet(UPDATE_LAST_CHECK_KEY) || 0);
   const fresh = last > 0 && last <= Date.now() && Date.now() - last < UPDATE_INTERVAL_MS;
-  if (fresh && cached && info && cached.current_version === info.version) {
+  if (fresh && cachedApplies) {
     renderUpdateBanner(cached);
     return;
   }
   try {
     await checkForUpdate();
   } catch (_) {
-    // Offline or the site is down: try again on the next start.
+    // Offline or the site is down: keep showing what the last check found, and try again
+    // on the next start.
+    if (cachedApplies && updateCheckEnabled()) renderUpdateBanner(cached);
   }
 }
 

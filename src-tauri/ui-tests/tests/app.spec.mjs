@@ -169,6 +169,33 @@ test.describe("update notice", () => {
     });
   });
 
+  test.describe("when offline after the daily window", () => {
+    test.use({ backend: { update: "Päivitystietoja ei saatu: verkko ei vastaa" } });
+    test("keeps showing the update found earlier", async ({ app }) => {
+      const { page } = app;
+      await page.evaluate((found) => {
+        localStorage.setItem("kirja.updateLatest", JSON.stringify(found));
+        localStorage.setItem("kirja.updateLastCheck", String(Date.now() - 2 * 24 * 60 * 60 * 1000));
+      }, newer);
+      await page.reload();
+      await expect(page.locator("#update-banner")).toContainText("kirja 0.10.0 on saatavilla");
+      expect(await app.calls("check_for_update")).toHaveLength(1);
+    });
+  });
+
+  test.describe("turned off while the startup check runs", () => {
+    test.use({ backend: { update: newer, updateDelayMs: 500 } });
+    test("does not show the notice", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-sidebar-version").click();
+      await page.locator("#update-check-enabled").uncheck();
+      await page.locator("#about-close").click();
+      await page.waitForTimeout(800);
+      expect(await app.calls("check_for_update")).toHaveLength(1);
+      await expect(page.locator("#update-banner")).toBeHidden();
+    });
+  });
+
   test.describe("security release", () => {
     test.use({ backend: { update: { ...newer, security: true } } });
     test("is highlighted and comes back after dismissal", async ({ app }) => {
@@ -201,6 +228,9 @@ test.describe("update notice", () => {
       await page.locator("#btn-sidebar-version").click();
       await page.locator("#btn-update-check-now").click();
       await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
+      await page.locator("#about-close").click();
+      await page.locator("#btn-sidebar-version").click();
+      await expect(page.locator("#update-check-status")).toHaveText("");
     });
   });
 
