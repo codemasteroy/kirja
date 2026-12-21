@@ -45,6 +45,20 @@ function installFakeTauri({ snapshot, opts }) {
       releases: [],
     }),
     set_window_theme: () => null,
+    // `opts.update` is what check_for_update answers; a string is thrown as an error.
+    check_for_update: () => {
+      if (typeof opts.update === "string") throw opts.update;
+      return clone(
+        opts.update ?? {
+          current_version: "0.0.0-test",
+          latest_version: "0.0.0-test",
+          published_at: null,
+          security: false,
+          update_available: false,
+        },
+      );
+    },
+    open_download_page: () => null,
     ask_confirm: () => state.confirm,
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     commit_voucher: ({ draft }) => {

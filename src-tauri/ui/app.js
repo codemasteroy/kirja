@@ -224,8 +224,117 @@ async function openAboutDialog() {
   closeLedgerMenu();
   const info = await loadAppInfo();
   renderAboutDialog(info);
+  syncUpdateSettings();
   const dlg = $("about-dialog");
   if (dlg && !dlg.open) dlg.showModal();
+}
+
+// Update notice. The backend reads only the latest version number from kirjanpito.work;
+// nothing is downloaded or installed. The check runs at most once a day and can be turned
+// off in the About dialog. The last answer is kept so that the notice still shows on the
+// next start without a new request.
+const UPDATE_PREF_KEY = "kirja.updateCheck";
+const UPDATE_LAST_CHECK_KEY = "kirja.updateLastCheck";
+const UPDATE_LATEST_KEY = "kirja.updateLatest";
+const UPDATE_DISMISSED_KEY = "kirja.updateDismissed";
+const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let updateDismissedThisSession = false;
+
+function storageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch (_) {
+    /* ignore storage errors */
+  }
+}
+
+function updateCheckEnabled() {
+  return storageGet(UPDATE_PREF_KEY) !== "off";
+}
+
+function renderUpdateBanner(info, { force = false } = {}) {
+  const banner = $("update-banner");
+  if (!banner) return;
+  const dismissed =
+    updateDismissedThisSession ||
+    (!info?.security && storageGet(UPDATE_DISMISSED_KEY) === info?.latest_version);
+  if (!info || !info.update_available || (dismissed && !force)) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const released = info.published_at ? `, julkaistu ${formatDateFi(info.published_at)}` : "";
+  const reason = info.security
+    ? " Se sisältää tietoturvakorjauksia, joten päivitä pian."
+    : "";
+  $("update-banner-text").innerHTML =
+    `<strong>kirja ${escapeHtml(info.latest_version)} on saatavilla</strong>${escapeHtml(released)}. ` +
+    `Käytössäsi on ${escapeHtml(info.current_version)}.${escapeHtml(reason)}`;
+  banner.classList.toggle("is-security", !!info.security);
+  banner.classList.remove("hidden");
+}
+
+async function checkForUpdate({ manual = false } = {}) {
+  const info = await invoke("check_for_update");
+  storageSet(UPDATE_LAST_CHECK_KEY, String(Date.now()));
+  storageSet(UPDATE_LATEST_KEY, JSON.stringify(info));
+  if (manual) updateDismissedThisSession = false;
+  renderUpdateBanner(info, { force: manual });
+  return info;
+}
+
+async function autoCheckForUpdate() {
+  if (!window.__TAURI__ || !window.__TAURI__.core || !updateCheckEnabled()) return;
+  const info = await loadAppInfo();
+  let cached = null;
+  try {
+    cached = JSON.parse(storageGet(UPDATE_LATEST_KEY) || "null");
+  } catch (_) {
+    cached = null;
+  }
+  const last = Number(storageGet(UPDATE_LAST_CHECK_KEY) || 0);
+  const fresh = last > 0 && last <= Date.now() && Date.now() - last < UPDATE_INTERVAL_MS;
+  if (fresh && cached && info && cached.current_version === info.version) {
+    renderUpdateBanner(cached);
+    return;
+  }
+  try {
+    await checkForUpdate();
+  } catch (_) {
+    // Offline or the site is down: try again on the next start.
+  }
+}
+
+function syncUpdateSettings() {
+  const box = $("update-check-enabled");
+  if (box) box.checked = updateCheckEnabled();
+}
+
+async function runManualUpdateCheck() {
+  const status = $("update-check-status");
+  const btn = $("btn-update-check-now");
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "Tarkistetaan…";
+  try {
+    const info = await checkForUpdate({ manual: true });
+    if (status) {
+      status.textContent = info.update_available
+        ? `Versio ${info.latest_version} on saatavilla.`
+        : `Käytössäsi on uusin versio (${info.current_version}).`;
+    }
+  } catch (err) {
+    if (status) status.textContent = String(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function escapeHtml(str) {
@@ -2783,6 +2892,30 @@ if ($("btn-sidebar-version")) {
 if ($("about-close")) {
   $("about-close").addEventListener("click", () => $("about-dialog").close());
 }
+$("update-check-enabled")?.addEventListener("change", (e) => {
+  storageSet(UPDATE_PREF_KEY, e.target.checked ? null : "off");
+  if (!e.target.checked) $("update-banner")?.classList.add("hidden");
+});
+$("btn-update-check-now")?.addEventListener("click", runManualUpdateCheck);
+$("btn-update-download")?.addEventListener("click", async () => {
+  try {
+    await invoke("open_download_page");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("btn-update-dismiss")?.addEventListener("click", () => {
+  updateDismissedThisSession = true;
+  let cached = null;
+  try {
+    cached = JSON.parse(storageGet(UPDATE_LATEST_KEY) || "null");
+  } catch (_) {
+    cached = null;
+  }
+  // A security release comes back on the next start; others stay hidden until a newer one.
+  if (cached && !cached.security) storageSet(UPDATE_DISMISSED_KEY, cached.latest_version);
+  $("update-banner")?.classList.add("hidden");
+});
 if ($("about-dialog")) {
   $("about-dialog").addEventListener("click", (e) => {
     if (e.target === $("about-dialog")) $("about-dialog").close();
@@ -5105,3 +5238,4 @@ loadAppInfo();
 initFiDateInputs();
 resetEntryLines();
 initOsFileOpen();
+autoCheckForUpdate();

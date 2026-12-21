@@ -1176,6 +1176,27 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   color: #fff;
 }
 
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: var(--accent-soft-2);
+  border: 1px solid var(--accent-border);
+  color: var(--text);
+}
+.update-banner.is-security {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+.update-banner-text strong { color: var(--accent); }
+.update-banner.is-security .update-banner-text strong { color: var(--warn); }
+.update-banner-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
 .draft-edit-banner {
   display: flex;
   align-items: center;
@@ -1796,6 +1817,16 @@ input.fi-date.invalid-date {
 .mono-val {
   font-family: var(--mono);
 }
+
+.about-updates {
+  border-top: 1px solid var(--border);
+  padding: 10px 0 12px;
+  margin-bottom: 4px;
+}
+.modal label.checkbox-row.about-updates-toggle { margin: 0; font-weight: 600; color: var(--text); }
+.about-updates-note { margin: 4px 0 8px; font-size: 12.5px; }
+.about-updates-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.about-updates-row .btn { margin: 0; }
 
 .about-releases-head {
   display: flex;

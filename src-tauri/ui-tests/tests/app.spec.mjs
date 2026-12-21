@@ -118,3 +118,97 @@ test.describe("voucher entry", () => {
     );
   });
 });
+
+test.describe("update notice", () => {
+  const newer = {
+    current_version: "0.0.0-test",
+    latest_version: "0.10.0",
+    published_at: "2026-12-22",
+    security: false,
+    update_available: true,
+  };
+
+  test.describe("when a newer release exists", () => {
+    test.use({ backend: { update: newer } });
+    test("shows the notice and opens the download page", async ({ app }) => {
+      const { page } = app;
+      const banner = page.locator("#update-banner");
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText("kirja 0.10.0 on saatavilla");
+      await expect(banner).toContainText("22.12.2026");
+      await expect(banner).not.toHaveClass(/is-security/);
+      await page.locator("#btn-update-download").click();
+      expect(await app.calls("open_download_page")).toEqual([{ cmd: "open_download_page", args: {} }]);
+    });
+
+    test("stays hidden after dismissal and checks at most once a day", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-update-dismiss").click();
+      await expect(page.locator("#update-banner")).toBeHidden();
+      await page.reload();
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await expect(page.locator("#update-banner")).toBeHidden();
+      // The reload used the stored answer instead of asking again.
+      expect(await app.calls("check_for_update")).toHaveLength(0);
+    });
+
+    test("can be turned off in the About dialog", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#update-banner")).toBeVisible();
+      await page.locator("#btn-sidebar-version").click();
+      const box = page.locator("#update-check-enabled");
+      await expect(box).toBeChecked();
+      await box.uncheck();
+      await expect(page.locator("#update-banner")).toBeHidden();
+      expect(await page.evaluate(() => localStorage.getItem("kirja.updateCheck"))).toBe("off");
+      await page.evaluate(() => localStorage.removeItem("kirja.updateLastCheck"));
+      await page.reload();
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      expect(await app.calls("check_for_update")).toHaveLength(0);
+      await expect(page.locator("#update-banner")).toBeHidden();
+    });
+  });
+
+  test.describe("security release", () => {
+    test.use({ backend: { update: { ...newer, security: true } } });
+    test("is highlighted and comes back after dismissal", async ({ app }) => {
+      const { page } = app;
+      const banner = page.locator("#update-banner");
+      await expect(banner).toHaveClass(/is-security/);
+      await expect(banner).toContainText("tietoturvakorjauksia");
+      await page.locator("#btn-update-dismiss").click();
+      await expect(banner).toBeHidden();
+      await page.reload();
+      await expect(banner).toBeVisible();
+    });
+  });
+
+  test.describe("server text", () => {
+    test.use({ backend: { update: { ...newer, latest_version: "<img src=x onerror=alert(1)>" } } });
+    test("is escaped", async ({ app }) => {
+      const banner = app.page.locator("#update-banner");
+      await expect(banner).toContainText("<img src=x onerror=alert(1)>");
+      await expect(banner.locator("img")).toHaveCount(0);
+    });
+  });
+
+  test.describe("when offline", () => {
+    test.use({ backend: { update: "Päivitystietoja ei saatu: verkko ei vastaa" } });
+    test("starts quietly and reports a manual check", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await expect(page.locator("#update-banner")).toBeHidden();
+      await page.locator("#btn-sidebar-version").click();
+      await page.locator("#btn-update-check-now").click();
+      await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
+    });
+  });
+
+  test("reports an up-to-date version on a manual check", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-sidebar-version").click();
+    await page.locator("#btn-update-check-now").click();
+    await expect(page.locator("#update-check-status")).toHaveText("Käytössäsi on uusin versio (0.0.0-test).");
+    await expect(page.locator("#update-banner")).toBeHidden();
+  });
+});

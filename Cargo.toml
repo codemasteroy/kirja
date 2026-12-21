@@ -14,7 +14,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.9.6"
+version = "0.10.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
@@ -63,6 +63,9 @@ anyhow = "1.0"
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+# Update notice: TLS and trusted roots come from the operating system (native-tls), so no
+# certificate bundle ships with the app.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
 # Testing
 tempfile = "3.20"
