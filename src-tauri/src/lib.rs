@@ -37,6 +37,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+mod update_check;
+
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
 
 pub struct AppState {
@@ -49,6 +51,8 @@ pub struct AppState {
     /// Ledger the operating system asked the app to open (double-click / "Open with"),
     /// waiting for the UI to collect it with `take_pending_open_path`.
     pub pending_open_path: Mutex<Option<PathBuf>>,
+    /// Where `check_for_update` reads the latest version. Tests point it at a local server.
+    pub update_url: String,
 }
 
 /// Tells the UI that `pending_open_path` was set while the app was already running.
@@ -2407,6 +2411,25 @@ fn get_app_info() -> AppInfoDto {
     }
 }
 
+/// Reads the latest released version for the update notice. Sends nothing about the ledger.
+#[tauri::command]
+async fn check_for_update(
+    state: State<'_, AppState>,
+) -> Result<update_check::UpdateInfoDto, String> {
+    let url = state.update_url.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        update_check::check(&url, env!("CARGO_PKG_VERSION"))
+    })
+    .await
+    .map_err(|e| format!("Päivitystarkistus epäonnistui: {e}"))?
+}
+
+/// Opens https://kirjanpito.work/lataa in the default browser. Takes no URL from the UI.
+#[tauri::command]
+fn open_download_page() -> Result<(), String> {
+    update_check::open_download_page()
+}
+
 #[tauri::command]
 fn set_window_theme<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -2880,6 +2903,7 @@ impl Default for AppState {
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
             pending_open_path: Mutex::new(None),
+            update_url: update_check::UPDATE_URL.to_string(),
         }
     }
 }
@@ -2893,6 +2917,8 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         pick_directory,
         ask_confirm,
         get_app_info,
+        check_for_update,
+        open_download_page,
         set_window_theme,
         create_ledger,
         open_ledger,

@@ -132,6 +132,13 @@
       </nav>
 
       <main class="content">
+        <div id="update-banner" class="update-banner hidden" role="status">
+          <span id="update-banner-text" class="update-banner-text"></span>
+          <span class="update-banner-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-update-download">Avaa lataussivu</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-update-dismiss">Myöhemmin</button>
+          </span>
+        </div>
         <div id="toast" class="toast hidden" role="status"></div>
 
         <!-- VIEW 1: Keyboard-first Voucher Entry (Tositesyöttö) -->
@@ -1453,6 +1460,20 @@
       <div class="about-meta-card">
         <span class="about-meta-label">Lisenssi</span>
         <strong id="about-meta-license">—</strong>
+      </div>
+    </div>
+
+    <div class="about-updates">
+      <label class="checkbox-row about-updates-toggle">
+        <input type="checkbox" id="update-check-enabled" />
+        Tarkista kerran päivässä, onko uusi versio saatavilla
+      </label>
+      <p class="muted about-updates-note">
+        kirja hakee osoitteesta kirjanpito.work vain uusimman version numeron. Kirjanpidon tietoja ei lähetetä, eikä päivitystä asenneta itsestään.
+      </p>
+      <div class="about-updates-row">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-update-check-now">Tarkista nyt</button>
+        <span id="update-check-status" class="muted" role="status"></span>
       </div>
     </div>
 

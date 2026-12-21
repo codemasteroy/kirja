@@ -252,7 +252,7 @@ System, light and dark themes, matched by the native window frame:
 - **Double entry:** Every committed voucher (*tosite*) balances, $\sum \text{Debit} = \sum \text{Credit} > 0$, uses active postable accounts and falls in an open fiscal year outside locked VAT periods. The only exception is a voucher with no lines (0.00 €), such as a voided voucher imported from Tappio.
 - **Audit trail that cannot be edited:** Committed vouchers, their lines, receipts and locked periods cannot be changed or deleted. This is enforced in the Rust code and by 20 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers, plus 5 triggers that protect finalized invoices. Errors are fixed with a correcting voucher (*korjaustosite*) that refers to the original. Voucher numbers are gapless per fiscal year and series.
 - **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). To back it up, close kirja and any MCP server using the ledger, then copy the file. If a `-wal` file (such as `yritys.kirja-wal`) remains next to it, it may hold recent entries: copy both files together.
-- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja makes no network connections and collects no telemetry.
+- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja collects no telemetry and sends no ledger data anywhere. The only network request is the desktop app's daily check for a newer version: it reads the latest version number from `https://kirjanpito.work/version.json`, sends only the app version, never downloads or installs anything, and can be turned off in the About dialog. The CLI and the MCP server make no network connections.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema, triggers and import pipelines.
 
@@ -262,7 +262,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema,
 Yes. kirja is open source under the MIT or Apache-2.0 license, with no paid tier and no account.
 
 **Does kirja need an internet connection?**
-No. Everything runs on your computer and the ledger stays in one local file. Only an AI assistant you connect yourself sends data out, to that assistant's provider.
+No. Everything runs on your computer and the ledger stays in one local file. When online, the desktop app checks once a day whether a newer version exists, which sends only the app version and can be turned off. Only an AI assistant you connect yourself sends ledger data out, to that assistant's provider.
 
 **Can kirja replace Tappio?**
 kirja imports Tappio `.tlk` files, keeps Finnish letters and exact cent amounts, and lets you review and edit every entry before booking. Its keyboard-first entry follows Tappio's style.

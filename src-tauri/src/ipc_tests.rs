@@ -21,8 +21,12 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_state(AppState::default())
+    }
+
+    fn with_state(state: AppState) -> Self {
         let app = mock_builder()
-            .manage(AppState::default())
+            .manage(state)
             .invoke_handler(command_handler())
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -643,6 +647,43 @@ fn commands_without_an_open_ledger_fail_cleanly() {
         h.ok("get_app_info", json!({}))["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
+    use crate::update_check::{test_server::serve, OPENED_URLS};
+
+    let url = serve(
+        200,
+        r#"{"version":"99.1.0","published_at":"2026-12-22T08:00:00Z","security":true}"#,
+    );
+    let h = Harness::with_state(AppState {
+        update_url: url,
+        ..AppState::default()
+    });
+    let info = h.ok("check_for_update", json!({}));
+    assert_eq!(info["update_available"], true);
+    assert_eq!(info["latest_version"], "99.1.0");
+    assert_eq!(info["current_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["published_at"], "2026-12-22");
+    assert_eq!(info["security"], true);
+
+    // A server error is reported, not a panic.
+    let h = Harness::with_state(AppState {
+        update_url: serve(503, "{}"),
+        ..AppState::default()
+    });
+    assert!(!h.err("check_for_update", json!({})).is_empty());
+
+    // The UI cannot choose the page: extra arguments are ignored.
+    let before = OPENED_URLS.lock().unwrap().len();
+    h.ok(
+        "open_download_page",
+        json!({ "url": "https://example.invalid/" }),
+    );
+    let opened = OPENED_URLS.lock().unwrap();
+    assert!(opened.iter().all(|u| u == "https://kirjanpito.work/lataa"));
+    assert!(opened.len() > before, "open_download_page opened nothing");
 }
 
 // ---------------------------------------------------------------------------
