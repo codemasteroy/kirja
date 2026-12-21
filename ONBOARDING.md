@@ -36,21 +36,22 @@ The first build takes a while because of SQLite, Typst and Tauri.
 
 ## 3. Try it
 
-Make a test ledger and book something with the CLI:
+Make a test ledger in a new temporary folder and book something with the CLI. The commands are joined with `&&`, so nothing is booked if creating the ledger fails:
 
 ```bash
-cargo run -p kirja-cli -- init /tmp/demo.kirja --org "Demo Oy" --template liikekirjuri \
-  --fy-name "Tilikausi 2026" --fy-start 2026-01-01 --fy-end 2026-12-31
-cargo run -p kirja-cli -- voucher add /tmp/demo.kirja --date 2026-01-15 --desc "Test" \
-  --line 1910:D:125.50 --line 3000:C:100.00:ALV255:25.50 --line 2939:C:25.50
-cargo run -p kirja-cli -- check /tmp/demo.kirja
-cargo run -p kirja-cli -- report /tmp/demo.kirja --type tase --format text
+DEMO="$(mktemp -d)/demo.kirja"
+cargo run -p kirja-cli -- init "$DEMO" --org "Demo Oy" --template liikekirjuri \
+    --fy-name "Tilikausi 2026" --fy-start 2026-01-01 --fy-end 2026-12-31 &&
+  cargo run -p kirja-cli -- voucher add "$DEMO" --date 2026-01-15 --desc "Test" \
+    --line 1910:D:125.50 --line 3000:C:100.00:ALV255:25.50 --line 2939:C:25.50 &&
+  cargo run -p kirja-cli -- check "$DEMO" &&
+  cargo run -p kirja-cli -- report "$DEMO" --type tase --format text
 ```
 
 Then open the same file in the desktop app:
 
 ```bash
-cargo run -p kirja-desktop
+cargo run -p kirja-desktop -- "$DEMO"
 ```
 
 The app is keyboard-first: `F2` voucher entry, `F3` journal, `F4` accounts, `F5` reports, `F6` import, `F8` drafts, `F9` invoicing.

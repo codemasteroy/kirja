@@ -4,7 +4,7 @@ These add to the root [AGENTS.md](../../AGENTS.md).
 
 ## Permission modes
 
-The server runs in one of three modes, set in `McpConfig`:
+The server runs in one of three modes, set in `McpServerConfig`:
 
 | Mode | Flag | Allowed |
 |---|---|---|
@@ -14,7 +14,9 @@ The server runs in one of three modes, set in `McpConfig`:
 
 - `tools/list` MUST show only the tools that the current mode allows. `tools/call` MUST refuse any tool the mode hides, even when the caller knows its name.
 - Period locks (`lock-period`, `lock-vat`) are irreversible and MUST NEVER be exposed over MCP, in any mode.
-- File paths are allowed only inside the `--allow-dir` directories, and exports never overwrite an existing file. Use `resolve_allowed_*`. Never open a caller-supplied path any other way.
+- File paths are allowed only inside the `--allow-dir` directories. Never open a caller-supplied path any other way:
+  - To read an input file (a statement or receipt), use `read_allowed_file` or `read_allowed_receipt`. They also enforce the size limits.
+  - To write an export, use `resolve_allowed_*`. It refuses to overwrite an existing file.
 - Every argument comes from an untrusted model. Check types, sizes and amounts, and return a tool error, never a panic.
 
 ## Adding or changing a tool
