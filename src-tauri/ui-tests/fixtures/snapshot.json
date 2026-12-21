@@ -1,0 +1,1026 @@
+{
+  "account_summaries": {
+    "1910": {
+      "balance": "-263.40",
+      "entry_count": 2,
+      "total_credit": "263.40",
+      "total_debit": "0.00"
+    },
+    "4000": {
+      "balance": "263.40",
+      "entry_count": 2,
+      "total_credit": "0.00",
+      "total_debit": "263.40"
+    }
+  },
+  "accounts": [
+    {
+      "account_type": "asset",
+      "code": "1000",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "VASTAAVAA",
+      "parent_code": null,
+      "report_group": "fixed_assets"
+    },
+    {
+      "account_type": "asset",
+      "code": "1100",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Pysyvät vastaavat",
+      "parent_code": "1000",
+      "report_group": "fixed_assets"
+    },
+    {
+      "account_type": "asset",
+      "code": "1120",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Aineettomat oikeudet ja ohjelmistot",
+      "parent_code": "1100",
+      "report_group": "fixed_assets"
+    },
+    {
+      "account_type": "asset",
+      "code": "1160",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Koneet ja kalusto",
+      "parent_code": "1100",
+      "report_group": "fixed_assets"
+    },
+    {
+      "account_type": "asset",
+      "code": "1210",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Osakkeet ja osuudet",
+      "parent_code": "1100",
+      "report_group": "fixed_assets"
+    },
+    {
+      "account_type": "asset",
+      "code": "1500",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Vaihto-omaisuus",
+      "parent_code": "1000",
+      "report_group": "inventory"
+    },
+    {
+      "account_type": "asset",
+      "code": "1510",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tavarat ja varasto",
+      "parent_code": "1500",
+      "report_group": "inventory"
+    },
+    {
+      "account_type": "asset",
+      "code": "1700",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Saamiset",
+      "parent_code": "1000",
+      "report_group": "receivables"
+    },
+    {
+      "account_type": "asset",
+      "code": "1701",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Myyntisaamiset",
+      "parent_code": "1700",
+      "report_group": "receivables"
+    },
+    {
+      "account_type": "asset",
+      "code": "1763",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Arvonlisäverosaaminen",
+      "parent_code": "1700",
+      "report_group": "receivables"
+    },
+    {
+      "account_type": "asset",
+      "code": "1810",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Siirtosaamiset",
+      "parent_code": "1700",
+      "report_group": "receivables"
+    },
+    {
+      "account_type": "asset",
+      "code": "1900",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Rahat ja pankkisaamiset",
+      "parent_code": "1000",
+      "report_group": "cash_and_bank"
+    },
+    {
+      "account_type": "asset",
+      "code": "1901",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Kassa",
+      "parent_code": "1900",
+      "report_group": "cash_and_bank"
+    },
+    {
+      "account_type": "asset",
+      "code": "1910",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Pankkitili",
+      "parent_code": "1900",
+      "report_group": "cash_and_bank"
+    },
+    {
+      "account_type": "asset",
+      "code": "1920",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Pankkitili 2 / Säästötili",
+      "parent_code": "1900",
+      "report_group": "cash_and_bank"
+    },
+    {
+      "account_type": "equity",
+      "code": "2000",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "VASTATTAVAA",
+      "parent_code": null,
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2001",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Osakepääoma",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2250",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Sijoitetun vapaan oman pääoman rahasto (SVOP)",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2280",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Edellisten tilikausien voitto (tappio)",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2360",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Yksityissijoitukset rahana (Tmi)",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2365",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Yksityisnostot rahana (Tmi)",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "equity",
+      "code": "2370",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tilikauden voitto (tappio)",
+      "parent_code": "2000",
+      "report_group": "equity"
+    },
+    {
+      "account_type": "liability",
+      "code": "2600",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Pitkäaikainen vieras pääoma",
+      "parent_code": "2000",
+      "report_group": "long_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2620",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Lainat rahoituslaitoksilta",
+      "parent_code": "2600",
+      "report_group": "long_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2800",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "Lyhytaikainen vieras pääoma",
+      "parent_code": "2000",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2871",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ostovelat",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2921",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ennakonpidätysvelka",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2922",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Sairausvakuutusmaksuvelka",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2939",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Arvonlisäverovelka",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2940",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tilitettävä arvonlisävero (Verotili)",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2960",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Siirtovelat",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "liability",
+      "code": "2990",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Selvittelytili",
+      "parent_code": "2800",
+      "report_group": "short_term_liabilities"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3000",
+      "default_vat_code": "ALV255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Myynti 25,5 %",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3000H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "LIIKEVAIHTO JA TUOTOT",
+      "parent_code": null,
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3010",
+      "default_vat_code": "ALV135",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Myynti 13,5 %",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3020",
+      "default_vat_code": "ALV10",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Myynti 10 %",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3100",
+      "default_vat_code": "ALV0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Veroton myynti 0 %",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3300",
+      "default_vat_code": "ALV0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "EU-palvelumyynti (käännetty ALV)",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3900",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Liiketoiminnan muut tuotot",
+      "parent_code": "3000H",
+      "report_group": "other_operating_income"
+    },
+    {
+      "account_type": "expense",
+      "code": "4000",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ostot 25,5 %",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4000H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "MATERIAALIT JA PALVELUT",
+      "parent_code": null,
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4010",
+      "default_vat_code": "OSTO135",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ostot 13,5 %",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4020",
+      "default_vat_code": "OSTO10",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ostot 10 %",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4100",
+      "default_vat_code": "EU-OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "EU-palvelu- ja tavaraostot (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4450",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ulkopuoliset palvelut / Alihankinta",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "5000",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Palkat ja palkkiot",
+      "parent_code": "5000H",
+      "report_group": "personnel_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "5000H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "HENKILÖSTÖKULUT",
+      "parent_code": null,
+      "report_group": "personnel_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "6130",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Eläkevakuutusmaksut (TyEL / YEL)",
+      "parent_code": "5000H",
+      "report_group": "personnel_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "6300",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Muut henkilösivukulut",
+      "parent_code": "5000H",
+      "report_group": "personnel_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "6800H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "POISTOT JA ARVONALENTUMISET",
+      "parent_code": null,
+      "report_group": "depreciation"
+    },
+    {
+      "account_type": "expense",
+      "code": "6850",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Poistot koneista ja kalustosta",
+      "parent_code": "6800H",
+      "report_group": "depreciation"
+    },
+    {
+      "account_type": "expense",
+      "code": "7000H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "LIIKETOIMINNAN MUUT KULUT",
+      "parent_code": null,
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7230",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Toimitilavuokrat",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7410",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Sähkö, vesi ja lämmitys",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7650",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Pienhankinnat ja työvälineet",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7750",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "IT-laitteet ja ohjelmistopalvelut (SaaS)",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7800",
+      "default_vat_code": "OSTO10",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Matkakulut ja päivärahat",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8000",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Markkinointi ja mainonta",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8300",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Taloushallinto- ja tilintarkastuspalvelut",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8420",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Pankki- ja maksuliikennemaksut",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8520",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Vakuutusmaksut",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8560",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Puhelin- ja tietoliikennekulut",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8600",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Toimistotarvikkeet ja posti",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "8790",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Muut liiketoiminnan kulut",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "9000H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "RAHOITUSTUOTOT JA -KULUT",
+      "parent_code": null,
+      "report_group": "financial_income_and_expenses"
+    },
+    {
+      "account_type": "revenue",
+      "code": "9050",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Korkotuotot",
+      "parent_code": "9000H",
+      "report_group": "financial_income_and_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "9500",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Korkokulut ja muut rahoituskulut",
+      "parent_code": "9000H",
+      "report_group": "financial_income_and_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "9900H",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": true,
+      "name": "TULOVEROT",
+      "parent_code": null,
+      "report_group": "income_taxes"
+    },
+    {
+      "account_type": "expense",
+      "code": "9910",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tilikauden tuloverot",
+      "parent_code": "9900H",
+      "report_group": "income_taxes"
+    }
+  ],
+  "active_fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
+  "contacts": [],
+  "default_bank_account": "1910",
+  "default_receivable_account": "1701",
+  "default_sales_account": "3000",
+  "file_path": "/demo/Demo Oy.kirja",
+  "fiscal_years": [
+    {
+      "end_date": "2026-12-31",
+      "id": "fy-00000000-0000-4000-8000-000000000001",
+      "locked_at": null,
+      "name": "Tilikausi 2026",
+      "start_date": "2026-01-01",
+      "status": "open"
+    }
+  ],
+  "invoices": [],
+  "next_invoice_number": 1001,
+  "organization": {
+    "bank_name": null,
+    "bic": null,
+    "business_id": "1234567-8",
+    "city": null,
+    "created_at": "2026-03-01T09:00:00Z",
+    "currency": "EUR",
+    "default_late_interest_pct": "11.5",
+    "default_payment_terms_days": 14,
+    "domicile": "Helsinki",
+    "einvoice_address": null,
+    "einvoice_operator": null,
+    "email": null,
+    "iban": null,
+    "invoice_footer": null,
+    "name": "IPC Testi Oy",
+    "phone": null,
+    "postal_code": null,
+    "single_series_code": "MU",
+    "street_address": null,
+    "template_kind": "liikekirjuri",
+    "vat_id": "FI12345678",
+    "vat_registered": true
+  },
+  "receivables": {
+    "aging": {
+      "not_due": "0.00",
+      "overdue_1_30": "0.00",
+      "overdue_31_60": "0.00",
+      "overdue_61_plus": "0.00"
+    },
+    "as_of": "2026-03-01",
+    "credited_count": 0,
+    "draft_count": 0,
+    "open_count": 0,
+    "open_items": [],
+    "overdue_count": 0,
+    "paid_count": 0,
+    "total_open_gross": "0.00",
+    "total_overdue_gross": "0.00",
+    "total_paid_gross": "0.00"
+  },
+  "staged_voucher_receipts": {},
+  "staged_vouchers": [
+    {
+      "draft": {
+        "committed_voucher_id": null,
+        "corrects_voucher_id": null,
+        "created_at": "2026-03-01T09:00:00Z",
+        "description": "MCP-luonnos: <script>window.__xss=2</script>puhelinlasku",
+        "entry_date": "2026-02-20",
+        "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
+        "id": "draft-00000000-0000-4000-8000-000000000002",
+        "lines": [
+          {
+            "account_code": "4000",
+            "amount": "49.90",
+            "description": null,
+            "id": "svl-00000000-0000-4000-8000-000000000003",
+            "line_no": 1,
+            "side": "debit",
+            "vat_amount": null,
+            "vat_code": null,
+            "vat_rate": null
+          },
+          {
+            "account_code": "1910",
+            "amount": "49.90",
+            "description": null,
+            "id": "svl-00000000-0000-4000-8000-000000000004",
+            "line_no": 2,
+            "side": "credit",
+            "vat_amount": null,
+            "vat_code": null,
+            "vat_rate": null
+          }
+        ],
+        "notes": "Ehdotettu tili 4000 <b>bold</b>",
+        "reference": null,
+        "series_code": "MU",
+        "source": "mcp",
+        "status": "pending",
+        "updated_at": "2026-03-01T09:00:00Z"
+      },
+      "is_balanced": true,
+      "total_credit": "49.90",
+      "total_debit": "49.90",
+      "validation_error": null
+    }
+  ],
+  "vat_codes": [
+    {
+      "code": "ALV0",
+      "description": "Nollaverokannan alainen myynti 0 %",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    },
+    {
+      "code": "ALV10",
+      "description": "Kotimaan myynti 10 % (alennettu verokanta)",
+      "direction": "sales",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ALV135",
+      "description": "Kotimaan myynti 13,5 % (alennettu verokanta)",
+      "direction": "sales",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ALV14",
+      "description": "Kotimaan myynti 14 % (historiallinen alennettu verokanta)",
+      "direction": "sales",
+      "is_active": true,
+      "rate": "14.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ALV24",
+      "description": "Kotimaan myynti 24 % (historiallinen yleinen verokanta)",
+      "direction": "sales",
+      "is_active": true,
+      "rate": "24.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ALV255",
+      "description": "Kotimaan myynti 25,5 % (yleinen verokanta)",
+      "direction": "sales",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-OSTO255",
+      "description": "EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "OSTO10",
+      "description": "Kotimaan vähennettävä osto 10 %",
+      "direction": "purchase",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "1763"
+    },
+    {
+      "code": "OSTO135",
+      "description": "Kotimaan vähennettävä osto 13,5 %",
+      "direction": "purchase",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "1763"
+    },
+    {
+      "code": "OSTO14",
+      "description": "Kotimaan vähennettävä osto 14 % (historiallinen)",
+      "direction": "purchase",
+      "is_active": true,
+      "rate": "14.0",
+      "vat_account_code": "1763"
+    },
+    {
+      "code": "OSTO24",
+      "description": "Kotimaan vähennettävä osto 24 % (historiallinen)",
+      "direction": "purchase",
+      "is_active": true,
+      "rate": "24.0",
+      "vat_account_code": "1763"
+    },
+    {
+      "code": "OSTO255",
+      "description": "Kotimaan vähennettävä osto 25,5 %",
+      "direction": "purchase",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "1763"
+    },
+    {
+      "code": "VEROTON",
+      "description": "Arvonlisäveroton tapahtuma",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    }
+  ],
+  "vat_periods": [],
+  "voucher_receipts": {},
+  "voucher_series": [
+    {
+      "code": "KA",
+      "name": "Kassatosite"
+    },
+    {
+      "code": "KO",
+      "name": "Korjaustosite"
+    },
+    {
+      "code": "MU",
+      "name": "Muistiotosite"
+    },
+    {
+      "code": "MY",
+      "name": "Myyntitosite"
+    },
+    {
+      "code": "OS",
+      "name": "Ostotosite"
+    },
+    {
+      "code": "PA",
+      "name": "Pankkitosite"
+    },
+    {
+      "code": "TP",
+      "name": "Tilinpäätöstosite"
+    }
+  ],
+  "vouchers": [
+    {
+      "committed_at": "2026-03-01T09:00:00Z",
+      "corrects_voucher_id": null,
+      "description": "Toimistotarvikkeet",
+      "entry_date": "2026-01-15",
+      "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
+      "id": "v-00000000-0000-4000-8000-000000000005",
+      "lines": [
+        {
+          "account_code": "4000",
+          "amount": "12.40",
+          "description": null,
+          "id": "vl-00000000-0000-4000-8000-000000000006",
+          "line_no": 1,
+          "side": "debit",
+          "vat_amount": null,
+          "vat_code": null,
+          "vat_rate": null
+        },
+        {
+          "account_code": "1910",
+          "amount": "12.40",
+          "description": null,
+          "id": "vl-00000000-0000-4000-8000-000000000007",
+          "line_no": 2,
+          "side": "credit",
+          "vat_amount": null,
+          "vat_code": null,
+          "vat_rate": null
+        }
+      ],
+      "reference": null,
+      "series_code": "MU",
+      "voucher_number": 1
+    },
+    {
+      "committed_at": "2026-03-01T09:00:00Z",
+      "corrects_voucher_id": null,
+      "description": "<img src=x onerror=\"window.__xss=1\">Pilvipalvelu",
+      "entry_date": "2026-02-03",
+      "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
+      "id": "v-00000000-0000-4000-8000-000000000008",
+      "lines": [
+        {
+          "account_code": "4000",
+          "amount": "251.00",
+          "description": null,
+          "id": "vl-00000000-0000-4000-8000-000000000009",
+          "line_no": 1,
+          "side": "debit",
+          "vat_amount": null,
+          "vat_code": null,
+          "vat_rate": null
+        },
+        {
+          "account_code": "1910",
+          "amount": "251.00",
+          "description": null,
+          "id": "vl-00000000-0000-4000-8000-000000000010",
+          "line_no": 2,
+          "side": "credit",
+          "vat_amount": null,
+          "vat_code": null,
+          "vat_rate": null
+        }
+      ],
+      "reference": null,
+      "series_code": "MU",
+      "voucher_number": 2
+    }
+  ]
+}

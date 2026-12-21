@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-21
+
+### Added
+- **MCP Tests:** A snapshot of `tools/list` for each permission mode, so that a change to a tool's name or input schema shows up in review. A matrix test calls every tool in every mode and checks that each tool works where `tools/list` shows it and is refused where it does not. Other tests send junk arguments to every parameter of every tool, invalid vouchers, paths outside `--allow-dir` and bad inline receipts.
+- **CLI Tests:** A snapshot of `--help` for every subcommand. Tests for usage errors, missing or damaged `.kirja` files, `init` over an existing ledger, invalid vouchers, locked VAT periods and fiscal years, and malformed CAMT.053, CSV and Tappio files, all of which must fail with a message and without a panic. The `kirja mcp` server is also tested over real stdio pipes, including malformed and deeply nested JSON.
+- **Desktop Tests:** Desktop commands are tested through Tauri's IPC layer with the arguments the UI sends. A test reads every `invoke` call in `ui/app.js` and checks that it names a registered command with all the arguments the command requires. Further tests cover the voucher, draft and reversal flow, period locks and the rule that file commands only accept paths picked in a native dialog.
+- **UI Tests:** Playwright tests run the desktop UI in Chromium and WebKit against a fake backend whose data comes from the real `get_ledger_snapshot` command. They cover the F2–F9 shortcuts, the F8 drafts list, keyboard voucher entry with exact decimal amounts, backend errors and HTML escaping of ledger text. CI runs them in a separate job.
+
+### Changed
+- **Desktop Command Registration:** The list of desktop commands moves into one function that the app and the tests share, and the dialog and window commands accept any Tauri runtime. The app behaves the same.
+
 ## [0.9.3] - 2026-12-20
 
 ### Changed

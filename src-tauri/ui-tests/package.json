@@ -1,0 +1,12 @@
+{
+  "name": "kirja-ui-tests",
+  "private": true,
+  "description": "Browser tests for the kirja desktop UI (src-tauri/ui) against a mocked Tauri backend",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

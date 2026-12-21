@@ -1,0 +1,1518 @@
+{
+  "tools": [
+    {
+      "description": "Return organization metadata, fiscal years, voucher series, VAT period locks, voucher counts, pending staging draft count, and current MCP server permission mode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "get_ledger_overview"
+    },
+    {
+      "description": "List accounts from the ledger's Finnish chart of accounts (tilikartta), with optional search query and filters.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "account_type": {
+            "enum": [
+              "asset",
+              "liability",
+              "equity",
+              "revenue",
+              "expense"
+            ],
+            "type": "string"
+          },
+          "include_headings": {
+            "description": "Include non-postable structural headings (default: false).",
+            "type": "boolean"
+          },
+          "include_inactive": {
+            "description": "Include inactive accounts (default: false).",
+            "type": "boolean"
+          },
+          "search": {
+            "description": "Case-insensitive substring match against account code or name.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_accounts"
+    },
+    {
+      "description": "List configured Finnish VAT codes (ALV-koodit) with rates, directions, and VAT payable/receivable accounts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_inactive": {
+            "description": "Include inactive VAT codes (default: false).",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_vat_codes"
+    },
+    {
+      "description": "List committed immutable vouchers (tositteet) for a fiscal year, optionally filtered by date range, series, or search text.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Max vouchers to return (default: 100).",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "search": {
+            "description": "Case-insensitive match against description, reference, or display number.",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Filter by voucher series code (e.g. MY, OS, PA, MU).",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_vouchers"
+    },
+    {
+      "description": "Fetch a single committed voucher with all posting lines and attached SHA-256 receipt metadata.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "voucher_id": {
+            "description": "Voucher ID (e.g. v-...).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_voucher"
+    },
+    {
+      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "format": {
+            "description": "Output format (default: json).",
+            "enum": [
+              "json",
+              "text"
+            ],
+            "type": "string"
+          },
+          "report_type": {
+            "enum": [
+              "paivakirja",
+              "paakirja",
+              "tuloslaskelma",
+              "tase",
+              "alv"
+            ],
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_type"
+        ],
+        "type": "object"
+      },
+      "name": "get_report"
+    },
+    {
+      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "check_integrity"
+    },
+    {
+      "description": "Compute exact Decimal Finnish VAT splits (MidpointAwayFromZero to 2 decimal places) so you never approximate EUR amounts in floating point.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Monetary EUR string (e.g. \"125.50\" or \"125,50\").",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Whether 'amount' is VAT-inclusive (from_gross, default) or VAT-exclusive (from_net).",
+            "enum": [
+              "from_gross",
+              "from_net"
+            ],
+            "type": "string"
+          },
+          "vat_rate": {
+            "description": "VAT percentage (e.g. \"25.5\", \"13.5\", \"10\", \"0\").",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "vat_rate"
+        ],
+        "type": "object"
+      },
+      "name": "compute_vat"
+    },
+    {
+      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "corrects_voucher_id": {
+            "description": "Optional original voucher ID if this is a correcting entry.",
+            "type": "string"
+          },
+          "description": {
+            "description": "Clear voucher description (selite).",
+            "type": "string"
+          },
+          "entry_date": {
+            "description": "Entry date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Active postable account code from tilikartta (e.g. \"1910\", \"3000\", \"4000\").",
+                  "type": "string"
+                },
+                "amount": {
+                  "description": "Positive EUR decimal string with up to 2 decimal places (e.g. \"100.00\").",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "debit",
+                    "credit"
+                  ],
+                  "type": "string"
+                },
+                "vat_amount": {
+                  "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side).",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT rate percent (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_code",
+                "side",
+                "amount"
+              ],
+              "type": "object"
+            },
+            "minItems": 2,
+            "type": "array"
+          },
+          "reference": {
+            "description": "Optional invoice/bank reference (viitenumero / RF).",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Voucher series code (e.g. MU, MY, OS, PA, KO).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_date",
+          "description",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "name": "validate_voucher"
+    },
+    {
+      "description": "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status and attached staged receipts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fiscal_year_id": {
+            "description": "Optional fiscal year ID filter.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Filter by draft status (default: pending).",
+            "enum": [
+              "pending",
+              "committed",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_staged_vouchers"
+    },
+    {
+      "description": "Fetch a single staging voucher draft with all lines, live validation status, and attached staged receipts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_staged_voucher"
+    },
+    {
+      "description": "Compute a valid Finnish domestic reference number (viitenumero, 7-3-1 check digit), ISO 11649 RF creditor reference (Mod-97), and optional 54-digit Finnish virtual barcode (v4/v5).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Optional EUR amount (e.g. \"125.50\") for virtual barcode.",
+            "type": "string"
+          },
+          "base": {
+            "description": "Numeric base string (3-19 digits, e.g. \"1001\").",
+            "type": "string"
+          },
+          "due_date": {
+            "description": "Optional due date (YYYY-MM-DD) for virtual barcode.",
+            "type": "string"
+          },
+          "format": {
+            "description": "Reference format for virtual barcode (default: finnish).",
+            "enum": [
+              "finnish",
+              "rf"
+            ],
+            "type": "string"
+          },
+          "iban": {
+            "description": "Optional Finnish IBAN (e.g. \"FI2112345600000785\") to compute the 54-digit virtual barcode.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "type": "object"
+      },
+      "name": "compute_finnish_reference"
+    },
+    {
+      "description": "List saved customer contacts (asiakkaat) stored in the ledger.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_contacts"
+    },
+    {
+      "description": "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fiscal_year_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "issued",
+              "paid",
+              "credited"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_invoices"
+    },
+    {
+      "description": "Fetch a single invoice with all line items, VAT breakdown, formatted Finnish/RF reference number, and 54-digit virtual barcode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_invoice"
+    },
+    {
+      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "description": "Reference date YYYY-MM-DD (defaults to today).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_receivables_summary"
+    },
+    {
+      "description": "Inspect a local CSV bank statement file inside an --allow-dir root: detect encoding (UTF-8 / Windows-1252), delimiter, headers, suggested column mapping, and sample rows (read-only).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "csv_path": {
+            "description": "Path to a CSV file inside an allowed directory.",
+            "type": "string"
+          },
+          "delimiter": {
+            "description": "Optional delimiter override: ';', ',', or 'tab'.",
+            "type": "string"
+          },
+          "has_header": {
+            "description": "Whether the first row contains column headers (default: true).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "csv_path"
+        ],
+        "type": "object"
+      },
+      "name": "inspect_csv_statement"
+    },
+    {
+      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_col": {
+            "type": "string"
+          },
+          "bank_account": {
+            "description": "Default: 1910",
+            "type": "string"
+          },
+          "counterparty_col": {
+            "type": "string"
+          },
+          "credit_account": {
+            "description": "Default incoming contra account: 2990",
+            "type": "string"
+          },
+          "credit_col": {
+            "type": "string"
+          },
+          "csv_path": {
+            "type": "string"
+          },
+          "date_col": {
+            "description": "Header name or 0-based index.",
+            "type": "string"
+          },
+          "debit_account": {
+            "description": "Default outgoing contra account: 2990",
+            "type": "string"
+          },
+          "debit_col": {
+            "type": "string"
+          },
+          "delimiter": {
+            "type": "string"
+          },
+          "desc_col": {
+            "type": "string"
+          },
+          "direction_col": {
+            "type": "string"
+          },
+          "has_header": {
+            "type": "boolean"
+          },
+          "ref_col": {
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "properties": {
+                "account_code": {
+                  "type": "string"
+                },
+                "keyword": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "keyword",
+                "account_code"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "type_col": {
+            "type": "string"
+          },
+          "vat_credit_account": {
+            "description": "Default: 2939",
+            "type": "string"
+          },
+          "vat_debit_account": {
+            "description": "Default: 1763",
+            "type": "string"
+          },
+          "vat_rate": {
+            "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"",
+            "type": "string"
+          }
+        },
+        "required": [
+          "csv_path"
+        ],
+        "type": "object"
+      },
+      "name": "preview_csv_statement"
+    },
+    {
+      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bank_account": {
+            "description": "Default: 1910",
+            "type": "string"
+          },
+          "default_contra": {
+            "description": "Default: 2990",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "properties": {
+                "account_code": {
+                  "type": "string"
+                },
+                "keyword": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "keyword",
+                "account_code"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "series_code": {
+            "description": "Default: PA (or the ledger's single series)",
+            "type": "string"
+          },
+          "xml_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "xml_path"
+        ],
+        "type": "object"
+      },
+      "name": "preview_camt053"
+    },
+    {
+      "description": "Create a mutable staging voucher draft (tositeluonnos) outside the immutable ledger for human review in the kirja desktop app (F8 Luonnokset) or `kirja draft commit`. Supports embedding PDF/JPEG/PNG receipts via base64 (`receipts`) or local paths inside `--allow-dir` (`receipt_paths`).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "corrects_voucher_id": {
+            "type": "string"
+          },
+          "description": {
+            "description": "Voucher description (selite).",
+            "type": "string"
+          },
+          "entry_date": {
+            "description": "Entry date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Active postable account code from tilikartta (e.g. \"1910\", \"3000\", \"4000\").",
+                  "type": "string"
+                },
+                "amount": {
+                  "description": "Positive EUR decimal string with up to 2 decimal places (e.g. \"100.00\").",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "debit",
+                    "credit"
+                  ],
+                  "type": "string"
+                },
+                "vat_amount": {
+                  "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side).",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT rate percent (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_code",
+                "side",
+                "amount"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "description": "Rationale/explanation for the human bookkeeper reviewing this draft.",
+            "type": "string"
+          },
+          "receipt_paths": {
+            "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to embed onto the staging draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "receipts": {
+            "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to embed onto the staging draft.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "content_base64": {
+                  "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded).",
+                  "type": "string"
+                },
+                "filename": {
+                  "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (e.g. \"kuitti-2026-03.pdf\").",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "description": "Optional MIME type override (inferred from filename if omitted).",
+                  "enum": [
+                    "application/pdf",
+                    "image/jpeg",
+                    "image/png"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "filename",
+                "content_base64"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "description": "Optional invoice/bank reference (viitenumero / RF).",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Voucher series code (default: MU).",
+            "type": "string"
+          },
+          "source": {
+            "description": "Origin tag shown to the bookkeeper (default: \"mcp\").",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_date",
+          "description",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "name": "create_staged_voucher"
+    },
+    {
+      "description": "Update an existing pending staging voucher draft's metadata, notes, or posting lines, and optionally append PDF/JPEG/PNG receipts. Fails if the draft has already been committed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "corrects_voucher_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "entry_date": {
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Active postable account code from tilikartta (e.g. \"1910\", \"3000\", \"4000\").",
+                  "type": "string"
+                },
+                "amount": {
+                  "description": "Positive EUR decimal string with up to 2 decimal places (e.g. \"100.00\").",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "debit",
+                    "credit"
+                  ],
+                  "type": "string"
+                },
+                "vat_amount": {
+                  "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side).",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT rate percent (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_code",
+                "side",
+                "amount"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "receipt_paths": {
+            "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to append onto the pending staging draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "receipts": {
+            "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to append onto the pending staging draft.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "content_base64": {
+                  "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded).",
+                  "type": "string"
+                },
+                "filename": {
+                  "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (e.g. \"kuitti-2026-03.pdf\").",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "description": "Optional MIME type override (inferred from filename if omitted).",
+                  "enum": [
+                    "application/pdf",
+                    "image/jpeg",
+                    "image/png"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "filename",
+                "content_base64"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "series_code": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "update_staged_voucher"
+    },
+    {
+      "description": "Discard and delete a pending staging voucher draft (along with its staged lines and staged receipts).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "delete_staged_voucher"
+    },
+    {
+      "description": "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) onto a pending staging voucher draft using either `filename` + `content_base64` (base64-encoded bytes) or `file_path` (inside an --allow-dir root). Promoted into the immutable SHA-256 receipt vault when the draft is committed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "content_base64": {
+            "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded).",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "Optional path to a local PDF, JPEG, or PNG receipt file inside an --allow-dir root (use either file_path OR filename + content_base64).",
+            "type": "string"
+          },
+          "filename": {
+            "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (required with content_base64).",
+            "type": "string"
+          },
+          "mime_type": {
+            "description": "Optional MIME type (inferred from filename if omitted).",
+            "enum": [
+              "application/pdf",
+              "image/jpeg",
+              "image/png"
+            ],
+            "type": "string"
+          },
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "attach_staged_receipt"
+    },
+    {
+      "description": "Remove a staged receipt from a pending staging voucher draft. Fails if the draft has already been committed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "staged_receipt_id": {
+            "description": "Staged receipt ID (e.g. srcpt-...).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_receipt_id"
+        ],
+        "type": "object"
+      },
+      "name": "delete_staged_receipt"
+    },
+    {
+      "description": "Save a reusable customer contact (asiakas) in the ledger for invoicing (including optional Finvoice 3.0 e-invoice routing).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "business_id": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "einvoice_address": {
+            "description": "Optional Finvoice OVT / IBAN e-invoice address.",
+            "type": "string"
+          },
+          "einvoice_operator": {
+            "description": "Optional Finvoice operator / intermediator code (e.g. 003721291126 or NDEAFIHH).",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payment_terms_days": {
+            "type": "integer"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "reference_note": {
+            "type": "string"
+          },
+          "street_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "create_contact"
+    },
+    {
+      "description": "Edit an existing saved customer contact (asiakas) in place; omitted fields preserve their existing values.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "business_id": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "Contact ID (e.g. cust-...).",
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "einvoice_address": {
+            "type": "string"
+          },
+          "einvoice_operator": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payment_terms_days": {
+            "type": "integer"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "reference_note": {
+            "type": "string"
+          },
+          "street_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contact_id"
+        ],
+        "type": "object"
+      },
+      "name": "update_contact"
+    },
+    {
+      "description": "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "buyer_address": {
+            "type": "string"
+          },
+          "buyer_business_id": {
+            "type": "string"
+          },
+          "buyer_city": {
+            "type": "string"
+          },
+          "buyer_country": {
+            "type": "string"
+          },
+          "buyer_email": {
+            "type": "string"
+          },
+          "buyer_name": {
+            "description": "Buyer legal name (required unless contact_id is given).",
+            "type": "string"
+          },
+          "buyer_postal_code": {
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "Optional saved contact ID to prefill buyer details.",
+            "type": "string"
+          },
+          "delivery_date": {
+            "type": "string"
+          },
+          "due_date": {
+            "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "type": "string"
+          },
+          "invoice_number": {
+            "description": "Optional explicit sequential invoice number.",
+            "type": "integer"
+          },
+          "issue_date": {
+            "description": "YYYY-MM-DD (defaults to today).",
+            "type": "string"
+          },
+          "language": {
+            "description": "Invoice PDF & SEPA Credit Transfer slip language: fi (default), en, or sv.",
+            "enum": [
+              "fi",
+              "en",
+              "sv"
+            ],
+            "type": "string"
+          },
+          "late_interest_pct": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Revenue account code (defaults to 3000).",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "description": "Positive decimal string, default \"1\".",
+                  "type": "string"
+                },
+                "unit": {
+                  "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\".",
+                  "type": "string"
+                },
+                "unit_price_net": {
+                  "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\").",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT percentage (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "description",
+                "unit_price_net"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "our_reference": {
+            "type": "string"
+          },
+          "payment_terms_days": {
+            "type": "integer"
+          },
+          "receivable_account_code": {
+            "description": "Defaults to 1701 (Myyntisaamiset) or 1910.",
+            "type": "string"
+          },
+          "reference_format": {
+            "description": "Default: finnish (v4 virtual barcode); rf uses ISO 11649 (v5).",
+            "enum": [
+              "finnish",
+              "rf"
+            ],
+            "type": "string"
+          },
+          "reference_number": {
+            "description": "Optional explicit reference number (auto-generated if omitted).",
+            "type": "string"
+          },
+          "your_reference": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lines"
+        ],
+        "type": "object"
+      },
+      "name": "create_invoice_draft"
+    },
+    {
+      "description": "Discard and delete a mutable draft invoice. Finalized invoices cannot be deleted.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id"
+        ],
+        "type": "object"
+      },
+      "name": "delete_invoice_draft"
+    },
+    {
+      "description": "Compile a statutory Finnish report to a 100% offline Typst PDF file inside an --allow-dir root (refuses to overwrite existing files).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_date": {
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "type": "string"
+          },
+          "output_path": {
+            "description": "Destination .pdf file path inside an allowed directory (must not already exist).",
+            "type": "string"
+          },
+          "report_type": {
+            "enum": [
+              "paivakirja",
+              "paakirja",
+              "tuloslaskelma",
+              "tase",
+              "alv"
+            ],
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_type",
+          "output_path"
+        ],
+        "type": "object"
+      },
+      "name": "export_report_pdf"
+    },
+    {
+      "description": "Compile a Finnish invoice or credit note (with virtual barcode, vector Code 128C barcode, and EPC SEPA QR code) to an offline Typst PDF inside an --allow-dir root.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          },
+          "output_path": {
+            "description": "Destination .pdf file path inside an allowed directory (must not already exist).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id",
+          "output_path"
+        ],
+        "type": "object"
+      },
+      "name": "export_invoice_pdf"
+    },
+    {
+      "description": "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          },
+          "output_path": {
+            "description": "Destination .xml file path inside an allowed directory (must not already exist).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id",
+          "output_path"
+        ],
+        "type": "object"
+      },
+      "name": "export_invoice_finvoice"
+    },
+    {
+      "description": "Finalize a draft invoice (draft -> issued), render its offline PDF with Finnish barcode, and optionally stage or commit the MY sales voucher. Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "booking_mode": {
+            "description": "Default: stage",
+            "enum": [
+              "stage",
+              "commit",
+              "none"
+            ],
+            "type": "string"
+          },
+          "invoice_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id"
+        ],
+        "type": "object"
+      },
+      "name": "finalize_invoice"
+    },
+    {
+      "description": "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bank_account": {
+            "description": "Bank account code (default: 1910).",
+            "type": "string"
+          },
+          "create_voucher": {
+            "description": "Whether to commit the PA settlement voucher (default: true).",
+            "type": "boolean"
+          },
+          "invoice_id": {
+            "type": "string"
+          },
+          "paid_at": {
+            "description": "Payment date YYYY-MM-DD (defaults to today).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id"
+        ],
+        "type": "object"
+      },
+      "name": "record_invoice_payment"
+    },
+    {
+      "description": "Atomically validate and promote a pending staging voucher draft (and its staged receipts) into an immutable committed voucher in the statutory ledger. Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "commit_staged_voucher"
+    },
+    {
+      "description": "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed. Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "corrects_voucher_id": {
+            "description": "Optional original voucher ID if this is a correcting entry.",
+            "type": "string"
+          },
+          "description": {
+            "description": "Clear voucher description (selite).",
+            "type": "string"
+          },
+          "entry_date": {
+            "description": "Entry date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Active postable account code from tilikartta (e.g. \"1910\", \"3000\", \"4000\").",
+                  "type": "string"
+                },
+                "amount": {
+                  "description": "Positive EUR decimal string with up to 2 decimal places (e.g. \"100.00\").",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "debit",
+                    "credit"
+                  ],
+                  "type": "string"
+                },
+                "vat_amount": {
+                  "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side).",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT rate percent (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_code",
+                "side",
+                "amount"
+              ],
+              "type": "object"
+            },
+            "minItems": 2,
+            "type": "array"
+          },
+          "receipt_paths": {
+            "description": "Optional local PDF/JPEG/PNG receipt file paths inside an --allow-dir root to attach.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "receipts": {
+            "description": "Optional inline base64-encoded PDF/JPEG/PNG receipts to embed.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "content_base64": {
+                  "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded).",
+                  "type": "string"
+                },
+                "filename": {
+                  "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (e.g. \"kuitti-2026-03.pdf\").",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "description": "Optional MIME type override (inferred from filename if omitted).",
+                  "enum": [
+                    "application/pdf",
+                    "image/jpeg",
+                    "image/png"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "filename",
+                "content_base64"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "description": "Optional invoice/bank reference (viitenumero / RF).",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Voucher series code (e.g. MU, MY, OS, PA, KO).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_date",
+          "description",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "name": "commit_voucher"
+    },
+    {
+      "description": "Create and commit an explicit reversing/correcting voucher (korjaustosite) negating an existing committed voucher. Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "reversal_date": {
+            "description": "YYYY-MM-DD",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Default: KO (or the ledger's single series)",
+            "type": "string"
+          },
+          "voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "voucher_id",
+          "reversal_date"
+        ],
+        "type": "object"
+      },
+      "name": "reverse_voucher"
+    },
+    {
+      "description": "Switch the ledger between one ledger-wide voucher series (mode 'single', default for new ledgers) and several tositelajit (mode 'multi'). Affects only vouchers committed afterwards; existing vouchers are never renumbered. In single mode, voucher tools reject any other series (omit series_code to use the ledger-wide one). Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "single",
+              "multi"
+            ],
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Series code for single mode (default: MU). Ignored for multi.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "name": "set_voucher_series_mode"
+    },
+    {
+      "description": "Upload and embed a PDF, JPEG, or PNG receipt (kuitti) directly into the immutable SHA-256 receipt vault and link it to a committed voucher using either `filename` + `content_base64` or `file_path` (inside an --allow-dir root). Requires --allow-direct-commit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "content_base64": {
+            "description": "Base64-encoded PDF, JPEG, or PNG bytes (standard base64 or data:<mime>;base64,... URI; max 25 MiB decoded).",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "Optional path to a local PDF, JPEG, or PNG receipt file inside an --allow-dir root (use either file_path OR filename + content_base64).",
+            "type": "string"
+          },
+          "filename": {
+            "description": "Receipt filename with .pdf, .jpg/.jpeg, or .png extension (required with content_base64).",
+            "type": "string"
+          },
+          "mime_type": {
+            "description": "Optional MIME type (inferred from filename if omitted).",
+            "enum": [
+              "application/pdf",
+              "image/jpeg",
+              "image/png"
+            ],
+            "type": "string"
+          },
+          "voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "attach_receipt"
+    }
+  ]
+}

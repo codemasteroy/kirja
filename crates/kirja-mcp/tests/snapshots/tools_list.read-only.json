@@ -1,0 +1,418 @@
+{
+  "tools": [
+    {
+      "description": "Return organization metadata, fiscal years, voucher series, VAT period locks, voucher counts, pending staging draft count, and current MCP server permission mode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "get_ledger_overview"
+    },
+    {
+      "description": "List accounts from the ledger's Finnish chart of accounts (tilikartta), with optional search query and filters.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "account_type": {
+            "enum": [
+              "asset",
+              "liability",
+              "equity",
+              "revenue",
+              "expense"
+            ],
+            "type": "string"
+          },
+          "include_headings": {
+            "description": "Include non-postable structural headings (default: false).",
+            "type": "boolean"
+          },
+          "include_inactive": {
+            "description": "Include inactive accounts (default: false).",
+            "type": "boolean"
+          },
+          "search": {
+            "description": "Case-insensitive substring match against account code or name.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_accounts"
+    },
+    {
+      "description": "List configured Finnish VAT codes (ALV-koodit) with rates, directions, and VAT payable/receivable accounts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_inactive": {
+            "description": "Include inactive VAT codes (default: false).",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_vat_codes"
+    },
+    {
+      "description": "List committed immutable vouchers (tositteet) for a fiscal year, optionally filtered by date range, series, or search text.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Max vouchers to return (default: 100).",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "search": {
+            "description": "Case-insensitive match against description, reference, or display number.",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Filter by voucher series code (e.g. MY, OS, PA, MU).",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_vouchers"
+    },
+    {
+      "description": "Fetch a single committed voucher with all posting lines and attached SHA-256 receipt metadata.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "voucher_id": {
+            "description": "Voucher ID (e.g. v-...).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_voucher"
+    },
+    {
+      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "format": {
+            "description": "Output format (default: json).",
+            "enum": [
+              "json",
+              "text"
+            ],
+            "type": "string"
+          },
+          "report_type": {
+            "enum": [
+              "paivakirja",
+              "paakirja",
+              "tuloslaskelma",
+              "tase",
+              "alv"
+            ],
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_type"
+        ],
+        "type": "object"
+      },
+      "name": "get_report"
+    },
+    {
+      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "check_integrity"
+    },
+    {
+      "description": "Compute exact Decimal Finnish VAT splits (MidpointAwayFromZero to 2 decimal places) so you never approximate EUR amounts in floating point.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Monetary EUR string (e.g. \"125.50\" or \"125,50\").",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Whether 'amount' is VAT-inclusive (from_gross, default) or VAT-exclusive (from_net).",
+            "enum": [
+              "from_gross",
+              "from_net"
+            ],
+            "type": "string"
+          },
+          "vat_rate": {
+            "description": "VAT percentage (e.g. \"25.5\", \"13.5\", \"10\", \"0\").",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "vat_rate"
+        ],
+        "type": "object"
+      },
+      "name": "compute_vat"
+    },
+    {
+      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "corrects_voucher_id": {
+            "description": "Optional original voucher ID if this is a correcting entry.",
+            "type": "string"
+          },
+          "description": {
+            "description": "Clear voucher description (selite).",
+            "type": "string"
+          },
+          "entry_date": {
+            "description": "Entry date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "account_code": {
+                  "description": "Active postable account code from tilikartta (e.g. \"1910\", \"3000\", \"4000\").",
+                  "type": "string"
+                },
+                "amount": {
+                  "description": "Positive EUR decimal string with up to 2 decimal places (e.g. \"100.00\").",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "debit",
+                    "credit"
+                  ],
+                  "type": "string"
+                },
+                "vat_amount": {
+                  "description": "Optional EUR VAT amount (auto-computed from amount * vat_rate if omitted; negative on credit note / refund lines posted opposite to the VAT code's normal side).",
+                  "type": "string"
+                },
+                "vat_code": {
+                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"OSTO255\").",
+                  "type": "string"
+                },
+                "vat_rate": {
+                  "description": "Optional VAT rate percent (auto-filled from vat_code if omitted).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_code",
+                "side",
+                "amount"
+              ],
+              "type": "object"
+            },
+            "minItems": 2,
+            "type": "array"
+          },
+          "reference": {
+            "description": "Optional invoice/bank reference (viitenumero / RF).",
+            "type": "string"
+          },
+          "series_code": {
+            "description": "Voucher series code (e.g. MU, MY, OS, PA, KO).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_date",
+          "description",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "name": "validate_voucher"
+    },
+    {
+      "description": "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status and attached staged receipts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fiscal_year_id": {
+            "description": "Optional fiscal year ID filter.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Filter by draft status (default: pending).",
+            "enum": [
+              "pending",
+              "committed",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_staged_vouchers"
+    },
+    {
+      "description": "Fetch a single staging voucher draft with all lines, live validation status, and attached staged receipts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "staged_voucher_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "staged_voucher_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_staged_voucher"
+    },
+    {
+      "description": "Compute a valid Finnish domestic reference number (viitenumero, 7-3-1 check digit), ISO 11649 RF creditor reference (Mod-97), and optional 54-digit Finnish virtual barcode (v4/v5).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Optional EUR amount (e.g. \"125.50\") for virtual barcode.",
+            "type": "string"
+          },
+          "base": {
+            "description": "Numeric base string (3-19 digits, e.g. \"1001\").",
+            "type": "string"
+          },
+          "due_date": {
+            "description": "Optional due date (YYYY-MM-DD) for virtual barcode.",
+            "type": "string"
+          },
+          "format": {
+            "description": "Reference format for virtual barcode (default: finnish).",
+            "enum": [
+              "finnish",
+              "rf"
+            ],
+            "type": "string"
+          },
+          "iban": {
+            "description": "Optional Finnish IBAN (e.g. \"FI2112345600000785\") to compute the 54-digit virtual barcode.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "type": "object"
+      },
+      "name": "compute_finnish_reference"
+    },
+    {
+      "description": "List saved customer contacts (asiakkaat) stored in the ledger.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_contacts"
+    },
+    {
+      "description": "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fiscal_year_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "issued",
+              "paid",
+              "credited"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_invoices"
+    },
+    {
+      "description": "Fetch a single invoice with all line items, VAT breakdown, formatted Finnish/RF reference number, and 54-digit virtual barcode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invoice_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_invoice"
+    },
+    {
+      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "description": "Reference date YYYY-MM-DD (defaults to today).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_receivables_summary"
+    }
+  ]
+}

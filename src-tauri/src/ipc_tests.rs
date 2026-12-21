@@ -1,0 +1,765 @@
+//! Desktop commands driven through Tauri's IPC layer with the mock runtime.
+//!
+//! The requests use the same camelCase argument names that `ui/app.js` sends, so these
+//! tests catch frontend/backend drift as well as ledger and path-approval regressions.
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
+use tauri::webview::InvokeRequest;
+use tauri::{Manager, WebviewWindow};
+
+use super::{approve_read_path, approve_write_path, command_handler, AppState};
+
+const APP_JS: &str = include_str!("../ui/app.js");
+
+struct Harness {
+    _app: tauri::App<MockRuntime>,
+    webview: WebviewWindow<MockRuntime>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let app = mock_builder()
+            .manage(AppState::default())
+            .invoke_handler(command_handler())
+            .build(mock_context(noop_assets()))
+            .expect("build mock app");
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("build mock webview");
+        Self { _app: app, webview }
+    }
+
+    fn invoke(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+        let url = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        tauri::test::get_ipc_response(
+            &self.webview,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|b| b.deserialize::<Value>().unwrap())
+    }
+
+    #[track_caller]
+    fn ok(&self, cmd: &str, body: Value) -> Value {
+        self.invoke(cmd, body)
+            .unwrap_or_else(|e| panic!("{cmd} failed: {e}"))
+    }
+
+    #[track_caller]
+    fn err(&self, cmd: &str, body: Value) -> String {
+        match self.invoke(cmd, body) {
+            Ok(v) => panic!("{cmd} should have failed, returned {v}"),
+            Err(e) => e
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| e.to_string()),
+        }
+    }
+
+    /// What the native file dialogs do when the user picks a file.
+    fn approve_read(&self, path: &Path) {
+        approve_read_path(&self.webview.state::<AppState>(), path);
+    }
+
+    fn approve_write(&self, path: &Path) {
+        approve_write_path(&self.webview.state::<AppState>(), path, None);
+    }
+
+    /// Create a ledger the way the "new ledger" dialog does and return its fiscal year id.
+    fn create_ledger(&self, path: &Path) -> String {
+        self.approve_write(path);
+        let snap = self.ok(
+            "create_ledger",
+            json!({ "req": {
+                "path": path.display().to_string(),
+                "org_name": "IPC Testi Oy",
+                "business_id": "1234567-8",
+                "domicile": "Helsinki",
+                "template": "liikekirjuri",
+                "fy_name": "Tilikausi 2026",
+                "fy_start": "2026-01-01",
+                "fy_end": "2026-12-31"
+            }}),
+        );
+        snap["active_fiscal_year_id"]
+            .as_str()
+            .expect("snapshot has an active fiscal year")
+            .to_string()
+    }
+}
+
+fn draft(fy: &str, date: &str, desc: &str, amount: &str) -> Value {
+    json!({
+        "fiscal_year_id": fy,
+        "series_code": "MU",
+        "entry_date": date,
+        "description": desc,
+        "reference": null,
+        "corrects_voucher_id": null,
+        "lines": [
+            { "account_code": "4000", "side": "debit", "amount": amount,
+              "description": null, "vat_code": null, "vat_rate": null, "vat_amount": null },
+            { "account_code": "1910", "side": "credit", "amount": amount,
+              "description": null, "vat_code": null, "vat_rate": null, "vat_amount": null }
+        ]
+    })
+}
+
+fn voucher_count(h: &Harness) -> usize {
+    h.ok("get_ledger_snapshot", json!({}))["vouchers"]
+        .as_array()
+        .map(Vec::len)
+        .expect("snapshot lists vouchers")
+}
+
+// ---------------------------------------------------------------------------
+// UI ↔ backend contract
+// ---------------------------------------------------------------------------
+
+/// One `invoke(...)` call in app.js: the command(s) it can target and the top-level keys of
+/// its argument object.
+#[derive(Debug)]
+struct UiCall {
+    cmds: Vec<String>,
+    keys: Vec<String>,
+    line: usize,
+}
+
+/// Every `invoke(` call in app.js. Supported forms are `invoke("cmd")`,
+/// `invoke("cmd", { ... })` and `invoke(cond ? "a" : "b", { ... })`; anything else fails the
+/// test, so that no call escapes the contract check. The wrapper that forwards to
+/// `window.__TAURI__.core.invoke(cmd, args)` is the one known exception.
+fn ui_invoke_calls() -> Result<Vec<UiCall>, String> {
+    let mut calls = Vec::new();
+    let mut search_from = 0;
+    while let Some(pos) = APP_JS[search_from..].find("invoke(") {
+        let at = search_from + pos;
+        search_from = at + "invoke(".len();
+        let line = APP_JS[..at].matches('\n').count() + 1;
+        let before = &APP_JS[..at];
+        if before.ends_with("core.") {
+            continue; // the wrapper itself
+        }
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') {
+            continue; // another identifier ending in "invoke", e.g. `doInvoke(`
+        }
+        let rest = &APP_JS[search_from..];
+        // The command expression runs up to the first top-level `,` or `)`.
+        let end = rest
+            .find([',', ')'])
+            .ok_or_else(|| format!("app.js:{line}: unterminated invoke call"))?;
+        let cmd_expr = rest[..end].trim();
+        let cmds = command_names(cmd_expr).ok_or_else(|| {
+            format!("app.js:{line}: unsupported invoke target `{cmd_expr}`; use a string literal")
+        })?;
+        let after = &rest[end..];
+        let keys = if after.starts_with(')') {
+            Vec::new()
+        } else {
+            let args = after[1..].trim_start();
+            let obj = args.strip_prefix('{').ok_or_else(|| {
+                format!("app.js:{line}: invoke arguments must be an object literal")
+            })?;
+            top_level_keys(obj)
+        };
+        calls.push(UiCall { cmds, keys, line });
+    }
+    Ok(calls)
+}
+
+/// `"cmd"` or `cond ? "a" : "b"`.
+fn command_names(expr: &str) -> Option<Vec<String>> {
+    let literal = |s: &str| {
+        let s = s.trim();
+        let inner = s.strip_prefix('"')?.strip_suffix('"')?;
+        inner
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            .then(|| inner.to_string())
+    };
+    if let Some(name) = literal(expr) {
+        return Some(vec![name]);
+    }
+    let (_, branches) = expr.split_once('?')?;
+    let (a, b) = branches.split_once(':')?;
+    Some(vec![literal(a)?, literal(b)?])
+}
+
+/// Top-level property names of a JS object literal whose opening `{` was just consumed.
+/// Handles `key: value`, shorthand `key,` and nested braces/brackets/strings.
+fn top_level_keys(src: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut depth = 0usize;
+    let mut token = String::new();
+    let mut expecting_key = true;
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' | '`' => {
+                // Skip string literals.
+                while let Some(n) = chars.next() {
+                    if n == '\\' {
+                        chars.next();
+                    } else if n == c {
+                        break;
+                    }
+                }
+            }
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' if depth > 0 => depth -= 1,
+            '}' => {
+                if expecting_key && !token.is_empty() {
+                    keys.push(std::mem::take(&mut token));
+                }
+                break;
+            }
+            ':' if depth == 0 && expecting_key => {
+                keys.push(std::mem::take(&mut token));
+                expecting_key = false;
+            }
+            ',' if depth == 0 => {
+                if expecting_key && !token.is_empty() {
+                    keys.push(std::mem::take(&mut token));
+                }
+                token.clear();
+                expecting_key = true;
+            }
+            c if depth == 0 && expecting_key && (c.is_alphanumeric() || c == '_' || c == '$') => {
+                token.push(c)
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
+#[test]
+fn js_key_parser_handles_nested_and_shorthand_properties() {
+    let keys = top_level_keys(
+        r#" draftId: id, input: { a: 1, b: [1, { c: 2 }] }, receiptPaths, note: "x, y: z" });"#,
+    );
+    assert_eq!(keys, ["draftId", "input", "receiptPaths", "note"]);
+    assert_eq!(
+        command_names(r#""check_integrity""#).unwrap(),
+        ["check_integrity"]
+    );
+    assert_eq!(
+        command_names(r#"isEdit ? "update_account" : "create_account""#).unwrap(),
+        ["update_account", "create_account"]
+    );
+    assert!(command_names("cmd").is_none());
+    assert!(command_names("`get_${x}`").is_none());
+}
+
+/// A desktop command's IPC arguments, read from its Rust signature in lib.rs.
+#[derive(Debug)]
+struct CommandSig {
+    /// camelCase names, as Tauri expects them from JS (its default `rename_all`).
+    required: Vec<String>,
+    optional: Vec<String>,
+}
+
+const LIB_RS: &str = include_str!("lib.rs");
+
+fn snake_to_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for c in s.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Split on commas that are not inside `<>`, `()` or `[]`.
+fn split_top_level(src: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in src.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&src[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&src[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Signatures of every `#[tauri::command]` in lib.rs, by command name.
+fn command_signatures() -> std::collections::BTreeMap<String, CommandSig> {
+    let mut sigs = std::collections::BTreeMap::new();
+    for chunk in LIB_RS.split("#[tauri::command]").skip(1) {
+        let fn_at = chunk.find("fn ").expect("command without fn");
+        let after_fn = &chunk[fn_at + 3..];
+        let name_end = after_fn.find(['<', '(']).unwrap();
+        let name = after_fn[..name_end].trim().to_string();
+        let open = after_fn.find('(').unwrap();
+        let mut depth = 0;
+        let mut close = open;
+        for (i, c) in after_fn[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut sig = CommandSig {
+            required: Vec::new(),
+            optional: Vec::new(),
+        };
+        for param in split_top_level(&after_fn[open + 1..close]) {
+            let (pname, ty) = param.split_once(':').expect("typed parameter");
+            let ty = ty.trim();
+            let injected = [
+                "State<",
+                "AppHandle",
+                "tauri::WebviewWindow",
+                "WebviewWindow",
+                "tauri::Window",
+            ];
+            if injected.iter().any(|p| ty.starts_with(p)) {
+                continue; // supplied by Tauri, not by the UI
+            }
+            let key = snake_to_camel(pname.trim().trim_start_matches("mut "));
+            if ty.starts_with("Option<") {
+                sig.optional.push(key);
+            } else {
+                sig.required.push(key);
+            }
+        }
+        sigs.insert(name, sig);
+    }
+    sigs
+}
+
+/// Command names inside `generate_handler![...]` in `command_handler`.
+fn handler_command_names() -> Vec<String> {
+    let start =
+        LIB_RS.find("tauri::generate_handler![").unwrap() + "tauri::generate_handler![".len();
+    let end = start + LIB_RS[start..].find(']').unwrap();
+    split_top_level(&LIB_RS[start..end])
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn every_ui_invoke_targets_a_registered_command_with_its_required_arguments() {
+    let calls = ui_invoke_calls().unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        calls.len() > 50,
+        "found only {} invoke calls in app.js",
+        calls.len()
+    );
+    let sigs = command_signatures();
+    let registered = handler_command_names();
+    let mut problems = Vec::new();
+
+    for call in &calls {
+        for cmd in &call.cmds {
+            let at = format!("app.js:{} {cmd}", call.line);
+            if !registered.contains(cmd) {
+                problems.push(format!(
+                    "{at}: command is not registered in command_handler"
+                ));
+                continue;
+            }
+            let Some(sig) = sigs.get(cmd) else {
+                problems.push(format!("{at}: no #[tauri::command] fn found in lib.rs"));
+                continue;
+            };
+            for key in &sig.required {
+                if !call.keys.contains(key) {
+                    problems.push(format!("{at}: missing required argument `{key}`"));
+                }
+            }
+            for key in &call.keys {
+                if !sig.required.contains(key) && !sig.optional.contains(key) {
+                    problems.push(format!(
+                        "{at}: sends `{key}`, which the command does not take"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "UI/backend drift:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn parsed_command_list_matches_the_real_invoke_handler() {
+    // The static check above reads lib.rs as text; make sure that reading agrees with what
+    // Tauri actually registered. An empty body makes commands with a required argument fail
+    // before their body runs, so only those are probed.
+    let sigs = command_signatures();
+    let names = handler_command_names();
+    assert!(
+        names.len() > 50,
+        "parsed only {} handler names",
+        names.len()
+    );
+    let h = Harness::new();
+    for name in &names {
+        let sig = sigs
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: no #[tauri::command] fn"));
+        let Some(first) = sig.required.first() else {
+            continue;
+        };
+        let err = h.err(name, json!({}));
+        assert!(
+            err.contains("missing required key") && err.contains(first.as_str()),
+            "{name}: expected a missing `{first}` error, got {err}"
+        );
+    }
+    let err = h.err("definitely_not_a_command", json!({}));
+    assert!(err.contains("not found"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// Ledger behaviour through IPC
+// ---------------------------------------------------------------------------
+
+#[test]
+fn voucher_draft_and_reversal_lifecycle_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+
+    let v = h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Toimistotarvikkeet", "12.40"), "receiptPaths": [] }),
+    );
+    assert_eq!(v["voucher_number"], 1);
+
+    let staged = h.ok(
+        "save_staged_voucher",
+        json!({
+            "draftId": null,
+            "input": {
+                "fiscal_year_id": fy, "series_code": "MU", "entry_date": "2026-02-02",
+                "description": "Luonnos", "reference": null, "corrects_voucher_id": null,
+                "source": "desktop", "notes": null,
+                "lines": draft(&fy, "2026-02-02", "x", "5.00")["lines"]
+            },
+            "receiptPaths": []
+        }),
+    );
+    let staged_id = staged["id"].as_str().unwrap().to_string();
+    let committed = h.ok(
+        "commit_staged_voucher",
+        json!({ "stagedVoucherId": staged_id }),
+    );
+    assert_eq!(committed["voucher_number"], 2);
+
+    // A committed draft cannot be committed or deleted again.
+    h.err(
+        "commit_staged_voucher",
+        json!({ "stagedVoucherId": staged_id }),
+    );
+
+    let reversal = h.ok(
+        "reverse_voucher",
+        json!({ "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
+    );
+    assert_eq!(reversal["voucher_number"], 3);
+    assert_eq!(reversal["corrects_voucher_id"], v["id"]);
+
+    assert_eq!(voucher_count(&h), 3);
+    let integrity = h.ok("check_integrity", json!({}));
+    assert_eq!(integrity["ok"], true, "{integrity}");
+}
+
+#[test]
+fn unbalanced_and_out_of_period_vouchers_are_rejected_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+
+    let mut unbalanced = draft(&fy, "2026-02-01", "Väärin", "10.00");
+    unbalanced["lines"][1]["amount"] = json!("9.99");
+    h.err(
+        "commit_voucher",
+        json!({ "draft": unbalanced, "receiptPaths": [] }),
+    );
+
+    let mut single = draft(&fy, "2026-02-01", "Yksi rivi", "10.00");
+    single["lines"].as_array_mut().unwrap().pop();
+    h.err(
+        "commit_voucher",
+        json!({ "draft": single, "receiptPaths": [] }),
+    );
+
+    // Floats are not accepted for amounts, even from the UI.
+    let mut float = draft(&fy, "2026-02-01", "Float", "10.00");
+    float["lines"][0]["amount"] = json!(10.0);
+    float["lines"][1]["amount"] = json!(10.0);
+    h.err(
+        "commit_voucher",
+        json!({ "draft": float, "receiptPaths": [] }),
+    );
+
+    h.err(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2027-01-01", "Ensi vuonna", "10.00"), "receiptPaths": [] }),
+    );
+
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-01-10", "Tammikuu", "10.00"), "receiptPaths": [] }),
+    );
+    h.ok(
+        "lock_vat_period",
+        json!({ "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
+    );
+    h.err(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-01-20", "Lukittu", "10.00"), "receiptPaths": [] }),
+    );
+
+    h.ok("lock_fiscal_year", json!({ "fiscalYearId": fy }));
+    h.err(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-06-01", "Suljettu", "10.00"), "receiptPaths": [] }),
+    );
+
+    assert_eq!(voucher_count(&h), 1);
+}
+
+#[test]
+fn file_commands_require_a_path_picked_in_a_native_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+
+    // Creating a ledger at a path the save dialog did not return is refused.
+    let sneaky = dir.path().join("sneaky.kirja");
+    let e = h.err(
+        "create_ledger",
+        json!({ "req": {
+            "path": sneaky.display().to_string(), "org_name": "X", "business_id": null,
+            "domicile": null, "template": "liikekirjuri", "fy_name": "FY",
+            "fy_start": "2026-01-01", "fy_end": "2026-12-31"
+        }}),
+    );
+    assert!(e.contains("Selaa"), "{e}");
+    assert!(!sneaky.exists());
+
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+
+    // Reading files the user did not pick.
+    let csv = dir.path().join("tiliote.csv");
+    std::fs::write(&csv, "Päiväys;Summa\n01.02.2026;1,00\n").unwrap();
+    let csv_s = csv.display().to_string();
+    h.err(
+        "inspect_csv_statement",
+        json!({ "csvPath": csv_s, "delimiter": null, "hasHeader": null }),
+    );
+    h.err(
+        "open_ledger",
+        json!({ "path": dir.path().join("muu.kirja").display().to_string() }),
+    );
+    h.err(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Kuitti", "1.00"), "receiptPaths": [csv_s] }),
+    );
+    assert_eq!(
+        voucher_count(&h),
+        0,
+        "voucher committed with an unapproved receipt path"
+    );
+
+    // ... works once the dialog approved it.
+    h.approve_read(&csv);
+    h.ok(
+        "inspect_csv_statement",
+        json!({ "csvPath": csv_s, "delimiter": null, "hasHeader": null }),
+    );
+
+    // Writing files the user did not pick.
+    let out = dir.path().join("tase.pdf");
+    let export = json!({
+        "fiscalYearId": fy, "reportType": "tase", "startDate": null, "endDate": null,
+        "outputPath": out.display().to_string()
+    });
+    h.err("export_report_pdf", export.clone());
+    assert!(!out.exists());
+    h.approve_write(&out);
+    h.ok("export_report_pdf", export);
+    assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF-"));
+}
+
+#[test]
+fn commands_without_an_open_ledger_fail_cleanly() {
+    let h = Harness::new();
+    for (cmd, body) in [
+        ("get_ledger_snapshot", json!({})),
+        ("check_integrity", json!({})),
+        ("commit_all_staged_vouchers", json!({ "visibleIds": null })),
+        ("delete_staged_voucher", json!({ "stagedVoucherId": "x" })),
+    ] {
+        let e = h.err(cmd, body);
+        assert!(!e.is_empty(), "{cmd}: empty error");
+    }
+    assert!(h.ok("take_pending_open_path", json!({})).is_null());
+    assert_eq!(
+        h.ok("get_app_info", json!({}))["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Fixture for the Playwright UI tests (src-tauri/ui-tests)
+// ---------------------------------------------------------------------------
+
+/// Placeholder ids, paths and times so the fixture is the same on every run.
+fn normalize_fixture(value: &mut Value, ids: &mut Vec<String>, real_path: &str) {
+    match value {
+        Value::String(s) => *s = normalize_str(s, ids, real_path),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|v| normalize_fixture(v, ids, real_path)),
+        Value::Object(map) => {
+            // Some maps are keyed by id (voucher_receipts, staged_voucher_receipts).
+            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            for (k, mut v) in entries {
+                normalize_fixture(&mut v, ids, real_path);
+                map.insert(normalize_str(&k, ids, real_path), v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_str(s: &str, ids: &mut Vec<String>, real_path: &str) -> String {
+    if chrono::DateTime::parse_from_rfc3339(s).is_ok()
+        || chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").is_ok()
+    {
+        return "2026-03-01T09:00:00Z".to_string();
+    }
+    let mut out = s.replace(real_path, "/demo/Demo Oy.kirja");
+    // Replace every UUID inside the string (ids look like `fy-<uuid>`), numbered in order
+    // of first appearance.
+    let mut i = 0;
+    while i + 36 <= out.len() {
+        let window = out.get(i..i + 36);
+        match window {
+            Some(w) if is_uuid(w) => {
+                let w = w.to_string();
+                let n = ids.iter().position(|x| *x == w).unwrap_or_else(|| {
+                    ids.push(w.clone());
+                    ids.len() - 1
+                });
+                out.replace_range(i..i + 36, &format!("00000000-0000-4000-8000-{:012}", n + 1));
+                i += 36;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// A small demo ledger built through the same commands the UI uses. Descriptions include
+/// markup so the UI tests can check that ledger text is escaped, not rendered.
+fn demo_snapshot() -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.kirja");
+    let h = Harness::new();
+    let fy = h.create_ledger(&path);
+
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-01-15", "Toimistotarvikkeet", "12.40"), "receiptPaths": [] }),
+    );
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-03", "<img src=x onerror=\"window.__xss=1\">Pilvipalvelu", "251.00"), "receiptPaths": [] }),
+    );
+    h.ok(
+        "save_staged_voucher",
+        json!({
+            "draftId": null,
+            "input": {
+                "fiscal_year_id": fy, "series_code": "MU", "entry_date": "2026-02-20",
+                "description": "MCP-luonnos: <script>window.__xss=2</script>puhelinlasku",
+                "reference": null, "corrects_voucher_id": null,
+                "source": "mcp", "notes": "Ehdotettu tili 4000 <b>bold</b>",
+                "lines": draft(&fy, "2026-02-20", "x", "49.90")["lines"]
+            },
+            "receiptPaths": []
+        }),
+    );
+    let mut snap = h.ok("get_ledger_snapshot", json!({}));
+    // The backend computes receivables as of today's date.
+    snap["receivables"]["as_of"] = json!("2026-03-01");
+    let real = crate::normalize_dialog_path(&path).display().to_string();
+    normalize_fixture(&mut snap, &mut Vec::new(), &real);
+    snap
+}
+
+#[test]
+fn ui_test_fixture_matches_the_backend_snapshot() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui-tests/fixtures/snapshot.json");
+    let actual = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&demo_snapshot()).unwrap()
+    );
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+        std::fs::write(&fixture, &actual).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&fixture)
+        .expect("missing ui-tests/fixtures/snapshot.json")
+        .replace("\r\n", "\n");
+    assert!(
+        expected == actual,
+        "The UI test fixture no longer matches what get_ledger_snapshot returns.\n\
+         Run `UPDATE_SNAPSHOTS=1 cargo test -p kirja-desktop ui_test_fixture` and review the diff."
+    );
+}
