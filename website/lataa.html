@@ -76,7 +76,7 @@
     <section class="page-head">
       <div class="container">
         <h1>Lataa kirja macOS:lle, Windowsille tai Linuxille</h1>
-        <p>Asenna ilmainen kirjanpito-ohjelma ja aloita kirjaaminen. Ei taustapalveluita, ei tiliä, ei telemetriaa.</p>
+        <p>Ohjelma on ilmainen. Tiliä ei tarvita, eikä se lähetä tietoja mihinkään.</p>
       </div>
     </section>
     <section class="section" id="lataa">
@@ -84,7 +84,7 @@
         <div class="release-bar">
           <div class="release-meta">
             <span class="version-badge" id="release-tag">GitHub Releases</span>
-            <span id="release-summary">Valmiit binäärit rakennetaan automaattisesti GitHub Actionsilla ja tarkistetaan SHA-256-tiivisteillä.</span>
+            <span id="release-summary">Asennuspaketit ja niiden tarkistussummat ovat GitHubin julkaisusivulla.</span>
           </div>
           <a class="btn btn-sm" id="checksums-link" href="https://github.com/codemasteroy/kirja/releases/latest" target="_blank" rel="noopener">
             <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#audit"></use></svg>Julkaisut &amp; SHA256SUMS.txt
@@ -244,11 +244,11 @@ kirja import-csv yritys.kirja \
 kirja import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
 kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create</code></pre>
 
-          <pre class="cli-panel" id="cli-panel-reports" role="tabpanel" aria-labelledby="cli-tab-reports" hidden><code><span class="cli-comment"># Lukitse ALV-kausi ja tarkista kaikki Kirjanpitolain invariantit + SHA-256-kuitit</span>
+          <pre class="cli-panel" id="cli-panel-reports" role="tabpanel" aria-labelledby="cli-tab-reports" hidden><code><span class="cli-comment"># Lukitse ALV-kausi ja tarkista kirjanpito ja kuitit</span>
 kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
 kirja check yritys.kirja
 
-<span class="cli-comment"># Luo offline Typst-PDF-raportit, CSV tai koko tilintarkastuspaketti (.zip)</span>
+<span class="cli-comment"># Tee raportit PDF:nä tai CSV:nä, tai koko tilintarkastuspaketti (.zip)</span>
 kirja report yritys.kirja --type tuloslaskelma --format pdf --output tuloslaskelma.pdf
 kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
 kirja export-audit yritys.kirja --output tilintarkastus-2026.zip</code></pre>
@@ -261,7 +261,7 @@ kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml
 kirja invoice receivables yritys.kirja
 kirja invoice pay yritys.kirja --id inv-... --bank-account 1910
 
-<span class="cli-comment"># Laske kotimainen viite, RF-viite, 54-numeroinen virtuaaliviivakoodi ja EPC SEPA QR offline</span>
+<span class="cli-comment"># Laske kotimainen viite, RF-viite, 54-numeroinen virtuaaliviivakoodi ja EPC SEPA QR</span>
 kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH</code></pre>
         </div>
 
@@ -329,6 +329,6 @@ kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-
     </div>
   </footer>
 
-  <script src="app.js?v=20261217a" defer></script>
+  <script src="app.js?v=20261221a" defer></script>
 </body>
 </html>

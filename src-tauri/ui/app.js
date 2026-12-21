@@ -167,7 +167,7 @@ function renderAboutDialog(info) {
   if ($("about-meta-version")) $("about-meta-version").textContent = versionText;
   if ($("about-meta-schema")) {
     $("about-meta-schema").textContent = info?.schema_version
-      ? `v${info.schema_version} · SQLite WAL`
+      ? `v${info.schema_version}`
       : "—";
   }
   if ($("about-meta-license")) {
@@ -357,7 +357,7 @@ async function exportReceipt(meta) {
       outputPath: dest,
     });
     showToast(
-      `Kuitti '${res.filename}' tallennettu (${formatByteSize(res.byte_size)}, SHA-256 varmennettu).`
+      `Kuitti '${res.filename}' tallennettu (${formatByteSize(res.byte_size)}).`
     );
   } catch (err) {
     showToast(String(err), true);
@@ -1808,7 +1808,6 @@ function renderJournal() {
                   <span class="receipt-kind">${escapeHtml(receiptKindLabel(r.mime_type))}</span>
                   <strong>${escapeHtml(r.filename)}</strong>
                   <span class="muted" style="margin:0;">${formatByteSize(r.byte_size)}</span>
-                  <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
                 </div>
                 <div class="btn-group">
                   <button type="button" class="btn btn-ghost btn-sm btn-preview-receipt" data-ridx="${idx}">Esikatsele</button>
@@ -1895,7 +1894,7 @@ function renderJournal() {
         });
         if (!picked) return;
         const meta = await invoke("attach_receipt_file", { voucherId: id, filePath: picked });
-        showToast(`Kuitti '${meta.filename}' liitetty (SHA-256: ${meta.sha256_hex.slice(0, 12)}…).`);
+        showToast(`Kuitti '${meta.filename}' liitetty.`);
         applySnapshot(await invoke("get_ledger_snapshot"));
       } catch (err) {
         showToast(String(err), true);
@@ -2006,7 +2005,7 @@ function renderDrafts() {
 
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
-          <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length}) — siirretään kuittiholviin hyväksynnässä</div>
+          <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length})</div>
           ${receipts
             .map(
               (r, idx) => `<div class="receipt-row">
@@ -2014,7 +2013,6 @@ function renderDrafts() {
                   <span class="receipt-kind">${escapeHtml(receiptKindLabel(r.mime_type))}</span>
                   <strong>${escapeHtml(r.filename)}</strong>
                   <span class="muted" style="margin:0;">${formatByteSize(r.byte_size)}</span>
-                  <span class="receipt-hash" title="SHA-256: ${escapeHtml(r.sha256_hex)}">SHA-256: ${escapeHtml(r.sha256_hex.slice(0, 12))}…</span>
                 </div>
                 <div class="btn-group">
                   <button type="button" class="btn btn-ghost btn-sm btn-preview-staged-receipt" data-ridx="${idx}">Esikatsele</button>
@@ -2137,7 +2135,7 @@ function renderMcpAllowedDirs() {
     empty.style.margin = "0";
     empty.style.fontSize = "12px";
     empty.textContent =
-      "Ei paikallisia kansioita — kuitit voi ladata suoraan MCP:llä (base64).";
+      "Ei sallittuja kansioita. Avustaja voi silti lähettää kuitit suoraan.";
     box.appendChild(empty);
     return;
   }
@@ -2829,7 +2827,7 @@ $("btn-export-pdf").addEventListener("click", async () => {
       endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
       outputPath,
     });
-    showToast(`Typst PDF tallennettu: ${res.output_path} (${res.byte_size} tavua).`);
+    showToast(`PDF tallennettu: ${res.output_path} (${res.byte_size} tavua).`);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -4076,7 +4074,7 @@ $("btn-run-check").addEventListener("click", async () => {
   try {
     const rep = await invoke("check_integrity");
     $("audit-result").innerHTML = rep.ok
-      ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta, ${Number(rep.receipts_checked)} kuittia, ${Number(rep.triggers_verified)} SQLite-muuttumattomuustriggeriä varmennettu.`
+      ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta ja ${Number(rep.receipts_checked)} kuittia tarkistettu, ei poikkeamia.`
       : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
   } catch (err) {
     showToast(String(err), true);
@@ -4575,7 +4573,7 @@ function renderInvoices() {
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
 
-    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna offline PDF (Code 128C + EPC SEPA QR)">PDF</button>`;
+    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna lasku PDF:nä">PDF</button>`;
     actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-xml" title="Vie Finvoice 3.0 XML -verkkolasku">XML</button>`;
     if (inv.virtual_barcode) {
       actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-copy-bc" title="Kopioi 54-numeroinen virtuaaliviivakoodi">Viivakoodi</button>`;

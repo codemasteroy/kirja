@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-21
+
+### Changed
+- **Desktop Wording:** Messages, tooltips and the About dialog describe what the app does instead of how it is built. Mentions of SQLite, triggers, Typst, base64 and "offline" are gone, and the integrity check reports how many vouchers and receipts it checked. Receipt rows in Päiväkirja and Luonnokset no longer show a shortened SHA-256; the full checksum is still in the receipt preview.
+- **Desktop Layout:** A valid draft's "Valmis kirjattavaksi" status is plain text instead of a green badge. The totals in the account view, the About dialog and the invoice editor sit under a ruled line instead of in filled boxes, and dialogs no longer blur the window behind them.
+- **Website Wording:** The website explains features in terms of bookkeeping instead of implementation details, and the technical details link to the architecture document. Decorative tag lines under screenshots, repeated formula lines and icons in front of feature headings are removed.
+
 ## [0.9.4] - 2026-12-21
 
 ### Added
