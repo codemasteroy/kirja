@@ -169,7 +169,7 @@
           month: "long",
           day: "numeric",
         });
-        summaryEl.textContent = `Julkaistu ${date}. Sisältää valmiit binäärit sekä SHA-256-tarkistussummat.`;
+        summaryEl.textContent = `Julkaistu ${date}. Mukana asennuspaketit ja tarkistussummat.`;
       }
 
       const ALLOWED_REPO_PREFIX = `https://github.com/${REPO}/`;

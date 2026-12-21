@@ -115,7 +115,7 @@
             <span id="drafts-badge" class="nav-badge hidden">0</span>
             <span class="nav-key" aria-hidden="true">F8</span>
           </button>
-          <button class="nav-item" data-view="invoices" title="Laskutus &amp; viivakoodi (F9)">
+          <button class="nav-item" data-view="invoices" title="Laskutus (F9)">
             <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16l3-2 3 2 3-2 3 2 3-2V8z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="14" y2="13"/></svg>
             <span class="nav-label">Laskutus</span>
             <span id="invoices-badge" class="nav-badge hidden">0</span>
@@ -363,7 +363,7 @@
           <div class="view-header">
             <div class="view-title-block">
               <h1>Raportit</h1>
-              <p class="view-subtitle">Lakisääteiset tulosteet ja ALV-laskelma — 100 % offline Typst PDF.</p>
+              <p class="view-subtitle">Lakisääteiset raportit ja ALV-laskelma.</p>
             </div>
           </div>
           <div class="card">
@@ -593,7 +593,7 @@
           <div class="import-pane" data-import-pane="camt">
             <div class="card">
               <h2>CAMT.053 XML -tiliote</h2>
-              <p class="muted">Tukee suomalaisten pankkien ISO 20022 CAMT.053 -tiliotteita (IBAN, viitenumerot, CRDT/DBIT).</p>
+              <p class="muted">Suomalaisten pankkien XML-tiliote (ISO 20022). Viitenumerot luetaan tiliotteelta.</p>
               <label>
                 CAMT.053 XML -polku
                 <div class="input-with-btn">
@@ -622,7 +622,7 @@
           <div class="import-pane" data-import-pane="tlk">
             <div class="card tlk-setup-card">
               <h2>1. Valitse vanha Tappio .tlk -tiedosto</h2>
-              <p class="muted tlk-setup-lead">Lukee Windows-1252-koodatut S-lausemuotoiset Tappio-tilikaudet ja avaa kaikki tapahtumat tarkistustaulukkoon ennen kirjausta — mitään ei ohiteta hiljaisesti.</p>
+              <p class="muted tlk-setup-lead">Kaikki tapahtumat näytetään tarkistettaviksi ennen tuontia.</p>
               <div class="tlk-setup-fields">
                 <label>
                   Lähdetiedosto (.tlk)
@@ -723,13 +723,13 @@
             <button type="button" class="btn btn-primary" id="btn-run-check">Suorita eheystarkistus</button>
           </div>
           <div id="audit-result" class="card">
-            <p class="muted" style="margin: 0;">Tarkistaa SQLite-eheyden, muuttumattomuustriggerit, nollasummavaatimuksen, aukottoman tositenumeroinnin ja kuittien SHA-256-tiivisteet.</p>
+            <p class="muted" style="margin: 0;">Tarkistaa, että tositteet täsmäävät, numerointi on aukoton, kirjattujen tositteiden muutosesto on käytössä ja kuitit ovat ennallaan.</p>
           </div>
 
           <div class="grid-2" style="margin-top: 16px;">
             <div class="card">
               <h2>Lukitse ALV-verokausi</h2>
-              <p class="muted">Lukitulle ALV-kaudelle ei voi enää tehdä kirjauksia (varmistettu SQLite-triggerillä).</p>
+              <p class="muted">Lukitulle ALV-kaudelle ei voi enää tehdä kirjauksia.</p>
               <div class="form-row">
                 <label>Alku <input type="text" id="lock-vat-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
                 <label>Loppu <input type="text" id="lock-vat-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" /></label>
@@ -767,7 +767,7 @@
               <div>
                 <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille</h2>
                 <p class="muted" style="margin: 0;">
-                  Paikallinen <code>stdio</code>-palvelin (Claude Desktop, Cursor, T3 Code). Oletustilassa AI lukee tarkkoja <code>Decimal</code>-raportteja ja luo luonnoksia tänne — varsinainen kirjanpito pysyy muuttumattomana hyväksyntään asti.
+                  AI-avustaja (esim. Claude Desktop, Cursor, T3 Code) voi lukea kirjanpitoa ja luoda luonnoksia tänne. Oletustilassa mitään ei kirjata ennen kuin hyväksyt luonnoksen.
                 </p>
               </div>
             </div>
@@ -794,7 +794,7 @@
             <div class="receipt-draft-bar" style="margin-top: 10px;">
               <button type="button" class="btn btn-ghost btn-sm" id="btn-mcp-add-allow-dir">+ Sallittu kansio (--allow-dir)</button>
               <div id="mcp-allow-dirs-chips" class="receipt-chips">
-                <span class="muted" style="margin: 0; font-size: 12px;">Ei paikallisia kansioita — kuitit voi ladata suoraan MCP:llä (base64).</span>
+                <span class="muted" style="margin: 0; font-size: 12px;">Ei sallittuja kansioita. Avustaja voi silti lähettää kuitit suoraan.</span>
               </div>
             </div>
             <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
@@ -806,7 +806,7 @@
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
               <h1>Laskutus</h1>
-              <p class="view-subtitle">Suomalaiset laskut viitenumerolla, virtuaaliviivakoodilla (Code 128C), EPC SEPA QR -koodilla, offline PDF:llä ja Finvoice 3.0 XML -viennillä.</p>
+              <p class="view-subtitle">Myyntilaskut, maksusuoritukset ja avoimet saatavat.</p>
             </div>
             <div class="btn-group" style="flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary" id="btn-open-contacts">Asiakkaat</button>
@@ -816,7 +816,7 @@
           </div>
 
           <div id="inv-iban-warning" class="draft-edit-banner hidden" style="margin-bottom: 14px;">
-            <span>Myyjän IBAN-tilinumeroa ei ole vielä asetettu — lisää IBAN saadaksesi virtuaaliviivakoodin ja skannattavan Code 128C -viivakoodin laskuille.</span>
+            <span>Yrityksen IBAN puuttuu. Ilman sitä laskuihin ei tule virtuaaliviivakoodia.</span>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-warn-open-billing">Aseta IBAN…</button>
           </div>
 
@@ -1029,7 +1029,7 @@
                   </tr>
                 </thead>
                 <tbody id="inv-list-body">
-                  <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella. Luo ensimmäinen lasku painikkeesta &ldquo;+ Uusi lasku&rdquo;.</td></tr>
+                  <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1220,7 +1220,7 @@
   <dialog id="billing-dialog" class="modal">
     <form method="dialog" id="billing-form">
       <h2>Yrityksen laskutustiedot (IBAN &amp; osoite)</h2>
-      <p class="muted">Tiedot tulostetaan laskujen myyjäosioon ja tilisiirtolomakkeelle. Suomalainen IBAN mahdollistaa 54-numeroisen virtuaaliviivakoodin ja Code 128C -viivakoodin.</p>
+      <p class="muted">Tiedot tulostetaan laskujen myyjäosioon ja tilisiirtolomakkeelle. Suomalaisella IBANilla laskuun tulee myös virtuaaliviivakoodi.</p>
       <div class="modal-grid-2">
         <label>
           Yrityksen / organisaation nimi
@@ -1329,7 +1329,7 @@
       <h2 style="margin: 0;">Tallennetut asiakkaat</h2>
       <button type="button" class="btn btn-secondary btn-sm" id="contacts-close">Sulje</button>
     </div>
-    <form id="contact-add-form" class="card" style="margin-bottom: 12px; padding: 12px;">
+    <form id="contact-add-form" class="contact-add-form">
       <div class="csv-card-head" style="margin-bottom: 8px;">
         <strong id="ct-form-title" style="font-size: 13px;">Lisää uusi asiakas</strong>
         <button type="button" class="btn btn-ghost btn-sm hidden" id="ct-cancel-edit">Peruuta muokkaus</button>
@@ -1383,7 +1383,7 @@
         </label>
         <label class="checkbox-row" style="margin-bottom: 8px;">
           <input type="radio" name="fin-booking" value="commit" />
-          <span><strong>Kirjaa pysyvä MY-tosite heti</strong> + arkistoi lasku-PDF SHA-256-holviin</span>
+          <span><strong>Kirjaa pysyvä MY-tosite heti</strong> ja liitä lasku-PDF tositteeseen</span>
         </label>
         <label class="checkbox-row">
           <input type="radio" name="fin-booking" value="none" />
@@ -1447,7 +1447,7 @@
         <strong id="about-meta-version" class="mono-val">—</strong>
       </div>
       <div class="about-meta-card">
-        <span class="about-meta-label">Tietokantakaavio</span>
+        <span class="about-meta-label">Tiedostomuoto</span>
         <strong id="about-meta-schema" class="mono-val">—</strong>
       </div>
       <div class="about-meta-card">
@@ -1458,7 +1458,6 @@
 
     <div class="about-releases-head">
       <h3>Julkaisutiedot</h3>
-      <span class="muted about-offline-note">Sisällytetty sovellukseen (100 % offline)</span>
     </div>
     <div id="about-releases-list" class="about-releases-list"></div>
   </dialog>

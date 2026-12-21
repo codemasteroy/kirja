@@ -83,9 +83,9 @@
       <div class="container">
         <div class="features-grid">
           <article class="feature-card" id="tilikartat">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#accounts"></use></svg><span>Valmiit suomalaiset tilikartat &amp; ALV-koodit</span></h2>
+            <h2>Valmiit suomalaiset tilikartat &amp; ALV-koodit</h2>
             <p>
-              Aloita sekunneissa upotetuilla suomalaisilla tilikartoilla ja ajantasaisilla arvonlisäverokannoilla.
+              Uusi kirjanpito alkaa valmiilla suomalaisella tilikartalla ja voimassa olevilla ALV-kannoilla.
               Tarkastele tilikohtaisia saldoja ja kirjauksia suoraan <code>F4</code> Tilikartasta juoksevalla saldolla,
               ja avaa uudet tilikaudet samaan tiedostoon automaattisella tilinavauksella
               sekä edellisen tilikauden tuloksen siirrolla.
@@ -103,7 +103,7 @@
           </article>
 
           <article class="feature-card" id="tuonti">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#import"></use></svg><span>Pankkitiliotteet &amp; Tappio-siirtymä</span></h2>
+            <h2>Pankkitiliotteet &amp; Tappio-siirtymä</h2>
             <p>
               Tuo minkä tahansa suomalaisen pankin CSV-tiliote (UTF-8 / Windows-1252 ja erottimen automaattitunnistus),
               muokkaa tilit ja ALV esikatselutaulukossa ennen kirjausta — tai tuo suoraan ISO&nbsp;20022 <code>CAMT.053</code> XML
@@ -121,9 +121,9 @@
           </article>
 
           <article class="feature-card" id="raportit">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#reports"></use></svg><span>Kirjanpidon raportit &amp; tilintarkastuspaketti</span></h2>
+            <h2>Kirjanpidon raportit &amp; tilintarkastuspaketti</h2>
             <p>
-              Tuota raportit yhdellä klikkauksella: offline Typst-PDF, Excel-yhteensopiva CSV,
+              Raportit saa PDF:nä, Excel-yhteensopivana CSV:nä,
               JSON/TXT, yksittäisen tositteen PDF sekä valmis <code>.zip</code>-tilintarkastuspaketti kuitteineen ja tarkistussummineen.
               Virallinen tilinpäätös vaatii yleensä lisäksi liitetiedot, jotka teet itse.
               <em>ALV-laskelma</em> vähentää hyvityslaskujen arvonlisäveron oikein, ja jokaisen tositteen tietokanta-ID
@@ -147,40 +147,40 @@
           </article>
 
           <article class="feature-card" id="kuittiholvi">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#lock"></use></svg><span>SHA-256-kuittiholvi &amp; kausilukot</span></h2>
+            <h2>Kuitit &amp; kausilukot</h2>
             <p>
               Liitä alkuperäiset PDF-, JPEG- ja PNG-kuitit jo tositetta syöttäessä tai jälkikäteen Päiväkirjasta,
-              esikatsele niitä suoraan sovelluksessa ja pura levylle SHA-256-varmennettuna. Lukitse ALV-kaudet ja tilikaudet peruuttamattomasti.
+              esikatsele niitä sovelluksessa ja tallenna ne tarvittaessa levylle. Kuitti tallentuu kirjanpitotiedostoon tarkistussumman kanssa, joten muutos siihen huomataan. Lukitse ALV-kaudet ja tilikaudet peruuttamattomasti.
             </p>
             <ul class="pill-list">
               <li>Upotetut PDF/JPEG/PNG-kuitit</li>
-              <li>Esikatselu &amp; SHA-256-vienti</li>
+              <li>Kuitin esikatselu ja tallennus</li>
               <li>ALV-kausilukitus</li>
               <li>Tilikauden sulkeminen</li>
             </ul>
           </article>
 
           <article class="feature-card" id="luonnokset">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#drafts"></use></svg><span>Tositeluonnokset &amp; tarkistusjono</span></h2>
+            <h2>Tositeluonnokset &amp; tarkistusjono</h2>
             <p>
               Tallenna keskeneräiset tai AI-avustajan ehdottamat viennit muokattavina <em>tositeluonnoksina</em>
               (<code>F8</code>) varsinaisen muuttumattoman kirjanpidon ulkopuolelle. Esikatsele ja liitä luonnoskuitit,
-              muokkaa vientejä syötössä (<code>F2</code>) ja hyväksy valmiit luonnokset atomisesti pysyvään kirjanpitoon.
+              muokkaa vientejä syötössä (<code>F2</code>) ja hyväksy valmiit luonnokset kirjanpitoon.
             </p>
             <ul class="pill-list">
               <li>F8 Luonnokset</li>
               <li>Muokattava ennen kirjausta</li>
-              <li>Luonnoskuitit → SHA-256-holvi</li>
+              <li>Luonnoksen kuitti siirtyy tositteelle</li>
             </ul>
             <a class="feature-link" href="/ai">Tekoäly-avustajat ja MCP →</a>
           </article>
 
           <article class="feature-card" id="laskutus">
-            <h2><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#invoices"></use></svg><span>Suomalainen laskutus, viivakoodi &amp; myyntireskontra</span></h2>
+            <h2>Suomalainen laskutus, viivakoodi &amp; myyntireskontra</h2>
             <p>
               Luo suomalaisia laskuja ja hyvityslaskuja (<code>F9</code>) automaattisella kotimaisella
               viitenumerolla tai ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
-              offline Typst-PDF:llä, joka noudattaa Finanssialan <em>Tilisiirto</em>-lomaketta (Code&nbsp;128C + <strong>EPC SEPA QR</strong>), sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskuviennillä.
+              PDF-laskulla, joka noudattaa Finanssialan <em>Tilisiirto</em>-lomaketta (Code&nbsp;128C + <strong>EPC SEPA QR</strong>), sekä <strong>Finvoice 3.0 XML</strong> -verkkolaskuviennillä.
               Laskun voi laatia suomeksi, englanniksi tai ruotsiksi, ja pankin nimi tunnistetaan IBANista automaattisesti.
               Hallitse muokattavia asiakastietoja, seuraa avoimia ja erääntyneitä saatavia sekä kuittaa maksut automaattisesti tiliotteelta.
               Tarkista ennen lähettämistä, että laskulla on kaikki arvonlisäverolain vaatimat tiedot, kuten ostajan nimi ja osoite: kirja ei estä puutteellisen laskun viimeistelyä.
@@ -190,7 +190,7 @@
               <li>Code 128C &amp; EPC SEPA QR</li>
               <li>Finvoice 3.0 XML</li>
               <li>Suomi · English · Svenska</li>
-              <li>Offline Typst lasku-PDF</li>
+              <li>Lasku-PDF</li>
               <li>Myyntireskontra &amp; ikäjakauma</li>
               <li>Automaattinen tiliotetäsmäytys</li>
             </ul>
@@ -206,9 +206,9 @@
 
         <div class="shortcuts-band" id="pikanappaimet" aria-label="Työpöytäsovelluksen pikanäppäimet">
           <div>
-            <h2>Näppäimistölähtöinen Tappio-työnkulku</h2>
+            <h2>Pikanäppäimet</h2>
             <p>
-              Tauri v2 -työpöytäsovellus on suunniteltu nopeaan tositteiden kirjaamiseen ilman turhaa hiirellä klikkailua.
+              Näkymät vaihtuvat funktionäppäimillä kuten Tappiossa, ja tositteen voi syöttää ja tallentaa koskematta hiireen.
             </p>
           </div>
           <div class="shortcuts-grid">
@@ -232,22 +232,22 @@
       <div class="container">
         <div class="section-head">
           <h2>Takeet tarkemmin</h2>
-          <p>Jokainen invariantti varmistetaan sekä <code>kirja-core</code>-ydinkirjastossa että suoraan SQLite-tietokantatasolla.</p>
+          <p>Säännöt tarkistetaan sekä sovelluksessa että kirjanpitotiedostossa itsessään. Toteutus on kuvattu <a href="https://github.com/codemasteroy/kirja/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">arkkitehtuuridokumentissa</a>.</p>
         </div>
 
         <div class="invariants-grid">
           <article class="invariant-card">
             <h3>Tarkka desimaaliaritmetiikka</h3>
             <p>
-              Kaikki rahamäärät, ALV-perusteet, verokannat ja saldot lasketaan <code>rust_decimal::Decimal</code>-tyypillä.
-              Liukulukuja (<code>f32</code>/<code>f64</code>) ei käytetä koskaan, ja eurot tallennetaan kanonisena tekstinä
-              kahden desimaalin tarkkuudella (<code>MidpointAwayFromZero</code>).
+              Rahamäärät, ALV-perusteet, verokannat ja saldot lasketaan tarkkoina desimaalilukuina, joten senttejä ei katoa
+              pyöristysvirheisiin. Eurot tallennetaan kahden desimaalin tarkkuudella, ja puolikas sentti pyöristetään
+              poispäin nollasta.
             </p>
             <div class="invariant-formula">100,00 € × 25,5 % = 25,50 €</div>
           </article>
 
           <article class="invariant-card">
-            <h3>Kahdenkertaisen kirjanpidon takuu</h3>
+            <h3>Debet ja kredit täsmäävät</h3>
             <p>
               Jokaisella kirjatulla tositteella on vähintään kaksi vientiriviä, aidosti positiiviset rivisummat,
               aktiiviset kirjattavat tilit ja päiväys avoimella tilikaudella sekä avoimella ALV-kaudella.
@@ -257,33 +257,28 @@
           </article>
 
           <article class="invariant-card">
-            <h3>Kirjausketjun muuttumattomuusvaatimus</h3>
+            <h3>Kirjattu tosite ei muutu</h3>
             <p>
-              20 kirjanpidon SQLite-triggeriä (+ 5 laskutuksen muuttumattomuustriggeriä, <code>BEFORE UPDATE</code> / <code>BEFORE DELETE</code> / <code>BEFORE INSERT</code>) estävät kirjattujen tositteiden,
-              vientirivien, kuittien, viimeisteltyjen laskujen ja lukittujen kausien muokkaamisen tai poistamisen. Korjaukset tehdään aina uudella
+              Kirjanpitotiedosto itse hylkää kirjattujen tositteiden, vientirivien, kuittien, viimeisteltyjen laskujen ja
+              lukittujen kausien muokkaukset ja poistot, vaikka niitä yrittäisi sovelluksen ohi. Korjaukset tehdään aina uudella
               <em>korjaustositteella</em> tai hyvityslaskulla, ja tositenumerointi on aukoton (<code>1, 2, …, N</code>).
             </p>
-            <div class="invariant-formula">Kirjattu tosite ei muutu</div>
           </article>
 
           <article class="invariant-card">
             <h3>Koko kirjanpito yhdessä <code>.kirja</code>-tiedostossa</h3>
             <p>
-              Yrityksen tiedot, tilikartta, useat tilikaudet, tositteet, ALV-lukot ja SHA-256-tarkistetut PDF-, JPEG- ja
-              PNG-kuitit säilyvät yhdessä siirrettävässä SQLite-tiedostossa (<code>WAL</code>, <code>foreign_keys = ON</code>,
-              <code>synchronous = FULL</code>). Varmuuskopiointi onnistuu kopioimalla yksi tiedosto — ja Tarkistus (<code>F7</code>)
-              tarkistaa koko ketjun, triggerit ja kuittien tiivisteet milloin tahansa.
+              Yrityksen tiedot, tilikartta, useat tilikaudet, tositteet, ALV-lukot ja PDF-, JPEG- ja PNG-kuitit ovat yhdessä
+              tiedostossa. Varmuuskopioksi riittää tiedoston kopiointi. Tarkistus (<code>F7</code>) käy läpi numeroinnin,
+              täsmäyksen ja kuittien tarkistussummat milloin tahansa.
             </p>
-            <div class="invariant-formula">yritys.kirja → tilikartta + tilikaudet + tositteet + SHA-256-kuitit</div>
           </article>
 
           <article class="invariant-card">
-            <h3>100&nbsp;% offline Typst-raportit</h3>
+            <h3>Raportit ilman verkkoyhteyttä</h3>
             <p>
-              Sisäänrakennettu <code>typst</code>-ladontamoottori ja upotetut fontit tuottavat siistit, arkistointikelpoiset
-              PDF-raportit ilman verkkoyhteyttä, selainta tai ulkoisia apuohjelmia.
+              PDF-raportit ja -laskut tehdään sovelluksessa itsessään. Verkkoyhteyttä, selainta tai muita ohjelmia ei tarvita.
             </p>
-            <div class="invariant-formula">F5 Raportit → Vie PDF</div>
           </article>
         </div>
       </div>
@@ -315,8 +310,8 @@
                 Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat
                 suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla (7-3-1-tarkistusnumero) tai
                 ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
-                offline Typst-PDF:llä (skannattava Code&nbsp;128C -viivakoodi + <strong>EPC SEPA QR</strong> -koodi)
-                sekä offline <strong>Finvoice 3.0 XML</strong> -verkkolaskutiedostoina. Kun asiakas maksaa laskun,
+                PDF-laskuina (skannattava Code&nbsp;128C -viivakoodi + <strong>EPC SEPA QR</strong> -koodi)
+                sekä <strong>Finvoice 3.0 XML</strong> -verkkolaskutiedostoina. Kun asiakas maksaa laskun,
                 pankin CSV- tai CAMT.053-tiliote täsmäyttää viitenumeron automaattisesti avoimeen laskuun ja kuittaa
                 myyntisaamisen (<code>1701</code>) maksetuksi. Lasku-PDF:n voi tuottaa suomeksi, englanniksi tai ruotsiksi.
               </p>
@@ -346,7 +341,7 @@
       <div class="container">
         <div class="cta-band">
           <div>
-            <h2>Valmis kokeilemaan?</h2>
+            <h2>Kokeile kirjaa</h2>
             <p>Lataa työpöytäsovellus ilmaiseksi macOS:lle, Windowsille tai Linuxille.</p>
           </div>
           <div class="btn-row">
@@ -411,6 +406,6 @@
     </div>
   </footer>
 
-  <script src="app.js?v=20261217a" defer></script>
+  <script src="app.js?v=20261221a" defer></script>
 </body>
 </html>

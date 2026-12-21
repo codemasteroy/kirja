@@ -93,10 +93,10 @@
           <article class="feature-card" id="mcp-palvelin">
             <h2>Paikallinen MCP-palvelin AI-avustajille</h2>
             <p>
-              Sisäänrakennettu 100&nbsp;% paikallinen <code>stdio</code> MCP-palvelin toimii sekä CLI:ssä (<code>kirja mcp</code>)
-              että työpöytäsovelluksessa (<code>kirja-desktop mcp</code>). Oletustilassa varsinainen kirjanpito on
-              vain luku -tilassa: avustaja lukee tarkat <code>Decimal</code>-raportit, laskee ALV:t ja luo ehdotuksia
-              luonnoksiin — ja valmiin JSON-asetuksen voi kopioida yhdellä klikkauksella <code>F8</code>-näkymästä.
+              MCP-palvelin toimii omalla koneellasi, ja sen voi käynnistää komentoriviltä (<code>kirja mcp</code>)
+              tai työpöytäsovelluksesta (<code>kirja-desktop mcp</code>). Oletuksena avustaja ei voi muuttaa kirjanpitoa:
+              se lukee raportit, laskee ALV:t ja tekee ehdotuksia luonnoksiin. Avustajan asetukset kopioit
+              <code>F8</code>-näkymästä.
             </p>
             <ul class="pill-list">
               <li>Claude Desktop / Cursor / T3 Code</li>
@@ -138,17 +138,17 @@
         </div>
         <div class="features-grid">
           <article class="feature-card">
-            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#audit"></use></svg><span>Oletus (suositeltu)</span></h3>
-            <p>Muuttumaton kirjanpito on vain luku -tilassa. Avustaja lukee <code>Decimal</code>-raportit, laskee ALV:t ja luo <strong>tositeluonnoksia</strong> sekä liittää kuitit base64-muodossa.</p>
+            <h3>Oletus (suositeltu)</h3>
+            <p>Muuttumaton kirjanpito on vain luku -tilassa. Avustaja lukee raportit, laskee ALV:t, tekee <strong>tositeluonnoksia</strong> ja liittää niihin kuitteja.</p>
           </article>
 
           <article class="feature-card">
-            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#folder"></use></svg><span><code>--allow-dir &lt;KANSIO&gt;</code></span></h3>
+            <h3><code>--allow-dir &lt;KANSIO&gt;</code></h3>
             <p>Valinnainen, toistettava rajaus: antaa MCP:lle pääsyn vain nimettyihin kansioihin kuittien lukemiseen, tiliotteiden esikatseluun sekä raporttien, laskujen ja Finvoice-tiedostojen vientiin.</p>
           </article>
 
           <article class="feature-card">
-            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=20261217a#eye"></use></svg><span><code>--read-only</code></span></h3>
+            <h3><code>--read-only</code></h3>
             <p>Täysin vain luku: luonnokset, asiakastiedot, kuittien lataus ja tiedostoviennit on poistettu käytöstä.</p>
           </article>
 
@@ -216,10 +216,9 @@ claude plugin install kirja@kirja \
             <summary>Miten paikallinen MCP-palvelin toimii turvallisesti Kirjanpitolain kanssa?</summary>
             <div class="faq-body">
               <p>
-                MCP-palvelin (<code>kirja mcp</code> / <code>kirja-desktop mcp</code>) toimii täysin paikallisesti
-                <code>stdio</code>-putken yli ilman pilvipalvelua. Oletustilassa muuttumaton kirjanpito on AI-avustajalle
-                vain luku -tilassa: avustaja voi lukea tarkkoja <code>Decimal</code>-raportteja, laskea ALV-erittelyt
-                (<code>compute_vat</code>) ja ehdottaa kirjauksia sekä kuitteja erilliseen <strong>tositeluonnokset</strong>-tauluun.
+                MCP-palvelin (<code>kirja mcp</code> / <code>kirja-desktop mcp</code>) toimii omalla koneellasi
+                ilman pilvipalvelua. Oletuksena avustaja ei voi muuttaa kirjanpitoa: se voi lukea raportteja, laskea
+                ALV-erittelyjä ja ehdottaa kirjauksia ja kuitteja <strong>tositeluonnoksina</strong>.
                 Ihminen tarkistaa ja hyväksyy luonnokset työpöytäsovelluksen <code>F8</code>-näkymässä tai komennolla
                 <code>kirja draft commit</code>. Tarvittaessa palvelimen voi rajata täysin vain luku -tilaan
                 (<code>--read-only</code>), eivätkä pysyvät kausilukot ole koskaan avoimina MCP:n kautta. Valmiit <em>kuittien kirjaus</em>- ja
@@ -316,6 +315,6 @@ claude plugin install kirja@kirja \
     </div>
   </footer>
 
-  <script src="app.js?v=20261217a" defer></script>
+  <script src="app.js?v=20261221a" defer></script>
 </body>
 </html>
