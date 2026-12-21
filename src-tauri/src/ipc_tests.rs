@@ -130,37 +130,73 @@ fn voucher_count(h: &Harness) -> usize {
 // UI ↔ backend contract
 // ---------------------------------------------------------------------------
 
-/// One `invoke("cmd", { ... })` call in app.js and the top-level keys of its argument
-/// object. `keys` is `None` when the arguments are not an object literal.
+/// One `invoke(...)` call in app.js: the command(s) it can target and the top-level keys of
+/// its argument object.
 #[derive(Debug)]
 struct UiCall {
-    cmd: String,
-    keys: Option<Vec<String>>,
+    cmds: Vec<String>,
+    keys: Vec<String>,
     line: usize,
 }
 
-fn ui_invoke_calls() -> Vec<UiCall> {
+/// Every `invoke(` call in app.js. Supported forms are `invoke("cmd")`,
+/// `invoke("cmd", { ... })` and `invoke(cond ? "a" : "b", { ... })`; anything else fails the
+/// test, so that no call escapes the contract check. The wrapper that forwards to
+/// `window.__TAURI__.core.invoke(cmd, args)` is the one known exception.
+fn ui_invoke_calls() -> Result<Vec<UiCall>, String> {
     let mut calls = Vec::new();
-    let mut rest = APP_JS;
-    let mut offset = 0;
-    while let Some(pos) = rest.find("invoke(\"") {
-        let start = pos + "invoke(\"".len();
-        let tail = &rest[start..];
-        let Some(end) = tail.find('"') else { break };
-        let cmd = tail[..end].to_string();
-        let line = APP_JS[..offset + start].matches('\n').count() + 1;
-        let after = tail[end + 1..].trim_start();
-        let keys = if let Some(args) = after.strip_prefix(',') {
-            let args = args.trim_start();
-            args.strip_prefix('{').map(top_level_keys)
+    let mut search_from = 0;
+    while let Some(pos) = APP_JS[search_from..].find("invoke(") {
+        let at = search_from + pos;
+        search_from = at + "invoke(".len();
+        let line = APP_JS[..at].matches('\n').count() + 1;
+        let before = &APP_JS[..at];
+        if before.ends_with("core.") {
+            continue; // the wrapper itself
+        }
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') {
+            continue; // another identifier ending in "invoke", e.g. `doInvoke(`
+        }
+        let rest = &APP_JS[search_from..];
+        // The command expression runs up to the first top-level `,` or `)`.
+        let end = rest
+            .find([',', ')'])
+            .ok_or_else(|| format!("app.js:{line}: unterminated invoke call"))?;
+        let cmd_expr = rest[..end].trim();
+        let cmds = command_names(cmd_expr).ok_or_else(|| {
+            format!("app.js:{line}: unsupported invoke target `{cmd_expr}`; use a string literal")
+        })?;
+        let after = &rest[end..];
+        let keys = if after.starts_with(')') {
+            Vec::new()
         } else {
-            Some(Vec::new()) // `invoke("cmd")` sends no arguments
+            let args = after[1..].trim_start();
+            let obj = args.strip_prefix('{').ok_or_else(|| {
+                format!("app.js:{line}: invoke arguments must be an object literal")
+            })?;
+            top_level_keys(obj)
         };
-        calls.push(UiCall { cmd, keys, line });
-        offset += start + end;
-        rest = &APP_JS[offset..];
+        calls.push(UiCall { cmds, keys, line });
     }
-    calls
+    Ok(calls)
+}
+
+/// `"cmd"` or `cond ? "a" : "b"`.
+fn command_names(expr: &str) -> Option<Vec<String>> {
+    let literal = |s: &str| {
+        let s = s.trim();
+        let inner = s.strip_prefix('"')?.strip_suffix('"')?;
+        inner
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            .then(|| inner.to_string())
+    };
+    if let Some(name) = literal(expr) {
+        return Some(vec![name]);
+    }
+    let (_, branches) = expr.split_once('?')?;
+    let (a, b) = branches.split_once(':')?;
+    Some(vec![literal(a)?, literal(b)?])
 }
 
 /// Top-level property names of a JS object literal whose opening `{` was just consumed.
@@ -217,50 +253,168 @@ fn js_key_parser_handles_nested_and_shorthand_properties() {
         r#" draftId: id, input: { a: 1, b: [1, { c: 2 }] }, receiptPaths, note: "x, y: z" });"#,
     );
     assert_eq!(keys, ["draftId", "input", "receiptPaths", "note"]);
+    assert_eq!(
+        command_names(r#""check_integrity""#).unwrap(),
+        ["check_integrity"]
+    );
+    assert_eq!(
+        command_names(r#"isEdit ? "update_account" : "create_account""#).unwrap(),
+        ["update_account", "create_account"]
+    );
+    assert!(command_names("cmd").is_none());
+    assert!(command_names("`get_${x}`").is_none());
+}
+
+/// A desktop command's IPC arguments, read from its Rust signature in lib.rs.
+#[derive(Debug)]
+struct CommandSig {
+    /// camelCase names, as Tauri expects them from JS (its default `rename_all`).
+    required: Vec<String>,
+    optional: Vec<String>,
+}
+
+const LIB_RS: &str = include_str!("lib.rs");
+
+fn snake_to_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for c in s.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Split on commas that are not inside `<>`, `()` or `[]`.
+fn split_top_level(src: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in src.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&src[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&src[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Signatures of every `#[tauri::command]` in lib.rs, by command name.
+fn command_signatures() -> std::collections::BTreeMap<String, CommandSig> {
+    let mut sigs = std::collections::BTreeMap::new();
+    for chunk in LIB_RS.split("#[tauri::command]").skip(1) {
+        let fn_at = chunk.find("fn ").expect("command without fn");
+        let after_fn = &chunk[fn_at + 3..];
+        let name_end = after_fn.find(['<', '(']).unwrap();
+        let name = after_fn[..name_end].trim().to_string();
+        let open = after_fn.find('(').unwrap();
+        let mut depth = 0;
+        let mut close = open;
+        for (i, c) in after_fn[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut sig = CommandSig {
+            required: Vec::new(),
+            optional: Vec::new(),
+        };
+        for param in split_top_level(&after_fn[open + 1..close]) {
+            let (pname, ty) = param.split_once(':').expect("typed parameter");
+            let ty = ty.trim();
+            let injected = [
+                "State<",
+                "AppHandle",
+                "tauri::WebviewWindow",
+                "WebviewWindow",
+                "tauri::Window",
+            ];
+            if injected.iter().any(|p| ty.starts_with(p)) {
+                continue; // supplied by Tauri, not by the UI
+            }
+            let key = snake_to_camel(pname.trim().trim_start_matches("mut "));
+            if ty.starts_with("Option<") {
+                sig.optional.push(key);
+            } else {
+                sig.required.push(key);
+            }
+        }
+        sigs.insert(name, sig);
+    }
+    sigs
+}
+
+/// Command names inside `generate_handler![...]` in `command_handler`.
+fn handler_command_names() -> Vec<String> {
+    let start =
+        LIB_RS.find("tauri::generate_handler![").unwrap() + "tauri::generate_handler![".len();
+    let end = start + LIB_RS[start..].find(']').unwrap();
+    split_top_level(&LIB_RS[start..end])
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 #[test]
 fn every_ui_invoke_targets_a_registered_command_with_its_required_arguments() {
-    let calls = ui_invoke_calls();
+    let calls = ui_invoke_calls().unwrap_or_else(|e| panic!("{e}"));
     assert!(
         calls.len() > 50,
         "found only {} invoke calls in app.js",
         calls.len()
     );
-    let h = Harness::new();
+    let sigs = command_signatures();
+    let registered = handler_command_names();
     let mut problems = Vec::new();
 
     for call in &calls {
-        // Null for every key the UI sends: Tauri checks for missing keys before it checks
-        // types, so a required argument the UI forgets shows up as "missing required key"
-        // while the command body never runs. Dialog commands get no keys at all, so they
-        // fail on a missing `title` instead of opening a dialog.
-        let dialog = matches!(
-            call.cmd.as_str(),
-            "pick_open_file" | "pick_save_file" | "pick_directory" | "ask_confirm"
-        );
-        let body = match (&call.keys, dialog) {
-            (Some(keys), false) => {
-                Value::Object(keys.iter().map(|k| (k.clone(), Value::Null)).collect())
+        for cmd in &call.cmds {
+            let at = format!("app.js:{} {cmd}", call.line);
+            if !registered.contains(cmd) {
+                problems.push(format!(
+                    "{at}: command is not registered in command_handler"
+                ));
+                continue;
             }
-            _ => json!({}),
-        };
-        let err = match h.invoke(&call.cmd, body) {
-            Ok(_) => continue,
-            Err(e) => e.to_string(),
-        };
-        if err.contains("not found") || err.contains("unknown command") {
-            problems.push(format!(
-                "app.js:{} invokes unregistered '{}'",
-                call.line, call.cmd
-            ));
-        } else if err.contains("missing required key") && !dialog && call.keys.is_some() {
-            problems.push(format!("app.js:{} {}: {err}", call.line, call.cmd));
-        } else if dialog && !err.contains("missing required key") {
-            problems.push(format!(
-                "app.js:{} {}: unexpected {err}",
-                call.line, call.cmd
-            ));
+            let Some(sig) = sigs.get(cmd) else {
+                problems.push(format!("{at}: no #[tauri::command] fn found in lib.rs"));
+                continue;
+            };
+            for key in &sig.required {
+                if !call.keys.contains(key) {
+                    problems.push(format!("{at}: missing required argument `{key}`"));
+                }
+            }
+            for key in &call.keys {
+                if !sig.required.contains(key) && !sig.optional.contains(key) {
+                    problems.push(format!(
+                        "{at}: sends `{key}`, which the command does not take"
+                    ));
+                }
+            }
         }
     }
     assert!(
@@ -268,6 +422,36 @@ fn every_ui_invoke_targets_a_registered_command_with_its_required_arguments() {
         "UI/backend drift:\n{}",
         problems.join("\n")
     );
+}
+
+#[test]
+fn parsed_command_list_matches_the_real_invoke_handler() {
+    // The static check above reads lib.rs as text; make sure that reading agrees with what
+    // Tauri actually registered. An empty body makes commands with a required argument fail
+    // before their body runs, so only those are probed.
+    let sigs = command_signatures();
+    let names = handler_command_names();
+    assert!(
+        names.len() > 50,
+        "parsed only {} handler names",
+        names.len()
+    );
+    let h = Harness::new();
+    for name in &names {
+        let sig = sigs
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: no #[tauri::command] fn"));
+        let Some(first) = sig.required.first() else {
+            continue;
+        };
+        let err = h.err(name, json!({}));
+        assert!(
+            err.contains("missing required key") && err.contains(first.as_str()),
+            "{name}: expected a missing `{first}` error, got {err}"
+        );
+    }
+    let err = h.err("definitely_not_a_command", json!({}));
+    assert!(err.contains("not found"), "{err}");
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +735,8 @@ fn demo_snapshot() -> Value {
         }),
     );
     let mut snap = h.ok("get_ledger_snapshot", json!({}));
+    // The backend computes receivables as of today's date.
+    snap["receivables"]["as_of"] = json!("2026-03-01");
     let real = crate::normalize_dialog_path(&path).display().to_string();
     normalize_fixture(&mut snap, &mut Vec::new(), &real);
     snap

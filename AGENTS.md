@@ -66,7 +66,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p kirja-cli -- --help
 
 # 5. UI tests (when src-tauri/ui changes; needs Node.js)
-(cd src-tauri/ui-tests && npm ci --ignore-scripts && npx playwright test)
+(cd src-tauri/ui-tests && npm ci --ignore-scripts && npx playwright install chromium webkit && npx playwright test)
 ```
 
 Contract snapshots fail on purpose when a public interface changes. If the change is intended, regenerate them with `UPDATE_SNAPSHOTS=1` and review the diff:

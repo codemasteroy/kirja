@@ -106,26 +106,48 @@ fn junk_in_every_parameter_of_every_tool_never_panics() {
 fn malformed_json_rpc_messages_get_errors_not_panics() {
     let fx = Fixture::new();
     let mut server = fx.server(Mode::Staging);
-    let cases = [
+    // Requests with an id that are malformed must get a JSON-RPC error for that id.
+    let bad_requests = [
         json!({ "jsonrpc": "2.0", "id": 1 }),
-        json!({ "jsonrpc": "2.0", "id": 1, "method": 42 }),
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "no/such/method" }),
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }),
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": 7 } }),
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": "file:///etc/passwd" } }),
-        json!({ "jsonrpc": "2.0", "id": { "weird": true }, "method": "ping" }),
-        json!([]),
-        json!("tools/list"),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": 42 }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "no/such/method" }),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call" }),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": 7 } }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": { "uri": "file:///etc/passwd" } }),
     ];
-    for msg in cases {
-        let resp = server.handle_message(msg.clone());
-        if let Some(resp) = resp {
+    for msg in bad_requests {
+        let resp = server
+            .handle_message(msg.clone())
+            .unwrap_or_else(|| panic!("{msg}: no response to a request with an id"));
+        assert!(
+            resp.get("error").is_some(),
+            "{msg}: expected an error, got {resp}"
+        );
+        assert!(
+            resp.get("result").is_none(),
+            "{msg}: error response also has a result: {resp}"
+        );
+        assert_eq!(resp["id"], msg["id"], "{msg}: error for the wrong id");
+    }
+
+    // An unusual but valid id is echoed back unchanged.
+    let weird_id = json!({ "weird": true });
+    let resp = server
+        .handle_message(json!({ "jsonrpc": "2.0", "id": weird_id, "method": "ping" }))
+        .expect("ping must be answered");
+    assert_eq!(resp["id"], weird_id);
+    assert_eq!(resp["result"], json!({}));
+
+    // Messages that are not objects carry no id: they may be dropped, but never succeed.
+    for msg in [json!([]), json!("tools/list"), json!(42)] {
+        if let Some(resp) = server.handle_message(msg.clone()) {
             assert!(
-                resp.get("result").is_some() || resp.get("error").is_some(),
-                "{msg}: malformed response {resp}"
+                resp.get("error").is_some(),
+                "{msg}: expected an error, got {resp}"
             );
         }
     }
+
     // Notifications (no id) must not be answered, even for unknown methods.
     assert!(server
         .handle_message(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
