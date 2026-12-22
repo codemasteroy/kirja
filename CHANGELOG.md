@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.9.6] - 2026-12-21
 
 ### Added
+- **Website and README, AI assistants:** The AI page and README explain how to connect kirja's MCP server to Claude, OpenAI Codex (the ChatGPT app only supports remote servers), Gemini CLI, Cursor, VS Code and local models in LM Studio, and say that AI is optional, that the assistant and model are the user's choice, and where the data goes. The front page FAQ is rewritten for bookkeepers instead of developers, and both the FAQ and the README now say that kirja is developed with AI assistance (Claude Code) and how the accounting rules are kept independent of it.
 - **Developer Onboarding:** `ONBOARDING.md` covers setup, a first walkthrough, where code lives and the pull request steps. `crates/kirja-mcp`, `crates/kirja-storage` and `src-tauri` have their own `AGENTS.md` with the rules for those areas, and each `AGENTS.md` has a `CLAUDE.md` that imports it for Claude Code. `AGENTS.md` now lists `cargo fmt --all -- --check`, which CI already runs.
 
 ### Changed

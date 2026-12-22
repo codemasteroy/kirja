@@ -336,7 +336,7 @@
           </div>
           <div>
             <dt><a href="/ai">Tekoälyavustaja, joka vain ehdottaa</a></dt>
-            <dd>Paikallinen MCP-palvelin ja Claude-lisäosa tekevät kuiteista tositeluonnoksia ja tarkistavat ALV-kauden. Oletuksena mitään ei kirjata ilman hyväksyntääsi.</dd>
+            <dd>Vapaaehtoinen. Paikallisen MCP-palvelimen kautta Claude, ChatGPT:n Codex, Gemini tai omalla koneella toimiva malli tekee kuiteista tositeluonnoksia ja tarkistaa ALV-kauden. Oletuksena mitään ei kirjata ilman hyväksyntääsi.</dd>
           </div>
         </dl>
 
@@ -374,16 +374,45 @@
       <section class="section" id="ukk">
         <div class="section-head">
           <h2>Usein kysyttyä</h2>
-          <p>Lisää vastauksia: <a href="/ominaisuudet#ukk">pankkituonti, laskutus ja ALV</a> sekä <a href="/ai#ukk">tekoäly ja yksityisyys</a>.</p>
+          <p>Lisää vastauksia: <a href="/ominaisuudet#ukk">pankkituonti, laskutus ja ALV</a> sekä <a href="/ai#ukk">tekoäly</a>.</p>
         </div>
         <div class="faq-list">
           <details class="faq-item" open>
-            <summary>Miten kirja täyttää Kirjanpitolain (1336/1997) vaatimukset?</summary>
+            <summary>Kelpaako kirja lakisääteiseen kirjanpitoon?</summary>
             <div class="faq-body">
               <p>
-                Tosite kirjataan vain, jos debet ja kredit täsmäävät. Tositenumerointi on aukoton, ja kirjattua tositetta
-                ei voi muuttaa eikä poistaa, ei edes sovelluksen ohi suoraan tiedostoon. Virheet oikaistaan uudella
-                korjaustositteella. Jokaiselle kuitille tallennetaan tarkistussumma, josta jälkikäteinen muutos huomataan.
+                kirja on tehty Kirjanpitolain (1336/1997) vaatimusten mukaan: kirjattua tositetta ei voi muuttaa eikä
+                poistaa, tositenumerot juoksevat aukottomasti, ja virheet korjataan uudella korjaustositteella. Ohjelma tuottaa
+                päiväkirjan, pääkirjan, tuloslaskelman, taseen ja ALV-laskelman sekä tilintarkastajalle annettavan aineiston.
+              </p>
+              <p>
+                Mikään viranomainen ei ole sertifioinut kirjaa, eikä se lähetä ilmoituksia OmaVeroon tai PRH:lle. Vastuu
+                kirjanpidosta on aina yhteisöllä ja kirjanpitäjällä.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Maksaako kirja jotain?</summary>
+            <div class="faq-body">
+              <p>
+                Ei. kirja on ilmainen ja avointa lähdekoodia (MIT- tai Apache-2.0-lisenssi), myös yritys- ja yhdistyskäytössä.
+                Tiliä, kuukausimaksua tai maksullista versiota ei ole.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Missä kirjanpitoni on, ja miten varmuuskopioin sen?</summary>
+            <div class="faq-body">
+              <p>
+                Koko kirjanpito kuitteineen on yhdessä <code>.kirja</code>-tiedostossa omalla koneellasi. Mitään ei lähetetä
+                pilvipalveluun, eikä ohjelma ole riippuvainen kenenkään palvelimesta. Kirjanpitoaineisto on säilytettävä
+                6–10 vuotta, ja avoimessa tiedostomuodossa se onnistuu ilman palveluntarjoajaa.
+              </p>
+              <p>
+                Varmuuskopioi tiedosto kuten muutkin tärkeät tiedostot, esimerkiksi ulkoiselle levylle tai salattuun
+                varmuuskopiopalveluun. Älä pidä tiedostoa auki kahdella koneella yhtä aikaa.
               </p>
             </div>
           </details>
@@ -392,39 +421,36 @@
             <summary>Voinko siirtää vanhan Tappio-kirjanpitoni kirjaan?</summary>
             <div class="faq-body">
               <p>
-                Kyllä. Sisäänrakennettu <code>.tlk</code>-tuonti lukee vanhat Windows-1252-koodatut Tappio-tiedostot
-                (myös Tappio 0.22:n tilikartat). Ääkköset ja €-merkit säilyvät, ja summat siirtyvät sentilleen
-                uuteen <code>.kirja</code>-tiedostoon.
-              </p>
-              <p>
-                Ennen kirjausta <code>F6</code>-esikatselutaulukossa (tai <code>kirja import-tlk --preview</code>) näet jokaisen tapahtuman
-                ja sille tulevan tositenumeron, ja voit muokata vientirivejä. Tositteet järjestetään oletuksena päiväyksen mukaan,
-                jotta numerointi pysyy aukottomana. Tyhjät ja nollasummaiset tositteet tuodaan sellaisinaan, ja virheelliset
-                (yksirivinen, epätasapainoinen tai tilikauden ulkopuolinen) ohjataan <code>F8</code>-luonnoksiin.
-                Tuonnin lopuksi saat raportin ohitetuista ja varoitusta aiheuttaneista tapahtumista.
+                Kyllä. kirja lukee Tappion <code>.tlk</code>-tiedostot ääkkösineen ja sentilleen. Ennen kirjausta näet jokaisen
+                tapahtuman ja voit korjata vientejä. Ongelmalliset tapahtumat siirtyvät luonnoksiksi tarkistettaviksi.
+                <a href="/tappio-kirjanpito">Siirtyminen Tappiosta</a>.
               </p>
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>Miksi kirja ei ole pilvipalvelu?</summary>
+            <summary>Tarvitsenko tekoälyä?</summary>
             <div class="faq-body">
               <p>
-                Kirjanpitoaineistoa on lain mukaan säilytettävä vähintään 6–10 vuotta. Kun koko aineisto kuitteineen
-                on yhdessä avoimen muodon <code>.kirja</code>-tiedostossa omalla koneellasi, et ole riippuvainen
-                yhdenkään SaaS-toimittajan hinnoittelusta, käyttökatkoista tai tiedon vientirajoituksista.
-                Varmuuskopiointi onnistuu tavallisella tiedostokopiolla tai synkronoinnilla (esim. salattu varmuuskopio tai Git/NAS).
+                Et. kirja toimii kokonaan ilman tekoälyä. Jos haluat, voit yhdistää siihen valitsemasi avustajan (esimerkiksi
+                Claude, ChatGPT:n Codex, Gemini tai omalla koneella toimiva malli), joka tekee kuiteista tositeluonnoksia.
+                Luonnokset menevät kirjanpitoon vasta, kun hyväksyt ne. <a href="/ai">Tekoäly ja MCP</a>.
               </p>
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>Mikä lisenssi kirjalla on ja maksaako sen käyttö?</summary>
+            <summary>Miten kirja on tehty?</summary>
             <div class="faq-body">
               <p>
-                <strong>kirja</strong> on täysin ilmainen ja avoimen lähdekoodin ohjelmisto, kaksoislisensoitu
-                <strong>MIT</strong>- ja <strong>Apache-2.0</strong>-lisensseillä. Voit käyttää sitä vapaasti
-                sekä henkilökohtaisessa että kaupallisessa kirjanpidossa.
+                kirja on kehitetty tekoälyn avulla: suuri osa koodista, testeistä ja tekstistä on kirjoitettu Claude Coden kanssa.
+                Kehittäjä päättää, mitä tehdään, ja tarkistaa muutokset ennen julkaisua.
+              </p>
+              <p>
+                Kirjanpidon perussäännöt eivät ole tekoälyn varassa. Täsmäävät tositteet, aukoton numerointi ja kirjattujen
+                tositteiden muuttumattomuus on varmistettu sekä ohjelmassa että tietokannassa, ja jokainen muutos ajetaan laajan
+                automaattisen testauksen läpi. Koko lähdekoodi ja kehityshistoria ovat avoimesti
+                <a href="https://github.com/codemasteroy/kirja" target="_blank" rel="noopener">GitHubissa</a>.
               </p>
             </div>
           </details>
