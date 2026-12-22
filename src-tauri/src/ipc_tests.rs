@@ -804,3 +804,96 @@ fn ui_test_fixture_matches_the_backend_snapshot() {
          Run `UPDATE_SNAPSHOTS=1 cargo test -p kirja-desktop ui_test_fixture` and review the diff."
     );
 }
+
+// ---------------------------------------------------------------------------
+// Backend for the website screenshots (src-tauri/ui-tests/screenshots)
+// ---------------------------------------------------------------------------
+
+/// Serves the real desktop commands over HTTP on 127.0.0.1 for the screenshot script, with
+/// the demo ledger from `ui-tests/screenshots/demo-ledger.mjs` open. Runs until the process
+/// is killed. Only for `npm run screenshots`, never part of the normal test run:
+///
+/// ```sh
+/// KIRJA_SCREENSHOT_DIR=/path/to/demo cargo test -p kirja-desktop --lib screenshot_backend -- --ignored --nocapture
+/// ```
+///
+/// Paths in the demo folder are shown in the app as [`SCREENSHOT_HOME`], and the test binary
+/// as an installed app, so the screenshots do not show where they were taken.
+#[test]
+#[ignore = "serves the screenshot backend until killed; run by ui-tests/screenshots"]
+fn screenshot_backend() {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let Some(dir) = std::env::var_os("KIRJA_SCREENSHOT_DIR") else {
+        eprintln!("KIRJA_SCREENSHOT_DIR is not set");
+        return;
+    };
+    let dir = std::fs::canonicalize(dir).expect("KIRJA_SCREENSHOT_DIR exists");
+    let real_dir = dir.display().to_string();
+    let real_exe = std::env::current_exe().unwrap().display().to_string();
+    let to_display = |s: String| {
+        s.replace(&real_exe, SCREENSHOT_EXE)
+            .replace(&real_dir, SCREENSHOT_HOME)
+    };
+    let to_real = |s: String| s.replace(SCREENSHOT_HOME, &real_dir);
+
+    let h = Harness::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    println!(
+        "KIRJA_SCREENSHOT_BACKEND=http://{}",
+        listener.local_addr().unwrap()
+    );
+    std::io::stdout().flush().unwrap();
+
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut reader = BufReader::new(&mut stream);
+        let mut len = 0usize;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).is_err() {
+            continue;
+        }
+        let req: Value = serde_json::from_str(&to_real(String::from_utf8_lossy(&body).into()))
+            .unwrap_or(Value::Null);
+        let cmd = req["cmd"].as_str().unwrap_or_default();
+        let args = req["args"].clone();
+        let reply = match cmd {
+            // What the native dialogs do when the user picks a file.
+            "__approve" => {
+                let path = Path::new(args["path"].as_str().unwrap_or_default());
+                // Only files directly in the demo folder, whoever calls this port.
+                if path.parent() != Some(dir.as_path()) || path.file_name().is_none() {
+                    eprintln!("screenshot backend: refused {}", path.display());
+                } else if args["write"].as_bool().unwrap_or(false) {
+                    h.approve_write(path);
+                } else {
+                    h.approve_read(path);
+                }
+                json!({ "ok": null })
+            }
+            _ => match h.invoke(cmd, args) {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "err": e }),
+            },
+        };
+        let out = to_display(reply.to_string());
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+            out.len()
+        );
+    }
+}
+
+const SCREENSHOT_HOME: &str = "/Users/matti/Documents/kirjanpito";
+const SCREENSHOT_EXE: &str = "/Applications/kirja.app/Contents/MacOS/kirja-desktop";

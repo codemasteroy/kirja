@@ -4,7 +4,8 @@
   "description": "Browser tests for the kirja desktop UI (src-tauri/ui) against a mocked Tauri backend",
   "type": "module",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "screenshots": "playwright test -c screenshots.config.mjs && node screenshots/encode-webp.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1"
