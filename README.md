@@ -223,6 +223,16 @@ Column selection, default accounts and VAT, and a review table to edit or drop r
 
 ![kirja CSV bank statement import with editable review table](docs/screenshots/04-csv-import.png)
 
+#### Tappio import (*Tuonti*, `F6`)
+Every event in an old Tappio `.tlk` file with its future voucher number, before anything is imported. Invalid events go to drafts instead of being dropped:
+
+![kirja Tappio .tlk import review with one invalid event sent to drafts](docs/screenshots/09-tappio-import.png)
+
+#### Integrity check and period locks (*Tarkistus*, `F7`)
+Check the ledger and its receipts, lock VAT periods and fiscal years, and start a new fiscal year:
+
+![kirja integrity check (Tarkistus) with VAT period and fiscal year locks](docs/screenshots/10-integrity-check.png)
+
 #### Drafts and MCP (*Luonnokset & MCP*, `F8`)
 Review drafts proposed by an AI assistant or saved earlier, with notes, live validation and receipts, approve them into the ledger, and copy the `mcpServers` configuration:
 

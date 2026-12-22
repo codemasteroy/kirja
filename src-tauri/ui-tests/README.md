@@ -19,4 +19,15 @@ npx playwright test
 
 These tests check the UI on its own: rendering, keyboard shortcuts, escaping and the arguments sent to `invoke`. The Rust tests in `src-tauri/src/ipc_tests.rs` check the commands themselves, and that every `invoke` call in `app.js` names a registered command with all its required arguments.
 
+## Screenshots
+
+`npm run screenshots` retakes every screenshot on the website and in the main README:
+
+- `screenshots/demo-ledger.mjs` builds the ledger of a made-up company, *Koodipaja Oy*, with the `kirja` CLI.
+- The ignored Rust test `screenshot_backend` in `src-tauri/src/ipc_tests.rs` serves the real desktop commands on `127.0.0.1` while the script runs.
+- `screenshots/capture.spec.mjs` opens each view in WebKit and writes the PNGs to `website/assets/screenshots` and `docs/screenshots`.
+- `screenshots/encode-webp.mjs` writes the smaller WebP versions for the website.
+
+It needs macOS or Linux. Review the images afterwards, and change the `?v=` in the website's image URLs so that browsers fetch the new files. The dates in the demo ledger are fixed, but overdue days are counted from today, so move the invoice dates in `demo-ledger.mjs` when needed.
+
 Nothing in this folder is bundled into the app: Tauri only ships `src-tauri/ui`.

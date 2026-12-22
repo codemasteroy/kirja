@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Screenshot Script:** `npm run screenshots` in `src-tauri/ui-tests` builds a demo ledger and retakes all website and README screenshots from the real desktop backend.
+
+### Changed
+- **Screenshots:** The website and README screenshots show version 0.10.0. The Tappio import review, the integrity check, the new ledger dialog and the update notice have screenshots for the first time.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
