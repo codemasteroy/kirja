@@ -87,7 +87,11 @@ const test = base.extend({
       const url = new URL(req.url());
       if (url.host !== "kirja.test") return route.abort();
       if (url.pathname === "/__invoke") {
-        const res = await fetch(`${backend}/invoke`, { method: "POST", body: req.postData() });
+        const res = await fetch(`${backend}/invoke`, {
+          method: "POST",
+          headers: { "x-kirja-token": process.env.KIRJA_SCREENSHOT_TOKEN },
+          body: req.postData(),
+        });
         return route.fulfill({ body: await res.text(), contentType: "application/json" });
       }
       const rel = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);

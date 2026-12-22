@@ -2,12 +2,12 @@
 // screenshots, with the `kirja` CLI, plus the receipt, bank statement and Tappio files the
 // screenshots open. All names, business ids and IBANs are made up.
 //
-//   node screenshots/demo-ledger.mjs <dir>
+//   node screenshots/demo-ledger.mjs <new or empty dir>
 //
 // Needs `cargo build -p kirja-cli` first (or KIRJA_BIN pointing at the binary).
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,8 +45,8 @@ export function buildDemoLedger(dir) {
   const bin =
     process.env.KIRJA_BIN ??
     path.join(repo, "target", "debug", process.platform === "win32" ? "kirja.exe" : "kirja");
-  rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  if (readdirSync(dir).length) throw new Error(`${dir} is not empty`);
   const ledger = path.join(dir, LEDGER_NAME);
   const file = (name, content) => {
     const p = path.join(dir, name);
@@ -207,7 +207,7 @@ export function buildDemoLedger(dir) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const dir = process.argv[2];
   if (!dir) {
-    console.error("usage: node screenshots/demo-ledger.mjs <dir>");
+    console.error("usage: node screenshots/demo-ledger.mjs <new or empty dir>");
     process.exit(2);
   }
   console.log(buildDemoLedger(path.resolve(dir)).ledger);

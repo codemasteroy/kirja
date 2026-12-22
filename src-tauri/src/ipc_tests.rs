@@ -810,17 +810,18 @@ fn ui_test_fixture_matches_the_backend_snapshot() {
 // ---------------------------------------------------------------------------
 
 /// Serves the real desktop commands over HTTP on 127.0.0.1 for the screenshot script, with
-/// the demo ledger from `ui-tests/screenshots/demo-ledger.mjs` open. Runs until the process
-/// is killed. Only for `npm run screenshots`, never part of the normal test run:
+/// the demo ledger from `ui-tests/screenshots/demo-ledger.mjs` open. Runs until stdin closes,
+/// and answers only requests with the caller's token. Only for `npm run screenshots`, never
+/// part of the normal test run:
 ///
 /// ```sh
-/// KIRJA_SCREENSHOT_DIR=/path/to/demo cargo test -p kirja-desktop --lib screenshot_backend -- --ignored --nocapture
+/// KIRJA_SCREENSHOT_DIR=/path/to/demo KIRJA_SCREENSHOT_TOKEN=secret cargo test -p kirja-desktop --lib screenshot_backend -- --ignored --nocapture
 /// ```
 ///
 /// Paths in the demo folder are shown in the app as [`SCREENSHOT_HOME`], and the test binary
 /// as an installed app, so the screenshots do not show where they were taken.
 #[test]
-#[ignore = "serves the screenshot backend until killed; run by ui-tests/screenshots"]
+#[ignore = "serves the screenshot backend until stdin closes; run by ui-tests/screenshots"]
 fn screenshot_backend() {
     use std::io::{BufRead, BufReader, Read, Write};
 
@@ -829,6 +830,12 @@ fn screenshot_backend() {
         return;
     };
     let dir = std::fs::canonicalize(dir).expect("KIRJA_SCREENSHOT_DIR exists");
+    let token = std::env::var("KIRJA_SCREENSHOT_TOKEN").expect("KIRJA_SCREENSHOT_TOKEN is set");
+    assert!(!token.is_empty(), "KIRJA_SCREENSHOT_TOKEN is empty");
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
     let real_dir = dir.display().to_string();
     let real_exe = std::env::current_exe().unwrap().display().to_string();
     let to_display = |s: String| {
@@ -849,6 +856,7 @@ fn screenshot_backend() {
         let Ok(mut stream) = stream else { continue };
         let mut reader = BufReader::new(&mut stream);
         let mut len = 0usize;
+        let mut authorized = false;
         let mut line = String::new();
         loop {
             line.clear();
@@ -858,6 +866,17 @@ fn screenshot_backend() {
             if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 len = v.trim().parse().unwrap_or(0);
             }
+            if let Some((name, value)) = line.split_once(':') {
+                authorized |=
+                    name.eq_ignore_ascii_case("x-kirja-token") && value.trim() == token.as_str();
+            }
+        }
+        if !authorized {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            continue;
         }
         let mut body = vec![0u8; len];
         if reader.read_exact(&mut body).is_err() {
@@ -871,8 +890,11 @@ fn screenshot_backend() {
             // What the native dialogs do when the user picks a file.
             "__approve" => {
                 let path = Path::new(args["path"].as_str().unwrap_or_default());
-                // Only files directly in the demo folder, whoever calls this port.
-                if path.parent() != Some(dir.as_path()) || path.file_name().is_none() {
+                // Only files directly in the demo folder, and no links out of it.
+                if path.parent() != Some(dir.as_path())
+                    || path.file_name().is_none()
+                    || path.is_symlink()
+                {
                     eprintln!("screenshot backend: refused {}", path.display());
                 } else if args["write"].as_bool().unwrap_or(false) {
                     h.approve_write(path);
