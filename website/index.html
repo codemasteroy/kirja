@@ -406,13 +406,17 @@
             <summary>Missä kirjanpitoni on, ja miten varmuuskopioin sen?</summary>
             <div class="faq-body">
               <p>
-                Koko kirjanpito kuitteineen on yhdessä <code>.kirja</code>-tiedostossa omalla koneellasi. Mitään ei lähetetä
-                pilvipalveluun, eikä ohjelma ole riippuvainen kenenkään palvelimesta. Kirjanpitoaineisto on säilytettävä
+                Koko kirjanpito kuitteineen on yhdessä <code>.kirja</code>-tiedostossa omalla koneellasi. kirja ei lähetä
+                kirjanpitoa mihinkään, eikä se ole riippuvainen kenenkään palvelimesta. Jos yhdistät tekoälyavustajan,
+                se lähettää lukemansa tiedot palveluntarjoajalleen (<a href="/ai#ukk">lisätietoa</a>). Kirjanpitoaineisto on säilytettävä
                 6–10 vuotta, ja avoimessa tiedostomuodossa se onnistuu ilman palveluntarjoajaa.
               </p>
               <p>
-                Varmuuskopioi tiedosto kuten muutkin tärkeät tiedostot, esimerkiksi ulkoiselle levylle tai salattuun
-                varmuuskopiopalveluun. Älä pidä tiedostoa auki kahdella koneella yhtä aikaa.
+                Sulje kirja ja muut tiedostoa käyttävät ohjelmat (myös tekoälyavustajan MCP-palvelin) ennen kuin kopioit
+                tiedoston. Auki olevan kirjanpidon viimeisimmät kirjaukset voivat olla vielä tiedoston vieressä olevassa
+                <code>-wal</code>-tiedostossa, jolloin pelkkä <code>.kirja</code>-tiedoston kopio jää vajaaksi. Kopioi
+                suljettu tiedosto esimerkiksi ulkoiselle levylle tai salattuun varmuuskopiopalveluun. Älä pidä tiedostoa
+                auki kahdella koneella yhtä aikaa.
               </p>
             </div>
           </details>
