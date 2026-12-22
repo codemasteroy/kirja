@@ -163,7 +163,7 @@
           <article class="feature-card" id="luonnokset">
             <h2>Tositeluonnokset &amp; tarkistusjono</h2>
             <p>
-              Tallenna keskeneräiset tai AI-avustajan ehdottamat viennit muokattavina <em>tositeluonnoksina</em>
+              Tallenna keskeneräiset viennit tai valitsemasi tekoälyavustajan (esim. Claude, ChatGPT:n Codex tai Gemini) ehdotukset muokattavina <em>tositeluonnoksina</em>
               (<code>F8</code>) varsinaisen muuttumattoman kirjanpidon ulkopuolelle. Esikatsele ja liitä luonnoskuitit,
               muokkaa vientejä syötössä (<code>F2</code>) ja hyväksy valmiit luonnokset kirjanpitoon.
             </p>
@@ -172,7 +172,7 @@
               <li>Muokattava ennen kirjausta</li>
               <li>Luonnoksen kuitti siirtyy tositteelle</li>
             </ul>
-            <a class="feature-link" href="/ai">Tekoäly-avustajat ja MCP →</a>
+            <a class="feature-link" href="/ai">Tekoälyavustajat ja MCP →</a>
           </article>
 
           <article class="feature-card" id="laskutus">
@@ -287,33 +287,32 @@
     <section class="section" id="ukk">
       <div class="container">
         <div class="section-head">
-          <h2>Pankkituonti, laskutus ja ALV</h2>
+          <h2>Usein kysyttyä: pankki, laskutus ja ALV</h2>
         </div>
         <div class="faq-list">
           <details class="faq-item">
-            <summary>Toimiiko CSV-tuonti oman pankkini tiliotteiden kanssa?</summary>
+            <summary>Voinko tuoda pankkini tiliotteen kirjaan?</summary>
             <div class="faq-body">
               <p>
-                Kyllä. CSV-tuonti tunnistaa automaattisesti merkistön (UTF-8 / Windows-1252) ja erottimen
-                (<code>;</code>, <code>,</code>, sarkain) sekä antaa valita sarakkeet vapaasti otsikoiden mukaan
-                (esim. OP, Nordea, S-Pankki, Danske Bank, Holvi, Wise). Ennen kirjausta voit tarkistaa, muokata tai
-                poistaa yksittäisiä rivejä Tappio-tyylisessä taulukossa. Lisäksi tuettuna on standardi ISO&nbsp;20022
-                <code>CAMT.053</code> XML.
+                Kyllä. Lataa tiliote verkkopankista CSV-tiedostona. kirja tunnistaa tiedoston merkistön ja erottimen, ja sarakkeet valitset otsikoiden perusteella. Tuonti toimii esimerkiksi
+                OP:n, Nordean, S-Pankin, Danske Bankin, Holvin ja Wisen tiliotteilla. Ennen kirjausta näet jokaisen tapahtuman
+                taulukossa, ja voit vaihtaa tiliä tai ALV-koodia tai jättää rivin pois. Jos pankkisi tarjoaa XML-muotoisen
+                tiliotteen (CAMT.053), sekin käy.
               </p>
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>Voiko kirjalla luoda suomalaisia laskuja viitenumerolla ja virtuaaliviivakoodilla?</summary>
+            <summary>Voinko laskuttaa asiakkaita kirjalla?</summary>
             <div class="faq-body">
               <p>
-                Kyllä. <code>F9</code> Laskutus -näkymä ja <code>kirja invoice</code> -komennot luovat
-                suomalaisia laskuja ja hyvityslaskuja kotimaisella viitenumerolla (7-3-1-tarkistusnumero) tai
-                ISO&nbsp;11649 <code>RF</code> -viitteellä, 54-numeroisella virtuaaliviivakoodilla (v4/v5),
-                PDF-laskuina (skannattava Code&nbsp;128C -viivakoodi + <strong>EPC SEPA QR</strong> -koodi)
-                sekä <strong>Finvoice 3.0 XML</strong> -verkkolaskutiedostoina. Kun asiakas maksaa laskun,
-                pankin CSV- tai CAMT.053-tiliote täsmäyttää viitenumeron automaattisesti avoimeen laskuun ja kuittaa
-                myyntisaamisen (<code>1701</code>) maksetuksi. Lasku-PDF:n voi tuottaa suomeksi, englanniksi tai ruotsiksi.
+                Kyllä. Laskutus-näkymässä (<code>F9</code>) teet laskut ja hyvityslaskut suomeksi, englanniksi tai ruotsiksi.
+                Laskussa on viitenumero, virtuaaliviivakoodi, pankkiviivakoodi ja SEPA-QR-koodi, jotka helpottavat maksamista. PDF:n lisäksi
+                laskun saa Finvoice-verkkolaskuksi.
+              </p>
+              <p>
+                Kun tuot tiliotteen, kirja tunnistaa maksetut laskut viitenumerosta ja merkitsee ne maksetuiksi. Avoimet laskut
+                näet myyntireskontrasta.
               </p>
               <p>
                 Vastaat itse laskun sisällöstä. <a href="https://www.finlex.fi/fi/lainsaadanto/1993/1501" target="_blank" rel="noopener">Arvonlisäverolain 209 e §</a>
@@ -323,13 +322,16 @@
           </details>
 
           <details class="faq-item">
-            <summary>Mitä ALV-kantoja kirja tukee ja miten hyvityslaskut käsitellään?</summary>
+            <summary>Mitkä ALV-kannat ovat mukana?</summary>
             <div class="faq-body">
               <p>
-                Mukana ovat 25,5&nbsp;%, 13,5&nbsp;%, 10&nbsp;% ja 0&nbsp;% sekä EU-ostojen käännetty verovelvollisuus (25,5&nbsp;%). Vanhat 24&nbsp;% ja 14&nbsp;%
-                -koodit säilyvät aiemmille kausille. Uudet <code>ALV135</code>- ja <code>OSTO135</code>-koodit lisätään vanhoihin
-                <code>.kirja</code>-tiedostoihin automaattisesti, kun ne avataan kirjoitettaviksi. <em>ALV-laskelma</em> vähentää hyvityslaskujen
-                ja palautusten arvonlisäveron kirjauspuolen mukaan, joten myös aiemmin kirjatut tositteet raportoidaan oikein.
+                Kaikki nykyiset kannat: 25,5&nbsp;%, 13,5&nbsp;%, 10&nbsp;% ja 0&nbsp;%, sekä EU-ostojen käännetty verovelvollisuus.
+                Vanhat 24&nbsp;% ja 14&nbsp;% kannat säilyvät aiempien kausien tositteita varten, ja vanhat kirjanpidot saavat
+                uudet kannat automaattisesti.
+              </p>
+              <p>
+                kirja laskee ALV-laskelman, jonka luvut syötät OmaVeroon. Hyvityslaskut ja palautukset vähentävät veroa oikein.
+                Ilmoitusta kirja ei lähetä Verohallinnolle puolestasi.
               </p>
             </div>
           </details>
