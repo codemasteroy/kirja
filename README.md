@@ -59,7 +59,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
 - **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices, saved customers with e-invoice addresses (OVT and operator), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
 - **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line and `Alt+B` to balance the difference.
-- **AI assistants without giving up control:** A local MCP server lets Claude, Cursor or other assistants read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
+- **AI assistants without giving up control:** A local MCP server lets the assistant of your choice (Claude, OpenAI Codex, Gemini CLI, Cursor or a local model in LM Studio) read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
 
 ## Download and install
 
@@ -169,7 +169,14 @@ Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <fi
 - **`--read-only`:** No drafts, contacts, receipt uploads or file exports.
 - **`--allow-direct-commit`:** Opt-in. Adds direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), receipt attachments to committed vouchers (`attach_receipt`), invoice finalization and payments (`finalize_invoice`, `record_invoice_payment`), and switching the voucher series mode (`set_voucher_series_mode`). Locking fiscal years or VAT periods is never possible over MCP.
 
-Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from the **`F8` Luonnokset & MCP** tab in the desktop app.
+MCP is an open standard, so the server works with any MCP client that can start a local `stdio` server, and using an assistant is optional. Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, Gemini CLI, LM Studio or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from the **`F8` Luonnokset & MCP** tab in the desktop app.
+
+Other clients:
+
+- **Claude Code:** `claude mcp add kirja -- /path/to/kirja-desktop mcp /path/to/yritys.kirja`, or use the plugin below.
+- **OpenAI Codex** (CLI and IDE extension): `codex mcp add kirja -- /path/to/kirja-desktop mcp /path/to/yritys.kirja`, or a `[mcp_servers.kirja]` table in `~/.codex/config.toml`. The ChatGPT app itself only connects to remote (HTTPS) MCP servers, so use OpenAI models through Codex rather than exposing your ledger to the network.
+- **Gemini CLI:** `gemini mcp add kirja /path/to/kirja-desktop mcp /path/to/yritys.kirja`.
+- **VS Code:** its `mcp.json` uses the key `servers` instead of `mcpServers`.
 
 **Claude plugin:** [`plugin/`](plugin/README.md) packages this server for Claude Code together with skills for booking receipts as drafts and reviewing VAT periods. The skills also work in Claude Desktop chat alongside the configuration above.
 
@@ -177,7 +184,9 @@ Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor or T
 
 [![Kirja MCP Server on Glama](https://glama.ai/mcp/servers/codemasteroy/kirja/badges/card.svg)](https://glama.ai/mcp/servers/codemasteroy/kirja)
 
-**Privacy:** What an assistant reads through the server (vouchers, reports, receipts) is sent to that assistant's provider as part of the conversation. Check that this suits your organization before you connect a real ledger.
+**Privacy:** What a cloud assistant reads through the server (vouchers, reports, receipts) is sent to that assistant's provider as part of the conversation. Check that this suits your organization before you connect a real ledger. A local model keeps the data on your computer, but smaller models make more mistakes, so review their drafts carefully.
+
+**Model choice:** kirja is free; the assistant and its plan are yours to choose and pay for. Use the most capable model you have for bookkeeping. Whatever the model, it only proposes drafts by default, and you remain responsible for what you approve.
 
 ## Desktop app
 
@@ -275,6 +284,9 @@ No. kirja calculates the *ALV-laskelma* that you enter in OmaVero, and produces 
 
 **Is kirja certified or approved by an authority?**
 No. kirja is designed around the Finnish Accounting Act, but it is not certified or endorsed by any authority. The organization and its bookkeeper remain responsible for the bookkeeping.
+
+**Was kirja built with AI?**
+Yes. Much of the code, tests and documentation was written with Claude Code, and the maintainer decides what to build and reviews every change before release. The accounting rules (balanced vouchers, gapless numbering, immutable committed entries) do not rely on the AI: they are enforced in both the domain code and the database, and every change runs through the test suite in CI. The agent instructions are in [`AGENTS.md`](AGENTS.md).
 
 **Which platforms are supported?**
 macOS on Apple Silicon, Windows on x86_64 and Linux on x86_64. Intel Macs and ARM builds of Windows and Linux are not published.

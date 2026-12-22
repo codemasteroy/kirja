@@ -8,7 +8,7 @@ Staattinen, nollakäännöksen (zero-build) verkkosivusto `kirja`-projektille. E
 |---|---|---|
 | `/` | `index.html` | Esittely, kuvakaappaukset, takeet, ominaisuuksien nostot, soveltuvuus, UKK |
 | `/ominaisuudet` | `ominaisuudet.html` | Kaikki ominaisuudet, pikanäppäimet, takeet tarkemmin |
-| `/ai` | `ai.html` | MCP-palvelin, Claude-lisäosa, käyttötilat |
+| `/ai` | `ai.html` | MCP-palvelin, käyttötilat, ohjeet avustajittain (Claude, Codex, Gemini, Cursor, LM Studio), Claude-lisäosa |
 | `/lataa` | `lataa.html` | Lataukset, ensimmäinen tosite, allekirjoitus, CLI-pikaopas |
 | `/tappio-kirjanpito` | `tappio-kirjanpito.html` | Siirtyminen Tappiosta (`.tlk`) |
 | `/yhdistyksen-kirjanpito` | `yhdistyksen-kirjanpito.html` | Yhdistyksen kirjanpito |
