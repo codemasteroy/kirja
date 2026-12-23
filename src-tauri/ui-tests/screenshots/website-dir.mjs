@@ -1,7 +1,7 @@
 // Where the website's screenshots go. The website has its own repository, expected in
 // ../kirjanpito.work next to this one. Set KIRJA_WEBSITE_DIR to use another folder.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +10,15 @@ const checkout = path.resolve(process.env.KIRJA_WEBSITE_DIR || path.join(repo, "
 
 export const websiteScreenshots = path.join(checkout, "public/assets/screenshots");
 
-if (!existsSync(websiteScreenshots)) {
-  throw new Error(`${websiteScreenshots} not found. Set KIRJA_WEBSITE_DIR to a checkout of the website repository.`);
+/** Whether the folder is the website repository, so that images elsewhere are never overwritten. */
+function isWebsite() {
+  try {
+    return JSON.parse(readFileSync(path.join(checkout, "package.json"), "utf8")).name === "kirjanpito.work";
+  } catch {
+    return false;
+  }
+}
+
+if (!isWebsite() || !existsSync(websiteScreenshots)) {
+  throw new Error(`${checkout} is not a checkout of the website repository. Set KIRJA_WEBSITE_DIR to one.`);
 }
