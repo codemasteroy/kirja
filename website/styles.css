@@ -314,14 +314,90 @@ code {
 /* Etusivun avaus */
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 3.25rem;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  gap: 1.4rem 3.25rem;
   align-items: start;
   padding-top: 3.25rem;
 }
 
+.hero > h1,
+.hero > div {
+  grid-column: 1;
+}
+
+.hero > .hero-sentti {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: end;
+  display: grid;
+  justify-items: center;
+  gap: 1.3rem;
+  border-bottom: 2px solid var(--ink);
+}
+
+.hero-sentti .sentti {
+  width: 17.5rem;
+}
+
+.hero-sentti .bubble {
+  max-width: 19rem;
+  font-size: 1.08rem;
+}
+
 .showcase {
   margin-top: 2.75rem;
+}
+
+/* Sentti, kirjan maskotti, ja puhekupla. Kuplan kärki osoittaa alas Senttiin. */
+.sentti {
+  flex: none;
+  width: 11rem;
+}
+
+.bubble {
+  position: relative;
+  margin: 0;
+  padding: 0.85rem 1.05rem;
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  background: var(--white);
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -9px;
+  left: calc(50% - 8px);
+  width: 14px;
+  height: 14px;
+  border: solid var(--ink);
+  border-width: 0 2px 2px 0;
+  background: var(--white);
+  transform: rotate(45deg);
+}
+
+.page-head-sentti {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17rem;
+  gap: 3rem;
+  align-items: start;
+}
+
+.sentti-says {
+  display: grid;
+  justify-items: center;
+  gap: 1.1rem;
+}
+
+.sentti-says .sentti {
+  width: 9.5rem;
+}
+
+.sentti-says .bubble {
+  font-size: 0.95rem;
 }
 
 .hero-lead {
@@ -643,8 +719,15 @@ main {
 }
 
 .showcase-caption {
+  display: grid;
+  justify-items: center;
+  gap: 1.2rem;
   color: var(--ink-2);
   font-size: 0.95rem;
+}
+
+.showcase-caption .bubble {
+  color: var(--ink-2);
 }
 
 .showcase-caption strong {
@@ -1157,6 +1240,14 @@ summary:hover {
   border-top: 2px solid var(--ink);
 }
 
+.cta-band > .sentti {
+  width: 7rem;
+}
+
+.cta-band > .sentti + div {
+  flex: 1 1 20rem;
+}
+
 .cta-band h2 {
   margin-bottom: 0.35rem;
 }
@@ -1253,6 +1344,50 @@ summary:hover {
 
   .showcase-panel {
     gap: 1rem;
+  }
+
+  .hero {
+    grid-template-rows: none;
+    gap: 1.4rem;
+  }
+
+  .hero > .hero-sentti {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 0.8rem;
+  }
+
+  .page-head-sentti {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.75rem;
+  }
+
+  /* Kapealla näytöllä Sentti seisoo kuplan vasemmalla puolella */
+  .hero > .hero-sentti,
+  .sentti-says,
+  .showcase-caption {
+    grid-template-columns: auto minmax(0, 1fr);
+    justify-items: start;
+    align-items: center;
+    gap: 1.25rem;
+  }
+
+  .hero-sentti .sentti,
+  .sentti-says .sentti,
+  .showcase-caption .sentti {
+    order: -1;
+    width: clamp(5.5rem, 24vw, 10rem);
+  }
+
+  .hero-sentti .sentti {
+    width: clamp(7.5rem, 34vw, 13rem);
+  }
+
+  .bubble::after {
+    bottom: auto;
+    left: -9px;
+    top: calc(50% - 8px);
+    border-width: 0 0 2px 2px;
   }
 
   .feature-card,
