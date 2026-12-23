@@ -25,8 +25,10 @@ These tests check the UI on its own: rendering, keyboard shortcuts, escaping and
 
 - `screenshots/demo-ledger.mjs` builds the ledger of a made-up company, *Koodipaja Oy*, with the `kirja` CLI.
 - The ignored Rust test `screenshot_backend` in `src-tauri/src/ipc_tests.rs` serves the real desktop commands on `127.0.0.1` while the script runs.
-- `screenshots/capture.spec.mjs` opens each view in WebKit and writes the PNGs to `website/assets/screenshots` and `docs/screenshots`.
+- `screenshots/capture.spec.mjs` opens each view in WebKit and writes the PNGs to `docs/screenshots` and to `public/assets/screenshots` in the website's repository.
 - `screenshots/encode-webp.mjs` writes the smaller WebP versions for the website.
+
+The website has its own repository, which the script expects in `../kirjanpito.work` next to this one. Set `KIRJA_WEBSITE_DIR` if your checkout is elsewhere. Commit the website's images there.
 
 It needs macOS or Linux. Review the images afterwards, and change the `?v=` in the website's image URLs so that browsers fetch the new files. The dates in the demo ledger are fixed, but overdue days are counted from today, so move the invoice dates in `demo-ledger.mjs` when needed.
 

@@ -70,7 +70,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
 | MCP server for AI assistants | `crates/kirja-mcp` | [AGENTS.md](crates/kirja-mcp/AGENTS.md) |
 | CLI | `crates/kirja-cli` | `--help` output is snapshot-tested |
 | Desktop app and UI | `src-tauri` | [AGENTS.md](src-tauri/AGENTS.md) |
-| Website (kirjanpito.work) | `website/` | |
+| Website and blog (kirjanpito.work) | Separate `codemasteroy/kirjanpito.work` repository (private) | |
 | Claude plugin and skills | `plugin/` | |
 
 ## 5. Rules that will catch you out

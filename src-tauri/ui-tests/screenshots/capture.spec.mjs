@@ -6,11 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import { LEDGER_NAME } from "./demo-ledger.mjs";
+import { websiteScreenshots } from "./website-dir.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const uiDir = path.join(repo, "src-tauri/ui");
-const websiteDir = path.join(repo, "website/assets/screenshots");
 const docsDir = path.join(repo, "docs/screenshots");
 
 // Where the demo folder appears in the app; see SCREENSHOT_HOME in src-tauri/src/ipc_tests.rs.
@@ -118,7 +118,7 @@ const test = base.extend({
       },
       /** Hides the "opened" message, which would shift everything measured after it. */
       settle: () => page.evaluate(() => document.getElementById("toast").classList.add("hidden")),
-      /** Saves the window (at the given height) one element or a clip as website/<name>.png. */
+      /** Saves the window (at the given height) one element or a clip as <name>.png in the website. */
       shot: async (name, { width = 1280, height, element, clip, docs = false } = {}) => {
         if (height) await page.setViewportSize({ width, height });
         await page.mouse.move(0, 0);
@@ -128,7 +128,7 @@ const test = base.extend({
           document.querySelector("main.content").scrollTop = 0;
         });
         await page.waitForTimeout(250);
-        const out = path.join(websiteDir, `${name}.png`);
+        const out = path.join(websiteScreenshots, `${name}.png`);
         await (element ?? page).screenshot({ path: out, clip, animations: "disabled", caret: "hide" });
         if (docs) copyFileSync(out, path.join(docsDir, `${name}.png`));
       },

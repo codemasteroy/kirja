@@ -320,7 +320,6 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 │   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
 ├── src-tauri/                # Tauri v2 desktop application and keyboard-first UI (also `kirja-desktop mcp`)
 ├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
-├── website/                  # Static website (kirjanpito.work)
 ├── docs/                     # Code signing policy, release signing guide and screenshots
 └── scripts/release.sh        # Version bump and changelog promotion
 ```
