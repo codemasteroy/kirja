@@ -23,6 +23,8 @@ Sivusto esittelee ensisijaisesti työpöytäsovelluksen; komentorivi on sivuosas
 
 Sivut näyttävät kuvakaappauksista WebP-versiot (`<nimi>-800.webp`, `-1200.webp` ja `-1760.webp`, laatu 85); PNG on varakuva ja suurennoksen lähde. Kun vaihdat PNG-kuvan, tee WebP-versiot uudelleen ja päivitä kuvien `?v=`. Jakokuva on `assets/og-image.png` (1200 × 630), ja `favicon.ico` sekä `assets/apple-touch-icon.png` on tehty `assets/favicon.svg`-tiedostosta.
 
+Sivuston esittelee Sentti, kirjan maskotti. Kuvat ovat kansiossa `assets/sentti/`: `sentti.svg` (kolikko, tervehdys), `sentti-esittelee.svg` (osoittaa kuvakaappausta), `sentti-tasmaa.svg` (juhlii) ja `sentti-ilta.svg` (tumma tila). Teksti on aina HTML:ssä puhekuplassa (`.bubble`), ei kuvassa. Kun muutat kuvaa, päivitä sen `?v=`.
+
 ## Paikallinen esikatselu
 
 ```bash

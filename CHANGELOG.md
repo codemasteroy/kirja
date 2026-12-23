@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Sentti on the Website:** Sentti, the kirja mascot, greets visitors on the front page and presents each screenshot in a speech bubble. Sentti also introduces the features, AI and download pages.
 - **Screenshot Script:** `npm run screenshots` in `src-tauri/ui-tests` builds a demo ledger and retakes all website and README screenshots from the real desktop backend.
 
 ### Changed
