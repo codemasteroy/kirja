@@ -15,7 +15,7 @@ These add to the root [AGENTS.md](../AGENTS.md).
 - Escape everything that comes from the ledger before inserting it into the page. Use `escapeHtml` in `app.js` for any data put into `innerHTML`.
 - Don't loosen the CSP in `tauri.conf.json` or load anything from the network.
 - The app is keyboard-first (`F2`–`F9`). A new view gets a shortcut and works without a mouse.
-- Follow the visual design in `website/styles.css`.
+- Follow the visual design in `ui/styles.css`. It matches the website, kirjanpito.work.
 
 ## Tests
 

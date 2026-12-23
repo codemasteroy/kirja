@@ -123,7 +123,7 @@ gpg --armor --export-secret-keys <FINGERPRINT> | gh secret set LINUX_GPG_PRIVATE
 gh secret set LINUX_GPG_PASSPHRASE
 ```
 
-When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and in `website/lataa.html`. The public key attached to a release only proves something if users can compare its fingerprint with another source.
+When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and in `public/lataa.html` in the website repository (`codemasteroy/kirjanpito.work`). The public key attached to a release only proves something if users can compare its fingerprint with another source.
 
 ### What CI Does Automatically
 1. The `sign-linux` job downloads the finished `.deb` and `.tar.gz` on a fresh runner, so dependency build scripts cannot reach the key.

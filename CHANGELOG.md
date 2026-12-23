@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Screenshot Script:** `npm run screenshots` in `src-tauri/ui-tests` builds a demo ledger and retakes all website and README screenshots from the real desktop backend.
 
 ### Changed
+- **Website in Its Own Repository:** The kirjanpito.work website moved out of `website/` to a separate repository, where it also has a blog. The screenshot script writes the website images to a checkout of that repository (`KIRJA_WEBSITE_DIR`).
 - **Screenshots:** The website and README screenshots show version 0.10.0. The Tappio import review, the integrity check, the new ledger dialog and the update notice have screenshots for the first time.
 
 ## [0.10.0] - 2026-12-21

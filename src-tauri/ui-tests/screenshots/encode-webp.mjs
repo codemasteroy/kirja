@@ -4,11 +4,9 @@
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { websiteScreenshots as dir } from "./website-dir.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const dir = path.resolve(here, "../../../website/assets/screenshots");
 const WIDTHS = [800, 1200, 1760];
 
 const browser = await chromium.launch();
