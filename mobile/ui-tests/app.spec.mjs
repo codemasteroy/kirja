@@ -25,7 +25,10 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
     const noDetails = { date: "", amount: "", description: "", note: "" };
     const commands = {
       draft_receipts: list,
-      draft_details: () => JSON.parse(localStorage.getItem("details")) || noDetails,
+      draft_details() {
+        if (window.detailsError) throw window.detailsError;
+        return JSON.parse(localStorage.getItem("details")) || noDetails;
+      },
       save_draft_details({ details }) { localStorage.setItem("details", JSON.stringify(details)); },
       add_draft_receipt({ filename, content }) {
         const mime_type = atob(content).startsWith("%PDF") ? "application/pdf" : "image/jpeg";
@@ -143,6 +146,29 @@ test("a slow save takes no edits and leaves nothing for the next purchase", asyn
   await page.reload();
   await expect(description).toBeEnabled();
   await expect(description).toHaveValue("");
+});
+
+test("details that cannot be read are never replaced and hide nothing else", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("details", JSON.stringify({ date: "", amount: "5", description: "Kahvi", note: "" }));
+    window.detailsError = "Levyvirhe.";
+  });
+  await open(page, { packages: [pkg("a")] });
+  await expect(page.getByRole("status")).toHaveText("Levyvirhe.");
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  await expect(page.getByLabel("Selite")).toBeDisabled();
+
+  await page.locator("#input-camera").setInputFiles(photo);
+  const save = page.getByRole("button", { name: "Tallenna paketti" });
+  await save.click();
+  await expect(page.getByRole("status")).toHaveText("Levyvirhe.");
+  await page.evaluate(() => { window.detailsError = null; });
+  await save.click();
+  await expect(page.getByLabel("Selite")).toHaveValue("Kahvi");
+  expect(await calls(page, "save_draft_details")).toEqual([]);
+  expect(await calls(page, "save_package")).toEqual([]);
+  await save.click();
+  await expect(page.locator("#packages li")).toHaveCount(2);
 });
 
 test("a file that is not an image is refused", async ({ page }) => {

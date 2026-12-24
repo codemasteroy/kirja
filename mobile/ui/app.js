@@ -175,17 +175,20 @@ function storeDetailsInBackground() {
   storeDetails().catch((e) => toast(String(e), true));
 }
 
+/** The fields stay disabled if this fails, so that an empty form can't replace what is stored. */
 async function restoreDetails() {
-  try {
-    for (const [name, value] of Object.entries(await invoke("draft_details"))) {
-      $("details").elements.namedItem(name).value = value;
-    }
-  } finally {
-    $("details-fields").disabled = false;
+  for (const [name, value] of Object.entries(await invoke("draft_details"))) {
+    $("details").elements.namedItem(name).value = value;
   }
+  $("details-fields").disabled = false;
 }
 
 async function save() {
+  if ($("details-fields").disabled) {
+    await restoreDetails();
+    toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
+    return;
+  }
   // Read before disabling: a disabled field is left out of the form data.
   const values = details();
   // Whatever was typed while saving would end up in neither package.
@@ -279,7 +282,7 @@ $("details").addEventListener("submit", (e) => {
 });
 
 run(async () => {
-  await restoreDetails();
   await renderReceipts(await invoke("draft_receipts"));
   await loadPackages();
+  await restoreDetails();
 });
