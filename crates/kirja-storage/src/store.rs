@@ -1695,10 +1695,8 @@ impl LedgerStore {
             };
 
             if !fy_cache.contains_key(&draft.fiscal_year_id) {
-                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(&wrap)?;
-                let vat_periods = self
-                    .list_vat_periods(&draft.fiscal_year_id)
-                    .map_err(&wrap)?;
+                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(wrap)?;
+                let vat_periods = self.list_vat_periods(&draft.fiscal_year_id).map_err(wrap)?;
                 fy_cache.insert(draft.fiscal_year_id.clone(), (fy, vat_periods));
             }
             let (fy, vat_periods) = &fy_cache[&draft.fiscal_year_id];
@@ -1713,7 +1711,7 @@ impl LedgerStore {
                 .map_err(|e| wrap(StorageError::Domain(e)))?
                 .into_draft();
             if let Some(code) = &single_series {
-                ensure_series_allowed(&v.series_code, code).map_err(&wrap)?;
+                ensure_series_allowed(&v.series_code, code).map_err(wrap)?;
             }
 
             if !series_set.contains(&v.series_code) {
