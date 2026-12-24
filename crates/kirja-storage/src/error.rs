@@ -48,6 +48,14 @@ pub enum StorageError {
     #[error("no retained earnings account found for the previous year's result; choose the equity account that receives it")]
     NoRetainedEarningsAccount,
 
+    #[error(
+        "account '{0}' is not an equity account, so it cannot receive the previous year's result"
+    )]
+    RetainedEarningsNotEquity(String),
+
+    #[error("draft source '{0}' is reserved for the importer")]
+    ReservedDraftSource(String),
+
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
 

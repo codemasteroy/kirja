@@ -678,14 +678,15 @@ mod tests {
             .import_tappio_year(tappio_import(2026, "TLK-1"), repeated)
             .unwrap()
         {
-            TappioImportOutcome::Refused(earlier) => earlier.map(|e| e.count),
+            TappioImportOutcome::Refused(earlier) => {
+                earlier.map_or((0, String::new()), |e| (e.count, e.ledger_state))
+            }
             other => panic!("{other:?}"),
         };
-        let approve = |count| RepeatedTappioImport::AllowAfter {
-            fiscal_year_id: fy_id.clone(),
-            count,
+        let approve = |state: &str| RepeatedTappioImport::AllowAfter {
+            ledger_state: state.into(),
         };
-        assert_eq!(refused(&mut store, approve(1)), None);
+        assert_eq!(refused(&mut store, approve("")).0, 0);
 
         // An opening voucher with an edited description.
         let mut opening = tappio_import(2026, "TLK-AVAUS");
@@ -693,30 +694,66 @@ mod tests {
         store
             .import_tappio_year(opening, RepeatedTappioImport::Refuse)
             .unwrap();
-        assert_eq!(refused(&mut store, RepeatedTappioImport::Refuse), Some(1));
+        let (count, _) = refused(&mut store, RepeatedTappioImport::Refuse);
+        assert_eq!(count, 1);
 
-        // A draft that lost its reference in an edit counts before and after it is booked.
-        let mut draft = tappio_import(2026, "").drafts.remove(0);
-        draft.fiscal_year_id = fy_id.clone();
-        draft.reference = None;
-        let id = store.create_staged_voucher(draft).unwrap().id;
-        assert_eq!(refused(&mut store, RepeatedTappioImport::Refuse), Some(2));
-        store.commit_staged_voucher(&id).unwrap();
-        assert_eq!(refused(&mut store, RepeatedTappioImport::Refuse), Some(2));
-
-        // An approval covers only what the user was shown.
-        assert_eq!(refused(&mut store, approve(1)), Some(2));
-        let other_year = RepeatedTappioImport::AllowAfter {
-            fiscal_year_id: "fy-muu".into(),
-            count: 2,
-        };
-        assert_eq!(refused(&mut store, other_year), Some(2));
+        // An approval covers only the ledger as the user was shown it.
+        let (_, shown) = refused(&mut store, RepeatedTappioImport::Refuse);
+        let mut unrelated = tappio_import(2026, "").drafts.remove(0);
+        unrelated.fiscal_year_id = fy_id;
+        unrelated.source = None;
+        store.create_staged_voucher(unrelated).unwrap();
+        let (count, now) = refused(&mut store, approve(&shown));
+        assert_eq!(count, 1);
+        assert_ne!(now, shown);
         assert!(matches!(
             store
-                .import_tappio_year(tappio_import(2026, "TLK-1"), approve(2))
+                .import_tappio_year(tappio_import(2026, "TLK-1"), approve(&now))
                 .unwrap(),
             TappioImportOutcome::Imported { .. }
         ));
+    }
+
+    #[test]
+    fn tappio_draft_source_cannot_be_forged_or_removed() {
+        let (mut store, fy_id) = test_ledger();
+        let mut input = tappio_import(2026, "").drafts.remove(0);
+        input.fiscal_year_id = fy_id;
+        input.reference = None;
+        input.source = Some(" tappio-tlk ".into());
+        let reserved = |r| matches!(r, Err(StorageError::ReservedDraftSource(_)));
+        assert!(reserved(store.create_staged_voucher(input.clone())));
+        let mut manual = input.clone();
+        manual.source = Some("mcp".into());
+        let id = store.create_staged_voucher(manual.clone()).unwrap().id;
+        assert!(reserved(store.update_staged_voucher(&id, input)));
+
+        // Only drafts are left of this import, and its draft loses its reference in an edit.
+        let mut import = tappio_import(2026, "");
+        import.vouchers.clear();
+        let TappioImportOutcome::Imported { drafts, .. } = store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        let id = &drafts[0].id;
+        let edited = store.update_staged_voucher(id, manual).unwrap();
+        assert_eq!(edited.source.as_deref(), Some("tappio-tlk"));
+        assert_eq!(edited.reference, None);
+        // It counts before and after it is booked.
+        for booked in [false, true] {
+            if booked {
+                store.commit_staged_voucher(id).unwrap();
+            }
+            let outcome = store
+                .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+                .unwrap();
+            assert!(
+                matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+                "{outcome:?}"
+            );
+        }
     }
 
     #[test]

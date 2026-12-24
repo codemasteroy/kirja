@@ -789,6 +789,12 @@ fn repeated_tappio_import_changes_nothing_until_confirmed() {
     std::fs::write(&tlk, [&original[..], b"\n"].concat()).unwrap();
     refused(&req);
     std::fs::write(&tlk, original).unwrap();
+    // The ledger was moved away: no new one is created in its place.
+    let moved = dir.path().join("siirretty.kirja");
+    std::fs::rename(&target, &moved).unwrap();
+    refused(&req);
+    assert!(!target.exists());
+    std::fs::rename(&moved, &target).unwrap();
     assert_eq!(voucher_count(&h), 0);
 
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
@@ -870,6 +876,13 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     );
     let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
     assert!(err.contains("Voitto/tappio -tili"), "{err}");
+    // An account that is not equity (any more) is refused, and no year is left behind.
+    let mut loan_account = start(&json!(fy), 2028);
+    loan_account["req"]["retained_earnings_account"] = json!("2990");
+    let err = h.err("start_new_fiscal_year", loan_account);
+    assert!(err.contains("2990 ei ole oman pääoman tili"), "{err}");
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["fiscal_years"].as_array().unwrap().len(), 2);
 }
 
 #[test]

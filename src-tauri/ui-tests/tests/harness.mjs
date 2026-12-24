@@ -60,7 +60,7 @@ function installFakeTauri({ snapshot, opts }) {
             repeat: {
               target_path: state.snapshot.file_path,
               tlk_sha256: "ab12",
-              fiscal_year_id: "fy-1",
+              ledger_state: "cd34",
               earlier_imports: 3,
             },
           },

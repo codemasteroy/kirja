@@ -345,12 +345,12 @@ pub struct CommitTlkReviewRequest {
 }
 
 /// An earlier Tappio import in the target, and exactly which import the user is asked about.
-/// The approval is void if the ledger, the fiscal year or the file is no longer the same.
+/// The approval is void if the ledger, anything booked or drafted in it, or the file changes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlkRepeat {
     pub target_path: String,
     pub tlk_sha256: String,
-    pub fiscal_year_id: String,
+    pub ledger_state: String,
     /// Vouchers and drafts from the earlier import.
     pub earlier_imports: u64,
 }
@@ -877,6 +877,9 @@ fn start_new_fiscal_year(
         .map_err(|e| match e {
             StorageError::NoRetainedEarningsAccount => {
                 "Valitse Voitto/tappio -tili, jolle edellisen tilikauden tulos kirjataan.".into()
+            }
+            StorageError::RetainedEarningsNotEquity(code) => {
+                format!("Tili {code} ei ole oman pääoman tili. Tilikautta ei avattu. Valitse toinen Voitto/tappio -tili.")
             }
             e => e.to_string(),
         })?;
@@ -1473,11 +1476,15 @@ fn commit_tlk_review(
     let tlk_pb = require_approved_read_path(&state, &req.tlk_path)?;
     let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
     let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
+    const CHANGED: &str = "Kirjanpito tai Tappio-tiedosto muuttui vahvistuksen aikana. Mitään ei tuotu. Tarkista tapahtumat ja yritä uudelleen.";
 
     let (target_pb, mut store) = if let Some(target) = req.target_kirja_path {
         let pb = require_approved_write_path(&state, &target)?;
         let store = if pb.exists() {
             LedgerStore::open(&pb).map_err(|e| e.to_string())?
+        } else if req.repeat_approval.is_some() {
+            // The ledger the user was asked about is gone: do not create another in its place.
+            return Err(CHANGED.into());
         } else {
             LedgerStore::create(
                 &pb,
@@ -1500,14 +1507,12 @@ fn commit_tlk_review(
 
     let target_path = target_pb.display().to_string();
     let tlk_sha256 = compute_sha256_hex(&bytes);
-    const CHANGED: &str = "Kirjanpito tai Tappio-tiedosto muuttui vahvistuksen aikana. Mitään ei tuotu. Tarkista tapahtumat ja yritä uudelleen.";
     let approved = req.repeat_approval.is_some();
     let repeated = match req.repeat_approval {
         None => RepeatedTappioImport::Refuse,
         Some(a) if a.target_path == target_path && a.tlk_sha256 == tlk_sha256 => {
             RepeatedTappioImport::AllowAfter {
-                fiscal_year_id: a.fiscal_year_id,
-                count: a.earlier_imports,
+                ledger_state: a.ledger_state,
             }
         }
         Some(_) => return Err(CHANGED.into()),
@@ -1660,7 +1665,7 @@ fn commit_tlk_review(
                 repeat: Some(TlkRepeat {
                     target_path,
                     tlk_sha256,
-                    fiscal_year_id: earlier.fiscal_year_id,
+                    ledger_state: earlier.ledger_state,
                     earlier_imports: earlier.count,
                 }),
             });

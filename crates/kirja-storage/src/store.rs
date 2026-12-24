@@ -64,6 +64,10 @@ pub enum CaptureImportOutcome {
     },
 }
 
+/// Source of the drafts a Tappio import creates. Only the import can set it, and editing a draft
+/// keeps it, because it is how a repeated import is recognised.
+const TAPPIO_DRAFT_SOURCE: &str = "tappio-tlk";
+
 /// A whole Tappio fiscal year for [`LedgerStore::import_tappio_year`]. The fiscal year ids of the
 /// vouchers and drafts are filled in by the import.
 #[derive(Debug, Clone)]
@@ -79,10 +83,11 @@ pub struct TappioYearImport {
 /// What an earlier Tappio import left in a fiscal year.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlierTappioImport {
-    pub fiscal_year_id: String,
     pub fiscal_year_name: String,
     /// Vouchers and pending drafts.
     pub count: u64,
+    /// Identifies the ledger and its contents, for [`RepeatedTappioImport::AllowAfter`].
+    pub ledger_state: String,
 }
 
 /// Whether to import into a fiscal year that already has a Tappio import.
@@ -90,10 +95,10 @@ pub struct EarlierTappioImport {
 pub enum RepeatedTappioImport {
     Refuse,
     Allow,
-    /// Only if the earlier import is still the one the user was shown.
+    /// Only if the ledger is still as it was when the user was asked, and not for example another
+    /// copy restored to the same path.
     AllowAfter {
-        fiscal_year_id: String,
-        count: u64,
+        ledger_state: String,
     },
 }
 
@@ -990,9 +995,9 @@ impl LedgerStore {
             .find(|f| f.start_date <= import.start_date && f.end_date >= import.end_date);
         let earlier = match &existing {
             Some(fy) => Some(EarlierTappioImport {
-                fiscal_year_id: fy.id.clone(),
                 fiscal_year_name: fy.name.clone(),
                 count: self.count_tappio_imports(&fy.id)?,
+                ledger_state: self.ledger_state()?,
             })
             .filter(|e| e.count > 0),
             None => None,
@@ -1000,12 +1005,9 @@ impl LedgerStore {
         let allowed = match &repeated {
             RepeatedTappioImport::Refuse => earlier.is_none(),
             RepeatedTappioImport::Allow => true,
-            RepeatedTappioImport::AllowAfter {
-                fiscal_year_id,
-                count,
-            } => earlier
+            RepeatedTappioImport::AllowAfter { ledger_state } => earlier
                 .as_ref()
-                .is_some_and(|e| e.fiscal_year_id == *fiscal_year_id && e.count == *count),
+                .is_some_and(|e| e.ledger_state == *ledger_state),
         };
         if !allowed {
             return Ok(TappioImportOutcome::Refused(earlier));
@@ -1029,6 +1031,7 @@ impl LedgerStore {
         let mut drafts = Vec::with_capacity(import.drafts.len());
         for mut input in import.drafts {
             input.fiscal_year_id = fiscal_year.id.clone();
+            input.source = Some(TAPPIO_DRAFT_SOURCE.into());
             let normalized = normalize_staged_input(self, input)?;
             drafts.push(insert_staged_voucher_in_tx(&tx, normalized)?);
         }
@@ -1101,6 +1104,27 @@ impl LedgerStore {
         // The database sorts dates as text, which is wrong outside the years 0–9999.
         out.sort_by_key(|fy| fy.start_date);
         Ok(out)
+    }
+
+    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, and when each draft was last
+    /// changed. Ids are random, so two ledgers share a state only if one is an unchanged copy.
+    fn ledger_state(&self) -> Result<String, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT 'y', id, '' FROM fiscal_years
+             UNION ALL SELECT 'v', id, '' FROM vouchers
+             UNION ALL SELECT 'd', id, updated_at FROM staged_vouchers
+             ORDER BY 1, 2",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut hasher = Sha256::new();
+        while let Some(row) = rows.next()? {
+            for i in 0..3 {
+                let value: String = row.get(i)?;
+                hasher.update((value.len() as u64).to_le_bytes());
+                hasher.update(value);
+            }
+        }
+        Ok(hex::encode(hasher.finalize()))
     }
 
     /// How many vouchers and pending drafts earlier Tappio imports left in a fiscal year.
@@ -1934,6 +1958,7 @@ impl LedgerStore {
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
         let normalized = normalize_staged_input(self, input)?;
+        ensure_source_not_reserved(normalized.source.as_deref())?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2018,7 +2043,12 @@ impl LedgerStore {
         if existing.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
-        let normalized = normalize_staged_input(self, input)?;
+        let mut normalized = normalize_staged_input(self, input)?;
+        if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE) {
+            normalized.source = existing.source;
+        } else {
+            ensure_source_not_reserved(normalized.source.as_deref())?;
+        }
         let now = Utc::now();
 
         let tx = self
@@ -4521,6 +4551,15 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> {
+    match source {
+        Some(TAPPIO_DRAFT_SOURCE) => Err(StorageError::ReservedDraftSource(
+            TAPPIO_DRAFT_SOURCE.into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn normalize_staged_input(
     store: &LedgerStore,
     mut input: StagedVoucherInput,
@@ -4753,11 +4792,15 @@ fn resolve_retained_earnings_account(
     explicit: Option<&str>,
 ) -> Result<Account, StorageError> {
     if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return accounts
+        let account = accounts
             .iter()
             .find(|a| a.code == code && !a.is_heading && a.is_active)
-            .cloned()
-            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()).into());
+            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
+        // The account can have been changed since a caller listed it.
+        if account.account_type != AccountType::Equity {
+            return Err(StorageError::RetainedEarningsNotEquity(code.to_string()));
+        }
+        return Ok(account.clone());
     }
     find_retained_earnings_account(accounts)
         .cloned()

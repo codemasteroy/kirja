@@ -172,7 +172,7 @@ test.describe("repeated Tappio import", () => {
       expect(commits[1].args.req.repeat_approval).toEqual({
         target_path: app.snapshot.file_path,
         tlk_sha256: "ab12",
-        fiscal_year_id: "fy-1",
+        ledger_state: "cd34",
         earlier_imports: 3,
       });
     });
