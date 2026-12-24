@@ -122,8 +122,37 @@ jobs:
           path: src-tauri/ui-tests/playwright-report
           retention-days: 7
 
+  phone-changes:
+    name: Check which phone app jobs are needed
+    runs-on: ubuntu-24.04
+    outputs:
+      android: ${{ steps.check.outputs.android }}
+      ios: ${{ steps.check.outputs.ios }}
+    steps:
+      # A pull request is checked out as a merge commit, whose first parent is the base branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Compare with the base branch
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          for platform in android ios; do
+            needed=true
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              needed="$(./scripts/phone-build-needed.sh "$platform" HEAD^1 HEAD)"
+            fi
+            echo "$platform=$needed" >> "$GITHUB_OUTPUT"
+          done
+
+  # Pull requests that cannot affect the phone app skip this job. It always runs on main.
   mobile:
     name: Phone app (UI tests and Android build)
+    needs: phone-changes
+    if: needs.phone-changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -165,9 +194,14 @@ jobs:
       - name: Build Android app
         run: NDK_HOME="$ANDROID_NDK_HOME" npm run tauri -- android build --debug --apk --target aarch64 --ci
 
+  # Free macOS runners are often in short supply, so this uses a paid larger one, except for pull
+  # requests from forks. Pull requests that cannot affect the iPhone app skip this job. It always
+  # runs on main.
   mobile-ios:
     name: Phone app (iOS build)
-    runs-on: macos-latest
+    needs: phone-changes
+    if: needs.phone-changes.outputs.ios == 'true'
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'macos-26' || 'macos-26-xlarge' }}
     defaults:
       run:
         working-directory: mobile

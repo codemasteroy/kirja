@@ -8,6 +8,7 @@ on:
   pull_request:
     branches:
       - main
+    # Not the root Cargo.lock: every version bump changes it, and the targets use fuzz/Cargo.lock.
     paths:
       - "crates/kirja-core/**"
       - "crates/kirja-capture/**"
@@ -15,7 +16,6 @@ on:
       - "crates/kirja-storage/**"
       - "crates/kirja-mcp/**"
       - "fuzz/**"
-      - "Cargo.lock"
       - ".github/workflows/fuzz.yml"
   schedule:
     - cron: "23 2 * * *"

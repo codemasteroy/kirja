@@ -446,9 +446,11 @@ jobs:
             dist/kirja-windows-x86_64-setup.exe
             dist/kirja-windows-x86_64.msi
 
+  # The macOS jobs use paid larger runners (GitHub Team plan and an Actions budget above zero):
+  # the free ones are often in short supply, and a release then fails without starting.
   build-macos:
     needs: [verify-version]
-    runs-on: macos-latest
+    runs-on: macos-26-xlarge
     permissions:
       contents: read
     outputs:
@@ -821,7 +823,7 @@ jobs:
 
   build-ios:
     needs: [verify-version]
-    runs-on: macos-latest
+    runs-on: macos-26-xlarge
     permissions:
       contents: read
     defaults:
@@ -866,7 +868,7 @@ jobs:
 
   sign-ios:
     needs: [verify-version, build-ios]
-    runs-on: macos-latest
+    runs-on: macos-26-xlarge
     environment: release
     permissions:
       contents: read
@@ -1112,7 +1114,7 @@ jobs:
   publish-testflight:
     name: Upload to TestFlight
     needs: [release, sign-ios]
-    runs-on: macos-latest
+    runs-on: macos-26-xlarge
     environment: release
     permissions:
       contents: read
