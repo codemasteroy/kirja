@@ -1519,3 +1519,220 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
         "{out}"
     );
 }
+
+#[test]
+fn cli_refuses_overlapping_fiscal_years() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let tlk = |name: &str, start: &str, end: &str, account: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "{name}" (date {start}) (date {end})
+  ((asset "{account}" "Bank") (equity "2001" "Share capital"))
+  ((document 1 (date {start}) "Share capital" (entry "{account}" (money 250000)) (entry "2001" (money -250000))))))"#
+            ),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_string()
+    };
+
+    let first = tlk("Vuosi 2025", "2025 1 1", "2025 12 31", "1910");
+    let (ok, _, err) = run(&["import-tlk", db, "--input", &first, "--create"]);
+    assert!(ok, "{err}");
+    let new_period = |name: &str, start: &str, end: &str| {
+        run(&[
+            "new-period",
+            db,
+            "--name",
+            name,
+            "--start",
+            start,
+            "--end",
+            end,
+        ])
+    };
+    let (ok, _, err) = new_period("Vuosi 2026", "2026-01-01", "2026-12-31");
+    assert!(ok, "{err}");
+    for (start, end) in [("2026-01-01", "2026-12-31"), ("2026-06-01", "2027-05-31")] {
+        let (ok, _, err) = new_period("Toinen", start, end);
+        assert!(!ok);
+        assert!(err.contains("'Vuosi 2026'"), "{err}");
+    }
+
+    // An import that would need an overlapping year leaves the chart of accounts alone too.
+    let overlap = tlk("Vuosi 2026-27", "2026 7 1", "2027 6 30", "1999");
+    let (ok, _, err) = run(&["import-tlk", db, "--input", &overlap]);
+    assert!(!ok);
+    assert!(err.contains("'Vuosi 2026'"), "{err}");
+    let (ok, accounts, _) = run(&["account", "list", db]);
+    assert!(ok);
+    assert!(accounts.contains("1910") && !accounts.contains("1999"));
+
+    let (ok, _, err) = run(&["check", db]);
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn cli_new_period_asks_for_the_retained_earnings_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("b.kirja");
+    let db = db.to_str().unwrap();
+    let tlk = dir.path().join("example.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank") (equity "2001" "Share capital") (income "3000" "Sales"))
+  ((document 1 (date 2025 3 3) "Share capital" (entry "1910" (money 250000)) (entry "2001" (money -250000)))
+   (document 2 (date 2025 4 14) "Invoice 1" (entry "1910" (money 100000)) (entry "3000" (money -100000))))))"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, _, err) = run(&[
+        "import-tlk",
+        db,
+        "--input",
+        tlk.to_str().unwrap(),
+        "--create",
+    ]);
+    assert!(ok, "{err}");
+
+    let mut args = vec!["new-period", db, "--name", "2026"];
+    args.extend(["--start", "2026-01-01", "--end", "2026-12-31"]);
+    let (ok, _, err) = run(&args);
+    assert!(!ok);
+    assert!(err.contains("--retained-earnings"), "{err}");
+
+    // The refused command left no year behind, so the same dates still work.
+    args.extend(["--retained-earnings", "2001"]);
+    let (ok, out, err) = run(&args);
+    assert!(ok, "{err}");
+    assert!(out.contains("2001 Share capital"), "{out}");
+}
+
+#[test]
+fn cli_failed_tlk_import_leaves_no_new_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    // The fiscal year ends before it starts.
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 12 31) (date 2025 1 1)
+  ((asset "1910" "Bank") (equity "2001" "Share capital"))
+  ()))"#,
+    )
+    .unwrap();
+    let db = dir.path().join("a.kirja");
+    let out = kirja_bin()
+        .args(["import-tlk", db.to_str().unwrap(), "--input"])
+        .args([tlk.to_str().unwrap(), "--create"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!db.exists());
+}
+
+#[test]
+fn cli_repeated_tlk_import_needs_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, balance: &str, docs: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank"{balance}) (equity "2001" "Share capital"{minus}))
+  ({docs})))"#,
+                balance = if balance.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (money {balance})")
+                },
+                minus = if balance.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (money -{balance})")
+                },
+            ),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let doc = |n: u32| {
+        format!(
+            r#"(document {n} (date 2025 3 3) "Invoice" (entry "1910" (money 100000)) (entry "2001" (money -100000)))"#
+        )
+    };
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let ledger = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let count = |db: &str| run(&["voucher", "list", db]).1.matches("MU-0").count();
+
+    let first = write("a.tlk", "", &doc(1));
+    // The same year saved again in Tappio with one more document: another file, same vouchers.
+    let resaved = write("b.tlk", "", &format!("{} {}", doc(1), doc(2)));
+    let db = ledger("a.kirja");
+    let (ok, _, err) = run(&["import-tlk", &db, "--input", &first, "--create"]);
+    assert!(ok, "{err}");
+    for file in [&first, &resaved] {
+        for extra in ["--create", "--stage-invalid"] {
+            let (ok, _, err) = run(&["import-tlk", &db, "--input", file, extra]);
+            assert!(!ok);
+            assert!(err.contains("--force"), "{err}");
+        }
+    }
+    assert_eq!(count(&db), 1);
+    let (ok, _, err) = run(&["import-tlk", &db, "--input", &first, "--force"]);
+    assert!(ok, "{err}");
+    assert_eq!(count(&db), 2);
+
+    // A file with only opening balances has no document numbers to recognise.
+    let opening = write("c.tlk", "250000", "");
+    let db = ledger("c.kirja");
+    let (ok, _, err) = run(&["import-tlk", &db, "--input", &opening, "--create"]);
+    assert!(ok, "{err}");
+    assert_eq!(count(&db), 1);
+    let (ok, _, err) = run(&["import-tlk", &db, "--input", &opening]);
+    assert!(!ok, "{err}");
+
+    // Drafts waiting for review count as well.
+    let unbalanced = write(
+        "d.tlk",
+        "",
+        r#"(document 7 (date 2025 3 3) "Kesken" (entry "1910" (money 100)))"#,
+    );
+    let db = ledger("d.kirja");
+    let args = ["import-tlk", &db, "--input", &unbalanced, "--stage-invalid"];
+    let (ok, _, err) = run(&[&args[..], &["--create"]].concat());
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&args);
+    assert!(!ok);
+    assert!(err.contains("--force"), "{err}");
+}

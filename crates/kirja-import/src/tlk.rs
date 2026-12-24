@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ImportError;
 
+/// Reference of the opening voucher, which has no document number. Documents get `TLK-<number>`.
+/// `kirja-storage` recognises repeated imports by exactly these references, because the user can
+/// edit the description before the import.
+pub const TLK_OPENING_REFERENCE: &str = "TLK-AVAUS";
+
 /// Parsed legacy Tappio `.tlk` fiscal year file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlkLedger {
@@ -258,7 +263,7 @@ impl TlkLedger {
                 series_code: opening_series.to_string(),
                 entry_date: self.start_date,
                 description: format!("Tilikauden avaus ({})", self.title),
-                reference: None,
+                reference: Some(TLK_OPENING_REFERENCE.into()),
                 corrects_voucher_id: None,
                 lines: opening_lines,
             });
@@ -463,7 +468,7 @@ impl TlkLedger {
             items.push(TlkReviewItem {
                 row_id: next_row_id,
                 original_number: None,
-                reference: None,
+                reference: Some(TLK_OPENING_REFERENCE.into()),
                 series_code: opening_series.to_string(),
                 entry_date: self.start_date,
                 description: format!("Tilikauden avaus ({})", self.title),

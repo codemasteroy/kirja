@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
-    normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    harden_connection, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID,
+    REQUIRED_TRIGGER_DEFS,
 };
 use crate::StorageError;
 
@@ -40,6 +41,19 @@ pub struct InitLedgerParams {
     pub fiscal_year_end: NaiveDate,
 }
 
+impl InitLedgerParams {
+    fn check_dates(&self) -> Result<(), StorageError> {
+        if self.fiscal_year_start > self.fiscal_year_end {
+            return Err(DomainError::InvalidDateRange {
+                start_date: self.fiscal_year_start,
+                end_date: self.fiscal_year_end,
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
 /// Parameters for opening a new fiscal year (*tilikausi*) with optional balance carry-forward (*tilinavaus*).
 #[derive(Debug, Clone)]
 pub struct OpenNewFiscalYearParams {
@@ -48,11 +62,26 @@ pub struct OpenNewFiscalYearParams {
     pub end_date: NaiveDate,
     /// Optional previous fiscal year ID whose closing balance sheet & net result will be carried forward.
     pub carry_forward_from_fy_id: Option<String>,
-    /// Optional equity account code to receive the previous fiscal year's net profit/loss.
-    /// When `None`, selects the first active, postable (non-heading) equity account among
-    /// `2280`, `2250`, `2370` and `2010`, then one whose name suggests retained earnings,
-    /// then any active postable equity account. Heading accounts are never selected.
-    pub retained_earnings_account: Option<String>,
+    /// The equity account that receives the previous fiscal year's net profit/loss.
+    pub retained_earnings_account: RetainedEarningsAccount,
+}
+
+/// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
+/// It matters only when there is a result to carry forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetainedEarningsAccount {
+    /// Use [`find_retained_earnings_account`], and fail with
+    /// [`StorageError::NoRetainedEarningsAccount`] if it finds none.
+    Automatic,
+    /// The user has not chosen one: fail with [`StorageError::NoRetainedEarningsAccount`], even
+    /// if there is a suitable account by now that the user has not seen.
+    Ask,
+    Chosen {
+        code: String,
+        /// The name the account had when the user saw it. If it has another one now, it may have
+        /// become share capital, and nothing is written.
+        seen_name: Option<String>,
+    },
 }
 
 /// What [`LedgerStore::import_capture`] did.
@@ -65,11 +94,64 @@ pub enum CaptureImportOutcome {
     },
 }
 
+/// Source of the drafts a Tappio import creates. Only the import can set it, and editing a draft
+/// keeps it, because it is how a repeated import is recognised.
+const TAPPIO_DRAFT_SOURCE: &str = "tappio-tlk";
+
+/// A whole Tappio fiscal year for [`LedgerStore::import_tappio_year`]. The fiscal year ids of the
+/// vouchers and drafts are filled in by the import.
+#[derive(Debug, Clone)]
+pub struct TappioYearImport {
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub accounts: Vec<Account>,
+    pub vouchers: Vec<VoucherDraft>,
+    pub drafts: Vec<StagedVoucherInput>,
+}
+
+/// What an earlier Tappio import left in a fiscal year.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierTappioImport {
+    pub fiscal_year_name: String,
+    /// Vouchers and pending drafts, including vouchers that only may be an earlier opening.
+    pub count: u64,
+    /// Identifies the ledger and its contents, for [`RepeatedTappioImport::AllowAfter`].
+    pub ledger_state: String,
+}
+
+/// Whether to import into a fiscal year that already has a Tappio import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepeatedTappioImport {
+    Refuse,
+    Allow,
+    /// Only if the ledger is still as it was when the user was asked, and not for example another
+    /// copy restored to the same path.
+    AllowAfter {
+        ledger_state: String,
+    },
+}
+
+/// What [`LedgerStore::import_tappio_year`] did.
+#[derive(Debug, Clone)]
+pub enum TappioImportOutcome {
+    Imported {
+        fiscal_year: FiscalYear,
+        vouchers: Vec<Voucher>,
+        drafts: Vec<StagedVoucher>,
+    },
+    /// Nothing was imported, though opening an older ledger has already upgraded its schema.
+    /// `None` if an earlier import the user approved is no longer there.
+    Refused(Option<EarlierTappioImport>),
+}
+
 /// Result of opening a new fiscal year.
 #[derive(Debug, Clone)]
 pub struct OpenedFiscalYear {
     pub fiscal_year: FiscalYear,
     pub opening_voucher: Option<Voucher>,
+    /// Account that received the previous year's profit or loss, if there was one to carry.
+    pub retained_earnings_account: Option<Account>,
 }
 
 /// Result of finalizing a draft invoice into an immutable issued invoice.
@@ -88,6 +170,136 @@ pub struct SettledInvoice {
     pub payment_voucher: Option<Voucher>,
 }
 
+/// A new ledger that is still being filled under a private temporary name next to its target.
+///
+/// Nobody else sees the ledger before [`Self::publish`], so a failed first import leaves nothing
+/// at the target, and there is never a ledger to delete that someone else may have used. Dropping
+/// this deletes the temporary file. Drop the [`LedgerStore`] first, because Windows does not
+/// delete open files.
+#[must_use = "the ledger is lost unless it is published"]
+#[derive(Debug)]
+pub struct ProvisionalLedger {
+    temporary: PathBuf,
+    target: PathBuf,
+}
+
+impl ProvisionalLedger {
+    /// Close the ledger and give it its final name.
+    ///
+    /// Refuses a name that is taken, and never replaces a ledger that another kirja process
+    /// creates. Only on file systems without hard links and without a move that never replaces
+    /// (see `rename_to_target`) can a file that another program puts there at the same moment be
+    /// replaced.
+    pub fn publish(self, store: LedgerStore) -> Result<(), StorageError> {
+        // Without a write-ahead log, the main file alone holds everything.
+        let mode: String = store
+            .conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(StorageError::CorruptedData(format!(
+                "could not finish writing the new ledger (journal mode '{mode}')"
+            )));
+        }
+        store.conn.close().map_err(|(_, e)| e)?;
+
+        // Some file systems, such as exFAT, have no hard links.
+        let result = match std::fs::hard_link(&self.temporary, &self.target) {
+            Err(e)
+                if e.kind() != std::io::ErrorKind::AlreadyExists
+                    || is_name_reservation(&self.target) =>
+            {
+                self.move_to_target()
+            }
+            result => result,
+        };
+        result.map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                StorageError::AlreadyExists(self.target.display().to_string())
+            }
+            _ => StorageError::CorruptedData(format!(
+                "failed to create '{}': {e}",
+                self.target.display()
+            )),
+        })
+    }
+
+    /// Move the ledger to its final name without hard links.
+    pub(crate) fn move_to_target(&self) -> std::io::Result<()> {
+        let moved = tempfile::TempPath::try_from_path(&self.temporary)?
+            .persist_noclobber(&self.target)
+            .map_err(|e| {
+                // Otherwise dropping the path deletes the ledger, which may be moved another way.
+                let _ = e.path.keep();
+                e.error
+            });
+        #[cfg(not(windows))]
+        if let Err(e) = &moved {
+            if e.kind() != std::io::ErrorKind::AlreadyExists || is_name_reservation(&self.target) {
+                return self.rename_to_target();
+            }
+        }
+        moved
+    }
+
+    /// Reserve the name with a small locked file, then rename the finished ledger over it.
+    ///
+    /// Only a reservation is ever replaced: our own, or one whose process has crashed. Its text
+    /// tells it apart from other files, and its lock, which the system releases when a process
+    /// ends, tells whether it is still in use.
+    ///
+    /// This is the last resort, for file systems without a move that never replaces, such as
+    /// exFAT on macOS. A program other than kirja that replaces the reservation just before the
+    /// rename would lose its file, and such a file system offers no way to prevent that.
+    ///
+    /// A failure deletes nothing at the target, because the file there may no longer be ours. The
+    /// next attempt takes over a complete reservation that is left behind. An incomplete one, or
+    /// any on a file system without lock support, blocks the name until the user deletes it.
+    #[cfg(not(windows))]
+    pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, Write};
+        use std::os::unix::fs::MetadataExt;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        // Held until the rename is done.
+        let _reservation = match options.clone().create_new(true).open(&self.target) {
+            Ok(mut file) => {
+                // Locked before it is recognizable. Without lock support the reservation still
+                // protects the name, because nobody can then take it over, even after a crash.
+                let _ = file.try_lock();
+                file.write_all(NAME_RESERVATION)?;
+                file
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && is_name_reservation(&self.target) => {
+                let file = options.open(&self.target)?;
+                // Checked again under the lock, because its owner may have just finished.
+                // The path must also still be the file we locked, not a newer reservation.
+                let locked = file.try_lock().is_ok();
+                let (ours, current) = (file.metadata()?, std::fs::metadata(&self.target)?);
+                if !locked
+                    || (ours.dev(), ours.ino()) != (current.dev(), current.ino())
+                    || !is_name_reservation(&self.target)
+                {
+                    return Err(Error::from(ErrorKind::AlreadyExists));
+                }
+                file
+            }
+            Err(e) => return Err(e),
+        };
+        std::fs::rename(&self.temporary, &self.target)
+    }
+}
+
+impl Drop for ProvisionalLedger {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut file = self.temporary.clone().into_os_string();
+            file.push(suffix);
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 /// Single-file `.kirja` SQLite repository enforcing Kirjanpitolaki immutability & integrity.
 pub struct LedgerStore {
     conn: Connection,
@@ -97,18 +309,40 @@ impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
-        if path.exists() {
-            return Err(StorageError::AlreadyExists(path.display().to_string()));
-        }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    StorageError::CorruptedData(format!("failed to create directory: {e}"))
-                })?;
+        let (provisional, store) = Self::create_provisional(path, params)?;
+        let fiscal_year_id = first_fiscal_year_id(&store.conn)?;
+        provisional.publish(store)?;
+        Self::open_created(path, &fiscal_year_id)
+    }
+
+    /// Open a ledger that was just published, unless another ledger has taken its place. Fiscal
+    /// year ids are random, so they tell ledgers apart. The other ledger is not changed.
+    pub(crate) fn open_created(path: &Path, fiscal_year_id: &str) -> Result<Self, StorageError> {
+        Self::open_checked(path, |conn| {
+            if first_fiscal_year_id(conn)? != fiscal_year_id {
+                return Err(StorageError::CorruptedData(format!(
+                    "'{}' was replaced by another ledger while it was being created",
+                    path.display()
+                )));
             }
-        }
-        let conn = Connection::open(path)?;
-        Self::initialize_connection(conn, params)
+            Ok(())
+        })
+    }
+
+    /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
+    pub fn create_provisional(
+        path: impl AsRef<Path>,
+        params: InitLedgerParams,
+    ) -> Result<(ProvisionalLedger, Self), StorageError> {
+        let path = path.as_ref();
+        prepare_new_ledger_path(path)?;
+        let provisional = ProvisionalLedger {
+            temporary: path.with_file_name(format!(".{}.kirja-tmp", Uuid::new_v4())),
+            target: path.to_path_buf(),
+        };
+        let conn = Connection::open(&provisional.temporary)?;
+        let store = Self::initialize_connection(conn, params)?;
+        Ok((provisional, store))
     }
 
     /// Create an in-memory `.kirja` ledger (for tests and previews).
@@ -119,15 +353,26 @@ impl LedgerStore {
 
     /// Open an existing `.kirja` file on disk.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let path = path.as_ref();
+        Self::open_checked(path.as_ref(), |_| Ok(()))
+    }
+
+    /// Open a ledger, and change the file only after `check` has accepted it.
+    fn open_checked(
+        path: &Path,
+        check: impl FnOnce(&Connection) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
         if !path.exists() {
             return Err(StorageError::NotFound(format!(
                 "ledger file not found: {}",
                 path.display()
             )));
         }
-        let conn = Connection::open(path)?;
-        configure_connection(&conn)?;
+        // Without the create flag, so that a file removed since the check is not replaced.
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
+        harden_connection(&conn)?;
         // Verify schema exists
         let has_org: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization')",
@@ -139,6 +384,8 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        check(&conn)?;
+        configure_connection(&conn)?;
         ensure_latest_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -180,13 +427,7 @@ impl LedgerStore {
         mut conn: Connection,
         init: InitLedgerParams,
     ) -> Result<Self, StorageError> {
-        if init.fiscal_year_start > init.fiscal_year_end {
-            return Err(DomainError::InvalidDateRange {
-                start_date: init.fiscal_year_start,
-                end_date: init.fiscal_year_end,
-            }
-            .into());
-        }
+        init.check_dates()?;
 
         apply_migrations(&conn)?;
         let now = Utc::now().to_rfc3339();
@@ -883,13 +1124,12 @@ impl LedgerStore {
         Ok(())
     }
 
-    /// Create an additional fiscal year.
-    pub fn create_fiscal_year(
+    /// Refuse a date range that is reversed or shares a day with an existing fiscal year.
+    fn check_new_fiscal_year_dates(
         &self,
-        name: &str,
         start_date: NaiveDate,
         end_date: NaiveDate,
-    ) -> Result<FiscalYear, StorageError> {
+    ) -> Result<(), StorageError> {
         if start_date > end_date {
             return Err(DomainError::InvalidDateRange {
                 start_date,
@@ -897,6 +1137,123 @@ impl LedgerStore {
             }
             .into());
         }
+        match self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|fy| fy.start_date <= end_date && fy.end_date >= start_date)
+        {
+            Some(existing) => Err(StorageError::OverlappingFiscalYear {
+                start: start_date,
+                end: end_date,
+                existing_name: existing.name,
+                existing_start: existing.start_date,
+                existing_end: existing.end_date,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Create an additional fiscal year. Its dates must not overlap an existing one.
+    pub fn create_fiscal_year(
+        &self,
+        name: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<FiscalYear, StorageError> {
+        // Check and insert under one write lock, so another process cannot add a year in between.
+        let tx = begin_immediate(&self.conn)?;
+        let fy = self.insert_fiscal_year(name, start_date, end_date)?;
+        tx.commit()?;
+        Ok(fy)
+    }
+
+    /// Import a Tappio fiscal year: the year itself unless one covers its dates, the accounts,
+    /// the vouchers and the drafts. All or nothing.
+    ///
+    /// Everything, including the check for an earlier import, runs under one write lock. So two
+    /// imports at the same time cannot both find the year empty, and a failed one leaves no
+    /// fiscal year behind, which could not be deleted and would block a corrected import.
+    pub fn import_tappio_year(
+        &mut self,
+        import: TappioYearImport,
+        repeated: RepeatedTappioImport,
+    ) -> Result<TappioImportOutcome, StorageError> {
+        // Reversed dates could otherwise pass as being inside an existing year.
+        if import.start_date > import.end_date {
+            return Err(DomainError::InvalidDateRange {
+                start_date: import.start_date,
+                end_date: import.end_date,
+            }
+            .into());
+        }
+        let tx = begin_immediate(&self.conn)?;
+        let existing = self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|f| f.start_date <= import.start_date && f.end_date >= import.end_date);
+        let mut earlier = None;
+        if let Some(fy) = &existing {
+            let count = match self.count_tappio_imports(&fy.id)? {
+                0 => self.count_possible_openings(&fy.id, &import)?,
+                count => count,
+            };
+            if count > 0 {
+                earlier = Some(EarlierTappioImport {
+                    fiscal_year_name: fy.name.clone(),
+                    count,
+                    ledger_state: self.ledger_state()?,
+                });
+            }
+        }
+        let allowed = match &repeated {
+            RepeatedTappioImport::Refuse => earlier.is_none(),
+            RepeatedTappioImport::Allow => true,
+            RepeatedTappioImport::AllowAfter { ledger_state } => earlier
+                .as_ref()
+                .is_some_and(|e| e.ledger_state == *ledger_state),
+        };
+        if !allowed {
+            return Ok(TappioImportOutcome::Refused(earlier));
+        }
+
+        let fiscal_year = match existing {
+            Some(fy) => fy,
+            None => self.insert_fiscal_year(&import.name, import.start_date, import.end_date)?,
+        };
+        for account in &import.accounts {
+            self.upsert_account(account)?;
+        }
+        let mut voucher_drafts = import.vouchers;
+        for draft in &mut voucher_drafts {
+            draft.fiscal_year_id = fiscal_year.id.clone();
+        }
+        let mut vouchers = Vec::with_capacity(voucher_drafts.len());
+        for v in self.validate_vouchers_batch(voucher_drafts)? {
+            vouchers.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        let mut drafts = Vec::with_capacity(import.drafts.len());
+        for mut input in import.drafts {
+            input.fiscal_year_id = fiscal_year.id.clone();
+            input.source = Some(TAPPIO_DRAFT_SOURCE.into());
+            let normalized = normalize_staged_input(self, input)?;
+            drafts.push(insert_staged_voucher_in_tx(&tx, normalized)?);
+        }
+        tx.commit()?;
+        Ok(TappioImportOutcome::Imported {
+            fiscal_year,
+            vouchers,
+            drafts,
+        })
+    }
+
+    /// Insert a fiscal year after checking its dates. The caller holds the write lock.
+    fn insert_fiscal_year(
+        &self,
+        name: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<FiscalYear, StorageError> {
+        self.check_new_fiscal_year_dates(start_date, end_date)?;
         let id = format!("fy-{}", Uuid::new_v4());
         self.conn.execute(
             "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
@@ -947,7 +1304,112 @@ impl LedgerStore {
                 locked_s.as_deref(),
             )?);
         }
+        // The database sorts dates as text, which is wrong outside the years 0–9999.
+        out.sort_by_key(|fy| fy.start_date);
         Ok(out)
+    }
+
+    /// Vouchers that may already hold the opening balances that are about to be imported.
+    ///
+    /// Versions before 0.11.3 stored an opening voucher whose description was edited without
+    /// anything that tells it came from Tappio. It is recognised by the same lines, or, because
+    /// the lines could be edited too, as a voucher without a reference on the day of the opening.
+    /// That can also be another voucher, but a needless question does less harm than opening
+    /// balances booked twice, which are wrong wherever the first ones came from.
+    fn count_possible_openings(
+        &self,
+        fiscal_year_id: &str,
+        import: &TappioYearImport,
+    ) -> Result<u64, StorageError> {
+        fn key<'a>(
+            lines: impl Iterator<Item = (&'a str, Side, Decimal)>,
+        ) -> Vec<(&'a str, bool, Decimal)> {
+            let mut key: Vec<_> = lines.map(|(a, s, d)| (a, s == Side::Debit, d)).collect();
+            key.sort();
+            key
+        }
+        let vouchers = import.vouchers.iter().map(|v| (&v.reference, &v.lines));
+        let drafts = import.drafts.iter().map(|d| (&d.reference, &d.lines));
+        let Some((_, lines)) = vouchers.chain(drafts).find(|(r, lines)| {
+            r.as_deref().map(str::trim) == Some("TLK-AVAUS") && !lines.is_empty()
+        }) else {
+            return Ok(0);
+        };
+        // The import itself trims the codes later.
+        let opening = key(lines
+            .iter()
+            .map(|l| (l.account_code.trim(), l.side, l.amount)));
+        let same = self
+            .list_vouchers(fiscal_year_id, None, None)?
+            .iter()
+            .filter(|v| {
+                let unmarked = v.reference.as_deref().unwrap_or("").trim().is_empty()
+                    && v.corrects_voucher_id.is_none()
+                    && !v.lines.is_empty();
+                (unmarked && v.entry_date == import.start_date)
+                    || key(v
+                        .lines
+                        .iter()
+                        .map(|l| (l.account_code.as_str(), l.side, l.amount)))
+                        == opening
+            })
+            .count();
+        Ok(same as u64)
+    }
+
+    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, their receipts, when each
+    /// draft was last changed, year dates, locks, whose ledger it is, the series mode and the
+    /// chart of accounts. Ids are random, so two ledgers share a state only if one is an
+    /// unchanged copy.
+    fn ledger_state(&self) -> Result<String, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT 'o', '', json_array(name, business_id, domicile, vat_id, single_series_code)
+                 FROM organization
+             UNION ALL SELECT 'y', id, json_array(start_date, end_date, status) FROM fiscal_years
+             UNION ALL SELECT 'p', id, json_array(start_date, end_date, status) FROM vat_periods
+             UNION ALL SELECT 'v', id, '' FROM vouchers
+             UNION ALL SELECT 'd', id, updated_at FROM staged_vouchers
+             UNION ALL SELECT 'r', id, staged_voucher_id FROM staged_voucher_receipts
+             UNION ALL SELECT 's', json_array(voucher_id, receipt_id), '' FROM voucher_receipts
+             UNION ALL SELECT 'a', code, json_array(name, account_type, parent_code, is_heading,
+                 default_vat_code, report_group, is_active) FROM accounts
+             ORDER BY 1, 2",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut hasher = Sha256::new();
+        while let Some(row) = rows.next()? {
+            for i in 0..3 {
+                let value: String = row.get(i)?;
+                hasher.update((value.len() as u64).to_le_bytes());
+                hasher.update(value);
+            }
+        }
+        Ok(hex::encode(hasher.finalize()))
+    }
+
+    /// How many vouchers and pending drafts earlier Tappio imports left in a fiscal year.
+    ///
+    /// The importers give every voucher a reference that starts with `TLK-`. Older versions gave
+    /// the opening voucher none, only the description `Tilikauden avaus (…)`. A draft can lose
+    /// its reference when it is edited, so vouchers are also found through the draft they came
+    /// from. Unlike a file hash, this also finds imports by older versions and files saved again
+    /// in Tappio.
+    fn count_tappio_imports(&self, fiscal_year_id: &str) -> Result<u64, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM vouchers
+                 WHERE fiscal_year_id = ?1
+                   AND (reference GLOB 'TLK-[0-9]*'
+                        OR reference = 'TLK-AVAUS'
+                        OR (reference IS NULL AND description GLOB 'Tilikauden avaus (*')
+                        OR id IN (SELECT committed_voucher_id FROM staged_vouchers
+                                  WHERE status = 'committed' AND source = 'tappio-tlk')))
+              + (SELECT COUNT(*) FROM staged_vouchers
+                 WHERE fiscal_year_id = ?1 AND status = 'pending' AND source = 'tappio-tlk')",
+            [fiscal_year_id],
+            |r| r.get(0),
+        )?;
+        Ok(count as u64)
     }
 
     /// Fetch a fiscal year by ID.
@@ -999,18 +1461,14 @@ impl LedgerStore {
         &mut self,
         params: OpenNewFiscalYearParams,
     ) -> Result<OpenedFiscalYear, StorageError> {
-        if params.start_date > params.end_date {
-            return Err(DomainError::InvalidDateRange {
-                start_date: params.start_date,
-                end_date: params.end_date,
-            }
-            .into());
-        }
+        // The year and its opening voucher are written together or not at all: a year left without
+        // its opening balances could not be deleted and would block a retry with the same dates.
+        let tx = begin_immediate(&self.conn)?;
+        self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
 
-        // Prepare opening balance lines from the previous fiscal year BEFORE creating the new FY
-        // so any validation/missing-account error fails cleanly without leaving an empty FY behind.
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
         let mut source_fy_name: Option<String> = None;
+        let mut retained_earnings_account: Option<Account> = None;
 
         if let Some(ref prev_fy_id) = params.carry_forward_from_fy_id {
             let prev_fy = self.get_fiscal_year(prev_fy_id)?;
@@ -1061,22 +1519,23 @@ impl LedgerStore {
             }
 
             if !prior_net_profit.is_zero() {
-                let re_code = resolve_retained_earnings_account(
+                let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
-                    params.retained_earnings_account.as_deref(),
+                    &params.retained_earnings_account,
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
-                    kirja_core::VoucherLineDraft::credit(&re_code, prior_net_profit)
+                    kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
                         .with_description("Edellisen tilikauden voitto")
                 } else {
-                    kirja_core::VoucherLineDraft::debit(&re_code, prior_net_profit.abs())
+                    kirja_core::VoucherLineDraft::debit(&re_acc.code, prior_net_profit.abs())
                         .with_description("Edellisen tilikauden tappio")
                 };
                 opening_lines.push(line);
+                retained_earnings_account = Some(re_acc);
             }
         }
 
-        let new_fy = self.create_fiscal_year(&params.name, params.start_date, params.end_date)?;
+        let new_fy = self.insert_fiscal_year(&params.name, params.start_date, params.end_date)?;
 
         let opening_voucher = if opening_lines.len() >= 2 {
             let opening_series = self.default_series("TP")?;
@@ -1085,7 +1544,7 @@ impl LedgerStore {
                 Some(ref prev) => format!("Tilinavaus (loppusaldot kaudelta {prev})"),
                 None => "Tilinavaus".into(),
             };
-            let v = self.commit_voucher(VoucherDraft {
+            let draft = self.validate_voucher_draft_internal(&VoucherDraft {
                 fiscal_year_id: new_fy.id.clone(),
                 series_code: opening_series,
                 entry_date: new_fy.start_date,
@@ -1094,14 +1553,16 @@ impl LedgerStore {
                 corrects_voucher_id: None,
                 lines: opening_lines,
             })?;
-            Some(v)
+            Some(commit_validated_voucher_in_tx(&tx, draft)?)
         } else {
             None
         };
+        tx.commit()?;
 
         Ok(OpenedFiscalYear {
             fiscal_year: new_fy,
             opening_voucher,
+            retained_earnings_account,
         })
     }
 
@@ -1287,7 +1748,23 @@ impl LedgerStore {
         if drafts.is_empty() {
             return Ok(Vec::new());
         }
+        let validated = self.validate_vouchers_batch(drafts)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut committed = Vec::with_capacity(validated.len());
+        for v in validated {
+            committed.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        tx.commit()?;
+        Ok(committed)
+    }
 
+    /// Validate every draft before any of them is written.
+    fn validate_vouchers_batch(
+        &self,
+        drafts: Vec<VoucherDraft>,
+    ) -> Result<Vec<VoucherDraft>, StorageError> {
         let accounts_map: HashMap<String, Account> = self
             .list_accounts()?
             .into_iter()
@@ -1320,10 +1797,8 @@ impl LedgerStore {
             };
 
             if !fy_cache.contains_key(&draft.fiscal_year_id) {
-                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(&wrap)?;
-                let vat_periods = self
-                    .list_vat_periods(&draft.fiscal_year_id)
-                    .map_err(&wrap)?;
+                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(wrap)?;
+                let vat_periods = self.list_vat_periods(&draft.fiscal_year_id).map_err(wrap)?;
                 fy_cache.insert(draft.fiscal_year_id.clone(), (fy, vat_periods));
             }
             let (fy, vat_periods) = &fy_cache[&draft.fiscal_year_id];
@@ -1338,7 +1813,7 @@ impl LedgerStore {
                 .map_err(|e| wrap(StorageError::Domain(e)))?
                 .into_draft();
             if let Some(code) = &single_series {
-                ensure_series_allowed(&v.series_code, code).map_err(&wrap)?;
+                ensure_series_allowed(&v.series_code, code).map_err(wrap)?;
             }
 
             if !series_set.contains(&v.series_code) {
@@ -1358,16 +1833,7 @@ impl LedgerStore {
             }
             validated.push(v);
         }
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut committed = Vec::with_capacity(validated.len());
-        for v in validated {
-            committed.push(commit_validated_voucher_in_tx(&tx, v)?);
-        }
-        tx.commit()?;
-        Ok(committed)
+        Ok(validated)
     }
 
     /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
@@ -1750,6 +2216,7 @@ impl LedgerStore {
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
         let normalized = normalize_staged_input(self, input)?;
+        ensure_source_not_reserved(normalized.source.as_deref())?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1834,7 +2301,16 @@ impl LedgerStore {
         if existing.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
-        let normalized = normalize_staged_input(self, input)?;
+        let mut normalized = normalize_staged_input(self, input)?;
+        if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE) {
+            // A repeated import is looked for in the year the draft was imported into.
+            if normalized.fiscal_year_id != existing.fiscal_year_id {
+                return Err(StorageError::ImportedDraftYear(id.to_string()));
+            }
+            normalized.source = existing.source;
+        } else {
+            ensure_source_not_reserved(normalized.source.as_deref())?;
+        }
         let now = Utc::now();
 
         let tx = self
@@ -2527,6 +3003,39 @@ impl LedgerStore {
             .iter()
             .map(|f| (f.id.clone(), f.clone()))
             .collect();
+
+        // Sorted by start date, so a year overlaps an earlier one exactly when it starts before
+        // the latest end date so far.
+        let mut latest_ending: Option<&FiscalYear> = None;
+        for fy in &fiscal_years {
+            if fy.start_date > fy.end_date {
+                issues.push(IntegrityIssue {
+                    check: "fiscal_year_dates".into(),
+                    message: format!(
+                        "fiscal year '{}' starts {} after it ends {}",
+                        fy.name, fy.start_date, fy.end_date
+                    ),
+                });
+                continue;
+            }
+            if let Some(prev) = latest_ending.filter(|prev| fy.start_date <= prev.end_date) {
+                issues.push(IntegrityIssue {
+                    check: "fiscal_year_overlap".into(),
+                    message: format!(
+                        "fiscal year '{}' ({}..={}) overlaps fiscal year '{}' ({}..={})",
+                        fy.name,
+                        fy.start_date,
+                        fy.end_date,
+                        prev.name,
+                        prev.start_date,
+                        prev.end_date
+                    ),
+                });
+            }
+            if latest_ending.is_none_or(|prev| fy.end_date > prev.end_date) {
+                latest_ending = Some(fy);
+            }
+        }
 
         let mut vouchers_checked = 0usize;
         for fy in &fiscal_years {
@@ -4307,6 +4816,63 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+/// The id of the fiscal year a ledger was created with.
+pub(crate) fn first_fiscal_year_id(conn: &Connection) -> Result<String, StorageError> {
+    Ok(conn.query_row(
+        "SELECT id FROM fiscal_years ORDER BY rowid LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// The content of a file that reserves the name of a ledger being published.
+pub(crate) const NAME_RESERVATION: &[u8] = b"kirja: name reserved for a new ledger\n";
+
+fn is_name_reservation(path: &Path) -> bool {
+    use std::io::Read;
+
+    let expected = NAME_RESERVATION.len() as u64;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == expected) {
+        return false;
+    }
+    // Limited, because the file can grow after the check.
+    let mut content = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(expected + 1).read_to_end(&mut content))
+        .is_ok_and(|_| content == NAME_RESERVATION)
+}
+
+/// Whether there is something at the path that a new ledger must not replace. A name reservation
+/// does not count: it can be left behind by a crash, and publishing checks if it is in use.
+/// Windows does not use reservations and never replaces one.
+pub fn ledger_file_exists(path: &Path) -> bool {
+    path.exists() && (cfg!(windows) || !is_name_reservation(path))
+}
+
+/// Refuse an existing file and create the missing parent directories.
+fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
+    if ledger_file_exists(path) {
+        return Err(StorageError::AlreadyExists(path.display().to_string()));
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                StorageError::CorruptedData(format!("failed to create directory: {e}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> {
+    match source {
+        Some(TAPPIO_DRAFT_SOURCE) => Err(StorageError::ReservedDraftSource(
+            TAPPIO_DRAFT_SOURCE.into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn normalize_staged_input(
     store: &LedgerStore,
     mut input: StagedVoucherInput,
@@ -4536,52 +5102,66 @@ fn insert_staged_lines_in_tx(
 
 fn resolve_retained_earnings_account(
     accounts: &[Account],
-    explicit: Option<&str>,
-) -> Result<String, StorageError> {
-    if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let acc = accounts
-            .iter()
-            .find(|a| a.code == code && !a.is_heading && a.is_active)
-            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
-        return Ok(acc.code.clone());
+    choice: &RetainedEarningsAccount,
+) -> Result<Account, StorageError> {
+    let (code, seen_name) = match choice {
+        RetainedEarningsAccount::Automatic => {
+            return find_retained_earnings_account(accounts)
+                .cloned()
+                .ok_or(StorageError::NoRetainedEarningsAccount)
+        }
+        RetainedEarningsAccount::Ask => return Err(StorageError::NoRetainedEarningsAccount),
+        RetainedEarningsAccount::Chosen { code, seen_name } => (code.trim(), seen_name),
+    };
+    let account = accounts
+        .iter()
+        .find(|a| a.code == code && !a.is_heading && a.is_active)
+        .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
+    // The account can have been changed since a caller listed it.
+    if account.account_type != AccountType::Equity {
+        return Err(StorageError::RetainedEarningsNotEquity(code.to_string()));
     }
+    if seen_name.as_ref().is_some_and(|name| *name != account.name) {
+        return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
+    }
+    Ok(account.clone())
+}
+
+/// Account for the previous year's result when a new fiscal year carries balances forward, or
+/// `None` when no account clearly holds retained earnings, so the user must choose one. Never
+/// guesses: a result booked to share capital or a fund would be a wrong entry in an immutable
+/// voucher.
+pub fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
+    // The same code can mean something else in another chart (2250 is the SVOP fund in
+    // Liikekirjuri), so the name must say retained earnings even for the known codes.
+    const RETAINED_EARNINGS: [&str; 4] = ["edellisten", "retained", "ylijäämä", "voitto"];
+    const NOT_RETAINED_EARNINGS: [&str; 5] = [
+        "osakepääoma",
+        "osuuspääoma",
+        "peruspääoma",
+        "rahasto",
+        "share capital",
+    ];
+    let candidates: Vec<(&Account, String)> = accounts
+        .iter()
+        .filter(|a| !a.is_heading && a.is_active && a.account_type == AccountType::Equity)
+        .map(|a| (a, a.name.to_lowercase()))
+        .filter(|(_, name)| {
+            RETAINED_EARNINGS.iter().any(|w| name.contains(w))
+                && !NOT_RETAINED_EARNINGS.iter().any(|w| name.contains(w))
+                // "Tilikauden voitto" is the current year's result.
+                && (!name.contains("tilikauden") || name.contains("edellis"))
+        })
+        .collect();
 
     // Standard Finnish retained earnings account codes in priority order:
-    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio / SVOP/Retained earnings), 2010 (Yhdistys)
-    for preferred in ["2280", "2250", "2370", "2010"] {
-        if let Some(acc) = accounts.iter().find(|a| {
-            a.code == preferred
-                && !a.is_heading
-                && a.is_active
-                && a.account_type == AccountType::Equity
-        }) {
-            return Ok(acc.code.clone());
-        }
-    }
-
-    // Name-based match for custom charts
-    if let Some(acc) = accounts.iter().find(|a| {
-        !a.is_heading && a.is_active && a.account_type == AccountType::Equity && {
-            let low = a.name.to_ascii_lowercase();
-            low.contains("edellisten")
-                || low.contains("retained")
-                || low.contains("ylijäämä")
-                || low.contains("voitto")
-        }
-    }) {
-        return Ok(acc.code.clone());
-    }
-
-    // Fallback to any active postable equity account
-    accounts
+    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys)
+    ["2280", "2250", "2010"]
         .iter()
-        .find(|a| !a.is_heading && a.is_active && a.account_type == AccountType::Equity)
-        .map(|a| a.code.clone())
-        .ok_or_else(|| {
-            StorageError::NotFound(
-                "no active equity account found for retained earnings carry-forward".into(),
-            )
-        })
+        .find_map(|code| candidates.iter().find(|(a, _)| a.code == *code))
+        // Custom charts can use any code.
+        .or_else(|| candidates.first())
+        .map(|(a, _)| *a)
 }
 
 fn parse_date(s: &str) -> Result<NaiveDate, StorageError> {

@@ -8,8 +8,10 @@ pub mod store;
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
-    compute_sha256_hex, CaptureImportOutcome, FinalizedInvoice, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, OpenedFiscalYear, SettledInvoice,
+    compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
+    EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
+    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
+    SettledInvoice, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -405,7 +407,7 @@ mod tests {
                 start_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
                 end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
                 carry_forward_from_fy_id: Some(fy_2026),
-                retained_earnings_account: None,
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
             })
             .expect("open 2027");
 
@@ -422,6 +424,854 @@ mod tests {
 
         let check = store.verify_integrity().unwrap();
         assert!(check.ok, "issues: {:?}", check.issues);
+    }
+
+    #[test]
+    fn previous_result_is_never_booked_to_share_capital_by_default() {
+        let (mut store, fy_id) = test_ledger();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+                description: "Myynti".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("1000.00")),
+                    VoucherLineDraft::credit("3000", dec("1000.00")),
+                ],
+            })
+            .unwrap();
+        let set_active = |store: &LedgerStore, code: &str, active: bool| {
+            let mut acc = store
+                .list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.code == code)
+                .unwrap();
+            acc.is_active = active;
+            store.upsert_account(&acc).unwrap();
+        };
+        let default = |store: &LedgerStore| {
+            find_retained_earnings_account(&store.list_accounts().unwrap()).map(|a| a.code.clone())
+        };
+
+        assert_eq!(default(&store).as_deref(), Some("2280"));
+        // 2250 is the SVOP fund in this chart, so it is skipped.
+        // 2370 is the current year's result, so it is too.
+        set_active(&store, "2280", false);
+        assert_eq!(default(&store), None);
+
+        let params = |account: Option<&str>| OpenNewFiscalYearParams {
+            name: "Tilikausi 2027".into(),
+            start_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            carry_forward_from_fy_id: Some(fy_id.clone()),
+            retained_earnings_account: match account {
+                Some(code) => RetainedEarningsAccount::Chosen {
+                    code: code.into(),
+                    seen_name: None,
+                },
+                None => RetainedEarningsAccount::Automatic,
+            },
+        };
+        let err = store.open_new_fiscal_year(params(None)).unwrap_err();
+        assert!(matches!(err, StorageError::NoRetainedEarningsAccount));
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // A known code is not enough: the name must say what the account is for.
+        let mut capital = store.get_account("2280").unwrap().unwrap();
+        capital.is_active = true;
+        let original_name = std::mem::replace(&mut capital.name, "Aktiekapital".into());
+        store.upsert_account(&capital).unwrap();
+        assert_eq!(default(&store), None);
+        // An account that was renamed after the user saw it is refused.
+        let err = store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                retained_earnings_account: RetainedEarningsAccount::Chosen {
+                    code: "2280".into(),
+                    seen_name: Some(original_name),
+                },
+                ..params(None)
+            })
+            .unwrap_err();
+        assert!(matches!(err, StorageError::RetainedEarningsRenamed(_)));
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // Any equity account the user names is accepted.
+        let opened = store.open_new_fiscal_year(params(Some("2001"))).unwrap();
+        assert_eq!(opened.retained_earnings_account.unwrap().code, "2001");
+    }
+
+    #[test]
+    fn every_template_carries_the_result_to_earlier_years_earnings() {
+        for (template, code) in [
+            (TemplateKind::Liikekirjuri, "2280"),
+            (TemplateKind::AsuntoOy, "2280"),
+            (TemplateKind::Vuokraustoiminta, "2280"),
+            (TemplateKind::Yhdistys, "2010"),
+        ] {
+            let store = LedgerStore::create_in_memory(InitLedgerParams {
+                org_name: "Esimerkki".into(),
+                business_id: None,
+                domicile: None,
+                template,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            })
+            .unwrap();
+            let accounts = store.list_accounts().unwrap();
+            assert_eq!(
+                find_retained_earnings_account(&accounts).unwrap().code,
+                code
+            );
+        }
+    }
+
+    #[test]
+    fn reversed_fiscal_year_dates_are_refused_and_reported() {
+        let (mut store, _) = test_ledger();
+        // Both dates are inside the existing year.
+        let mut import = tappio_import(2026, "TLK-1");
+        std::mem::swap(&mut import.start_date, &mut import.end_date);
+        let err = store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::Domain(kirja_core::DomainError::InvalidDateRange { .. })
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let params = |start, end| InitLedgerParams {
+            org_name: "Esimerkki Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: start,
+            fiscal_year_end: end,
+        };
+        let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        // A ledger that cannot be created leaves no file, and an existing file is never touched.
+        assert!(LedgerStore::create(&path, params(end, start)).is_err());
+        assert!(LedgerStore::create_provisional(&path, params(end, start)).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(!path.exists());
+        drop(LedgerStore::create(&path, params(start, end)).unwrap());
+        assert!(matches!(
+            LedgerStore::create_provisional(&path, params(start, end)),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert!(path.exists());
+
+        // The table refuses such a year, but a file from someone else can have it anyway.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 INSERT INTO fiscal_years (id, name, start_date, end_date, status)
+                 VALUES ('x', 'Väärä', '2028-12-31', '2028-01-01', 'open');",
+            )
+            .unwrap();
+        let report = LedgerStore::open(&path)
+            .unwrap()
+            .verify_integrity()
+            .unwrap();
+        assert!(!report.ok);
+        assert!(report.issues.iter().any(|i| i.check == "fiscal_year_dates"));
+    }
+
+    /// The files in a directory, without the `._` files that macOS adds on drives such as exFAT.
+    fn files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with("._"))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// A name reserved by a running process is taken. After a crash it is not.
+    #[test]
+    #[cfg(not(windows))]
+    fn only_an_abandoned_name_reservation_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uusi.kirja");
+        let params = || InitLedgerParams {
+            org_name: "Uusi Oy".into(),
+            domicile: None,
+            business_id: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        };
+        std::fs::write(&path, crate::store::NAME_RESERVATION).unwrap();
+        let reservation = std::fs::File::open(&path).unwrap();
+        reservation.lock().unwrap();
+        assert!(matches!(
+            LedgerStore::create(&path, params()),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert!(LedgerStore::open(&path).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            crate::store::NAME_RESERVATION
+        );
+
+        drop(reservation);
+        LedgerStore::create(&path, params()).unwrap();
+        assert!(LedgerStore::open(&path).is_ok());
+
+        // A longer file that starts with the same text is someone else's.
+        let other = dir.path().join("muu.kirja");
+        let longer = [crate::store::NAME_RESERVATION, b"x"].concat();
+        std::fs::write(&other, &longer).unwrap();
+        assert!(LedgerStore::create(&other, params()).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), longer);
+        std::fs::remove_file(&other).unwrap();
+
+        // What a failed rename leaves behind does not block the next attempt.
+        std::fs::remove_file(&path).unwrap();
+        let (provisional, store) = LedgerStore::create_provisional(&path, params()).unwrap();
+        drop(store);
+        for file in files_in(dir.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        provisional.rename_to_target().unwrap_err();
+        drop(provisional);
+        LedgerStore::create(&path, params()).unwrap();
+        assert_eq!(files_in(dir.path()).len(), 1);
+    }
+
+    /// Creating a ledger never returns another ledger that has taken its place.
+    #[test]
+    fn a_substituted_new_ledger_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |name: &str| {
+            let path = dir.path().join(name);
+            let store = LedgerStore::create(
+                &path,
+                InitLedgerParams {
+                    org_name: "Uusi Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            // So that switching to a write-ahead log would change the file.
+            let id = crate::store::first_fiscal_year_id(store.connection()).unwrap();
+            let mode: String = store
+                .connection()
+                .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "delete");
+            (path, id)
+        };
+        let (path, id) = create("a.kirja");
+        let (_, other_id) = create("b.kirja");
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            LedgerStore::open_created(&path, &other_id),
+            Err(StorageError::CorruptedData(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(LedgerStore::open_created(&path, &id).is_ok());
+    }
+
+    /// When several processes create the same ledger, one succeeds and the others change nothing.
+    #[test]
+    fn concurrent_creators_never_replace_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..5 {
+            let path = dir.path().join(format!("{round}.kirja"));
+            let start = std::sync::Barrier::new(6);
+            let winners: Vec<String> = std::thread::scope(|scope| {
+                let creators: Vec<_> = (0..6)
+                    .map(|i| {
+                        let (path, start) = (&path, &start);
+                        scope.spawn(move || {
+                            let name = format!("Yritys {i}");
+                            let params = InitLedgerParams {
+                                org_name: name.clone(),
+                                domicile: None,
+                                business_id: None,
+                                template: TemplateKind::Liikekirjuri,
+                                fiscal_year_name: "2026".into(),
+                                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                            };
+                            // The ways used on drives without hard links are tried as well.
+                            let (provisional, store) =
+                                LedgerStore::create_provisional(path, params).unwrap();
+                            start.wait();
+                            let published = if i % 3 == 0 {
+                                provisional.publish(store).is_ok()
+                            } else {
+                                store
+                                    .connection()
+                                    .pragma_update(None, "journal_mode", "DELETE")
+                                    .unwrap();
+                                drop(store);
+                                #[cfg(not(windows))]
+                                if i % 3 == 1 {
+                                    return provisional.rename_to_target().is_ok().then_some(name);
+                                }
+                                provisional.move_to_target().is_ok()
+                            };
+                            published.then_some(name)
+                        })
+                    })
+                    .collect();
+                creators
+                    .into_iter()
+                    .filter_map(|c| c.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(winners.len(), 1);
+            let store = LedgerStore::open(&path).unwrap();
+            assert_eq!(store.organization().unwrap().name, winners[0]);
+        }
+    }
+
+    #[test]
+    fn provisional_ledger_appears_only_when_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let create = || {
+            LedgerStore::create_provisional(
+                &path,
+                InitLedgerParams {
+                    org_name: "Esimerkki Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap()
+        };
+        let files = || files_in(dir.path()).len();
+        let (provisional, store) = create();
+        assert!(!path.exists());
+        drop(store);
+        drop(provisional);
+        assert_eq!(files(), 0);
+
+        // The way it is done where there are no hard links.
+        let (provisional, store) = create();
+        drop(store);
+        provisional.move_to_target().unwrap();
+        assert!(
+            LedgerStore::open(&path)
+                .unwrap()
+                .verify_integrity()
+                .unwrap()
+                .ok
+        );
+        assert_eq!(
+            provisional.move_to_target().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(path.exists());
+        drop(provisional);
+        assert_eq!(files(), 1);
+        std::fs::remove_file(&path).unwrap();
+        // Someone else's file is never replaced, even an empty one.
+        let (provisional, store) = create();
+        std::fs::write(&path, b"").unwrap();
+        assert!(matches!(
+            provisional.publish(store),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        std::fs::remove_file(&path).unwrap();
+
+        let (provisional, mut store) = create();
+        let (late, late_store) = create();
+        store
+            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+            .unwrap();
+        provisional.publish(store).unwrap();
+        // Someone else's ledger is never replaced.
+        assert!(matches!(
+            late.publish(late_store),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert_eq!(files(), 1);
+        let store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        let fy = store.list_fiscal_years().unwrap().remove(0);
+        assert_eq!(store.list_vouchers(&fy.id, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn overlapping_fiscal_years_are_refused_and_reported() {
+        let (mut store, _) = test_ledger();
+        let existing = store.list_fiscal_years().unwrap().remove(0);
+        let (start, end) = (existing.start_date, existing.end_date);
+        let day = chrono::Duration::days(1);
+
+        for (s, e) in [
+            (start, end),
+            (start + day, end - day),
+            (start - day, end + day),
+            (end, end + day * 30),
+            (start - day * 30, start),
+        ] {
+            let err = store.create_fiscal_year("Uusi", s, e).unwrap_err();
+            assert!(
+                matches!(&err, StorageError::OverlappingFiscalYear { existing_name, .. }
+                    if *existing_name == existing.name),
+                "{s}..={e}: {err}"
+            );
+            let err = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name: "Uusi".into(),
+                    start_date: s,
+                    end_date: e,
+                    carry_forward_from_fy_id: Some(existing.id.clone()),
+                    retained_earnings_account: RetainedEarningsAccount::Automatic,
+                })
+                .unwrap_err();
+            assert!(matches!(err, StorageError::OverlappingFiscalYear { .. }));
+        }
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // Years that only touch are fine, on both sides.
+        store
+            .create_fiscal_year("Seuraava", end + day, end + day * 365)
+            .unwrap();
+        store
+            .create_fiscal_year("Edellinen", start - day * 365, start - day)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // Older versions accepted overlapping years.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
+                 VALUES ('fy-old', 'Vanha', ?1, ?1, 'open', NULL)",
+                [(start + day).to_string()],
+            )
+            .unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+        assert_eq!(report.issues[0].check, "fiscal_year_overlap");
+        assert!(report.issues[0].message.contains("Vanha"));
+        assert!(report.issues[0].message.contains(&existing.name));
+    }
+
+    #[test]
+    fn fiscal_years_sort_by_date_and_not_as_text() {
+        let (store, _) = test_ledger();
+        for year in [-1, -2, 10_000] {
+            store
+                .create_fiscal_year(
+                    &year.to_string(),
+                    NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
+                    NaiveDate::from_ymd_opt(year, 12, 31).unwrap(),
+                )
+                .unwrap();
+        }
+        let years = store.list_fiscal_years().unwrap();
+        let names: Vec<&str> = years.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["-2", "-1", "Tilikausi 2026", "10000"]);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+    }
+
+    #[test]
+    fn failed_year_opening_or_import_leaves_no_fiscal_year_behind() {
+        let (mut store, fy_id) = test_ledger();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 3, 3).unwrap(),
+                description: "Osakepääoma".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("2500.00")),
+                    VoucherLineDraft::credit("2001", dec("2500.00")),
+                ],
+            })
+            .unwrap();
+        let start = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
+        let bank = store.get_account("1910").unwrap().unwrap();
+
+        // The opening voucher cannot use an inactive account.
+        let params = || OpenNewFiscalYearParams {
+            name: "Tilikausi 2027".into(),
+            start_date: start,
+            end_date: end,
+            carry_forward_from_fy_id: Some(fy_id.clone()),
+            retained_earnings_account: RetainedEarningsAccount::Automatic,
+        };
+        let mut inactive = bank.clone();
+        inactive.is_active = false;
+        store.upsert_account(&inactive).unwrap();
+        store.open_new_fiscal_year(params()).unwrap_err();
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+        store.upsert_account(&bank).unwrap();
+
+        // An account with postings cannot change its type. The new one before it is undone too.
+        let mut new_account = bank.clone();
+        new_account.code = "1999".into();
+        let mut reclassified = bank.clone();
+        reclassified.account_type = kirja_core::AccountType::Equity;
+        let import = tappio_import(2027, "TLK-1");
+        store
+            .import_tappio_year(
+                TappioYearImport {
+                    accounts: vec![new_account.clone(), reclassified],
+                    ..import.clone()
+                },
+                RepeatedTappioImport::Refuse,
+            )
+            .unwrap_err();
+        // The last step fails: a draft without a description.
+        let mut bad_draft = import.drafts[0].clone();
+        bad_draft.description = " ".into();
+        store
+            .import_tappio_year(
+                TappioYearImport {
+                    accounts: vec![new_account],
+                    drafts: vec![bad_draft],
+                    ..import.clone()
+                },
+                RepeatedTappioImport::Refuse,
+            )
+            .unwrap_err();
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+        assert!(store.get_account("1999").unwrap().is_none());
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+
+        // The same dates work once the problem is fixed, and the import reuses the year.
+        let opened = store.open_new_fiscal_year(params()).unwrap();
+        assert!(opened.opening_voucher.is_some());
+        match store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap()
+        {
+            TappioImportOutcome::Imported { fiscal_year, .. } => {
+                assert_eq!(fiscal_year.id, opened.fiscal_year.id)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// One voucher and one draft for the calendar year.
+    fn tappio_import(year: i32, reference: &str) -> TappioYearImport {
+        let date = NaiveDate::from_ymd_opt(year, 3, 3).unwrap();
+        let lines = vec![
+            VoucherLineDraft::debit("1910", dec("10.00")),
+            VoucherLineDraft::credit("3000", dec("10.00")),
+        ];
+        TappioYearImport {
+            name: format!("Tappio {year}"),
+            start_date: NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(year, 12, 31).unwrap(),
+            accounts: vec![],
+            vouchers: vec![VoucherDraft {
+                fiscal_year_id: String::new(),
+                series_code: "MU".into(),
+                entry_date: date,
+                description: "Muokattu kuvaus".into(),
+                reference: Some(reference.into()),
+                corrects_voucher_id: None,
+                lines: lines.clone(),
+            }],
+            drafts: vec![kirja_core::StagedVoucherInput {
+                fiscal_year_id: String::new(),
+                series_code: "MU".into(),
+                entry_date: date,
+                description: "Tarkistettava".into(),
+                reference: Some("TLK-2".into()),
+                corrects_voucher_id: None,
+                source: Some("tappio-tlk".into()),
+                notes: None,
+                lines,
+            }],
+        }
+    }
+
+    #[test]
+    fn repeated_tappio_import_is_recognised_after_edits() {
+        let (mut store, fy_id) = test_ledger();
+        let refused = |store: &mut LedgerStore, repeated| match store
+            .import_tappio_year(tappio_import(2026, "TLK-1"), repeated)
+            .unwrap()
+        {
+            TappioImportOutcome::Refused(earlier) => {
+                earlier.map_or((0, String::new()), |e| (e.count, e.ledger_state))
+            }
+            other => panic!("{other:?}"),
+        };
+        let approve = |state: &str| RepeatedTappioImport::AllowAfter {
+            ledger_state: state.into(),
+        };
+        assert_eq!(refused(&mut store, approve("")).0, 0);
+
+        // An opening voucher with an edited description.
+        let mut opening = tappio_import(2026, "TLK-AVAUS");
+        opening.drafts.clear();
+        store
+            .import_tappio_year(opening, RepeatedTappioImport::Refuse)
+            .unwrap();
+        let (count, _) = refused(&mut store, RepeatedTappioImport::Refuse);
+        assert_eq!(count, 1);
+
+        // An approval covers only the ledger as the user was shown it.
+        let (_, shown) = refused(&mut store, RepeatedTappioImport::Refuse);
+        let mut unrelated = tappio_import(2026, "").drafts.remove(0);
+        unrelated.fiscal_year_id = fy_id;
+        unrelated.source = None;
+        let draft = store.create_staged_voucher(unrelated).unwrap();
+        let (count, now) = refused(&mut store, approve(&shown));
+        assert_eq!(count, 1);
+        assert_ne!(now, shown);
+        // Nor does it cover receipts attached or removed since.
+        let shown = now;
+        let receipt = store
+            .attach_staged_receipt(
+                &draft.id,
+                "kuitti.pdf",
+                kirja_core::ReceiptMimeType::Pdf,
+                b"%PDF-1.4 kuitti",
+            )
+            .unwrap();
+        let (_, with_receipt) = refused(&mut store, approve(&shown));
+        assert_ne!(with_receipt, shown);
+        store.delete_staged_receipt(&receipt.id).unwrap();
+        let (_, now) = refused(&mut store, approve(&with_receipt));
+        assert_ne!(now, with_receipt);
+        // Nor a ledger that now belongs to another organization.
+        let shown = now;
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                name: Some("Toinen Oy".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (_, now) = refused(&mut store, approve(&shown));
+        assert_ne!(now, shown);
+        assert!(matches!(
+            store
+                .import_tappio_year(tappio_import(2026, "TLK-1"), approve(&now))
+                .unwrap(),
+            TappioImportOutcome::Imported { .. }
+        ));
+    }
+
+    #[test]
+    fn opening_voucher_of_an_old_import_is_recognised_by_its_lines() {
+        let (mut store, fy_id) = test_ledger();
+        let mut import = tappio_import(2026, "TLK-AVAUS");
+        import.drafts.clear();
+        // As older versions stored it: no reference, and a description and date the user edited.
+        let mut old = import.vouchers[0].clone();
+        old.entry_date = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        old.fiscal_year_id = fy_id;
+        old.reference = None;
+        old.lines.reverse();
+        store.commit_voucher(old).unwrap();
+        // Spaces that the import would trim do not hide the repeat.
+        import.vouchers[0].reference = Some(" TLK-AVAUS ".into());
+        import.vouchers[0].lines[0].account_code = " 1910".into();
+
+        let outcome = store
+            .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(
+            matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+            "{outcome:?}"
+        );
+        // Other balances on another day are not a repeat.
+        import.vouchers[0].lines[0].account_code = "1910".into();
+        for line in &mut import.vouchers[0].lines {
+            line.amount = dec("11.00");
+        }
+        let outcome = store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+    }
+
+    #[test]
+    fn opening_voucher_of_an_old_import_is_recognised_by_its_day() {
+        let mut import = tappio_import(2026, "TLK-AVAUS");
+        import.drafts.clear();
+        // As older versions stored it, with a description and lines the user edited.
+        let mut old = import.vouchers[0].clone();
+        old.entry_date = import.start_date;
+        old.reference = None;
+        for line in &mut old.lines {
+            line.amount = dec("12.00");
+        }
+        let import_after = |voucher: &VoucherDraft, import: &TappioYearImport| {
+            let (mut store, fy_id) = test_ledger();
+            let mut voucher = voucher.clone();
+            voucher.fiscal_year_id = fy_id;
+            store.commit_voucher(voucher).unwrap();
+            store
+                .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+                .unwrap()
+        };
+        let outcome = import_after(&old, &import);
+        assert!(
+            matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+            "{outcome:?}"
+        );
+
+        // A voucher with a reference of its own is not an old opening.
+        let mut other = old.clone();
+        other.reference = Some("LASKU-1".into());
+        let outcome = import_after(&other, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Nor is a voucher without lines.
+        let mut memo = old.clone();
+        memo.lines.clear();
+        let outcome = import_after(&memo, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Nor is a correction.
+        let (mut store, fy_id) = test_ledger();
+        let mut corrected = other.clone();
+        corrected.fiscal_year_id = fy_id.clone();
+        let corrected = store.commit_voucher(corrected).unwrap();
+        let mut correction = old.clone();
+        correction.fiscal_year_id = fy_id;
+        correction.corrects_voucher_id = Some(corrected.id);
+        store.commit_voucher(correction).unwrap();
+        let outcome = store
+            .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Without opening balances in the file, there is nothing to book twice.
+        import.vouchers[0].reference = Some("TLK-1".into());
+        let outcome = import_after(&old, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+    }
+
+    #[test]
+    fn tappio_draft_source_cannot_be_forged_or_removed() {
+        let (mut store, fy_id) = test_ledger();
+        let mut input = tappio_import(2026, "").drafts.remove(0);
+        input.fiscal_year_id = fy_id;
+        input.reference = None;
+        input.source = Some(" tappio-tlk ".into());
+        let reserved = |r| matches!(r, Err(StorageError::ReservedDraftSource(_)));
+        assert!(reserved(store.create_staged_voucher(input.clone())));
+        let mut manual = input.clone();
+        manual.source = Some("mcp".into());
+        let id = store.create_staged_voucher(manual.clone()).unwrap().id;
+        assert!(reserved(store.update_staged_voucher(&id, input)));
+
+        // Only drafts are left of this import, and its draft loses its reference in an edit.
+        let mut import = tappio_import(2026, "");
+        import.vouchers.clear();
+        let TappioImportOutcome::Imported { drafts, .. } = store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        let id = &drafts[0].id;
+        // It cannot be moved out of the year either.
+        let other_year = store
+            .create_fiscal_year(
+                "2027",
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            )
+            .unwrap();
+        let mut moved = manual.clone();
+        moved.fiscal_year_id = other_year.id;
+        assert!(matches!(
+            store.update_staged_voucher(id, moved),
+            Err(StorageError::ImportedDraftYear(_))
+        ));
+        let edited = store.update_staged_voucher(id, manual).unwrap();
+        assert_eq!(edited.source.as_deref(), Some("tappio-tlk"));
+        assert_eq!(edited.reference, None);
+        // It counts before and after it is booked.
+        for booked in [false, true] {
+            if booked {
+                store.commit_staged_voucher(id).unwrap();
+            }
+            let outcome = store
+                .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+                .unwrap();
+            assert!(
+                matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simultaneous_tappio_imports_book_the_year_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let mut store = LedgerStore::open(&path).unwrap();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    matches!(
+                        store
+                            .import_tappio_year(
+                                tappio_import(2027, "TLK-1"),
+                                RepeatedTappioImport::Refuse
+                            )
+                            .unwrap(),
+                        TappioImportOutcome::Imported { .. }
+                    )
+                })
+            })
+            .collect();
+        let imported = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|imported| *imported)
+            .count();
+        assert_eq!(imported, 1);
+        let store = LedgerStore::open(&path).unwrap();
+        let years = store.list_fiscal_years().unwrap();
+        assert_eq!(years.len(), 2);
+        assert_eq!(
+            store.list_vouchers(&years[1].id, None, None).unwrap().len(),
+            1
+        );
     }
 
     #[test]

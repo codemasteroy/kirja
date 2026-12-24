@@ -36,6 +36,34 @@ pub enum StorageError {
     #[error("VAT period {start}..={end} overlaps an existing locked VAT period")]
     OverlappingVatPeriod { start: String, end: String },
 
+    #[error("fiscal year {start}..={end} overlaps the existing fiscal year '{existing_name}' ({existing_start}..={existing_end})")]
+    OverlappingFiscalYear {
+        start: NaiveDate,
+        end: NaiveDate,
+        existing_name: String,
+        existing_start: NaiveDate,
+        existing_end: NaiveDate,
+    },
+
+    #[error("no retained earnings account found for the previous year's result; choose the equity account that receives it")]
+    NoRetainedEarningsAccount,
+
+    #[error(
+        "account '{0}' is not an equity account, so it cannot receive the previous year's result"
+    )]
+    RetainedEarningsNotEquity(String),
+
+    #[error("account '{0}' has been renamed since it was chosen for the previous year's result")]
+    RetainedEarningsRenamed(String),
+
+    #[error(
+        "draft '{0}' was created by a Tappio import and cannot be moved to another fiscal year"
+    )]
+    ImportedDraftYear(String),
+
+    #[error("draft source '{0}' is reserved for the importer")]
+    ReservedDraftSource(String),
+
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
 

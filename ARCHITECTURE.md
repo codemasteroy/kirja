@@ -133,7 +133,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 - `voucher_series` — voucher types (`MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`, etc.). See *Voucher Series Mode* below.
 - `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
-- `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed.
+- `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed. The `source` value `tappio-tlk` is reserved for Tappio imports: it marks an earlier import, so it cannot be set or removed by editing a draft, and such a draft cannot be moved to another fiscal year.
 - `capture_imports` (v10) — which receipt package each phone draft came from, so a package is imported only once and its draft is not committed without posting lines.
 - `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
 
@@ -146,7 +146,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 4. Inserts the `vouchers` header and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
 5. Commits the transaction (or rolls back atomically on any domain or trigger failure).
 
-`commit_vouchers_batch` (Tappio imports) validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
+`import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. Every new ledger is built under a temporary name and gets its final name only when it is complete, without replacing an existing file (on drives that offer no safe move, such as exFAT on macOS, another program that writes the same name at the same moment can still lose its file). For a first import, that is after the import has succeeded (`create_provisional`). If the process is killed before that, the hidden temporary file `.<uuid>.kirja-tmp` stays in the same folder. It can hold bookkeeping data, and kirja does not delete it, because another process could be using it. `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
 
 ### Voucher Series Mode (schema v9)
 - **Single series (default for new ledgers):** `organization.single_series_code` is `MU`. Every voucher, including invoices, payments, year openings, reversals and imports, is numbered in that one series. A voucher or draft naming another series is rejected, never moved.
@@ -175,7 +175,7 @@ Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kir
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
-2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2370`, `2010`, with a name-based fallback for custom charts).
+2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2010`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital, funds and the current year's result are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
 3. Commits a balanced opening balance voucher (*Tilinavaus*; `MU-0001` in a single-series ledger, `TP-0001` in multi-series mode) on the new fiscal year's `start_date`.
 
 ### Integrity Verification (`verify_integrity`)
@@ -184,7 +184,8 @@ Runs a full audit covering:
 2. Presence and canonical SQL definition verification of all 20 `REQUIRED_TRIGGERS` in `sqlite_master`.
 3. Exact `Decimal` zero-sum, line count, line numbering, amount, account and fiscal-year date checks on every committed voucher.
 4. Gapless monotonic voucher numbering (`1..=N`) per `(fiscal_year_id, series_code)`.
-5. Re-hashing every receipt `BLOB` with SHA-256 and verifying against `sha256_hex` and `byte_size`.
+5. No two fiscal years share a day. `create_fiscal_year` and `open_new_fiscal_year` refuse overlapping dates, but versions before 0.11.1 accepted them.
+6. Re-hashing every receipt `BLOB` with SHA-256 and verifying against `sha256_hex` and `byte_size`.
 
 ---
 
