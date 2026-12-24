@@ -40,15 +40,19 @@ const NOT_TOTAL: &[&str] = &[
     "bonus",
     "etu",
     "piste",
+    "saldo", // What is left on a gift card.
 ];
 const NOT_PURCHASE_DATE: &[&str] = &["erapaiva", "voimassa", "viimeinen"];
 
 pub fn read(pieces: &[TextPiece], today: NaiveDate) -> Reading {
     let rows = rows(pieces);
-    let amount = match (total(&rows, TOTAL), total(&rows, PAYMENT)) {
-        // One of them was misread, or only a part was paid by card.
-        (Some(total), Some(paid)) if total != paid => None,
-        (total, paid) => total.or(paid),
+    let (totals, payments) = (amounts_on(&rows, TOTAL), amounts_on(&rows, PAYMENT));
+    // The largest, because a total is often repeated in a table that splits it into net and VAT.
+    let amount = if totals.is_empty() || payments.is_empty() {
+        totals.into_iter().chain(payments).max()
+    } else {
+        // If none match, one was misread or only a part was paid by card.
+        totals.into_iter().filter(|t| payments.contains(t)).max()
     };
     Reading {
         date: date(&rows, today).map(|d| d.to_string()),
@@ -136,9 +140,7 @@ fn simplify(row: &str) -> String {
         .replace('ö', "o")
 }
 
-/// The largest amount on the rows with one of the words. A total is often repeated in a table
-/// that splits it into net and VAT.
-fn total(rows: &[String], words: &[&str]) -> Option<Decimal> {
+fn amounts_on(rows: &[String], words: &[&str]) -> Vec<Decimal> {
     rows.iter()
         .filter(|row| {
             let row = simplify(row);
@@ -147,7 +149,7 @@ fn total(rows: &[String], words: &[&str]) -> Option<Decimal> {
             has(words) && !has(NOT_TOTAL) && (!row.contains("alv") || row.contains("sis"))
         })
         .flat_map(|row| amounts(row))
-        .max()
+        .collect()
 }
 
 /// Every positive amount with two decimals, such as `12,50`, `1 234,50` and `1.234,50`.
@@ -276,6 +278,25 @@ mod tests {
         assert_eq!(amount(&["Yhteensä 10,00 2,55 12,55"]), Some("12,55".into()));
         assert_eq!(amount(&["Korttimaksu 8,20"]), Some("8,20".into()));
         assert_eq!(amount(&["Summa 9, 00", "Kortti 9,00"]), Some("9,00".into()));
+    }
+
+    #[test]
+    fn card_rows_confirm_the_total() {
+        let gift_card = [
+            "YHTEENSÄ EUR 24,50",
+            "Lahjakortti 24,50",
+            "Lahjakortti saldo 75,50 EUR",
+            "Veloitus 24,50 EUR",
+        ];
+        assert_eq!(amount(&gift_card), Some("24,50".into()));
+        assert_eq!(
+            amount(&[
+                "Tuotteet yhteensä 50,00",
+                "Maksettava 45,00",
+                "Kortti 45,00"
+            ]),
+            Some("45,00".into())
+        );
     }
 
     #[test]
