@@ -1060,6 +1060,16 @@ mod tests {
         store.delete_staged_receipt(&receipt.id).unwrap();
         let (_, now) = refused(&mut store, approve(&with_receipt));
         assert_ne!(now, with_receipt);
+        // Nor a ledger that now belongs to another organization.
+        let shown = now;
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                name: Some("Toinen Oy".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (_, now) = refused(&mut store, approve(&shown));
+        assert_ne!(now, shown);
         assert!(matches!(
             store
                 .import_tappio_year(tappio_import(2026, "TLK-1"), approve(&now))
@@ -1132,6 +1142,24 @@ mod tests {
         let mut other = old.clone();
         other.reference = Some("LASKU-1".into());
         let outcome = import_after(&other, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Nor is a voucher without lines.
+        let mut memo = old.clone();
+        memo.lines.clear();
+        let outcome = import_after(&memo, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Nor is a correction.
+        let (mut store, fy_id) = test_ledger();
+        let mut corrected = other.clone();
+        corrected.fiscal_year_id = fy_id.clone();
+        let corrected = store.commit_voucher(corrected).unwrap();
+        let mut correction = old.clone();
+        correction.fiscal_year_id = fy_id;
+        correction.corrects_voucher_id = Some(corrected.id);
+        store.commit_voucher(correction).unwrap();
+        let outcome = store
+            .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+            .unwrap();
         assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
         // Without opening balances in the file, there is nothing to book twice.
         import.vouchers[0].reference = Some("TLK-1".into());

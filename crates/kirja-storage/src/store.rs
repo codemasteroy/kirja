@@ -1358,11 +1358,13 @@ impl LedgerStore {
     }
 
     /// SHA-256 over the ids of all fiscal years, vouchers and drafts, their receipts, when each
-    /// draft was last changed, year dates, locks, the series mode and the chart of accounts. Ids
-    /// are random, so two ledgers share a state only if one is an unchanged copy.
+    /// draft was last changed, year dates, locks, whose ledger it is, the series mode and the
+    /// chart of accounts. Ids are random, so two ledgers share a state only if one is an
+    /// unchanged copy.
     fn ledger_state(&self) -> Result<String, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT 'o', '', json_array(single_series_code) FROM organization
+            "SELECT 'o', '', json_array(name, business_id, domicile, vat_id, single_series_code)
+                 FROM organization
              UNION ALL SELECT 'y', id, json_array(start_date, end_date, status) FROM fiscal_years
              UNION ALL SELECT 'p', id, json_array(start_date, end_date, status) FROM vat_periods
              UNION ALL SELECT 'v', id, '' FROM vouchers
