@@ -225,6 +225,8 @@ impl Store {
             Some(id) if self.package_path(id).exists() => {}
             _ => return Ok(()),
         }
+        // The save may have failed at exactly this point, so don't trust that it was done.
+        sync_dir(&self.packages).map_err(io_error)?;
         let id_file = self.draft.join("id");
         for entry in fs::read_dir(&self.draft).map_err(io_error)? {
             let path = entry.map_err(io_error)?.path();
@@ -539,6 +541,26 @@ mod tests {
         store.add_draft_receipt("c.jpg", JPEG.to_vec()).unwrap();
         assert_ne!(store.save_package(&Details::default(), now()).unwrap(), id);
         assert_eq!(store.packages().unwrap().packages.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_draft_is_kept_until_the_package_is_safely_on_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let mode = |mode| {
+            fs::set_permissions(&store.packages, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Files can be written to the directory, but it cannot be opened for syncing.
+        mode(0o300);
+        assert!(store.save_package(&Details::default(), now()).is_err());
+        assert!(store.draft_receipts().is_err());
+        assert_eq!(fs::read_dir(&store.draft).unwrap().count(), 2); // the receipt and `id`
+
+        mode(0o700);
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.packages().unwrap().packages.len(), 1);
     }
 
     #[test]
