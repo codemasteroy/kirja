@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-24
+
+### Changed
+- **iOS Build Only When Needed:** The CI check of a pull request builds the iPhone app only when the changes can affect it, because GitHub's macOS runners are often in short supply and the job then failed without starting. A version bump alone does not count. The build still runs for every change on `main` and in every release.
+
 ## [0.14.1] - 2026-12-24
 
 ### Added

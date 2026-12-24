@@ -21,6 +21,10 @@ The phone app does one thing: it collects receipts into `.kuitti` packages ([for
 
 `.github/workflows/build.yml` builds and signs both apps for every `v*` tag; see [docs/RELEASE_SIGNING.md](../docs/RELEASE_SIGNING.md), sections 4 and 5. An API on Apple's [required reason list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) must be declared in `gen/apple/kirja-mobile_iOS/PrivacyInfo.xcprivacy`, or Apple refuses the upload.
 
+## CI
+
+Pull requests build the iPhone app only when `scripts/ios-build-needed.sh` finds a change that can affect it. If the app starts to depend on something new outside `mobile/`, such as another crate, add its path to that script.
+
 ## Commands
 
 Run these in `mobile/`. Building needs the [Tauri mobile prerequisites](https://v2.tauri.app/start/prerequisites/#configure-for-mobile-targets) and `rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim`.
