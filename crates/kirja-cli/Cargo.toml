@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 kirja-core.workspace = true
+kirja-capture.workspace = true
 kirja-templates.workspace = true
 kirja-storage.workspace = true
 kirja-import.workspace = true
@@ -26,3 +27,4 @@ serde_json.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 encoding_rs.workspace = true
+uuid.workspace = true

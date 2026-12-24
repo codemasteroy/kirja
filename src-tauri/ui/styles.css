@@ -1240,6 +1240,7 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 
 .draft-notes {
+  white-space: pre-line;
   margin: 10px 0;
   padding: 8px 12px;
   border: 1px solid var(--border);

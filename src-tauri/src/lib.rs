@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::str::FromStr;
 
 use chrono::{NaiveDate, Utc};
+use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
@@ -31,7 +32,9 @@ use kirja_reports::{
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
     ReportKind,
 };
-use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError};
+use kirja_storage::{
+    CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -44,7 +47,8 @@ const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
 pub struct AppState {
     pub active_path: Mutex<Option<PathBuf>>,
     pub active_fy_id: Mutex<Option<String>>,
-    /// Paths explicitly selected by the user via native open-file dialogs (`pick_open_file`).
+    /// Paths explicitly selected by the user via native open-file dialogs (`pick_open_file`,
+    /// `pick_open_files`).
     pub approved_read_paths: Mutex<HashSet<PathBuf>>,
     /// Paths explicitly selected by the user via native save-file dialogs (`pick_save_file`).
     pub approved_write_paths: Mutex<HashSet<PathBuf>>,
@@ -654,10 +658,16 @@ fn build_snapshot(
                 let total_debit = format!("{:.2}", draft.total_debit());
                 let total_credit = format!("{:.2}", draft.total_credit());
                 let is_balanced = draft.is_balanced();
-                let validation_error = store
-                    .validate_voucher_draft(&draft.to_voucher_draft())
-                    .err()
-                    .map(|e| e.to_string());
+                let validation_error =
+                    store
+                        .validate_staged_voucher(&draft)
+                        .err()
+                        .map(|e| match e {
+                            StorageError::CaptureDraftWithoutLines(_) => {
+                                "lisää tiliöinnit ennen hyväksymistä".to_string()
+                            }
+                            e => e.to_string(),
+                        });
                 StagedVoucherSnapshotItem {
                     draft,
                     total_debit,
@@ -1114,14 +1124,13 @@ fn commit_staged_vouchers_in_store(
                 continue;
             }
         }
-        if store
-            .validate_voucher_draft(&draft.to_voucher_draft())
-            .is_ok()
-        {
-            let v = store
-                .commit_staged_voucher(&draft.id)
-                .map_err(|e| e.to_string())?;
-            committed.push(v);
+        if store.validate_staged_voucher(&draft).is_ok() {
+            match store.commit_staged_voucher(&draft.id) {
+                Ok(v) => committed.push(v),
+                // Its lines were removed after the check above: it waits for review again.
+                Err(StorageError::CaptureDraftWithoutLines(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
     }
     Ok(committed)
@@ -1171,6 +1180,81 @@ fn attach_staged_receipt_file(
     store
         .attach_staged_receipt(&staged_voucher_id, &filename, mime, &bytes)
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct CaptureImportFailure {
+    pub filename: String,
+    pub error: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct CaptureImportSummary {
+    pub imported: usize,
+    pub already_imported: usize,
+    /// Names of fiscal years, other than the one on screen, that received drafts.
+    pub other_fiscal_years: Vec<String>,
+    pub failures: Vec<CaptureImportFailure>,
+}
+
+fn read_capture(state: &State<'_, AppState>, raw: &str) -> Result<Capture, String> {
+    let pb = require_approved_read_path(state, raw)?;
+    let bytes = read_bounded_file(&pb, MAX_PACKAGE_BYTES, "Kuittipaketin")?;
+    Capture::decode(&bytes).map_err(|e| e.to_string())
+}
+
+/// Import receipt packages (`.kuitti`) as drafts. Each package succeeds or fails on its own.
+///
+/// `ledger_path` is the ledger on screen when the user started. Another one can be opened from
+/// the OS while the file dialog is up, and must not receive these receipts.
+#[tauri::command]
+fn import_captures(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    paths: Vec<String>,
+) -> Result<CaptureImportSummary, String> {
+    let (path, mut store) = open_active(&state)?;
+    if path.display().to_string() != ledger_path {
+        return Err(
+            "Kirjanpito vaihtui kesken tuonnin. Kuittipaketteja ei tuotu, yritä uudelleen.".into(),
+        );
+    }
+    let active_fy = current_fy_id(&state);
+    let mut summary = CaptureImportSummary::default();
+    for path in &paths {
+        let outcome = read_capture(&state, path).and_then(|capture| {
+            store.import_capture(&capture).map_err(|e| match e {
+                StorageError::NoOpenFiscalYear(date) => format!(
+                    "päivälle {} ei ole avointa tilikautta",
+                    date.format("%-d.%-m.%Y")
+                ),
+                e => e.to_string(),
+            })
+        });
+        match outcome {
+            Ok(CaptureImportOutcome::Imported(draft)) => {
+                summary.imported += 1;
+                if active_fy.as_deref() != Some(draft.fiscal_year_id.as_str()) {
+                    // Looked up now: the year may have been created during the import.
+                    let name = store
+                        .get_fiscal_year(&draft.fiscal_year_id)
+                        .map_or(draft.fiscal_year_id, |f| f.name);
+                    if !summary.other_fiscal_years.contains(&name) {
+                        summary.other_fiscal_years.push(name);
+                    }
+                }
+            }
+            Ok(CaptureImportOutcome::AlreadyImported { .. }) => summary.already_imported += 1,
+            Err(error) => summary.failures.push(CaptureImportFailure {
+                filename: Path::new(path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                error,
+            }),
+        }
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -2203,6 +2287,39 @@ async fn pick_open_file<R: Runtime>(
     Ok(picked_path.map(|p| p.display().to_string()))
 }
 
+/// Like [`pick_open_file`], for several files at once. Empty when cancelled.
+#[tauri::command]
+async fn pick_open_files<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    title: String,
+    filter_name: String,
+    extensions: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        app.dialog()
+            .file()
+            .set_title(&title)
+            .add_filter(&filter_name, &ext_refs)
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|fp| {
+                fp.into_path()
+                    .map_err(|e| format!("Tiedostopolun luku epäonnistui: {e}"))
+            })
+            .collect::<Result<Vec<PathBuf>, String>>()
+    })
+    .await
+    .map_err(|e| format!("Dialogivirhe: {e}"))??;
+
+    for pb in &picked {
+        approve_read_path(&state, pb);
+    }
+    Ok(picked.iter().map(|p| p.display().to_string()).collect())
+}
+
 #[tauri::command]
 async fn pick_save_file<R: Runtime>(
     app: AppHandle<R>,
@@ -2913,6 +3030,7 @@ impl Default for AppState {
 fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         pick_open_file,
+        pick_open_files,
         pick_save_file,
         pick_directory,
         ask_confirm,
@@ -2932,6 +3050,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         commit_all_staged_vouchers,
         delete_staged_voucher,
         attach_staged_receipt_file,
+        import_captures,
         delete_staged_receipt,
         get_staged_receipt_preview,
         get_mcp_config,

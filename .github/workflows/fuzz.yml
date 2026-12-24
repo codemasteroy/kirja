@@ -1,6 +1,6 @@
 name: Fuzz
 
-# cargo-fuzz over kirja's untrusted inputs: Tappio .tlk, CAMT.053, CSV statements,
+# cargo-fuzz over kirja's untrusted inputs: Tappio .tlk, CAMT.053, CSV statements, receipt packages,
 # MCP JSON-RPC messages and corrupted .kirja files. Short runs on PRs that touch them,
 # longer runs nightly. See fuzz/README.md.
 
@@ -10,6 +10,7 @@ on:
       - main
     paths:
       - "crates/kirja-core/**"
+      - "crates/kirja-capture/**"
       - "crates/kirja-import/**"
       - "crates/kirja-storage/**"
       - "crates/kirja-mcp/**"
@@ -48,6 +49,7 @@ jobs:
           - tlk
           - camt053
           - csv
+          - capture
           - mcp_message
           - ledger_file
     steps:

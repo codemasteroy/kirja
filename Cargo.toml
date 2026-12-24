@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/kirja-core",
+    "crates/kirja-capture",
     "crates/kirja-templates",
     "crates/kirja-storage",
     "crates/kirja-import",
@@ -14,7 +15,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
@@ -26,6 +27,7 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 kirja-core = { path = "crates/kirja-core" }
+kirja-capture = { path = "crates/kirja-capture" }
 kirja-templates = { path = "crates/kirja-templates" }
 kirja-storage = { path = "crates/kirja-storage" }
 kirja-import = { path = "crates/kirja-import" }

@@ -660,7 +660,35 @@ SELECT 'OSTO135', 'Kotimaan vähennettävä osto 13,5 %', '13.5', direction, vat
 FROM vat_codes WHERE code = 'OSTO14';
 "#;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 9;
+/// Schema version 10: which receipt package (`.kuitti`) each draft came from.
+///
+/// The primary key makes importing a package twice harmless. The row disappears with its draft,
+/// so a package can be imported again after the draft is deleted; committed drafts are kept.
+const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS capture_imports (
+    capture_id TEXT PRIMARY KEY,
+    staged_voucher_id TEXT NOT NULL REFERENCES staged_vouchers(id) ON DELETE CASCADE,
+    imported_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_capture_imports_draft
+    ON capture_imports (staged_voucher_id);
+"#;
+
+/// Part of schema version 10: a draft made from a receipt package cannot be marked committed
+/// when its voucher has no lines. Name and SQL, as in [`REQUIRED_TRIGGER_DEFS`]; kept apart
+/// because ledgers on earlier versions do not have it.
+///
+/// It repeats the rule in `LedgerStore::validate_staged_voucher` for kirja versions that do not
+/// know it. They mark the draft in the transaction that writes the voucher, so the whole commit
+/// rolls back. It looks at the lines that were booked, not at the draft's: those may have been
+/// saved by someone else after the older version read the draft.
+pub const CAPTURE_GUARD_TRIGGER_DEF: (&str, &str) = (
+    "trg_staged_vouchers_capture_needs_lines",
+    "CREATE TRIGGER IF NOT EXISTS trg_staged_vouchers_capture_needs_lines BEFORE UPDATE OF status ON staged_vouchers WHEN NEW.status = 'committed' AND EXISTS (SELECT 1 FROM capture_imports WHERE staged_voucher_id = OLD.id) AND NOT EXISTS (SELECT 1 FROM voucher_lines WHERE voucher_id = NEW.committed_voucher_id) BEGIN SELECT RAISE(ABORT, 'A draft created from a phone receipt needs posting lines before approval'); END",
+);
+
+pub const LATEST_SCHEMA_VERSION: i64 = 10;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -876,6 +904,14 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }
+
+    conn.execute_batch(MIGRATION_V10)?;
+    conn.execute_batch(CAPTURE_GUARD_TRIGGER_DEF.1)?;
+    // OR IGNORE: the desktop app and an MCP server can upgrade the same ledger at once.
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
 
     Ok(())
 }

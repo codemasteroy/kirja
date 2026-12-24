@@ -15,6 +15,7 @@ serde_json = "1.0"
 tempfile = "3.20"
 kirja-import = { path = "../crates/kirja-import" }
 kirja-storage = { path = "../crates/kirja-storage" }
+kirja-capture = { path = "../crates/kirja-capture" }
 kirja-core = { path = "../crates/kirja-core" }
 kirja-mcp = { path = "../crates/kirja-mcp" }
 
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "csv"
 path = "fuzz_targets/csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capture"
+path = "fuzz_targets/capture.rs"
 test = false
 doc = false
 bench = false

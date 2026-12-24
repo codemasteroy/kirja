@@ -65,6 +65,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
 | Money, VAT, validation, reference numbers | `crates/kirja-core` | Pure Rust, no I/O |
 | Charts of accounts, VAT codes | `crates/kirja-templates` | |
 | Database, migrations, triggers | `crates/kirja-storage` | [AGENTS.md](crates/kirja-storage/AGENTS.md) |
+| Receipt packages (`.kuitti`) | `crates/kirja-capture` | Fuzzed, format in [docs/CAPTURE_FORMAT.md](docs/CAPTURE_FORMAT.md) |
 | Tappio, CAMT.053, CSV import | `crates/kirja-import` | Fuzzed, see [fuzz/README.md](fuzz/README.md) |
 | Reports, PDFs, Finvoice | `crates/kirja-reports` | |
 | MCP server for AI assistants | `crates/kirja-mcp` | [AGENTS.md](crates/kirja-mcp/AGENTS.md) |

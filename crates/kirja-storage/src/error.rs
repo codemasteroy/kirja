@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use kirja_core::DomainError;
 use thiserror::Error;
 
@@ -37,6 +38,12 @@ pub enum StorageError {
 
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
+
+    #[error("no open fiscal year contains the date {0}")]
+    NoOpenFiscalYear(NaiveDate),
+
+    #[error("draft '{0}' was created from a phone receipt and has no posting lines yet; add them before approving")]
+    CaptureDraftWithoutLines(String),
 
     #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
     InvoiceAlreadyFinalized(String),

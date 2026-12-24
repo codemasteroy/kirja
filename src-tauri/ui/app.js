@@ -2322,6 +2322,41 @@ $("btn-refresh-drafts").addEventListener("click", async () => {
     showToast(String(err), true);
   }
 });
+$("btn-import-captures").addEventListener("click", async () => {
+  if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const ledgerPath = snapshot.file_path;
+  try {
+    const paths = await invoke("pick_open_files", {
+      title: "Valitse kuittipaketit (.kuitti)",
+      filterName: "Kuittipaketit",
+      extensions: ["kuitti"],
+    });
+    if (!paths.length) return;
+    const res = await invoke("import_captures", { ledgerPath, paths });
+    const parts = [];
+    if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
+    if (res.other_fiscal_years.length) {
+      parts.push(`Luonnoksia meni myös toiselle tilikaudelle: ${res.other_fiscal_years.join(", ")}.`);
+    }
+    if (res.already_imported) parts.push(`${res.already_imported} oli jo tuotu aiemmin.`);
+    if (res.failures.length) {
+      const first = res.failures[0];
+      const more = res.failures.length > 1 ? ` (ja ${res.failures.length - 1} muuta)` : "";
+      parts.push(`Tuonti epäonnistui: ${first.filename}: ${first.error}${more}`);
+    }
+    // The import is done, so its result is shown even if the view cannot be refreshed.
+    let refreshFailed = false;
+    try {
+      applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    } catch (err) {
+      refreshFailed = true;
+      parts.push(`Näkymän päivitys epäonnistui: ${err}`);
+    }
+    showToast(parts.join(" "), res.failures.length > 0 || refreshFailed);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 $("btn-commit-all-drafts").addEventListener("click", async () => {
   if (!snapshot) return;
   const readyIds = ((snapshot && snapshot.staged_vouchers) || [])

@@ -35,7 +35,10 @@ function installFakeTauri({ snapshot, opts }) {
   const handlers = {
     take_pending_open_path: () => state.pendingOpen.shift() ?? null,
     open_ledger: () => clone(state.snapshot),
-    get_ledger_snapshot: () => clone(state.snapshot),
+    get_ledger_snapshot: () => {
+      if (state.failRefresh) throw state.failRefresh;
+      return clone(state.snapshot);
+    },
     select_fiscal_year: () => clone(state.snapshot),
     get_app_info: () => ({
       version: "0.0.0-test",
@@ -60,6 +63,8 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    pick_open_files: () => clone(opts.pickedFiles ?? []),
+    import_captures: () => clone(opts.captureImport),
     ask_confirm: () => state.confirm,
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     commit_voucher: ({ draft }) => {

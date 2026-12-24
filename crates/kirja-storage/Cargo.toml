@@ -8,6 +8,7 @@ description = "Single-file .kirja SQLite storage with immutability triggers and 
 
 [dependencies]
 kirja-core.workspace = true
+kirja-capture.workspace = true
 kirja-templates.workspace = true
 rusqlite.workspace = true
 rust_decimal.workspace = true
