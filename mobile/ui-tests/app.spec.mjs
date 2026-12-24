@@ -48,6 +48,7 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
         });
         state.receipts = [];
         localStorage.removeItem("details");
+        if (window.errorAfterSave) throw window.errorAfterSave;
         return "new";
       },
       packages: () => ({ packages: state.packages, unreadable: 0 }),
@@ -146,6 +147,20 @@ test("a slow save takes no edits and leaves nothing for the next purchase", asyn
   await page.reload();
   await expect(description).toBeEnabled();
   await expect(description).toHaveValue("");
+});
+
+test("a package saved despite an error leaves no details for the next one", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.getByLabel("Selite").fill("Kahvi");
+  await page.evaluate(() => { window.errorAfterSave = "Levyvirhe."; });
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.getByRole("status")).toHaveText("Levyvirhe.");
+  await expect(page.locator("#receipts li")).toHaveCount(0);
+  await expect(page.getByLabel("Selite")).toBeEnabled();
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+  await expect(page.locator("#packages li")).toHaveCount(1);
 });
 
 test("details that cannot be read are never replaced and hide nothing else", async ({ page }) => {

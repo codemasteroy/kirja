@@ -195,17 +195,21 @@ async function save() {
   $("details-fields").disabled = true;
   try {
     await storeDetails(values);
+  } catch (e) {
+    $("details-fields").disabled = false;
+    throw e;
+  }
+  document.activeElement?.blur();
+  try {
     await invoke("save_package", {
       details: values,
       utcOffsetMinutes: -new Date().getTimezoneOffset(),
     });
-    $("details").reset();
   } finally {
-    $("details-fields").disabled = false;
+    // Also after an error: the package may have been written before it, and then the next
+    // purchase must not get these details.
+    await loadAll();
   }
-  document.activeElement?.blur();
-  await renderReceipts(await invoke("draft_receipts"));
-  await loadPackages();
   show("packages");
   toast("Paketti on tallennettu puhelimeen. Jaa se seuraavaksi.");
 }
@@ -265,6 +269,13 @@ async function loadPackages() {
 
 // --- Start
 
+/** Show what is stored on the phone. */
+async function loadAll() {
+  await renderReceipts(await invoke("draft_receipts"));
+  await loadPackages();
+  await restoreDetails();
+}
+
 $("tab-new").addEventListener("click", () => show("new"));
 $("tab-packages").addEventListener("click", () => show("packages"));
 $("input-camera").addEventListener("change", (e) => addFiles(e.target));
@@ -281,8 +292,4 @@ $("details").addEventListener("submit", (e) => {
   if (!$("btn-save").disabled) run(save);
 });
 
-run(async () => {
-  await renderReceipts(await invoke("draft_receipts"));
-  await loadPackages();
-  await restoreDetails();
-});
+run(loadAll);

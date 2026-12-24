@@ -301,6 +301,9 @@ impl Store {
     }
 
     pub fn delete_package(&self, id: Uuid) -> Result<()> {
+        // The package may be the only sign that a leftover draft was saved. Without it, the
+        // draft could be saved again under an id that kirja has already imported.
+        self.clear_saved_draft()?;
         fs::remove_file(self.package_path(id)).map_err(io_error)?;
         match fs::remove_file(self.shared_marker(id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(e)),
@@ -561,6 +564,19 @@ mod tests {
         mode(0o700);
         assert!(store.draft_receipts().unwrap().is_empty());
         assert_eq!(store.packages().unwrap().packages.len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_package_does_not_bring_its_draft_back() {
+        let (dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let id = store.save_package(&Details::default(), now()).unwrap();
+        // As if clearing the draft had failed.
+        fs::write(dir.path().join("draft/id"), id.to_string()).unwrap();
+        fs::write(dir.path().join("draft/1_a.jpg"), JPEG).unwrap();
+        store.delete_package(id).unwrap();
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.existing_draft_id(), None);
     }
 
     #[test]
