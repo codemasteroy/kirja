@@ -40,6 +40,19 @@ pub struct InitLedgerParams {
     pub fiscal_year_end: NaiveDate,
 }
 
+impl InitLedgerParams {
+    fn check_dates(&self) -> Result<(), StorageError> {
+        if self.fiscal_year_start > self.fiscal_year_end {
+            return Err(DomainError::InvalidDateRange {
+                start_date: self.fiscal_year_start,
+                end_date: self.fiscal_year_end,
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
 /// Parameters for opening a new fiscal year (*tilikausi*) with optional balance carry-forward (*tilinavaus*).
 #[derive(Debug, Clone)]
 pub struct OpenNewFiscalYearParams {
@@ -184,7 +197,7 @@ impl ProvisionalLedger {
 
         // Some file systems, such as exFAT, have no hard links.
         let result = match std::fs::hard_link(&self.temporary, &self.target) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => self.copy_to_target(),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => self.rename_to_target(),
             result => result,
         };
         result.map_err(|e| match e.kind() {
@@ -198,21 +211,19 @@ impl ProvisionalLedger {
         })
     }
 
-    pub(crate) fn copy_to_target(&self) -> std::io::Result<()> {
-        let mut source = std::fs::File::open(&self.temporary)?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        // The same permissions as when SQLite creates the file.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
-        let mut target = options.open(&self.target)?;
-        let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
-        if copied.is_err() {
-            // For example a full disk. This is our own incomplete copy, not a usable ledger.
-            drop(target);
+    /// Reserve the name with an empty file, then rename the finished ledger over it. So the
+    /// target is never an incomplete ledger, and the only file replaced is our own empty one,
+    /// which kirja refuses to open.
+    pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.target)?;
+        let renamed = std::fs::rename(&self.temporary, &self.target);
+        if renamed.is_err() && std::fs::metadata(&self.target).is_ok_and(|m| m.len() == 0) {
             let _ = std::fs::remove_file(&self.target);
         }
-        copied
+        renamed
     }
 }
 
@@ -235,6 +246,8 @@ impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
+        // Before the file is created, because an empty file would block a corrected retry.
+        params.check_dates()?;
         prepare_new_ledger_path(path)?;
         let conn = Connection::open(path)?;
         Self::initialize_connection(conn, params)
@@ -329,13 +342,7 @@ impl LedgerStore {
         mut conn: Connection,
         init: InitLedgerParams,
     ) -> Result<Self, StorageError> {
-        if init.fiscal_year_start > init.fiscal_year_end {
-            return Err(DomainError::InvalidDateRange {
-                start_date: init.fiscal_year_start,
-                end_date: init.fiscal_year_end,
-            }
-            .into());
-        }
+        init.check_dates()?;
 
         apply_migrations(&conn)?;
         let now = Utc::now().to_rfc3339();

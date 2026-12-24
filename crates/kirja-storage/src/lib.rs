@@ -558,6 +558,7 @@ mod tests {
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         // A ledger that cannot be created leaves no file, and an existing file is never touched.
+        assert!(LedgerStore::create(&path, params(end, start)).is_err());
         assert!(LedgerStore::create_provisional(&path, params(end, start)).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         assert!(!path.exists());
@@ -605,6 +606,14 @@ mod tests {
             .unwrap()
         };
         let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let provisional_path = |dir: &std::path::Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        };
         let (provisional, store) = create();
         assert!(!path.exists());
         drop(store);
@@ -614,7 +623,7 @@ mod tests {
         // The way it is done where there are no hard links.
         let (provisional, store) = create();
         drop(store);
-        provisional.copy_to_target().unwrap();
+        provisional.rename_to_target().unwrap();
         assert!(
             LedgerStore::open(&path)
                 .unwrap()
@@ -623,12 +632,20 @@ mod tests {
                 .ok
         );
         assert_eq!(
-            provisional.copy_to_target().unwrap_err().kind(),
+            provisional.rename_to_target().unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
         assert!(path.exists());
         drop(provisional);
+        assert_eq!(files(), 1);
         std::fs::remove_file(&path).unwrap();
+        // A failed rename does not leave the reserved name behind.
+        let (provisional, store) = create();
+        drop(store);
+        std::fs::remove_file(provisional_path(dir.path())).unwrap();
+        provisional.rename_to_target().unwrap_err();
+        drop(provisional);
+        assert_eq!(files(), 0);
 
         let (provisional, mut store) = create();
         let (late, late_store) = create();
