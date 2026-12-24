@@ -12,7 +12,7 @@
 | **Windows (x86_64)** | `kirja-windows-x86_64-setup.exe` (NSIS), `kirja-windows-x86_64.msi` (MSI) | `kirja-windows-x86_64.zip` |
 | **Linux (x86_64)** | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` |
 | **Linux signatures** | `kirja-linux-x86_64.deb.asc`, `kirja-linux-signing-key.asc` | `kirja-linux-x86_64.tar.gz.asc` |
-| **Android** | `kirja-kuitti-android.apk` (Kirja Kuitti) | |
+| **Android** | Kirja Kuitti for Google Play, not a file in the release | |
 | **iOS** | Kirja Kuitti in TestFlight, not a file in the release | |
 | **All platforms** | `SHA256SUMS.txt` | |
 
@@ -139,10 +139,14 @@ The public key attached to a release only proves something if users can compare 
 
 ---
 
-## 4. Android Signing (Kirja Kuitti)
+## 4. Android Signing & Google Play (Kirja Kuitti)
 
-### Create the Key
-Android installs an update only if it is signed with the same key as the installed app. **If the key is lost, no one can update the app any more**: they must uninstall it, which deletes the receipts on the phone. If it leaks, others can sign updates. Create it on your own machine, outside the repository:
+The Android app is distributed only through Google Play. Two keys are involved:
+- **App signing key:** Google creates and keeps it, and signs the app that phones install (Play app signing, the default for new apps).
+- **Upload key:** kirja's own key. Google Play accepts only uploads signed with it. The first upload registers it.
+
+### Create the Upload Key
+Create it on your own machine, outside the repository:
 
 ```bash
 keytool -genkeypair -storetype PKCS12 -keystore kirja-kuitti.p12 -alias kirja-kuitti \
@@ -152,7 +156,7 @@ keytool -genkeypair -storetype PKCS12 -keystore kirja-kuitti.p12 -alias kirja-ku
 keytool -list -v -keystore kirja-kuitti.p12 | grep SHA256:
 ```
 
-Keep two offline backups of `kirja-kuitti.p12`, and its password in a password manager. If the app is published on Google Play later, choose this key as the app signing key there too, so that the app from Play and the one from GitHub can update each other.
+Keep a backup of `kirja-kuitti.p12`, and its password in a password manager. If the key is lost or leaks, the account owner can ask for an upload key reset in Play Console. Installed apps are not affected.
 
 ### Add to the `release` Environment
 Unlike repository secrets, environment secrets are available only to jobs on `main` and `v*` tags.
@@ -161,7 +165,7 @@ Unlike repository secrets, environment secrets are available only to jobs on `ma
 |---|---|---|
 | `ANDROID_KEYSTORE` | Secret | Base64-encoded `kirja-kuitti.p12` |
 | `ANDROID_KEYSTORE_PASSWORD` | Secret | Its password |
-| `ANDROID_CERT_SHA256` | Variable | The fingerprint printed above |
+| `ANDROID_CERT_SHA256` | Variable | The fingerprint printed above, with colons |
 
 ```bash
 openssl base64 -A -in kirja-kuitti.p12 | gh secret set ANDROID_KEYSTORE --env release
@@ -169,12 +173,17 @@ gh secret set ANDROID_KEYSTORE_PASSWORD --env release
 gh variable set ANDROID_CERT_SHA256 --env release
 ```
 
-Publish the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) as well.
-
 ### What CI Does Automatically
-1. The `build-android` job compiles an unsigned APK for 64-bit and 32-bit ARM.
+1. The `build-android` job compiles an unsigned app bundle (`.aab`) for 64-bit and 32-bit ARM.
 2. The `sign-android` job signs it on a fresh runner that compiles nothing. It then checks that the certificate matches `ANDROID_CERT_SHA256`, that the app has no network permission and that it is not a debug build.
 3. **On failure:** nothing is released. See [If a Release Fails](#if-a-release-fails).
+
+### Upload to Google Play
+CI does not upload to Google Play yet. After a release:
+1. Open the workflow run in **Actions** and download the artifact `android-signed`. It is kept for 30 days. Unzip it to get `kirja-kuitti.aab`.
+2. In [Play Console](https://play.google.com/console), create a release under **Test and release → Testing → Internal testing** and upload the file. Keep automatic protection off: it adds code that is not in this repository.
+
+Google Play accepts each version only once.
 
 ---
 

@@ -41,11 +41,10 @@ Every GitHub Release includes a `SHA256SUMS.txt` file covering all release artif
 - **Linux GPG:** `gpg --import kirja-linux-signing-key.asc`, then `gpg --verify kirja-linux-x86_64.deb.asc kirja-linux-x86_64.deb`. The output must say `Good signature` and show the fingerprint from section 3. GnuPG also warns that the key is not certified until you mark it as trusted.
 - **macOS Gatekeeper:** `spctl -a -vv /Applications/kirja.app` and `xcrun stapler validate kirja-macos-arm64.dmg`. The first must say `accepted`, `source=Notarized Developer ID` and `Osuuskunta Vinde`.
 - **Windows Authenticode:** `Get-AuthenticodeSignature .\kirja-windows-x86_64-setup.exe | Format-List Status, SignerCertificate`. The status must be `Valid` and the signer `Osuuskunta Vinde`.
-- **Android:** `apksigner verify --print-certs kirja-kuitti-android.apk`. The SHA-256 digest must be the one in section 6.
 
 ## 6. Phone App (Kirja Kuitti)
 
-- **Android:** `kirja-kuitti-android.apk` is signed with kirja's own key in a separate job that compiles nothing. Android refuses an update signed with any other key. The certificate's SHA-256 fingerprint is `d0cd999674915eefa35037215491da3b06b70b4056da75240a2ad48a35703c62`.
+- **Android:** The app is distributed only through Google Play. CI signs it with kirja's upload key in a separate job that compiles nothing, and Google Play accepts only uploads signed with that key. Google then signs the app that phones install with a key that Google keeps (Play app signing). Release pages contain no Android file.
 - **iOS:** The app is signed with an Apple Distribution certificate, in the same way, and distributed only through Apple (TestFlight). Release pages contain no iPhone file.
 
 Both signing jobs run in the protected `release` environment. The release build is refused if the Android app asks for network access.

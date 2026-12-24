@@ -684,22 +684,22 @@ jobs:
       - name: Install Tauri CLI
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Build unsigned APK
+      - name: Build unsigned app bundle
         run: |
           set -euo pipefail
           export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          npm run tauri -- android build --apk --target aarch64 armv7 --ci
+          npm run tauri -- android build --aab --target aarch64 armv7 --ci
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk \
-            "$RUNNER_TEMP/unsigned/unsigned.apk"
+          cp gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab \
+            "$RUNNER_TEMP/unsigned/unsigned.aab"
 
-      - name: Upload unsigned APK
+      - name: Upload unsigned app bundle
         uses: actions/upload-artifact@v7
         with:
           name: android-unsigned
           if-no-files-found: error
           retention-days: 1
-          path: ${{ runner.temp }}/unsigned/unsigned.apk
+          path: ${{ runner.temp }}/unsigned/unsigned.aab
 
   # Fresh runner, as in sign-linux: nothing is checked out or compiled where the key is.
   sign-android:
@@ -725,17 +725,17 @@ jobs:
               echo "::error::$message Releases must be signed."
               exit 1
             fi
-            echo "::notice::$message The APK stays unsigned."
+            echo "::notice::$message The Android app stays unsigned."
           fi
 
-      - name: Download unsigned APK
+      - name: Download unsigned app bundle
         if: steps.android_signing.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
           name: android-unsigned
           path: dist
 
-      - name: Sign & verify APK
+      - name: Sign & verify app bundle for Google Play
         if: steps.android_signing.outputs.enabled == 'true'
         working-directory: dist
         env:
@@ -744,44 +744,53 @@ jobs:
           ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)"
           keystore="$RUNNER_TEMP/android.p12"
           trap 'rm -f "$keystore"' EXIT
           (umask 077 && printf '%s' "$ANDROID_KEYSTORE" | base64 --decode > "$keystore")
 
-          "$tools/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
-          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out kirja-kuitti-android.apk aligned.apk
-          "$tools/zipalign" -c -P 16 4 kirja-kuitti-android.apk
+          jarsigner -keystore "$keystore" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -digestalg SHA-256 -signedjar kirja-kuitti.aab unsigned.aab kirja-kuitti
 
-          # Android refuses updates signed with another key, so never publish one.
-          certs="$("$tools/apksigner" verify --print-certs kirja-kuitti-android.apk)"
-          echo "$certs"
-          actual="$(grep -E 'certificate SHA-256 digest: ' <<< "$certs" | sed 's/.*: //' | sort -u)"
-          expected="$(tr -d ': ' <<< "$ANDROID_CERT_SHA256" | tr 'A-F' 'a-f')"
+          # Without -strict: a self-signed certificate is normal for Android.
+          verified="$(jarsigner -verify kirja-kuitti.aab)"
+          if ! grep -q '^jar verified' <<< "$verified"; then
+            echo "$verified"
+            echo "::error::The signature of the app bundle is not valid."
+            exit 1
+          fi
+          # Google Play refuses a bundle signed with any other upload key.
+          actual="$(keytool -printcert -jarfile kirja-kuitti.aab | sed -n 's/.*SHA256: //p' | sort -u)"
+          expected="$(tr -d ' ' <<< "$ANDROID_CERT_SHA256" | tr 'a-f' 'A-F')"
+          echo "Upload certificate SHA-256: $actual"
           if [[ "$actual" != "$expected" ]]; then
-            echo "::error::The APK is not signed with the key in ANDROID_CERT_SHA256."
+            echo "::error::The app bundle is not signed with the key in ANDROID_CERT_SHA256."
             exit 1
           fi
 
-          badging="$("$tools/aapt2" dump badging kirja-kuitti-android.apk)"
-          head -n 1 <<< "$badging"
-          if grep -Eq "uses-permission.*(INTERNET|LOCAL_NETWORK)" <<< "$badging"; then
+          # Manifests in a bundle are protobuf, where names are plain text.
+          unzip -p kirja-kuitti.aab '*/manifest/AndroidManifest.xml' > manifests.bin
+          if ! grep -aq "work.kirjanpito.kuitti" manifests.bin; then
+            echo "::error::The app bundle has no manifest for work.kirjanpito.kuitti."
+            exit 1
+          fi
+          if grep -aEq "android.permission.[A-Z_]*(INTERNET|LOCAL_NETWORK)" manifests.bin; then
             echo "::error::The phone app must not have network access."
             exit 1
           fi
-          if grep -q "application-debuggable" <<< "$badging"; then
-            echo "::error::The APK is a debug build."
+          if grep -aq "debuggable" manifests.bin; then
+            echo "::error::The app bundle is a debug build."
             exit 1
           fi
 
-      - name: Upload signed APK
+      # Not named kirja-*: the release job must not pick it up. Only Google Play distributes the app.
+      - name: Upload signed app bundle
         if: steps.android_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: kirja-kuitti-android
+          name: android-signed
           if-no-files-found: error
-          path: dist/kirja-kuitti-android.apk
+          retention-days: 30
+          path: dist/kirja-kuitti.aab
 
   build-ios:
     needs: [verify-version]
@@ -980,7 +989,6 @@ jobs:
         run: |
           set -euo pipefail
           expected="$(printf '%s\n' \
-            kirja-kuitti-android.apk \
             kirja-linux-signing-key.asc \
             kirja-linux-x86_64.deb kirja-linux-x86_64.deb.asc \
             kirja-linux-x86_64.tar.gz kirja-linux-x86_64.tar.gz.asc \
