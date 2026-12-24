@@ -2531,15 +2531,21 @@ function openNewFiscalYearDialog() {
   }
 
   const reSel = $("nfy-re-account");
-  reSel.innerHTML = '<option value="">Automaattinen (2280 / 2250 / 2010)</option>';
+  // Without a known account the user must choose one, so that the result does not end up in share
+  // capital. The backend asks for it, because a zero result needs no account.
   const equityAccounts = snapshot.accounts.filter(
     (a) => !a.is_heading && a.is_active && a.account_type === "equity"
   );
+  const defaultRe = equityAccounts.find(
+    (a) => a.code === snapshot.default_retained_earnings_account
+  )?.code;
+  reSel.innerHTML = defaultRe ? "" : '<option value="">Valitse tili…</option>';
   for (const a of equityAccounts) {
     const opt = document.createElement("option");
     opt.value = a.code;
     opt.textContent = `${a.code} ${a.name}`;
-    if (a.code === "2280" || a.code === "2250") opt.selected = true;
+    opt.dataset.name = a.name;
+    if (a.code === defaultRe) opt.selected = true;
     reSel.appendChild(opt);
   }
 
@@ -2567,6 +2573,10 @@ $("new-fy-form").addEventListener("submit", async (e) => {
       end_date: requireDateInputIso($("nfy-end"), "loppupäivä"),
       carry_forward_from_fy_id: carry ? $("nfy-source-fy").value || null : null,
       retained_earnings_account: carry ? $("nfy-re-account").value || null : null,
+      // The backend refuses an account that was renamed while the dialog was open.
+      retained_earnings_account_name: carry
+        ? $("nfy-re-account").selectedOptions[0]?.dataset.name ?? null
+        : null,
     };
     const res = await invoke("start_new_fiscal_year", { req });
     $("new-fy-dialog").close();
@@ -2574,7 +2584,9 @@ $("new-fy-form").addEventListener("submit", async (e) => {
     if (res.opening_voucher) {
       const ov = res.opening_voucher;
       const num = `${ov.series_code}-${String(ov.voucher_number).padStart(4, "0")}`;
-      showToast(`Uusi tilikausi '${req.name}' aloitettu — tilinavaustosite ${num} kirjattu automaattisesti.`);
+      const re = res.retained_earnings_account;
+      const reNote = re ? ` Edellisen tilikauden tulos kirjattiin tilille ${re.code} ${re.name}.` : "";
+      showToast(`Uusi tilikausi '${req.name}' aloitettu — tilinavaustosite ${num} kirjattu automaattisesti.${reNote}`);
     } else {
       showToast(`Uusi tilikausi '${req.name}' aloitettu.`);
     }
@@ -3323,6 +3335,7 @@ function renderTlkImportReport(res) {
 // =========================================================================
 
 let tlkReviewState = null;
+let tlkImportRunning = false;
 
 function parseEurToCentsExact(raw) {
   const cleaned = String(raw == null ? "" : raw)
@@ -3644,7 +3657,7 @@ function renderTlkReviewTable() {
   } else {
     commitBtn.textContent = `Tuo kirjanpitoon (${commitCount} kirjausta)`;
   }
-  commitBtn.disabled = totalImported === 0;
+  commitBtn.disabled = tlkImportRunning || totalImported === 0;
 }
 
 async function loadTlkPreview() {
@@ -3658,12 +3671,16 @@ async function loadTlkPreview() {
   const separateOpeningSeries =
     !ledgerSingleSeries && !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
   if (!tlkPath) return showToast("Valitse ensin .tlk-tiedosto.", true);
+  // The import closes the open review and can switch the ledger, so a new review has to wait.
+  const waitForImport = () => showToast("Odota, että käynnissä oleva tuonti valmistuu.", true);
+  if (tlkImportRunning) return waitForImport();
   try {
     const plan = await invoke("preview_tlk_file", {
       tlkPath,
       sortOrder,
       separateOpeningSeries,
     });
+    if (tlkImportRunning) return waitForImport();
     const accountMap = new Map();
     if (snapshot && snapshot.accounts) {
       for (const a of snapshot.accounts) accountMap.set(a.code, a);
@@ -3843,6 +3860,8 @@ $("tlk-review-tbody").addEventListener("change", (ev) => {
 $("btn-tlk-review-commit").addEventListener("click", async () => {
   if (!tlkReviewState) return;
   const target = $("imp-tlk-target").value.trim() || null;
+  tlkImportRunning = true;
+  $("btn-tlk-review-commit").disabled = true;
   try {
     const req = {
       tlk_path: tlkReviewState.tlk_path,
@@ -3865,7 +3884,20 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
         })),
       })),
     };
-    const res = await invoke("commit_tlk_review", { req });
+    let { summary: res, repeat } = await invoke("commit_tlk_review", { req });
+    if (!res) {
+      const ok = await invoke("ask_confirm", {
+        title: "Tappio-tuonti on ehkä jo tehty",
+        message:
+          `Tilikaudella on jo tositteita tai luonnoksia, jotka on tuotu Tappiosta tai voivat olla tilinavaus (${repeat.earlier_imports} kpl). ` +
+          "Jos tuot saman tiedoston uudelleen, tapahtumat kirjataan kahteen kertaan, eikä kirjattuja tositteita voi poistaa. " +
+          "Mitään ei ole vielä tuotu.",
+        confirmLabel: "Tuo silti",
+      });
+      if (!ok) return;
+      // The backend refuses this if the ledger or the file has changed since it asked.
+      ({ summary: res } = await invoke("commit_tlk_review", { req: { ...req, repeat_approval: repeat } }));
+    }
     tlkReviewState = null;
     $("tlk-review-section").classList.add("hidden");
     $("import-output").classList.add("hidden");
@@ -3877,6 +3909,10 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     showToast(`Tappio-tuonti valmis: ${parts.join(", ")}.`);
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    tlkImportRunning = false;
+    $("btn-tlk-review-commit").disabled = false;
+    if (tlkReviewState) renderTlkReviewTable();
   }
 });
 

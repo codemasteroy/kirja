@@ -24,6 +24,7 @@ const MIME = {
 
 /** Runs in the page before app.js. `snapshot` is the fixture, `opts` per-test overrides. */
 function installFakeTauri({ snapshot, opts }) {
+  Object.assign(snapshot, opts.snapshot);
   const state = {
     snapshot,
     calls: [],
@@ -40,6 +41,42 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(state.snapshot);
     },
     select_fiscal_year: () => clone(state.snapshot),
+    preview_tlk_file: () => clone(opts.tlkPlan),
+    // Like the backend: a repeated import must send back the `repeat` it was asked to confirm.
+    commit_tlk_review: ({ req }) =>
+      req.repeat_approval
+        ? {
+            repeat: null,
+            summary: {
+              target_path: state.snapshot.file_path,
+              title: "Demo",
+              vouchers_committed: req.items.length,
+              vouchers_staged: 0,
+              documents_skipped: 0,
+            },
+          }
+        : {
+            summary: null,
+            repeat: {
+              target_path: state.snapshot.file_path,
+              tlk_sha256: "ab12",
+              ledger_state: "cd34",
+              earlier_imports: 3,
+            },
+          },
+    start_new_fiscal_year: ({ req }) => {
+      // Like the backend: only a result other than zero needs an account.
+      if (opts.previousResult && req.carry_forward_from_fy_id && !req.retained_earnings_account) {
+        throw "Valitse Voitto/tappio -tili";
+      }
+      return {
+        snapshot: clone(state.snapshot),
+        opening_voucher: { series_code: "MU", voucher_number: 1 },
+        retained_earnings_account: clone(
+          state.snapshot.accounts.find((a) => a.code === req.retained_earnings_account) ?? null,
+        ),
+      };
+    },
     get_app_info: () => ({
       version: "0.0.0-test",
       schema_version: 1,
@@ -65,7 +102,8 @@ function installFakeTauri({ snapshot, opts }) {
     open_download_page: () => null,
     pick_open_files: () => clone(opts.pickedFiles ?? []),
     import_captures: () => clone(opts.captureImport),
-    ask_confirm: () => state.confirm,
+    // "pending" leaves the question open.
+    ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     commit_voucher: ({ draft }) => {
       // Same rule as kirja-core: debits equal credits (compared in cents, as strings).

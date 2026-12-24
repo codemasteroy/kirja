@@ -21,7 +21,7 @@ pub use error::ImportError;
 pub use tlk::{
     decode_tlk_bytes, parse_tlk_bytes, parse_tlk_str, TlkAccount, TlkDocument, TlkDraftPlan,
     TlkEntryLine, TlkImportOptions, TlkLedger, TlkReviewAction, TlkReviewItem, TlkReviewPlan,
-    TlkReviewStatus, TlkSkippedDocument, TlkSortOrder,
+    TlkReviewStatus, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 
 #[cfg(test)]

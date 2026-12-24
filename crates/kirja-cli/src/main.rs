@@ -10,11 +10,11 @@ use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
-    format_rf_reference, parse_eur, Account, AccountType, ContactInput, InvoiceBookingMode,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence,
-    OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType, ReferenceFormat, ReportGroup, Side,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext, VoucherDraft,
-    VoucherLineDraft,
+    format_rf_reference, parse_eur, Account, AccountType, ContactInput, FiscalYear,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+    InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType,
+    ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    TemplateKind, ValidationContext, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
@@ -28,7 +28,9 @@ use kirja_reports::{
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{
-    CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError,
+    ledger_file_exists, CaptureImportOutcome, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount, StorageError,
+    TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -144,6 +146,9 @@ enum Commands {
         /// Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
         #[arg(long)]
         stage_invalid: bool,
+        /// Import even if the fiscal year already has vouchers from a Tappio import (books them again)
+        #[arg(long)]
+        force: bool,
     },
 
     /// Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
@@ -283,7 +288,7 @@ enum Commands {
         /// Source fiscal year ID to carry forward closing balances from (defaults to latest existing period)
         #[arg(long)]
         from_fy: Option<String>,
-        /// Equity account code for prior-year profit/loss (defaults to 2280 / 2250 / 2010)
+        /// Equity account code for prior-year profit/loss (defaults to a known retained earnings account, such as 2280; required if there is none)
         #[arg(long)]
         retained_earnings: Option<String>,
         /// Create an empty period without carrying forward closing balances
@@ -975,6 +980,33 @@ fn main() -> Result<()> {
     run_cli(cli)
 }
 
+fn import_tappio_year(
+    store: &mut LedgerStore,
+    import: TappioYearImport,
+    force: bool,
+) -> Result<(FiscalYear, Vec<Voucher>, Vec<StagedVoucher>)> {
+    let repeated = if force {
+        RepeatedTappioImport::Allow
+    } else {
+        RepeatedTappioImport::Refuse
+    };
+    match store.import_tappio_year(import, repeated)? {
+        TappioImportOutcome::Imported {
+            fiscal_year,
+            vouchers,
+            drafts,
+        } => Ok((fiscal_year, vouchers, drafts)),
+        TappioImportOutcome::Refused(earlier) => {
+            let (name, count) = earlier
+                .map(|e| (e.fiscal_year_name, e.count))
+                .unwrap_or_default();
+            bail!(
+                "fiscal year '{name}' already has {count} voucher(s) or draft(s) that are from a Tappio import or may be its opening balances; importing the same file again would book them twice, and committed vouchers cannot be deleted. Nothing was imported. Use --force to import anyway"
+            )
+        }
+    }
+}
+
 fn run_cli(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Init {
@@ -1027,6 +1059,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             single_series,
             preview,
             stage_invalid,
+            force,
         } => {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
@@ -1087,8 +1120,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 return Ok(());
             }
 
-            let mut store = if create && !file.exists() {
-                LedgerStore::create(
+            // A new ledger appears only if the import succeeds. It is declared before the store, so
+            // the store is closed first.
+            let (provisional, mut store) = if create && !ledger_file_exists(&file) {
+                let (provisional, store) = LedgerStore::create_provisional(
                     &file,
                     InitLedgerParams {
                         org_name: tlk.title.clone(),
@@ -1099,29 +1134,25 @@ fn run_cli(cli: Cli) -> Result<()> {
                         fiscal_year_start: tlk.start_date,
                         fiscal_year_end: tlk.end_date,
                     },
-                )?
+                )?;
+                (Some(provisional), store)
             } else {
-                LedgerStore::open(&file)?
+                (None, LedgerStore::open(&file)?)
             };
 
             let accounts = tlk.to_kirja_accounts();
-            for acc in &accounts {
-                store.upsert_account(acc)?;
-            }
-
-            let fy = store
-                .list_fiscal_years()?
-                .into_iter()
-                .find(|f| f.start_date <= tlk.start_date && f.end_date >= tlk.end_date)
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date)
-                })?;
+            let accounts_count = accounts.len();
+            let mut import = TappioYearImport {
+                name: tlk.title.clone(),
+                start_date: tlk.start_date,
+                end_date: tlk.end_date,
+                accounts,
+                vouchers: Vec::new(),
+                drafts: Vec::new(),
+            };
 
             if stage_invalid {
                 let review = tlk.build_review_plan(&series, options);
-                let mut commit_drafts = Vec::new();
-                let mut stage_inputs = Vec::new();
                 for item in review.items {
                     let lines: Vec<VoucherLineDraft> = item
                         .lines
@@ -1138,8 +1169,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .collect();
                     match item.status {
                         TlkReviewStatus::Ready => {
-                            commit_drafts.push(VoucherDraft {
-                                fiscal_year_id: fy.id.clone(),
+                            import.vouchers.push(VoucherDraft {
+                                fiscal_year_id: String::new(),
                                 series_code: item.series_code,
                                 entry_date: item.entry_date,
                                 description: item.description,
@@ -1154,8 +1185,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                                 (None, Some(iss)) => format!("Tappio-tuonti: {iss}"),
                                 _ => "Tappio-tuonti — tarkistettava luonnos".into(),
                             };
-                            stage_inputs.push(StagedVoucherInput {
-                                fiscal_year_id: fy.id.clone(),
+                            import.drafts.push(StagedVoucherInput {
+                                fiscal_year_id: String::new(),
                                 series_code: item.series_code,
                                 entry_date: item.entry_date,
                                 description: item.description,
@@ -1168,11 +1199,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         }
                     }
                 }
-                let committed = store.commit_vouchers_batch(commit_drafts)?;
-                let mut staged = 0usize;
-                for s in stage_inputs {
-                    store.create_staged_voucher(s)?;
-                    staged += 1;
+                let (fy, committed, staged) = import_tappio_year(&mut store, import, force)?;
+                if let Some(provisional) = provisional {
+                    provisional.publish(store)?;
                 }
                 let mut by_series: std::collections::BTreeMap<String, usize> =
                     std::collections::BTreeMap::new();
@@ -1185,10 +1214,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {} committed [{}], {} staged to drafts, 0 skipped, order: {}) into fiscal year '{}'",
                     input.display(),
                     file.display(),
-                    accounts.len(),
+                    accounts_count,
                     committed.len(),
                     series_summary.join(", "),
-                    staged,
+                    staged.len(),
                     review.sort_order.as_str(),
                     fy.name
                 );
@@ -1198,8 +1227,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                 return Ok(());
             }
 
-            let plan = tlk.plan_voucher_drafts(&fy.id, &series, options);
-            let committed = store.commit_vouchers_batch(plan.drafts)?;
+            let plan = tlk.plan_voucher_drafts("", &series, options);
+            import.vouchers = plan.drafts;
+            let (fy, committed, _) = import_tappio_year(&mut store, import, force)?;
+            if let Some(provisional) = provisional {
+                provisional.publish(store)?;
+            }
 
             let mut by_series: std::collections::BTreeMap<String, usize> =
                 std::collections::BTreeMap::new();
@@ -1213,7 +1246,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 "Imported Tappio .tlk '{}' -> '{}' ({} accounts upserted, {}/{} documents committed [{}], {} skipped, order: {}) into fiscal year '{}'",
                 input.display(),
                 file.display(),
-                accounts.len(),
+                accounts_count,
                 committed.len(),
                 plan.total_documents,
                 series_summary.join(", "),
@@ -1937,13 +1970,26 @@ fn run_cli(cli: Cli) -> Result<()> {
                 store.list_fiscal_years()?.last().map(|f| f.id.clone())
             };
 
-            let opened = store.open_new_fiscal_year(OpenNewFiscalYearParams {
-                name,
-                start_date: start,
-                end_date: end,
-                carry_forward_from_fy_id: carry_from,
-                retained_earnings_account: retained_earnings,
-            })?;
+            let opened = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name,
+                    start_date: start,
+                    end_date: end,
+                    carry_forward_from_fy_id: carry_from,
+                    retained_earnings_account: match retained_earnings {
+                        Some(code) if !code.trim().is_empty() => RetainedEarningsAccount::Chosen {
+                            code,
+                            seen_name: None,
+                        },
+                        _ => RetainedEarningsAccount::Automatic,
+                    },
+                })
+                .map_err(|e| match e {
+                    StorageError::NoRetainedEarningsAccount => {
+                        anyhow::anyhow!("{e} with --retained-earnings <CODE>")
+                    }
+                    e => e.into(),
+                })?;
 
             if let Some(ref ov) = opened.opening_voucher {
                 println!(
@@ -1962,6 +2008,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     opened.fiscal_year.id,
                     opened.fiscal_year.start_date,
                     opened.fiscal_year.end_date
+                );
+            }
+            if let Some(acc) = &opened.retained_earnings_account {
+                println!(
+                    "Booked the previous year's result to account {} {}.",
+                    acc.code, acc.name
                 );
             }
         }

@@ -86,6 +86,9 @@ Options:
       --stage-invalid
           Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
 
+      --force
+          Import even if the fiscal year already has vouchers from a Tappio import (books them again)
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -915,7 +918,7 @@ Options:
       --from-fy <FROM_FY>
           Source fiscal year ID to carry forward closing balances from (defaults to latest existing period)
       --retained-earnings <RETAINED_EARNINGS>
-          Equity account code for prior-year profit/loss (defaults to 2280 / 2250 / 2010)
+          Equity account code for prior-year profit/loss (defaults to a known retained earnings account, such as 2280; required if there is none)
       --no-carry-forward
           Create an empty period without carrying forward closing balances
   -h, --help

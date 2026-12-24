@@ -49,6 +49,160 @@ test.describe("keyboard navigation", () => {
   });
 });
 
+test.describe("new fiscal year", () => {
+  const openDialog = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F7");
+    await page.locator("#btn-audit-new-fy").click();
+    await expect(page.locator("#new-fy-dialog")).toBeVisible();
+  };
+
+  test("preselects the known account and names it in the result", async ({ app }) => {
+    const { page } = app;
+    await openDialog(app);
+    await expect(page.locator("#nfy-re-account")).toHaveValue("2280");
+    await page.locator("#new-fy-form button[type=submit]").click();
+    await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
+  });
+
+  test.describe("when the suggested account is not in the list", () => {
+    test.use({ backend: { snapshot: { default_retained_earnings_account: "9999" } } });
+    test("selects nothing instead of the first account", async ({ app }) => {
+      await openDialog(app);
+      await expect(app.page.locator("#nfy-re-account")).toHaveValue("");
+    });
+  });
+
+  test.describe("without a known retained earnings account", () => {
+    const snapshot = { default_retained_earnings_account: null };
+
+    test.describe("when there is no result to carry", () => {
+      test.use({ backend: { snapshot } });
+      test("needs no account", async ({ app }) => {
+        const { page } = app;
+        await openDialog(app);
+        await page.locator("#new-fy-form button[type=submit]").click();
+        await expect(page.locator("#new-fy-dialog")).toBeHidden();
+        const [{ args }] = await app.calls("start_new_fiscal_year");
+        expect(args.req.carry_forward_from_fy_id).not.toBeNull();
+        expect(args.req.retained_earnings_account).toBeNull();
+      });
+    });
+
+    test.use({ backend: { snapshot, previousResult: true } });
+    test("asks for one and keeps the dialog open", async ({ app }) => {
+      const { page } = app;
+      await openDialog(app);
+      await expect(page.locator("#nfy-re-account")).toHaveValue("");
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#toast")).toContainText("Valitse Voitto/tappio -tili");
+      await expect(page.locator("#new-fy-dialog")).toBeVisible();
+
+      await page.locator("#nfy-re-account").selectOption("2001");
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#new-fy-dialog")).toBeHidden();
+      const calls = await app.calls("start_new_fiscal_year");
+      expect(calls.map((c) => c.args.req.retained_earnings_account)).toEqual([null, "2001"]);
+      const { name } = app.snapshot.accounts.find((a) => a.code === "2001");
+      expect(calls.map((c) => c.args.req.retained_earnings_account_name)).toEqual([null, name]);
+    });
+
+    test("needs no account when balances are not carried forward", async ({ app }) => {
+      const { page } = app;
+      await openDialog(app);
+      await page.locator("#nfy-carry").uncheck();
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#new-fy-dialog")).toBeHidden();
+      const [{ args }] = await app.calls("start_new_fiscal_year");
+      expect(args.req.retained_earnings_account).toBeNull();
+    });
+  });
+});
+
+test.describe("repeated Tappio import", () => {
+  const tlkPlan = {
+    title: "Demo",
+    start_date: "2026-01-01",
+    end_date: "2026-12-31",
+    sort_order: "chronological",
+    separate_opening_series: false,
+    accounts_count: 2,
+    accounts: [],
+    warnings: [],
+    ready_count: 1,
+    needs_attention_count: 0,
+    items: [
+      {
+        row_id: 1,
+        original_number: 1,
+        reference: "TLK-1",
+        series_code: "MU",
+        entry_date: "2026-03-03",
+        description: "Osto",
+        action: "commit",
+        status: "ready",
+        issue: null,
+        lines: [
+          { account_code: "4000", side: "debit", amount: "10.00", description: null },
+          { account_code: "1910", side: "credit", amount: "10.00", description: null },
+        ],
+      },
+    ],
+  };
+  const importOnce = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator('[data-import-tab="tlk"]').click();
+    await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+    await page.locator("#btn-preview-tlk").click();
+    await page.locator("#btn-tlk-review-commit").click();
+  };
+
+  test.describe("when cancelled", () => {
+    test.use({ backend: { tlkPlan, confirm: false } });
+    test("imports nothing and keeps the review", async ({ app }) => {
+      await importOnce(app);
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await expect(app.page.locator("#tlk-review-section")).toBeVisible();
+      await expect(app.page.locator("#btn-tlk-review-commit")).toBeEnabled();
+      const commits = await app.calls("commit_tlk_review");
+      expect(commits).toHaveLength(1);
+      expect(commits[0].args.req.repeat_approval).toBeUndefined();
+    });
+  });
+
+  test.describe("while the question is open", () => {
+    test.use({ backend: { tlkPlan, confirm: "pending" } });
+    test("does not open another review", async ({ app }) => {
+      const { page } = app;
+      await importOnce(app);
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await expect(page.locator("#btn-tlk-review-commit")).toBeDisabled();
+      await page.locator("#btn-preview-tlk").click();
+      await expect(page.locator("#toast")).toContainText("Odota");
+      expect(await app.calls("preview_tlk_file")).toHaveLength(1);
+    });
+  });
+
+  test.describe("when confirmed", () => {
+    test.use({ backend: { tlkPlan, confirm: true } });
+    test("imports after the warning", async ({ app }) => {
+      await importOnce(app);
+      await expect(app.page.locator("#toast")).toContainText("Tappio-tuonti valmis: 1 kirjattu");
+      const [{ args }] = await app.calls("ask_confirm");
+      expect(args.message).toContain("3 kpl");
+      const commits = await app.calls("commit_tlk_review");
+      expect(commits[0].args.req.repeat_approval).toBeUndefined();
+      expect(commits[1].args.req.repeat_approval).toEqual({
+        target_path: app.snapshot.file_path,
+        tlk_sha256: "ab12",
+        ledger_state: "cd34",
+        earlier_imports: 3,
+      });
+    });
+  });
+});
+
 test.describe("receipt packages", () => {
   test.describe("when some fail", () => {
     test.use({

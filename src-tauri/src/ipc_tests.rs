@@ -693,7 +693,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             start_date: date(2027, 1, 1),
             end_date: date(2027, 12, 31),
             carry_forward_from_fy_id: None,
-            retained_earnings_account: None,
+            retained_earnings_account: kirja_storage::RetainedEarningsAccount::Automatic,
         })
         .unwrap();
     drop(store);
@@ -722,6 +722,194 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
         json!({ "stagedVoucherId": item["draft"]["id"] }),
     );
     assert_eq!(voucher_count(&h), 0);
+}
+
+#[test]
+fn repeated_tappio_import_changes_nothing_until_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank") (equity "2001" "Share capital"))
+  ((document 1 (date 2025 3 3) "Share capital" (entry "1910" (money 250000)) (entry "2001" (money -250000))))))"#,
+    )
+    .unwrap();
+    let h = Harness::new();
+    let target = dir.path().join("tuotu.kirja");
+    h.approve_read(&tlk);
+    h.approve_write(&target);
+    let mut req = json!({
+        "tlk_path": tlk, "target_kirja_path": target,
+        "sort_order": null, "separate_opening_series": null,
+        "items": [{
+            "original_number": 1, "reference": "TLK-1", "series_code": "MU",
+            "entry_date": "2025-03-03", "description": "Share capital",
+            "action": "commit", "issue": null,
+            "lines": [
+                { "account_code": "1910", "side": "debit", "amount": "2500.00", "description": null },
+                { "account_code": "2001", "side": "credit", "amount": "2500.00", "description": null }
+            ]
+        }]
+    });
+    // A failed import does not leave its new ledger file behind.
+    for amount in ["1.00", "x"] {
+        let mut bad = req.clone();
+        bad["items"][0]["lines"][0]["amount"] = json!(amount);
+        h.err("commit_tlk_review", json!({ "req": bad }));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    assert_eq!(voucher_count(&h), 1);
+
+    // Refused while another ledger is open: that one stays open.
+    let other = dir.path().join("muu.kirja");
+    h.create_ledger(&other);
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["summary"], Value::Null);
+    let repeat = res["repeat"].clone();
+    assert_eq!(repeat["earlier_imports"], 1);
+    let import = json!({
+        "tlkPath": tlk, "targetKirjaPath": target,
+        "sortOrder": null, "separateOpeningSeries": null
+    });
+    assert!(h.err("import_tlk_file", import).contains("Mitään ei tuotu"));
+    // The same when the import is approved, but its vouchers cannot be booked.
+    req["repeat_approval"] = repeat.clone();
+    let mut unbalanced = req.clone();
+    unbalanced["items"][0]["lines"][0]["amount"] = json!("1.00");
+    h.err("commit_tlk_review", json!({ "req": unbalanced }));
+    let open = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(open["organization"]["name"], "IPC Testi Oy");
+
+    // The approval covers one ledger and one version of the file, not whatever is there now.
+    let refused = |req: &Value| {
+        let err = h.err("commit_tlk_review", json!({ "req": req }));
+        assert!(err.contains("muuttui vahvistuksen aikana"), "{err}");
+    };
+    let mut other_ledger = req.clone();
+    other_ledger["target_kirja_path"] = Value::Null;
+    refused(&other_ledger);
+    let original = std::fs::read(&tlk).unwrap();
+    std::fs::write(&tlk, [&original[..], b"\n"].concat()).unwrap();
+    refused(&req);
+    std::fs::write(&tlk, original).unwrap();
+    // The ledger was moved away: no new one is created in its place.
+    let moved = dir.path().join("siirretty.kirja");
+    std::fs::rename(&target, &moved).unwrap();
+    refused(&req);
+    assert!(!target.exists());
+    std::fs::rename(&moved, &target).unwrap();
+    assert_eq!(voucher_count(&h), 0);
+
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    assert_eq!(res["repeat"], Value::Null);
+    assert_eq!(voucher_count(&h), 2);
+    // Used once: there are more earlier vouchers now than the user was told about.
+    refused(&req);
+    assert_eq!(voucher_count(&h), 2);
+}
+
+#[test]
+fn edited_opening_voucher_still_counts_as_a_tappio_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank" (money 250000)) (equity "2001" "Share capital" (money -250000)))
+  ()))"#,
+    )
+    .unwrap();
+    let h = Harness::new();
+    let target = dir.path().join("tuotu.kirja");
+    h.approve_read(&tlk);
+    h.approve_write(&target);
+    let plan = h.ok(
+        "preview_tlk_file",
+        json!({ "tlkPath": tlk, "sortOrder": null, "separateOpeningSeries": false }),
+    );
+    let mut items = plan["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 1, "{plan}");
+    items[0]["description"] = json!("Alkusaldot");
+    let body = json!({ "req": {
+        "tlk_path": tlk, "target_kirja_path": target,
+        "sort_order": null, "separate_opening_series": false, "items": items
+    }});
+    let res = h.ok("commit_tlk_review", body.clone());
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    let res = h.ok("commit_tlk_review", body);
+    assert_eq!(res["repeat"]["earlier_imports"], 1, "{res}");
+    assert_eq!(voucher_count(&h), 1);
+}
+
+#[test]
+fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("a.kirja");
+    let fy = h.create_ledger(&path);
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    for mut acc in store.list_accounts().unwrap() {
+        if acc.account_type == kirja_core::AccountType::Equity {
+            acc.is_active = false;
+            store.upsert_account(&acc).unwrap();
+        }
+    }
+    drop(store);
+    let start = |from: &Value, year: i32| {
+        json!({ "req": {
+            "name": year.to_string(),
+            "start_date": format!("{year}-01-01"), "end_date": format!("{year}-12-31"),
+            "carry_forward_from_fy_id": from, "retained_earnings_account": null
+        }})
+    };
+    // A loan: balances to carry, but no result.
+    let mut loan = draft(&fy, "2026-03-01", "Laina", "100.00");
+    loan["lines"][0]["account_code"] = json!("1910");
+    loan["lines"][1]["account_code"] = json!("2990");
+    h.ok("commit_voucher", json!({ "draft": loan }));
+    let res = h.ok("start_new_fiscal_year", start(&json!(fy), 2027));
+    assert!(res["opening_voucher"].is_object(), "{res}");
+    assert_eq!(res["retained_earnings_account"], Value::Null);
+
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-04-01", "Kulu", "10.00") }),
+    );
+    let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
+    assert!(err.contains("Voitto/tappio -tili"), "{err}");
+    // Also when a suitable account has appeared since the user opened the dialog.
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    let set_active = |code: &str, active: bool| {
+        let mut acc = store.get_account(code).unwrap().unwrap();
+        acc.is_active = active;
+        store.upsert_account(&acc).unwrap();
+    };
+    set_active("2280", true);
+    let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
+    assert!(err.contains("Voitto/tappio -tili"), "{err}");
+    set_active("2280", false);
+    // An account that is not equity (any more) is refused, and no year is left behind.
+    let mut loan_account = start(&json!(fy), 2028);
+    loan_account["req"]["retained_earnings_account"] = json!("2990");
+    let err = h.err("start_new_fiscal_year", loan_account);
+    assert!(err.contains("2990 ei ole oman pääoman tili"), "{err}");
+    let mut renamed = start(&json!(fy), 2028);
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    let mut acc = store.get_account("2001").unwrap().unwrap();
+    acc.is_active = true;
+    store.upsert_account(&acc).unwrap();
+    renamed["req"]["retained_earnings_account"] = json!("2001");
+    renamed["req"]["retained_earnings_account_name"] = json!("Voittovarat");
+    let err = h.err("start_new_fiscal_year", renamed);
+    assert!(err.contains("nimi on muuttunut"), "{err}");
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["fiscal_years"].as_array().unwrap().len(), 2);
 }
 
 #[test]

@@ -74,4 +74,4 @@ tauri-plugin = { version = "2", features = ["build"] }
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
 # Testing
-tempfile = "3.20"
+tempfile = "3.27"
