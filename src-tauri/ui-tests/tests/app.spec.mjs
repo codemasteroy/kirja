@@ -66,20 +66,35 @@ test.describe("new fiscal year", () => {
   });
 
   test.describe("without a known retained earnings account", () => {
-    test.use({ backend: { snapshot: { default_retained_earnings_account: null } } });
-    test("requires a choice before anything is sent", async ({ app }) => {
+    const snapshot = { default_retained_earnings_account: null };
+
+    test.describe("when there is no result to carry", () => {
+      test.use({ backend: { snapshot } });
+      test("needs no account", async ({ app }) => {
+        const { page } = app;
+        await openDialog(app);
+        await page.locator("#new-fy-form button[type=submit]").click();
+        await expect(page.locator("#new-fy-dialog")).toBeHidden();
+        const [{ args }] = await app.calls("start_new_fiscal_year");
+        expect(args.req.carry_forward_from_fy_id).not.toBeNull();
+        expect(args.req.retained_earnings_account).toBeNull();
+      });
+    });
+
+    test.use({ backend: { snapshot, previousResult: true } });
+    test("asks for one and keeps the dialog open", async ({ app }) => {
       const { page } = app;
       await openDialog(app);
       await expect(page.locator("#nfy-re-account")).toHaveValue("");
       await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#toast")).toContainText("Valitse Voitto/tappio -tili");
       await expect(page.locator("#new-fy-dialog")).toBeVisible();
-      expect(await app.calls("start_new_fiscal_year")).toHaveLength(0);
 
       await page.locator("#nfy-re-account").selectOption("2001");
       await page.locator("#new-fy-form button[type=submit]").click();
       await expect(page.locator("#new-fy-dialog")).toBeHidden();
-      const [{ args }] = await app.calls("start_new_fiscal_year");
-      expect(args.req.retained_earnings_account).toBe("2001");
+      const calls = await app.calls("start_new_fiscal_year");
+      expect(calls.map((c) => c.args.req.retained_earnings_account)).toEqual([null, "2001"]);
     });
 
     test("needs no account when balances are not carried forward", async ({ app }) => {
@@ -141,7 +156,7 @@ test.describe("repeated Tappio import", () => {
       await expect(app.page.locator("#tlk-review-section")).toBeVisible();
       const commits = await app.calls("commit_tlk_review");
       expect(commits).toHaveLength(1);
-      expect(commits[0].args.req.allow_repeat).toBeUndefined();
+      expect(commits[0].args.req.repeat_approval).toBeUndefined();
     });
   });
 
@@ -153,7 +168,13 @@ test.describe("repeated Tappio import", () => {
       const [{ args }] = await app.calls("ask_confirm");
       expect(args.message).toContain("3 kpl");
       const commits = await app.calls("commit_tlk_review");
-      expect(commits.map((c) => c.args.req.allow_repeat)).toEqual([undefined, true]);
+      expect(commits[0].args.req.repeat_approval).toBeUndefined();
+      expect(commits[1].args.req.repeat_approval).toEqual({
+        target_path: app.snapshot.file_path,
+        tlk_sha256: "ab12",
+        fiscal_year_id: "fy-1",
+        earlier_imports: 3,
+      });
     });
   });
 });

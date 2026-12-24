@@ -761,24 +761,115 @@ fn repeated_tappio_import_changes_nothing_until_confirmed() {
     let other = dir.path().join("muu.kirja");
     h.create_ledger(&other);
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
-    assert_eq!(res["earlier_imports"], 1);
     assert_eq!(res["summary"], Value::Null);
+    let repeat = res["repeat"].clone();
+    assert_eq!(repeat["earlier_imports"], 1);
     let import = json!({
         "tlkPath": tlk, "targetKirjaPath": target,
         "sortOrder": null, "separateOpeningSeries": null
     });
     assert!(h.err("import_tlk_file", import).contains("Mitään ei tuotu"));
-    // The same when the import is allowed, but its vouchers cannot be booked.
-    req["allow_repeat"] = json!(true);
+    // The same when the import is approved, but its vouchers cannot be booked.
+    req["repeat_approval"] = repeat.clone();
     let mut unbalanced = req.clone();
     unbalanced["items"][0]["lines"][0]["amount"] = json!("1.00");
     h.err("commit_tlk_review", json!({ "req": unbalanced }));
     let open = h.ok("get_ledger_snapshot", json!({}));
     assert_eq!(open["organization"]["name"], "IPC Testi Oy");
 
+    // The approval covers one ledger and one version of the file, not whatever is there now.
+    let refused = |req: &Value| {
+        let err = h.err("commit_tlk_review", json!({ "req": req }));
+        assert!(err.contains("muuttui vahvistuksen aikana"), "{err}");
+    };
+    let mut other_ledger = req.clone();
+    other_ledger["target_kirja_path"] = Value::Null;
+    refused(&other_ledger);
+    let original = std::fs::read(&tlk).unwrap();
+    std::fs::write(&tlk, [&original[..], b"\n"].concat()).unwrap();
+    refused(&req);
+    std::fs::write(&tlk, original).unwrap();
+    assert_eq!(voucher_count(&h), 0);
+
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
     assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    assert_eq!(res["repeat"], Value::Null);
     assert_eq!(voucher_count(&h), 2);
+    // Used once: there are more earlier vouchers now than the user was told about.
+    refused(&req);
+    assert_eq!(voucher_count(&h), 2);
+}
+
+#[test]
+fn edited_opening_voucher_still_counts_as_a_tappio_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank" (money 250000)) (equity "2001" "Share capital" (money -250000)))
+  ()))"#,
+    )
+    .unwrap();
+    let h = Harness::new();
+    let target = dir.path().join("tuotu.kirja");
+    h.approve_read(&tlk);
+    h.approve_write(&target);
+    let plan = h.ok(
+        "preview_tlk_file",
+        json!({ "tlkPath": tlk, "sortOrder": null, "separateOpeningSeries": false }),
+    );
+    let mut items = plan["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 1, "{plan}");
+    items[0]["description"] = json!("Alkusaldot");
+    let body = json!({ "req": {
+        "tlk_path": tlk, "target_kirja_path": target,
+        "sort_order": null, "separate_opening_series": false, "items": items
+    }});
+    let res = h.ok("commit_tlk_review", body.clone());
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    let res = h.ok("commit_tlk_review", body);
+    assert_eq!(res["repeat"]["earlier_imports"], 1, "{res}");
+    assert_eq!(voucher_count(&h), 1);
+}
+
+#[test]
+fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("a.kirja");
+    let fy = h.create_ledger(&path);
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    for mut acc in store.list_accounts().unwrap() {
+        if acc.account_type == kirja_core::AccountType::Equity {
+            acc.is_active = false;
+            store.upsert_account(&acc).unwrap();
+        }
+    }
+    drop(store);
+    let start = |from: &Value, year: i32| {
+        json!({ "req": {
+            "name": year.to_string(),
+            "start_date": format!("{year}-01-01"), "end_date": format!("{year}-12-31"),
+            "carry_forward_from_fy_id": from, "retained_earnings_account": null
+        }})
+    };
+    // A loan: balances to carry, but no result.
+    let mut loan = draft(&fy, "2026-03-01", "Laina", "100.00");
+    loan["lines"][0]["account_code"] = json!("1910");
+    loan["lines"][1]["account_code"] = json!("2990");
+    h.ok("commit_voucher", json!({ "draft": loan }));
+    let res = h.ok("start_new_fiscal_year", start(&json!(fy), 2027));
+    assert!(res["opening_voucher"].is_object(), "{res}");
+    assert_eq!(res["retained_earnings_account"], Value::Null);
+
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-04-01", "Kulu", "10.00") }),
+    );
+    let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
+    assert!(err.contains("Voitto/tappio -tili"), "{err}");
 }
 
 #[test]

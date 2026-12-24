@@ -42,11 +42,11 @@ function installFakeTauri({ snapshot, opts }) {
     },
     select_fiscal_year: () => clone(state.snapshot),
     preview_tlk_file: () => clone(opts.tlkPlan),
-    // Like the backend: a repeated import needs `allow_repeat`.
+    // Like the backend: a repeated import must send back the `repeat` it was asked to confirm.
     commit_tlk_review: ({ req }) =>
-      req.allow_repeat
+      req.repeat_approval
         ? {
-            earlier_imports: 3,
+            repeat: null,
             summary: {
               target_path: state.snapshot.file_path,
               title: "Demo",
@@ -55,14 +55,28 @@ function installFakeTauri({ snapshot, opts }) {
               documents_skipped: 0,
             },
           }
-        : { earlier_imports: 3, summary: null },
-    start_new_fiscal_year: ({ req }) => ({
-      snapshot: clone(state.snapshot),
-      opening_voucher: { series_code: "MU", voucher_number: 1 },
-      retained_earnings_account: clone(
-        state.snapshot.accounts.find((a) => a.code === req.retained_earnings_account) ?? null,
-      ),
-    }),
+        : {
+            summary: null,
+            repeat: {
+              target_path: state.snapshot.file_path,
+              tlk_sha256: "ab12",
+              fiscal_year_id: "fy-1",
+              earlier_imports: 3,
+            },
+          },
+    start_new_fiscal_year: ({ req }) => {
+      // Like the backend: only a result other than zero needs an account.
+      if (opts.previousResult && req.carry_forward_from_fy_id && !req.retained_earnings_account) {
+        throw "Valitse Voitto/tappio -tili";
+      }
+      return {
+        snapshot: clone(state.snapshot),
+        opening_voucher: { series_code: "MU", voucher_number: 1 },
+        retained_earnings_account: clone(
+          state.snapshot.accounts.find((a) => a.code === req.retained_earnings_account) ?? null,
+        ),
+      };
+    },
     get_app_info: () => ({
       version: "0.0.0-test",
       schema_version: 1,

@@ -9,12 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.11.3] - 2026-12-24
 
 ### Fixed
-- **Repeated Tappio Import:** Importing the same Tappio `.tlk` file twice booked every voucher twice without a warning, and committed vouchers cannot be deleted. kirja now stops before anything is written if the fiscal year already has vouchers or drafts from a Tappio import. This also covers a file that was saved again in Tappio, and imports made with earlier versions. To import anyway, use `kirja import-tlk --force`, or confirm the warning in the desktop app.
+- **Repeated Tappio Import:** Importing the same Tappio `.tlk` file twice booked every voucher twice without a warning, and committed vouchers cannot be deleted. kirja now stops before anything is written if the fiscal year already has vouchers or drafts from a Tappio import. This also covers a file that was saved again in Tappio, and imports made with earlier versions. To import anyway, use `kirja import-tlk --force`, or confirm the warning in the desktop app. The confirmation covers only the ledger, fiscal year and file it was asked for. The opening voucher of an import now has the reference `TLK-AVAUS`, so it is recognised even if its description was edited.
+- **All-or-Nothing Tappio Import:** The fiscal year, accounts, vouchers and drafts of a Tappio import are now written together. If one of them fails, nothing is imported.
+- **Failed Tappio Import Switched Ledgers:** When an import into another ledger failed, the desktop app could keep showing the previous ledger while saving to the other one. It now switches only after a successful import.
 
 ## [0.11.2] - 2026-12-24
 
 ### Fixed
-- **Previous Year's Result Booked to Share Capital:** When a new fiscal year carried balances forward and the chart of accounts had no retained earnings account, kirja booked the previous year's result to the first equity account, often share capital, without saying so. This was easy to hit after a Tappio import. kirja now never picks share capital or a fund by itself. If it finds no retained earnings account, `kirja new-period` asks for `--retained-earnings`, and the desktop app requires a choice in the **Voitto/tappio -tili** list. The result message names the account that was used.
+- **Previous Year's Result Booked to Share Capital:** When a new fiscal year carried balances forward and the chart of accounts had no retained earnings account, kirja booked the previous year's result to the first equity account, often share capital, without saying so. This was easy to hit after a Tappio import. kirja now never picks share capital or a fund by itself. If it finds no retained earnings account, `kirja new-period` asks for `--retained-earnings`, and the desktop app asks for a choice in the **Voitto/tappio -tili** list. A year without profit or loss needs no account. The result message names the account that was used.
 
 ## [0.11.1] - 2026-12-24
 

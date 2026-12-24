@@ -24,7 +24,7 @@ use kirja_import::{
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
     CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping, CsvImportDefaults,
     CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction,
-    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder,
+    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -33,7 +33,9 @@ use kirja_reports::{
     ReportKind,
 };
 use kirja_storage::{
-    CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError,
+    compute_sha256_hex, CaptureImportOutcome, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, RepeatedTappioImport, StorageError, TappioImportOutcome,
+    TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -338,17 +340,27 @@ pub struct CommitTlkReviewRequest {
     pub sort_order: Option<TlkSortOrder>,
     pub separate_opening_series: Option<bool>,
     pub items: Vec<TlkReviewCommitItem>,
-    /// The user confirmed importing into a fiscal year that already has a Tappio import.
-    #[serde(default)]
-    pub allow_repeat: bool,
+    /// The `repeat` of an earlier response, sent back once the user has confirmed it.
+    pub repeat_approval: Option<TlkRepeat>,
 }
 
+/// An earlier Tappio import in the target, and exactly which import the user is asked about.
+/// The approval is void if the ledger, the fiscal year or the file is no longer the same.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TlkRepeat {
+    pub target_path: String,
+    pub tlk_sha256: String,
+    pub fiscal_year_id: String,
+    /// Vouchers and drafts from the earlier import.
+    pub earlier_imports: u64,
+}
+
+/// Exactly one of the fields is set.
 #[derive(Debug, Serialize)]
 pub struct CommitTlkReviewResponse {
-    /// Vouchers and drafts from an earlier Tappio import. When `summary` is `None`, they
-    /// stopped the import and nothing was written.
-    pub earlier_imports: u64,
     pub summary: Option<ImportTlkSummary>,
+    /// Nothing was written: the user must confirm a repeated import first.
+    pub repeat: Option<TlkRepeat>,
 }
 
 #[derive(Debug, Serialize)]
@@ -862,7 +874,12 @@ fn start_new_fiscal_year(
             carry_forward_from_fy_id: req.carry_forward_from_fy_id,
             retained_earnings_account: req.retained_earnings_account,
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            StorageError::NoRetainedEarningsAccount => {
+                "Valitse Voitto/tappio -tili, jolle edellisen tilikauden tulos kirjataan.".into()
+            }
+            e => e.to_string(),
+        })?;
 
     let new_id = opened.fiscal_year.id.clone();
     set_current_fy_id(&state, Some(new_id.clone()));
@@ -1481,26 +1498,20 @@ fn commit_tlk_review(
         open_active(&state)?
     };
 
-    let earlier_imports = match store
-        .find_covering_fiscal_year(tlk.start_date, tlk.end_date)
-        .map_err(|e| e.to_string())?
-    {
-        Some(fy) => store
-            .count_tappio_imports(&fy.id)
-            .map_err(|e| e.to_string())?,
-        None => 0,
+    let target_path = target_pb.display().to_string();
+    let tlk_sha256 = compute_sha256_hex(&bytes);
+    const CHANGED: &str = "Kirjanpito tai Tappio-tiedosto muuttui vahvistuksen aikana. Mitään ei tuotu. Tarkista tapahtumat ja yritä uudelleen.";
+    let approved = req.repeat_approval.is_some();
+    let repeated = match req.repeat_approval {
+        None => RepeatedTappioImport::Refuse,
+        Some(a) if a.target_path == target_path && a.tlk_sha256 == tlk_sha256 => {
+            RepeatedTappioImport::AllowAfter {
+                fiscal_year_id: a.fiscal_year_id,
+                count: a.earlier_imports,
+            }
+        }
+        Some(_) => return Err(CHANGED.into()),
     };
-    if earlier_imports > 0 && !req.allow_repeat {
-        return Ok(CommitTlkReviewResponse {
-            earlier_imports,
-            summary: None,
-        });
-    }
-
-    let accounts = tlk.to_kirja_accounts();
-    let fy = store
-        .prepare_year_import(&tlk.title, tlk.start_date, tlk.end_date, &accounts)
-        .map_err(|e| e.to_string())?;
 
     let mut commit_drafts: Vec<VoucherDraft> = Vec::new();
     let mut stage_inputs: Vec<StagedVoucherInput> = Vec::new();
@@ -1511,7 +1522,10 @@ fn commit_tlk_review(
             .reference
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| item.original_number.map(|n| format!("TLK-{n}")));
+            .unwrap_or_else(|| match item.original_number {
+                Some(n) => format!("TLK-{n}"),
+                None => TLK_OPENING_REFERENCE.into(),
+            });
         let desc = if item.description.trim().is_empty() {
             match item.original_number {
                 Some(n) => format!("Tappio tosite #{n}"),
@@ -1534,7 +1548,7 @@ fn commit_tlk_review(
                         format!(
                             "Virheellinen summa rivillä {} ({}): {e}",
                             l_idx + 1,
-                            ref_label.as_deref().unwrap_or(&desc)
+                            ref_label
                         )
                     })?;
                     if amt <= Decimal::ZERO {
@@ -1555,11 +1569,11 @@ fn commit_tlk_review(
                     });
                 }
                 commit_drafts.push(VoucherDraft {
-                    fiscal_year_id: fy.id.clone(),
+                    fiscal_year_id: String::new(),
                     series_code: series,
                     entry_date: item.entry_date,
                     description: desc,
-                    reference: ref_label,
+                    reference: Some(ref_label),
                     corrects_voucher_id: None,
                     lines,
                 });
@@ -1585,20 +1599,16 @@ fn commit_tlk_review(
                         }
                     }
                 }
-                let note = match (&ref_label, &item.issue) {
-                    (Some(r), Some(iss)) => format!("Tappio {r}: {iss}"),
-                    (None, Some(iss)) => format!("Tappio-tuonti: {iss}"),
-                    (Some(r), None) => {
-                        format!("Tappio {r} — siirretty luonnoksiin tarkistettavaksi")
-                    }
-                    (None, None) => "Tappio-tuonti — siirretty luonnoksiin tarkistettavaksi".into(),
+                let note = match &item.issue {
+                    Some(iss) => format!("Tappio {ref_label}: {iss}"),
+                    None => format!("Tappio {ref_label} — siirretty luonnoksiin tarkistettavaksi"),
                 };
                 stage_inputs.push(StagedVoucherInput {
-                    fiscal_year_id: fy.id.clone(),
+                    fiscal_year_id: String::new(),
                     series_code: series,
                     entry_date: item.entry_date,
                     description: desc,
-                    reference: ref_label,
+                    reference: Some(ref_label),
                     corrects_voucher_id: None,
                     source: Some("tappio-tlk".into()),
                     notes: Some(note),
@@ -1625,16 +1635,38 @@ fn commit_tlk_review(
         }
     }
 
-    let committed_vouchers = store
-        .commit_vouchers_batch(commit_drafts)
-        .map_err(|e| e.to_string())?;
-    let mut staged_count = 0usize;
-    for staged_in in stage_inputs {
-        store
-            .create_staged_voucher(staged_in)
-            .map_err(|e| e.to_string())?;
-        staged_count += 1;
-    }
+    let accounts = tlk.to_kirja_accounts();
+    let accounts_imported = accounts.len();
+    let import = TappioYearImport {
+        name: tlk.title.clone(),
+        start_date: tlk.start_date,
+        end_date: tlk.end_date,
+        accounts,
+        vouchers: commit_drafts,
+        drafts: stage_inputs,
+    };
+    let (fy, committed_vouchers, staged) = match store
+        .import_tappio_year(import, repeated)
+        .map_err(|e| e.to_string())?
+    {
+        TappioImportOutcome::Imported {
+            fiscal_year,
+            vouchers,
+            drafts,
+        } => (fiscal_year, vouchers, drafts),
+        TappioImportOutcome::Refused(Some(earlier)) if !approved => {
+            return Ok(CommitTlkReviewResponse {
+                summary: None,
+                repeat: Some(TlkRepeat {
+                    target_path,
+                    tlk_sha256,
+                    fiscal_year_id: earlier.fiscal_year_id,
+                    earlier_imports: earlier.count,
+                }),
+            });
+        }
+        TappioImportOutcome::Refused(_) => return Err(CHANGED.into()),
+    };
 
     // Only now, so that a refused or failed import does not switch the open ledger.
     activate_tlk_target(&state, &target_pb)?;
@@ -1646,16 +1678,16 @@ fn commit_tlk_review(
     }
 
     Ok(CommitTlkReviewResponse {
-        earlier_imports,
+        repeat: None,
         summary: Some(ImportTlkSummary {
-            target_path: target_pb.display().to_string(),
+            target_path,
             title: tlk.title,
             sort_order: req.sort_order.unwrap_or_default(),
             separate_opening_series: req.separate_opening_series.unwrap_or(true),
-            accounts_imported: accounts.len(),
+            accounts_imported,
             documents_in_file: tlk.documents.len(),
             vouchers_committed: committed_vouchers.len(),
-            vouchers_staged: staged_count,
+            vouchers_staged: staged.len(),
             vouchers_by_series,
             documents_skipped: skipped_documents.len(),
             skipped_documents,
@@ -1671,7 +1703,6 @@ fn import_tlk_file(
     target_kirja_path: Option<String>,
     sort_order: Option<TlkSortOrder>,
     separate_opening_series: Option<bool>,
-    allow_repeat: Option<bool>,
 ) -> Result<ImportTlkSummary, String> {
     let tlk_pb = require_approved_read_path(&state, &tlk_path)?;
     let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
@@ -1701,36 +1732,39 @@ fn import_tlk_file(
         open_active(&state)?
     };
 
-    if let Some(fy) = store
-        .find_covering_fiscal_year(tlk.start_date, tlk.end_date)
-        .map_err(|e| e.to_string())?
-    {
-        let earlier = store
-            .count_tappio_imports(&fy.id)
-            .map_err(|e| e.to_string())?;
-        if earlier > 0 && !allow_repeat.unwrap_or(false) {
-            return Err(format!(
-                "Tilikaudella '{}' on jo {earlier} Tappiosta tuotua tositetta tai luonnosta. Mitään ei tuotu.",
-                fy.name
-            ));
-        }
-    }
-
-    let accounts = tlk.to_kirja_accounts();
-    let fy = store
-        .prepare_year_import(&tlk.title, tlk.start_date, tlk.end_date, &accounts)
-        .map_err(|e| e.to_string())?;
-
     // A single-series ledger keeps every imported voucher (including opening balances) in its series.
     let ledger_series = store.single_series_code().map_err(|e| e.to_string())?;
     let options = TlkImportOptions {
         sort_order: sort_order.unwrap_or_default(),
         separate_opening_series: separate_opening_series.unwrap_or(true) && ledger_series.is_none(),
     };
-    let plan = tlk.plan_voucher_drafts(&fy.id, ledger_series.as_deref().unwrap_or("MU"), options);
-    let committed_vouchers = store
-        .commit_vouchers_batch(plan.drafts)
-        .map_err(|e| e.to_string())?;
+    let plan = tlk.plan_voucher_drafts("", ledger_series.as_deref().unwrap_or("MU"), options);
+    let accounts = tlk.to_kirja_accounts();
+    let accounts_imported = accounts.len();
+    let import = TappioYearImport {
+        name: tlk.title.clone(),
+        start_date: tlk.start_date,
+        end_date: tlk.end_date,
+        accounts,
+        vouchers: plan.drafts,
+        drafts: Vec::new(),
+    };
+    // No way to confirm a repeated import here: `commit_tlk_review` asks the user.
+    let (fy, committed_vouchers) =
+        match store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .map_err(|e| e.to_string())?
+        {
+            TappioImportOutcome::Imported {
+                fiscal_year,
+                vouchers,
+                ..
+            } => (fiscal_year, vouchers),
+            TappioImportOutcome::Refused(_) => return Err(
+                "Tilikaudella on jo Tappiosta tuotuja tositteita tai luonnoksia. Mitään ei tuotu."
+                    .into(),
+            ),
+        };
     // Only now, so that a refused or failed import does not switch the open ledger.
     activate_tlk_target(&state, &target_pb)?;
     set_current_fy_id(&state, Some(fy.id.clone()));
@@ -1745,7 +1779,7 @@ fn import_tlk_file(
         title: tlk.title,
         sort_order: plan.sort_order,
         separate_opening_series: options.separate_opening_series,
-        accounts_imported: accounts.len(),
+        accounts_imported,
         documents_in_file: plan.total_documents,
         vouchers_committed: committed_vouchers.len(),
         vouchers_staged: 0,

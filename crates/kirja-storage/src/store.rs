@@ -64,6 +64,51 @@ pub enum CaptureImportOutcome {
     },
 }
 
+/// A whole Tappio fiscal year for [`LedgerStore::import_tappio_year`]. The fiscal year ids of the
+/// vouchers and drafts are filled in by the import.
+#[derive(Debug, Clone)]
+pub struct TappioYearImport {
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub accounts: Vec<Account>,
+    pub vouchers: Vec<VoucherDraft>,
+    pub drafts: Vec<StagedVoucherInput>,
+}
+
+/// What an earlier Tappio import left in a fiscal year.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierTappioImport {
+    pub fiscal_year_id: String,
+    pub fiscal_year_name: String,
+    /// Vouchers and pending drafts.
+    pub count: u64,
+}
+
+/// Whether to import into a fiscal year that already has a Tappio import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepeatedTappioImport {
+    Refuse,
+    Allow,
+    /// Only if the earlier import is still the one the user was shown.
+    AllowAfter {
+        fiscal_year_id: String,
+        count: u64,
+    },
+}
+
+/// What [`LedgerStore::import_tappio_year`] did.
+#[derive(Debug, Clone)]
+pub enum TappioImportOutcome {
+    Imported {
+        fiscal_year: FiscalYear,
+        vouchers: Vec<Voucher>,
+        drafts: Vec<StagedVoucher>,
+    },
+    /// Nothing was written. `None` if an earlier import the user approved is no longer there.
+    Refused(Option<EarlierTappioImport>),
+}
+
 /// Result of opening a new fiscal year.
 #[derive(Debug, Clone)]
 pub struct OpenedFiscalYear {
@@ -927,38 +972,72 @@ impl LedgerStore {
         Ok(fy)
     }
 
-    /// The fiscal year that contains the whole date range, if there is one.
-    pub fn find_covering_fiscal_year(
-        &self,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
-    ) -> Result<Option<FiscalYear>, StorageError> {
-        Ok(self
+    /// Import a Tappio fiscal year: the year itself unless one covers its dates, the accounts,
+    /// the vouchers and the drafts. All or nothing.
+    ///
+    /// Everything, including the check for an earlier import, runs under one write lock. So two
+    /// imports at the same time cannot both find the year empty, and a failed one leaves no
+    /// fiscal year behind, which could not be deleted and would block a corrected import.
+    pub fn import_tappio_year(
+        &mut self,
+        import: TappioYearImport,
+        repeated: RepeatedTappioImport,
+    ) -> Result<TappioImportOutcome, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let existing = self
             .list_fiscal_years()?
             .into_iter()
-            .find(|f| f.start_date <= start_date && f.end_date >= end_date))
-    }
-
-    /// Prepare the ledger for importing a whole fiscal year: find the year that covers the dates
-    /// or create it, and add or update the accounts. All or nothing, because a year left behind
-    /// by a failed import could not be deleted and would block a corrected one.
-    pub fn prepare_year_import(
-        &self,
-        name: &str,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
-        accounts: &[Account],
-    ) -> Result<FiscalYear, StorageError> {
-        let tx = begin_immediate(&self.conn)?;
-        let fy = match self.find_covering_fiscal_year(start_date, end_date)? {
-            Some(fy) => fy,
-            None => self.insert_fiscal_year(name, start_date, end_date)?,
+            .find(|f| f.start_date <= import.start_date && f.end_date >= import.end_date);
+        let earlier = match &existing {
+            Some(fy) => Some(EarlierTappioImport {
+                fiscal_year_id: fy.id.clone(),
+                fiscal_year_name: fy.name.clone(),
+                count: self.count_tappio_imports(&fy.id)?,
+            })
+            .filter(|e| e.count > 0),
+            None => None,
         };
-        for account in accounts {
+        let allowed = match &repeated {
+            RepeatedTappioImport::Refuse => earlier.is_none(),
+            RepeatedTappioImport::Allow => true,
+            RepeatedTappioImport::AllowAfter {
+                fiscal_year_id,
+                count,
+            } => earlier
+                .as_ref()
+                .is_some_and(|e| e.fiscal_year_id == *fiscal_year_id && e.count == *count),
+        };
+        if !allowed {
+            return Ok(TappioImportOutcome::Refused(earlier));
+        }
+
+        let fiscal_year = match existing {
+            Some(fy) => fy,
+            None => self.insert_fiscal_year(&import.name, import.start_date, import.end_date)?,
+        };
+        for account in &import.accounts {
             self.upsert_account(account)?;
         }
+        let mut voucher_drafts = import.vouchers;
+        for draft in &mut voucher_drafts {
+            draft.fiscal_year_id = fiscal_year.id.clone();
+        }
+        let mut vouchers = Vec::with_capacity(voucher_drafts.len());
+        for v in self.validate_vouchers_batch(voucher_drafts)? {
+            vouchers.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        let mut drafts = Vec::with_capacity(import.drafts.len());
+        for mut input in import.drafts {
+            input.fiscal_year_id = fiscal_year.id.clone();
+            let normalized = normalize_staged_input(self, input)?;
+            drafts.push(insert_staged_voucher_in_tx(&tx, normalized)?);
+        }
         tx.commit()?;
-        Ok(fy)
+        Ok(TappioImportOutcome::Imported {
+            fiscal_year,
+            vouchers,
+            drafts,
+        })
     }
 
     /// Insert a fiscal year after checking its dates. The caller holds the write lock.
@@ -1024,32 +1103,29 @@ impl LedgerStore {
         Ok(out)
     }
 
-    /// How many vouchers and pending drafts an earlier Tappio import left in a fiscal year.
+    /// How many vouchers and pending drafts earlier Tappio imports left in a fiscal year.
     ///
-    /// The importers give every document the reference `TLK-<number>`, and an opening voucher,
-    /// which has no number, the description `Tilikauden avaus (…)`. Matching those instead of a
-    /// file hash also finds imports by older versions and files saved again in Tappio.
-    pub fn count_tappio_imports(&self, fiscal_year_id: &str) -> Result<u64, StorageError> {
-        let vouchers: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM vouchers
-             WHERE fiscal_year_id = ?1
-               AND (reference GLOB 'TLK-[0-9]*'
-                    OR (reference IS NULL AND description GLOB 'Tilikauden avaus (*'))",
+    /// The importers give every voucher a reference that starts with `TLK-`. Older versions gave
+    /// the opening voucher none, only the description `Tilikauden avaus (…)`. A draft can lose
+    /// its reference when it is edited, so vouchers are also found through the draft they came
+    /// from. Unlike a file hash, this also finds imports by older versions and files saved again
+    /// in Tappio.
+    fn count_tappio_imports(&self, fiscal_year_id: &str) -> Result<u64, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM vouchers
+                 WHERE fiscal_year_id = ?1
+                   AND (reference GLOB 'TLK-[0-9]*'
+                        OR reference = 'TLK-AVAUS'
+                        OR (reference IS NULL AND description GLOB 'Tilikauden avaus (*')
+                        OR id IN (SELECT committed_voucher_id FROM staged_vouchers
+                                  WHERE status = 'committed' AND source = 'tappio-tlk')))
+              + (SELECT COUNT(*) FROM staged_vouchers
+                 WHERE fiscal_year_id = ?1 AND status = 'pending' AND source = 'tappio-tlk')",
             [fiscal_year_id],
             |r| r.get(0),
         )?;
-        // Read-only connections can have an older schema without the table.
-        let drafts: i64 = if self.has_table("staged_vouchers")? {
-            self.conn.query_row(
-                "SELECT COUNT(*) FROM staged_vouchers
-                 WHERE fiscal_year_id = ?1 AND status = 'pending' AND source = 'tappio-tlk'",
-                [fiscal_year_id],
-                |r| r.get(0),
-            )?
-        } else {
-            0
-        };
-        Ok((vouchers + drafts) as u64)
+        Ok(count as u64)
     }
 
     /// Fetch a fiscal year by ID.
@@ -1388,7 +1464,23 @@ impl LedgerStore {
         if drafts.is_empty() {
             return Ok(Vec::new());
         }
+        let validated = self.validate_vouchers_batch(drafts)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut committed = Vec::with_capacity(validated.len());
+        for v in validated {
+            committed.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        tx.commit()?;
+        Ok(committed)
+    }
 
+    /// Validate every draft before any of them is written.
+    fn validate_vouchers_batch(
+        &self,
+        drafts: Vec<VoucherDraft>,
+    ) -> Result<Vec<VoucherDraft>, StorageError> {
         let accounts_map: HashMap<String, Account> = self
             .list_accounts()?
             .into_iter()
@@ -1459,16 +1551,7 @@ impl LedgerStore {
             }
             validated.push(v);
         }
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut committed = Vec::with_capacity(validated.len());
-        for v in validated {
-            committed.push(commit_validated_voucher_in_tx(&tx, v)?);
-        }
-        tx.commit()?;
-        Ok(committed)
+        Ok(validated)
     }
 
     /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
