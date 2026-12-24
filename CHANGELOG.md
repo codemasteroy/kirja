@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-24
+
+### Fixed
+- **Phone App Check in Pull Requests:** The check that decides whether a pull request needs the phone app builds ignored everything on the line with the version number, so another setting added to that line could go unnoticed. Now it ignores only the version itself.
+
 ## [0.14.2] - 2026-12-24
 
 ### Changed
