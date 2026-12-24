@@ -45,7 +45,7 @@ Every GitHub Release includes a `SHA256SUMS.txt` file covering all release artif
 
 ## 6. Phone App (Kirja Kuitti)
 
-- **Android:** `kirja-kuitti-android.apk` is signed with kirja's own key in a separate job that compiles nothing. Android refuses an update signed with any other key. The certificate's SHA-256 fingerprint is published here before the first release that includes the app.
+- **Android:** `kirja-kuitti-android.apk` is signed with kirja's own key in a separate job that compiles nothing. Android refuses an update signed with any other key. The certificate's SHA-256 fingerprint is `d0cd999674915eefa35037215491da3b06b70b4056da75240a2ad48a35703c62`.
 - **iOS:** The app is signed with an Apple Distribution certificate, in the same way, and distributed only through Apple (TestFlight). Release pages contain no iPhone file.
 
 Both signing jobs run in the protected `release` environment. The release build is refused if the Android app asks for network access.
