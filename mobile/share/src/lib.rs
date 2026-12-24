@@ -1,0 +1,95 @@
+//! Share sheet and text recognition for the kirja phone app. Called from Rust only; it has no commands for the page.
+
+use std::path::PathBuf;
+use tauri::{
+    plugin::{Builder, TauriPlugin},
+    AppHandle, Runtime,
+};
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_kirja_share);
+
+#[cfg(mobile)]
+struct Share<R: Runtime>(tauri::plugin::PluginHandle<R>);
+
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("kirja-share")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            let handle = _api.register_android_plugin("work.kirjanpito.share", "SharePlugin")?;
+            #[cfg(target_os = "ios")]
+            let handle = _api.register_ios_plugin(init_plugin_kirja_share)?;
+            #[cfg(mobile)]
+            tauri::Manager::manage(_app, Share(handle));
+            Ok(())
+        })
+        .build()
+}
+
+/// A piece of text found in a photo, with the middle of its left and right ends in pixels from
+/// the top left.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPiece {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+    pub end_x: i32,
+    pub end_y: i32,
+    pub height: i32,
+}
+
+/// Read the text in a photo, on the phone itself. Blocks, so never call it on the main thread.
+/// Only for iOS so far; elsewhere nothing is found.
+#[cfg(target_os = "ios")]
+pub fn read_text<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &std::path::Path,
+) -> Result<Vec<TextPiece>, String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        path: &'a std::path::Path,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        pieces: Vec<TextPiece>,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("readText", Args { path })
+        .map(|r| r.pieces)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn read_text<R: Runtime>(
+    _app: &AppHandle<R>,
+    _path: &std::path::Path,
+) -> Result<Vec<TextPiece>, String> {
+    Ok(Vec::new())
+}
+
+/// Show the share sheet for `files` and wait until it closes. `false` if the user cancelled.
+/// Blocks, so never call it on the main thread. On Android the files must be under the
+/// cache directory, the only place the app's `FileProvider` serves.
+#[cfg(mobile)]
+pub fn share_files<R: Runtime>(app: &AppHandle<R>, files: &[PathBuf]) -> Result<bool, String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        paths: &'a [PathBuf],
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        completed: bool,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("share", Args { paths: files })
+        .map(|r| r.completed)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(desktop)]
+pub fn share_files<R: Runtime>(_app: &AppHandle<R>, _files: &[PathBuf]) -> Result<bool, String> {
+    Err("the share sheet exists only on phones".to_string())
+}

@@ -1,0 +1,14 @@
+{
+  "name": "kirja-mobile",
+  "private": true,
+  "description": "Build tool and UI tests for the kirja phone app",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

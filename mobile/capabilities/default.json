@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Only the app's own commands. The share plugin is called from Rust, never from the page.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

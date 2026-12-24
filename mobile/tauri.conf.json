@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kirja Kuitti",
+  "version": "0.13.0",
+  "identifier": "work.kirjanpito.kuitti",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Kirja Kuitti",
+        "width": 420,
+        "height": 840
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Finance",
+    "publisher": "Osuuskunta Vinde",
+    "homepage": "https://kirjanpito.work/",
+    "copyright": "Copyright (c) Mohanjith Sudirikku Hannadige & kirja contributors (MIT OR Apache-2.0)",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"],
+    "iOS": {
+      "minimumSystemVersion": "15.4"
+    },
+    "android": {
+      "minSdkVersion": 26
+    }
+  }
+}

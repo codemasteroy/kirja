@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Kirja Kuitti</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <section id="view-new" aria-labelledby="title-new">
+      <h1 id="title-new">Uusi kuitti</h1>
+
+      <ul id="receipts" class="receipts" aria-label="Lisätyt kuitit"></ul>
+      <p id="receipts-empty" class="empty">Kuvaa kuitti tai valitse tiedosto. Saman ostoksen sivut ja liitteet tulevat samaan pakettiin.</p>
+
+      <div class="add">
+        <label class="btn btn-primary" for="input-camera">Kuvaa kuitti</label>
+        <input id="input-camera" class="file" type="file" accept="image/*" capture="environment" />
+        <label class="btn" for="input-files">Valitse tiedosto</label>
+        <input id="input-files" class="file" type="file" accept="image/*,application/pdf" multiple />
+      </div>
+
+      <form id="details" autocomplete="off" novalidate>
+        <fieldset id="details-fields" disabled>
+        <p id="suggested" role="status" hidden>Luettu kuitista. Tarkista ennen tallennusta.</p>
+        <p class="hint">Kaikki tiedot ovat vapaaehtoisia. Ne helpottavat kirjaamista.</p>
+        <div class="row">
+          <label>Kuitin päivä
+            <input name="date" type="date" />
+          </label>
+          <label>Summa, €
+            <input name="amount" type="text" inputmode="decimal" placeholder="0,00" maxlength="20" class="money" />
+          </label>
+        </div>
+        <label>Selite
+          <input name="description" type="text" maxlength="200" placeholder="Esim. toimistotarvikkeet" enterkeyhint="done" />
+        </label>
+        <label>Muistiinpano
+          <textarea name="note" rows="3" maxlength="2000"></textarea>
+        </label>
+        </fieldset>
+        <button type="submit" id="btn-save" class="btn btn-primary btn-wide" disabled>Tallenna paketti</button>
+      </form>
+    </section>
+
+    <section id="view-packages" aria-labelledby="title-packages" hidden>
+      <h1 id="title-packages">Paketit</h1>
+      <p id="unreadable" class="warning" hidden></p>
+      <button type="button" id="btn-share-new" class="btn btn-primary btn-wide" hidden></button>
+      <ul id="packages" class="packages"></ul>
+      <p id="packages-empty" class="empty">Ei paketteja. Tallennettu kuittipaketti tulee tänne odottamaan jakamista.</p>
+      <p class="hint">Jaa paketti tietokoneelle esimerkiksi AirDropilla, sähköpostilla tai pilvikansion kautta. Tuo se kirjaan näkymässä Luonnokset (F8), Tuo kuittipaketteja…</p>
+    </section>
+  </main>
+
+  <p id="toast" class="toast" role="status" hidden></p>
+
+  <nav class="tabs" aria-label="Näkymät">
+    <button type="button" id="tab-new" aria-current="page">Uusi kuitti</button>
+    <button type="button" id="tab-packages">Paketit <span id="unshared-count" class="badge" hidden></span></button>
+  </nav>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <p id="confirm-text"></p>
+      <div class="add">
+        <button class="btn" value="cancel">Peruuta</button>
+        <button class="btn btn-danger" value="ok">Poista</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
