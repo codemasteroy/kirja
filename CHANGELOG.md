@@ -9,10 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.12.0] - 2026-12-24
 
 ### Added
-- **Accounts for Phone Receipts:** When a receipt from the phone is opened for editing in the desktop app, kirja suggests the accounts and VAT codes of the latest voucher with the same description in the fiscal year. Nothing is saved before the user does it.
+- **Accounts for Phone Receipts:** When a receipt from the phone is opened for editing in the desktop app, kirja suggests the accounts and VAT codes of the latest voucher with the same description in the fiscal year. The amount of a line with a VAT code is left open, because the receipt's total includes VAT. Nothing is saved before the user does it.
 
 ### Fixed
 - **Receipt Total Missing When Editing:** Editing a draft made from a phone receipt opened an empty form, and the total had to be remembered from the draft list. The form now starts with the total on the credit line, and the notes of a draft, including the receipt's total, stay visible while it is edited.
+- **Overwriting Someone Else's Changes to a Draft:** If a draft was changed elsewhere, for example by an AI assistant, while it was open for editing in the desktop app, saving or approving it replaced those changes. kirja now refuses and asks to open the draft again.
 
 ## [0.11.3] - 2026-12-24
 

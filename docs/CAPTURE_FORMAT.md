@@ -39,4 +39,4 @@ Readers ignore unknown fields. A change that old readers must not ignore needs a
 
 - The draft gets `date`, or else the local date of `captured_at`, and goes to the open fiscal year containing it. Without one, the import is refused.
 - A package whose `id` was already imported is skipped. Deleting its draft makes it possible to import it again.
-- The draft has no posting lines and cannot be approved until someone adds them. When it is opened for editing, the desktop app offers lines with the receipt's total, and the accounts of the latest voucher with the same description in the fiscal year.
+- The draft has no posting lines and cannot be approved until someone adds them. When it is opened for editing, the desktop app offers lines with the receipt's total, and the accounts of the latest voucher with the same description in the fiscal year. An amount is never read from `note`.

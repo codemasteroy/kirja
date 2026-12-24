@@ -269,6 +269,47 @@ test.describe("receipt packages", () => {
     await expect(page.locator("#balance-pill")).toHaveClass(/ balanced/);
   });
 
+  test("an untouched suggestion is not saved with the draft", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.evaluate(() => {
+      const [item] = window.__kirjaTest.snapshot.staged_vouchers;
+      item.draft.lines = [];
+      item.suggested_lines = [
+        { account_code: "4000", vat_code: null, side: "debit", amount: null },
+        { account_code: "1910", vat_code: null, side: "credit", amount: "12.50" },
+      ];
+    });
+    const open = async () => {
+      await page.keyboard.press("F8");
+      await page.locator(".btn-edit-draft").click();
+    };
+    await open();
+    await page.locator("#v-desc").fill("Uusi kuvaus");
+    await page.locator("#btn-save-draft").click();
+    await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(1);
+    await expect(page.locator("#toast")).toContainText("päivitetty");
+    let [{ args }] = await app.calls("save_staged_voucher");
+    expect(args.input.description).toBe("Uusi kuvaus");
+    expect(args.input.lines).toEqual([]);
+    expect(args.draftVersion).toBe("2026-03-01T09:00:00Z");
+
+    // It cannot be approved as such either, but once completed it is saved.
+    await open();
+    await page.locator("#voucher-form").evaluate((f) => f.requestSubmit());
+    await expect(page.locator("#toast")).toContainText("Täydennä tiliöinnit");
+    expect(await app.calls("save_staged_voucher")).toHaveLength(1);
+    await page.locator("#v-lines-body .line-debit").first().fill("12,50");
+    await page.locator("#voucher-form").evaluate((f) => f.requestSubmit());
+    await expect(page.locator("#toast")).toContainText("approval refused");
+    // The refused approval has already saved the draft, so its new version is used next.
+    await page.locator("#btn-save-draft").click();
+    await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(3);
+    const saves = await app.calls("save_staged_voucher");
+    expect(saves[1].args.input.lines).toHaveLength(2);
+    expect(saves[2].args.draftVersion).toBe("2026-03-02T09:00:00Z");
+  });
+
   test("cancelling the file dialog imports nothing", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);

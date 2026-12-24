@@ -6,8 +6,8 @@ use std::sync::Mutex;
 
 use std::str::FromStr;
 
-use chrono::{NaiveDate, Utc};
-use kirja_capture::{suggest_lines, Capture, SuggestedLine, MAX_PACKAGE_BYTES};
+use chrono::{DateTime, NaiveDate, Utc};
+use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
@@ -684,6 +684,7 @@ fn build_snapshot(
         let vouchers = store
             .list_vouchers(&fy.id, None, None)
             .map_err(|e| e.to_string())?;
+        let suggester = LineSuggester::new(&vouchers, &accounts, &vat_codes);
         let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
             .into_iter()
             .map(|draft| {
@@ -701,7 +702,7 @@ fn build_snapshot(
                             e => e.to_string(),
                         });
                 StagedVoucherSnapshotItem {
-                    suggested_lines: suggest_lines(&draft, &vouchers, &accounts),
+                    suggested_lines: suggester.suggest(&draft),
                     draft,
                     total_debit,
                     total_credit,
@@ -1118,10 +1119,12 @@ fn commit_voucher(
     Ok(voucher)
 }
 
+/// `draft_version` is the draft's `updated_at` when it was opened for editing.
 #[tauri::command]
 fn save_staged_voucher(
     state: State<'_, AppState>,
     draft_id: Option<String>,
+    draft_version: Option<DateTime<Utc>>,
     input: StagedVoucherInput,
     receipt_paths: Option<Vec<String>>,
 ) -> Result<StagedVoucher, String> {
@@ -1136,8 +1139,9 @@ fn save_staged_voucher(
     let (_path, mut store) = open_active(&state)?;
     let saved = match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => store
-            .update_staged_voucher(id, input)
+            .update_staged_voucher_if_unchanged(id, input, draft_version)
             .map_err(|e| match e {
+                StorageError::StagedVoucherChanged(_) => "Luonnosta on muutettu muualla sen jälkeen, kun avasit sen. Mitään ei tallennettu. Avaa luonnos uudelleen (F8), niin näet muutokset.".into(),
                 StorageError::ImportedDraftYear(_) => "Tappiosta tuotua luonnosta ei voi siirtää toiselle tilikaudelle. Vaihda takaisin luonnoksen tilikauteen, tai poista luonnos ja kirjaa tapahtuma uudelleen oikealle tilikaudelle.".into(),
                 e => e.to_string(),
             })?,

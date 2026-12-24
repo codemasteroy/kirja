@@ -11,12 +11,12 @@
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use kirja_core::{
     format_fi_eur, parse_eur, Account, DomainError, ReceiptMimeType, Side, StagedVoucher,
-    StagedVoucherInput, Voucher,
+    StagedVoucherInput, VatCode, Voucher,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -42,6 +42,7 @@ pub const DRAFT_SOURCE: &str = "mobile";
 const DEFAULT_DESCRIPTION: &str = "Kuitti puhelimesta";
 const TOTAL_PREFIX: &str = "Kuitin summa: ";
 const TOTAL_SUFFIX: &str = " €";
+const TOTAL_MISSING: &str = "Kuitin summa puuttuu";
 
 #[derive(Debug, Error)]
 pub enum CaptureError {
@@ -380,14 +381,18 @@ impl Capture {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
+        let note = non_empty(&self.note);
         let mut notes = Vec::new();
         if let Some(amount) = self.amount {
             notes.push(format!(
                 "{TOTAL_PREFIX}{}{TOTAL_SUFFIX}",
                 format_fi_eur(amount)
             ));
+        } else if note.as_deref().and_then(total_from_notes).is_some() {
+            // The sender's own text must not be read back as the package's total.
+            notes.push(TOTAL_MISSING.to_string());
         }
-        notes.extend(non_empty(&self.note));
+        notes.extend(note);
         StagedVoucherInput {
             fiscal_year_id: fiscal_year_id.to_string(),
             series_code: series_code.to_string(),
@@ -427,80 +432,108 @@ fn total_from_notes(notes: &str) -> Option<Decimal> {
     (amount > Decimal::ZERO && format_fi_eur(amount) == shown).then_some(amount)
 }
 
-/// Lines to start from when a phone receipt without posting lines is opened for editing.
-///
-/// The latest voucher in `vouchers` with the same description gives the accounts and VAT
-/// codes. Otherwise there is an empty debit line and a credit line with the total: a receipt
-/// is nearly always a payment. The debit is left open, as VAT may have to be split from it.
-pub fn suggest_lines(
-    draft: &StagedVoucher,
-    vouchers: &[Voucher],
-    accounts: &[Account],
-) -> Vec<SuggestedLine> {
-    if draft.source.as_deref() != Some(DRAFT_SOURCE) || !draft.lines.is_empty() {
-        return Vec::new();
-    }
-    let total = draft.notes.as_deref().and_then(total_from_notes);
-    let lines = lines_like_earlier(&draft.description, total, vouchers, accounts);
-    if !lines.is_empty() || total.is_none() {
-        return lines;
-    }
-    [(Side::Debit, None), (Side::Credit, total)]
-        .map(|(side, amount)| SuggestedLine {
-            account_code: String::new(),
-            side,
-            amount,
-            vat_code: None,
-        })
-        .into()
+/// Suggests lines for phone receipts that have none, from the vouchers of the fiscal year.
+pub struct LineSuggester<'a> {
+    /// The latest suitable voucher for each description.
+    earlier: HashMap<String, &'a Voucher>,
+    active_vat_codes: HashSet<&'a str>,
 }
 
-fn lines_like_earlier(
-    description: &str,
-    total: Option<Decimal>,
-    vouchers: &[Voucher],
-    accounts: &[Account],
-) -> Vec<SuggestedLine> {
-    let key = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let wanted = key(description);
-    if wanted.is_empty() || wanted == key(DEFAULT_DESCRIPTION) {
-        return Vec::new();
-    }
-    let corrected: HashSet<&str> = vouchers
-        .iter()
-        .filter_map(|v| v.corrects_voucher_id.as_deref())
-        .collect();
-    let usable = |code: &str| {
-        accounts
+impl<'a> LineSuggester<'a> {
+    pub fn new(vouchers: &'a [Voucher], accounts: &[Account], vat_codes: &'a [VatCode]) -> Self {
+        let corrected: HashSet<&str> = vouchers
             .iter()
-            .any(|a| a.code == code && a.is_active && !a.is_heading)
-    };
-    let count = |v: &Voucher, side| v.lines.iter().filter(|l| l.side == side).count();
-    vouchers
-        .iter()
-        .filter(|v| v.corrects_voucher_id.is_none() && !corrected.contains(v.id.as_str()))
-        .filter(|v| key(&v.description) == wanted)
-        // The side with a single line is the total, such as the payment.
-        .filter(|v| count(v, Side::Debit) == 1 || count(v, Side::Credit) == 1)
-        .filter(|v| v.lines.iter().all(|l| usable(&l.account_code)))
-        .max_by_key(|v| (v.entry_date, v.voucher_number))
-        .map(|v| {
-            v.lines
+            .filter_map(|v| v.corrects_voucher_id.as_deref())
+            .collect();
+        let usable: HashSet<&str> = accounts
+            .iter()
+            .filter(|a| a.is_active && !a.is_heading)
+            .map(|a| a.code.as_str())
+            .collect();
+        // Voucher numbers only order vouchers within one series.
+        let order = |v: &Voucher| (v.entry_date, v.committed_at, v.voucher_number);
+        let mut earlier: HashMap<String, &Voucher> = HashMap::new();
+        for v in vouchers {
+            if v.corrects_voucher_id.is_some()
+                || corrected.contains(v.id.as_str())
+                // The side with a single line is the total, such as the payment.
+                || (line_count(v, Side::Debit) != 1 && line_count(v, Side::Credit) != 1)
+                || !v.lines.iter().all(|l| usable.contains(l.account_code.as_str()))
+            {
+                continue;
+            }
+            let latest = earlier.entry(description_key(&v.description)).or_insert(v);
+            if order(v) > order(latest) {
+                *latest = v;
+            }
+        }
+        Self {
+            earlier,
+            active_vat_codes: vat_codes
                 .iter()
-                .map(|l| SuggestedLine {
-                    account_code: l.account_code.clone(),
-                    side: l.side,
-                    amount: total.filter(|_| count(v, l.side) == 1),
-                    vat_code: l.vat_code.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+                .filter(|c| c.is_active)
+                .map(|c| c.code.as_str())
+                .collect(),
+        }
+    }
+
+    /// Lines to start from when `draft` is opened for editing.
+    ///
+    /// The latest voucher with the same description gives the accounts and VAT codes.
+    /// Otherwise there is an empty debit line and a credit line with the total: a receipt is
+    /// nearly always a payment. The debit is left open, as VAT may have to be split from it.
+    pub fn suggest(&self, draft: &StagedVoucher) -> Vec<SuggestedLine> {
+        if draft.source.as_deref() != Some(DRAFT_SOURCE) || !draft.lines.is_empty() {
+            return Vec::new();
+        }
+        let total = draft.notes.as_deref().and_then(total_from_notes);
+        let key = description_key(&draft.description);
+        if key != description_key(DEFAULT_DESCRIPTION) {
+            if let Some(v) = self.earlier.get(&key) {
+                return self.lines_like(v, total);
+            }
+        }
+        if total.is_none() {
+            return Vec::new();
+        }
+        [(Side::Debit, None), (Side::Credit, total)]
+            .map(|(side, amount)| SuggestedLine {
+                account_code: String::new(),
+                side,
+                amount,
+                vat_code: None,
+            })
+            .into()
+    }
+
+    fn lines_like(&self, voucher: &Voucher, total: Option<Decimal>) -> Vec<SuggestedLine> {
+        voucher
+            .lines
+            .iter()
+            .map(|l| SuggestedLine {
+                account_code: l.account_code.clone(),
+                side: l.side,
+                // The amount of a line with a VAT code excludes VAT, but the total includes it.
+                amount: total.filter(|_| l.vat_code.is_none() && line_count(voucher, l.side) == 1),
+                vat_code: l
+                    .vat_code
+                    .clone()
+                    .filter(|c| self.active_vat_codes.contains(c.as_str())),
+            })
+            .collect()
+    }
+}
+
+fn line_count(voucher: &Voucher, side: Side) -> usize {
+    voucher.lines.iter().filter(|l| l.side == side).count()
+}
+
+fn description_key(description: &str) -> String {
+    description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn check_text(
@@ -561,7 +594,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use kirja_core::{AccountType, ReportGroup, StagedVoucherStatus, VoucherLine};
+    use kirja_core::{AccountType, ReportGroup, StagedVoucherStatus, VatDirection, VoucherLine};
     use std::str::FromStr;
 
     const PDF: &[u8] = b"%PDF-1.4\n%%EOF\n";
@@ -694,6 +727,23 @@ mod tests {
         }
     }
 
+    fn suggest_lines(
+        draft: &StagedVoucher,
+        vouchers: &[Voucher],
+        accounts: &[Account],
+    ) -> Vec<SuggestedLine> {
+        let vat_code = |code: &str, is_active| VatCode {
+            code: code.into(),
+            description: code.into(),
+            rate: Decimal::new(255, 1),
+            direction: VatDirection::Purchase,
+            vat_account_code: None,
+            is_active,
+        };
+        let vat_codes = [vat_code("NEW", true), vat_code("OLD", false)];
+        LineSuggester::new(vouchers, accounts, &vat_codes).suggest(draft)
+    }
+
     fn brief(lines: &[SuggestedLine]) -> Vec<(&str, Side, Option<String>)> {
         lines
             .iter()
@@ -767,6 +817,65 @@ mod tests {
         draft.notes = Some("Kuitin summa: 5,00 €".into());
         draft.source = Some("mcp".into());
         assert!(suggest_lines(&draft, &all, &accounts).is_empty());
+    }
+
+    #[test]
+    fn suggested_lines_with_vat_leave_the_amount_open() {
+        use Side::{Credit, Debit};
+        let mut c = sample();
+        c.description = Some("Kahvila".into());
+        let draft = stored(c.to_staged_input("fy", "MU"));
+        let accounts = ["1910", "4000"].map(account);
+        let mut v = voucher(1, "Kahvila", &[("4000", Debit, "5"), ("1910", Credit, "5")]);
+        for (code, kept) in [("NEW", Some("NEW")), ("OLD", None)] {
+            v.lines[0].vat_code = Some(code.into());
+            let lines = suggest_lines(&draft, std::slice::from_ref(&v), &accounts);
+            assert_eq!(
+                brief(&lines),
+                [
+                    ("4000", Debit, None),
+                    ("1910", Credit, Some("1234.50".into()))
+                ]
+            );
+            assert_eq!(lines[0].vat_code.as_deref(), kept);
+        }
+    }
+
+    #[test]
+    fn latest_voucher_is_chosen_across_series() {
+        use Side::{Credit, Debit};
+        let mut c = sample();
+        c.description = Some("Kahvila".into());
+        let draft = stored(c.to_staged_input("fy", "MU"));
+        let accounts = ["1910", "4000", "4100"].map(account);
+        let earlier = voucher(9, "Kahvila", &[("4000", Debit, "5"), ("1910", Credit, "5")]);
+        let mut later = voucher(2, "Kahvila", &[("4100", Debit, "5"), ("1910", Credit, "5")]);
+        later.series_code = "OL".into();
+        later.committed_at = earlier.committed_at + chrono::Duration::seconds(1);
+        for all in [
+            [earlier.clone(), later.clone()],
+            [later.clone(), earlier.clone()],
+        ] {
+            assert_eq!(
+                suggest_lines(&draft, &all, &accounts)[0].account_code,
+                "4100"
+            );
+        }
+    }
+
+    #[test]
+    fn note_is_not_read_as_the_total() {
+        let mut c = sample();
+        c.note = Some(" Kuitin summa: 5,00 €\nx".into());
+        let total = |c: &Capture| total_from_notes(&c.to_staged_input("fy", "MU").notes.unwrap());
+        assert_eq!(total(&c), c.amount);
+        c.amount = None;
+        assert_eq!(total(&c), None);
+        assert!(c
+            .to_staged_input("fy", "MU")
+            .notes
+            .unwrap()
+            .ends_with("Kuitin summa: 5,00 €\nx"));
     }
 
     #[test]
