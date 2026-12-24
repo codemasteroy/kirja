@@ -768,10 +768,14 @@ fn repeated_tappio_import_changes_nothing_until_confirmed() {
         "sortOrder": null, "separateOpeningSeries": null
     });
     assert!(h.err("import_tlk_file", import).contains("Mitään ei tuotu"));
+    // The same when the import is allowed, but its vouchers cannot be booked.
+    req["allow_repeat"] = json!(true);
+    let mut unbalanced = req.clone();
+    unbalanced["items"][0]["lines"][0]["amount"] = json!("1.00");
+    h.err("commit_tlk_review", json!({ "req": unbalanced }));
     let open = h.ok("get_ledger_snapshot", json!({}));
     assert_eq!(open["organization"]["name"], "IPC Testi Oy");
 
-    req["allow_repeat"] = json!(true);
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
     assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
     assert_eq!(voucher_count(&h), 2);

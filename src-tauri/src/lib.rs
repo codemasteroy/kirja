@@ -1501,8 +1501,6 @@ fn commit_tlk_review(
     let fy = store
         .prepare_year_import(&tlk.title, tlk.start_date, tlk.end_date, &accounts)
         .map_err(|e| e.to_string())?;
-    // Only now, so that a refused import does not switch the open ledger.
-    activate_tlk_target(&state, &target_pb)?;
 
     let mut commit_drafts: Vec<VoucherDraft> = Vec::new();
     let mut stage_inputs: Vec<StagedVoucherInput> = Vec::new();
@@ -1638,6 +1636,8 @@ fn commit_tlk_review(
         staged_count += 1;
     }
 
+    // Only now, so that a refused or failed import does not switch the open ledger.
+    activate_tlk_target(&state, &target_pb)?;
     set_current_fy_id(&state, Some(fy.id.clone()));
 
     let mut vouchers_by_series: BTreeMap<String, usize> = BTreeMap::new();
@@ -1720,8 +1720,6 @@ fn import_tlk_file(
     let fy = store
         .prepare_year_import(&tlk.title, tlk.start_date, tlk.end_date, &accounts)
         .map_err(|e| e.to_string())?;
-    // Only now, so that a refused import does not switch the open ledger.
-    activate_tlk_target(&state, &target_pb)?;
 
     // A single-series ledger keeps every imported voucher (including opening balances) in its series.
     let ledger_series = store.single_series_code().map_err(|e| e.to_string())?;
@@ -1733,6 +1731,8 @@ fn import_tlk_file(
     let committed_vouchers = store
         .commit_vouchers_batch(plan.drafts)
         .map_err(|e| e.to_string())?;
+    // Only now, so that a refused or failed import does not switch the open ledger.
+    activate_tlk_target(&state, &target_pb)?;
     set_current_fy_id(&state, Some(fy.id.clone()));
 
     let mut vouchers_by_series: BTreeMap<String, usize> = BTreeMap::new();
