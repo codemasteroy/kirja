@@ -95,6 +95,8 @@ test.describe("new fiscal year", () => {
       await expect(page.locator("#new-fy-dialog")).toBeHidden();
       const calls = await app.calls("start_new_fiscal_year");
       expect(calls.map((c) => c.args.req.retained_earnings_account)).toEqual([null, "2001"]);
+      const { name } = app.snapshot.accounts.find((a) => a.code === "2001");
+      expect(calls.map((c) => c.args.req.retained_earnings_account_name)).toEqual([null, name]);
     });
 
     test("needs no account when balances are not carried forward", async ({ app }) => {

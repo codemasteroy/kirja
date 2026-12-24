@@ -133,7 +133,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 - `voucher_series` — voucher types (`MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`, etc.). See *Voucher Series Mode* below.
 - `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
-- `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed. The `source` value `tappio-tlk` is reserved for Tappio imports: it marks an earlier import, so it cannot be set or removed by editing a draft.
+- `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed. The `source` value `tappio-tlk` is reserved for Tappio imports: it marks an earlier import, so it cannot be set or removed by editing a draft, and such a draft cannot be moved to another fiscal year.
 - `capture_imports` (v10) — which receipt package each phone draft came from, so a package is imported only once and its draft is not committed without posting lines.
 - `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
 
@@ -175,7 +175,7 @@ Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kir
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
-2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2370`, `2010`, with a name-based fallback for custom charts). Share capital and funds are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
+2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2370`, `2010`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital and funds are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
 3. Commits a balanced opening balance voucher (*Tilinavaus*; `MU-0001` in a single-series ledger, `TP-0001` in multi-series mode) on the new fiscal year's `start_date`.
 
 ### Integrity Verification (`verify_integrity`)

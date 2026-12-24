@@ -407,6 +407,7 @@ mod tests {
                 end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
                 carry_forward_from_fy_id: Some(fy_2026),
                 retained_earnings_account: None,
+                retained_earnings_account_name: None,
             })
             .expect("open 2027");
 
@@ -467,12 +468,29 @@ mod tests {
             end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
             carry_forward_from_fy_id: Some(fy_id.clone()),
             retained_earnings_account: account.map(Into::into),
+            retained_earnings_account_name: None,
         };
         let err = store.open_new_fiscal_year(params(None)).unwrap_err();
         assert!(matches!(err, StorageError::NoRetainedEarningsAccount));
         assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
 
-        // Any account the user names is accepted.
+        // A known code is not enough: the name must say what the account is for.
+        let mut capital = store.get_account("2280").unwrap().unwrap();
+        capital.is_active = true;
+        let original_name = std::mem::replace(&mut capital.name, "Aktiekapital".into());
+        store.upsert_account(&capital).unwrap();
+        assert_eq!(default(&store), None);
+        // An account that was renamed after the user saw it is refused.
+        let err = store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                retained_earnings_account_name: Some(original_name),
+                ..params(Some("2280"))
+            })
+            .unwrap_err();
+        assert!(matches!(err, StorageError::RetainedEarningsRenamed(_)));
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // Any equity account the user names is accepted.
         let opened = store.open_new_fiscal_year(params(Some("2001"))).unwrap();
         assert_eq!(opened.retained_earnings_account.unwrap().code, "2001");
     }
@@ -504,6 +522,7 @@ mod tests {
                     end_date: e,
                     carry_forward_from_fy_id: Some(existing.id.clone()),
                     retained_earnings_account: None,
+                    retained_earnings_account_name: None,
                 })
                 .unwrap_err();
             assert!(matches!(err, StorageError::OverlappingFiscalYear { .. }));
@@ -582,6 +601,7 @@ mod tests {
             end_date: end,
             carry_forward_from_fy_id: Some(fy_id.clone()),
             retained_earnings_account: None,
+            retained_earnings_account_name: None,
         };
         let mut inactive = bank.clone();
         inactive.is_active = false;
@@ -715,6 +735,35 @@ mod tests {
     }
 
     #[test]
+    fn opening_voucher_of_an_old_import_is_recognised_by_its_lines() {
+        let (mut store, fy_id) = test_ledger();
+        let mut import = tappio_import(2026, "TLK-AVAUS");
+        import.drafts.clear();
+        // As older versions stored it: no reference, and a description the user edited.
+        let mut old = import.vouchers[0].clone();
+        old.fiscal_year_id = fy_id;
+        old.reference = None;
+        old.lines.reverse();
+        store.commit_voucher(old).unwrap();
+
+        let outcome = store
+            .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(
+            matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+            "{outcome:?}"
+        );
+        // Other balances are not a repeat.
+        for line in &mut import.vouchers[0].lines {
+            line.amount = dec("11.00");
+        }
+        let outcome = store
+            .import_tappio_year(import, RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+    }
+
+    #[test]
     fn tappio_draft_source_cannot_be_forged_or_removed() {
         let (mut store, fy_id) = test_ledger();
         let mut input = tappio_import(2026, "").drafts.remove(0);
@@ -738,6 +787,20 @@ mod tests {
             panic!("refused");
         };
         let id = &drafts[0].id;
+        // It cannot be moved out of the year either.
+        let other_year = store
+            .create_fiscal_year(
+                "2027",
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            )
+            .unwrap();
+        let mut moved = manual.clone();
+        moved.fiscal_year_id = other_year.id;
+        assert!(matches!(
+            store.update_staged_voucher(id, moved),
+            Err(StorageError::ImportedDraftYear(_))
+        ));
         let edited = store.update_staged_voucher(id, manual).unwrap();
         assert_eq!(edited.source.as_deref(), Some("tappio-tlk"));
         assert_eq!(edited.reference, None);

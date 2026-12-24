@@ -694,6 +694,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             end_date: date(2027, 12, 31),
             carry_forward_from_fy_id: None,
             retained_earnings_account: None,
+            retained_earnings_account_name: None,
         })
         .unwrap();
     drop(store);
@@ -881,6 +882,15 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     loan_account["req"]["retained_earnings_account"] = json!("2990");
     let err = h.err("start_new_fiscal_year", loan_account);
     assert!(err.contains("2990 ei ole oman pääoman tili"), "{err}");
+    let mut renamed = start(&json!(fy), 2028);
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    let mut acc = store.get_account("2001").unwrap().unwrap();
+    acc.is_active = true;
+    store.upsert_account(&acc).unwrap();
+    renamed["req"]["retained_earnings_account"] = json!("2001");
+    renamed["req"]["retained_earnings_account_name"] = json!("Voittovarat");
+    let err = h.err("start_new_fiscal_year", renamed);
+    assert!(err.contains("nimi on muuttunut"), "{err}");
     let snapshot = h.ok("get_ledger_snapshot", json!({}));
     assert_eq!(snapshot["fiscal_years"].as_array().unwrap().len(), 2);
 }

@@ -52,6 +52,9 @@ pub struct OpenNewFiscalYearParams {
     /// When `None`, uses [`LedgerStore::default_retained_earnings_account`] and fails with
     /// [`StorageError::NoRetainedEarningsAccount`] if there is a result to carry but no such account.
     pub retained_earnings_account: Option<String>,
+    /// The name `retained_earnings_account` had when the user saw it. If it has another one now,
+    /// it may have become share capital, and nothing is written.
+    pub retained_earnings_account_name: Option<String>,
 }
 
 /// What [`LedgerStore::import_capture`] did.
@@ -177,7 +180,11 @@ impl LedgerStore {
                 path.display()
             )));
         }
-        let conn = Connection::open(path)?;
+        // Without the create flag, so that a file removed since the check is not replaced.
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
         configure_connection(&conn)?;
         // Verify schema exists
         let has_org: bool = conn.query_row(
@@ -996,7 +1003,10 @@ impl LedgerStore {
         let earlier = match &existing {
             Some(fy) => Some(EarlierTappioImport {
                 fiscal_year_name: fy.name.clone(),
-                count: self.count_tappio_imports(&fy.id)?,
+                count: match self.count_tappio_imports(&fy.id)? {
+                    0 => self.count_same_openings(&fy.id, &import)?,
+                    count => count,
+                },
                 ledger_state: self.ledger_state()?,
             })
             .filter(|e| e.count > 0),
@@ -1106,13 +1116,65 @@ impl LedgerStore {
         Ok(out)
     }
 
-    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, and when each draft was last
-    /// changed. Ids are random, so two ledgers share a state only if one is an unchanged copy.
+    /// Vouchers with the same date and lines as the opening voucher that is about to be imported.
+    ///
+    /// Versions before 0.11.3 stored an opening voucher whose description was edited without
+    /// anything that tells it came from Tappio. The same opening balances twice are wrong
+    /// wherever the first ones came from.
+    fn count_same_openings(
+        &self,
+        fiscal_year_id: &str,
+        import: &TappioYearImport,
+    ) -> Result<u64, StorageError> {
+        fn key<'a>(
+            lines: impl Iterator<Item = (&'a str, Side, Decimal)>,
+        ) -> Vec<(&'a str, bool, Decimal)> {
+            let mut key: Vec<_> = lines.map(|(a, s, d)| (a, s == Side::Debit, d)).collect();
+            key.sort();
+            key
+        }
+        let vouchers = import
+            .vouchers
+            .iter()
+            .map(|v| (&v.reference, v.entry_date, &v.lines));
+        let drafts = import
+            .drafts
+            .iter()
+            .map(|d| (&d.reference, d.entry_date, &d.lines));
+        let Some((_, date, lines)) = vouchers
+            .chain(drafts)
+            .find(|(r, _, lines)| r.as_deref() == Some("TLK-AVAUS") && !lines.is_empty())
+        else {
+            return Ok(0);
+        };
+        let opening = key(lines
+            .iter()
+            .map(|l| (l.account_code.as_str(), l.side, l.amount)));
+        let same = self
+            .list_vouchers(fiscal_year_id, None, None)?
+            .iter()
+            .filter(|v| {
+                v.entry_date == date
+                    && key(v
+                        .lines
+                        .iter()
+                        .map(|l| (l.account_code.as_str(), l.side, l.amount)))
+                        == opening
+            })
+            .count();
+        Ok(same as u64)
+    }
+
+    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, when each draft was last
+    /// changed, and the chart of accounts. Ids are random, so two ledgers share a state only if
+    /// one is an unchanged copy.
     fn ledger_state(&self) -> Result<String, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT 'y', id, '' FROM fiscal_years
              UNION ALL SELECT 'v', id, '' FROM vouchers
              UNION ALL SELECT 'd', id, updated_at FROM staged_vouchers
+             UNION ALL SELECT 'a', code, json_array(name, account_type, parent_code, is_heading,
+                 default_vat_code, report_group, is_active) FROM accounts
              ORDER BY 1, 2",
         )?;
         let mut rows = stmt.query([])?;
@@ -1262,6 +1324,7 @@ impl LedgerStore {
                 let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
                     params.retained_earnings_account.as_deref(),
+                    params.retained_earnings_account_name.as_deref(),
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
                     kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
@@ -2045,6 +2108,10 @@ impl LedgerStore {
         }
         let mut normalized = normalize_staged_input(self, input)?;
         if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE) {
+            // A repeated import is looked for in the year the draft was imported into.
+            if normalized.fiscal_year_id != existing.fiscal_year_id {
+                return Err(StorageError::ImportedDraftYear(id.to_string()));
+            }
             normalized.source = existing.source;
         } else {
             ensure_source_not_reserved(normalized.source.as_deref())?;
@@ -4790,6 +4857,7 @@ fn insert_staged_lines_in_tx(
 fn resolve_retained_earnings_account(
     accounts: &[Account],
     explicit: Option<&str>,
+    expected_name: Option<&str>,
 ) -> Result<Account, StorageError> {
     if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         let account = accounts
@@ -4799,6 +4867,9 @@ fn resolve_retained_earnings_account(
         // The account can have been changed since a caller listed it.
         if account.account_type != AccountType::Equity {
             return Err(StorageError::RetainedEarningsNotEquity(code.to_string()));
+        }
+        if expected_name.is_some_and(|name| name != account.name) {
+            return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
         }
         return Ok(account.clone());
     }
@@ -4811,7 +4882,8 @@ fn resolve_retained_earnings_account(
 /// to share capital or a fund would be a wrong entry in an immutable voucher.
 fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
     // The same code can mean something else in another chart (2250 is the SVOP fund in
-    // Liikekirjuri), so the name rules out capital and funds even for the known codes.
+    // Liikekirjuri), so the name must say retained earnings even for the known codes.
+    const RETAINED_EARNINGS: [&str; 4] = ["edellisten", "retained", "ylijäämä", "voitto"];
     const NOT_RETAINED_EARNINGS: [&str; 5] = [
         "osakepääoma",
         "osuuspääoma",
@@ -4823,7 +4895,10 @@ fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
         .iter()
         .filter(|a| !a.is_heading && a.is_active && a.account_type == AccountType::Equity)
         .map(|a| (a, a.name.to_lowercase()))
-        .filter(|(_, name)| !NOT_RETAINED_EARNINGS.iter().any(|w| name.contains(w)))
+        .filter(|(_, name)| {
+            RETAINED_EARNINGS.iter().any(|w| name.contains(w))
+                && !NOT_RETAINED_EARNINGS.iter().any(|w| name.contains(w))
+        })
         .collect();
 
     // Standard Finnish retained earnings account codes in priority order:
@@ -4831,14 +4906,8 @@ fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
     ["2280", "2250", "2370", "2010"]
         .iter()
         .find_map(|code| candidates.iter().find(|(a, _)| a.code == *code))
-        .or_else(|| {
-            // Name-based match for custom charts
-            candidates.iter().find(|(_, name)| {
-                ["edellisten", "retained", "ylijäämä", "voitto"]
-                    .iter()
-                    .any(|w| name.contains(w))
-            })
-        })
+        // Custom charts can use any code.
+        .or_else(|| candidates.first())
         .map(|(a, _)| *a)
 }
 

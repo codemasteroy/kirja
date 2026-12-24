@@ -53,6 +53,14 @@ pub enum StorageError {
     )]
     RetainedEarningsNotEquity(String),
 
+    #[error("account '{0}' has been renamed since it was chosen for the previous year's result")]
+    RetainedEarningsRenamed(String),
+
+    #[error(
+        "draft '{0}' was created by a Tappio import and cannot be moved to another fiscal year"
+    )]
+    ImportedDraftYear(String),
+
     #[error("draft source '{0}' is reserved for the importer")]
     ReservedDraftSource(String),
 

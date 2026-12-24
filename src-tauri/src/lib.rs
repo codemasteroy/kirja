@@ -276,6 +276,8 @@ pub struct StartFiscalYearRequest {
     pub end_date: NaiveDate,
     pub carry_forward_from_fy_id: Option<String>,
     pub retained_earnings_account: Option<String>,
+    /// The name shown for the account when it was chosen.
+    pub retained_earnings_account_name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -873,6 +875,7 @@ fn start_new_fiscal_year(
             end_date: req.end_date,
             carry_forward_from_fy_id: req.carry_forward_from_fy_id,
             retained_earnings_account: req.retained_earnings_account,
+            retained_earnings_account_name: req.retained_earnings_account_name,
         })
         .map_err(|e| match e {
             StorageError::NoRetainedEarningsAccount => {
@@ -880,6 +883,9 @@ fn start_new_fiscal_year(
             }
             StorageError::RetainedEarningsNotEquity(code) => {
                 format!("Tili {code} ei ole oman pääoman tili. Tilikautta ei avattu. Valitse toinen Voitto/tappio -tili.")
+            }
+            StorageError::RetainedEarningsRenamed(code) => {
+                format!("Tilin {code} nimi on muuttunut. Tilikautta ei avattu. Avaa ikkuna uudelleen ja tarkista Voitto/tappio -tili.")
             }
             e => e.to_string(),
         })?;
@@ -1121,7 +1127,10 @@ fn save_staged_voucher(
     let saved = match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => store
             .update_staged_voucher(id, input)
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| match e {
+                StorageError::ImportedDraftYear(_) => "Tappiosta tuotua luonnosta ei voi siirtää toiselle tilikaudelle. Vaihda takaisin luonnoksen tilikauteen, tai poista luonnos ja kirjaa tapahtuma uudelleen oikealle tilikaudelle.".into(),
+                e => e.to_string(),
+            })?,
         None => store
             .create_staged_voucher(input)
             .map_err(|e| e.to_string())?,

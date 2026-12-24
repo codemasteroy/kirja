@@ -1967,6 +1967,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     end_date: end,
                     carry_forward_from_fy_id: carry_from,
                     retained_earnings_account: retained_earnings,
+                    retained_earnings_account_name: None,
                 })
                 .map_err(|e| match e {
                     StorageError::NoRetainedEarningsAccount => {

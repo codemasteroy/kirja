@@ -2542,6 +2542,7 @@ function openNewFiscalYearDialog() {
     const opt = document.createElement("option");
     opt.value = a.code;
     opt.textContent = `${a.code} ${a.name}`;
+    opt.dataset.name = a.name;
     if (a.code === defaultRe) opt.selected = true;
     reSel.appendChild(opt);
   }
@@ -2570,6 +2571,10 @@ $("new-fy-form").addEventListener("submit", async (e) => {
       end_date: requireDateInputIso($("nfy-end"), "loppupäivä"),
       carry_forward_from_fy_id: carry ? $("nfy-source-fy").value || null : null,
       retained_earnings_account: carry ? $("nfy-re-account").value || null : null,
+      // The backend refuses an account that was renamed while the dialog was open.
+      retained_earnings_account_name: carry
+        ? $("nfy-re-account").selectedOptions[0]?.dataset.name ?? null
+        : null,
     };
     const res = await invoke("start_new_fiscal_year", { req });
     $("new-fy-dialog").close();
