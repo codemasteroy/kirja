@@ -22,6 +22,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.UUID
 
 @InvokeArg
 class ShareArgs {
@@ -30,7 +31,6 @@ class ShareArgs {
 
 @TauriPlugin
 class SharePlugin(private val activity: Activity) : Plugin(activity) {
-    private val chosenAction = "${activity.packageName}.SHARE_TARGET_CHOSEN"
     private var chosen = false
 
     /** The share sheet's result never says whether anything was shared, only this does. */
@@ -58,6 +58,8 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
 
+        // Different for each share, so that a late answer to an earlier one is not taken for this.
+        val chosenAction = "${activity.packageName}.SHARE_TARGET_CHOSEN.${UUID.randomUUID()}"
         // The system adds the chosen app to this intent, so it has to be mutable. It names
         // this app as the only receiver.
         var flags = PendingIntent.FLAG_UPDATE_CURRENT

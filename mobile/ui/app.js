@@ -205,11 +205,13 @@ async function save() {
       details: values,
       utcOffsetMinutes: -new Date().getTimezoneOffset(),
     });
-  } finally {
-    // Also after an error: the package may have been written before it, and then the next
-    // purchase must not get these details.
-    await loadAll();
+  } catch (e) {
+    // The package may have been written before the error, and then the next purchase must not
+    // get these details. The first error says more than one from reloading.
+    await loadAll().catch(() => {});
+    throw e;
   }
+  await loadAll();
   show("packages");
   toast("Paketti on tallennettu puhelimeen. Jaa se seuraavaksi.");
 }
@@ -269,11 +271,15 @@ async function loadPackages() {
 
 // --- Start
 
-/** Show what is stored on the phone. */
+/** Show what is stored on the phone. One part that fails doesn't keep the others from loading. */
 async function loadAll() {
-  await renderReceipts(await invoke("draft_receipts"));
-  await loadPackages();
-  await restoreDetails();
+  const results = await Promise.allSettled([
+    invoke("draft_receipts").then(renderReceipts),
+    loadPackages(),
+    restoreDetails(),
+  ]);
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 $("tab-new").addEventListener("click", () => show("new"));

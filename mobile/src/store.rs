@@ -235,7 +235,9 @@ impl Store {
             }
         }
         sync_dir(&self.draft).map_err(io_error)?;
-        fs::remove_file(id_file).map_err(io_error)
+        fs::remove_file(id_file).map_err(io_error)?;
+        // Otherwise the id could come back after a power cut, and the next purchase would get it.
+        sync_dir(&self.draft).map_err(io_error)
     }
 
     /// Finished packages, newest first.

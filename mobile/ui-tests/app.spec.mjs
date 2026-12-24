@@ -51,7 +51,10 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
         if (window.errorAfterSave) throw window.errorAfterSave;
         return "new";
       },
-      packages: () => ({ packages: state.packages, unreadable: 0 }),
+      packages() {
+        if (window.packagesError) throw window.packagesError;
+        return { packages: state.packages, unreadable: 0 };
+      },
       share_packages({ ids }) {
         if (chooseTarget) state.packages.filter((p) => ids.includes(p.id)).forEach((p) => { p.shared = true; });
         if (shareError) throw shareError;
@@ -161,6 +164,19 @@ test("a package saved despite an error leaves no details for the next one", asyn
   await expect(page.getByLabel("Selite")).toBeEnabled();
   await expect(page.getByLabel("Selite")).toHaveValue("");
   await expect(page.locator("#packages li")).toHaveCount(1);
+});
+
+test("an unreadable package list hides neither the save error nor the details", async ({ page }) => {
+  await page.addInitScript(() => { window.packagesError = "Levyvirhe."; });
+  await open(page, { saveError: "Tarkista summa." });
+  await expect(page.getByRole("status")).toHaveText("Levyvirhe.");
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.getByLabel("Summa, €").fill("abc");
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.getByRole("status")).toHaveText("Tarkista summa.");
+  await expect(page.getByLabel("Summa, €")).toBeEnabled();
+  await expect(page.getByLabel("Summa, €")).toHaveValue("abc");
 });
 
 test("details that cannot be read are never replaced and hide nothing else", async ({ page }) => {
