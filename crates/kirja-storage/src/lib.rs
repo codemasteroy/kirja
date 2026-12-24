@@ -425,6 +425,64 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_fiscal_years_are_refused_and_reported() {
+        let (mut store, _) = test_ledger();
+        let existing = store.list_fiscal_years().unwrap().remove(0);
+        let (start, end) = (existing.start_date, existing.end_date);
+        let day = chrono::Duration::days(1);
+
+        for (s, e) in [
+            (start, end),
+            (start + day, end - day),
+            (start - day, end + day),
+            (end, end + day * 30),
+            (start - day * 30, start),
+        ] {
+            let err = store.create_fiscal_year("Uusi", s, e).unwrap_err();
+            assert!(
+                matches!(&err, StorageError::OverlappingFiscalYear { existing_name, .. }
+                    if *existing_name == existing.name),
+                "{s}..={e}: {err}"
+            );
+            let err = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name: "Uusi".into(),
+                    start_date: s,
+                    end_date: e,
+                    carry_forward_from_fy_id: Some(existing.id.clone()),
+                    retained_earnings_account: None,
+                })
+                .unwrap_err();
+            assert!(matches!(err, StorageError::OverlappingFiscalYear { .. }));
+        }
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // Years that only touch are fine, on both sides.
+        store
+            .create_fiscal_year("Seuraava", end + day, end + day * 365)
+            .unwrap();
+        store
+            .create_fiscal_year("Edellinen", start - day * 365, start - day)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // Older versions accepted overlapping years.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
+                 VALUES ('fy-old', 'Vanha', ?1, ?1, 'open', NULL)",
+                [(start + day).to_string()],
+            )
+            .unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+        assert_eq!(report.issues[0].check, "fiscal_year_overlap");
+        assert!(report.issues[0].message.contains("Vanha"));
+        assert!(report.issues[0].message.contains(&existing.name));
+    }
+
+    #[test]
     fn staging_voucher_drafts_lifecycle_and_atomic_promotion_with_receipts() {
         let (mut store, fy_id) = test_ledger();
 

@@ -1519,3 +1519,67 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
         "{out}"
     );
 }
+
+#[test]
+fn cli_refuses_overlapping_fiscal_years() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let tlk = |name: &str, start: &str, end: &str, account: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "{name}" (date {start}) (date {end})
+  ((asset "{account}" "Bank") (equity "2001" "Share capital"))
+  ((document 1 (date {start}) "Share capital" (entry "{account}" (money 250000)) (entry "2001" (money -250000))))))"#
+            ),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_string()
+    };
+
+    let first = tlk("Vuosi 2025", "2025 1 1", "2025 12 31", "1910");
+    let (ok, _, err) = run(&["import-tlk", db, "--input", &first, "--create"]);
+    assert!(ok, "{err}");
+    let new_period = |name: &str, start: &str, end: &str| {
+        run(&[
+            "new-period",
+            db,
+            "--name",
+            name,
+            "--start",
+            start,
+            "--end",
+            end,
+        ])
+    };
+    let (ok, _, err) = new_period("Vuosi 2026", "2026-01-01", "2026-12-31");
+    assert!(ok, "{err}");
+    for (start, end) in [("2026-01-01", "2026-12-31"), ("2026-06-01", "2027-05-31")] {
+        let (ok, _, err) = new_period("Toinen", start, end);
+        assert!(!ok);
+        assert!(err.contains("'Vuosi 2026'"), "{err}");
+    }
+
+    // An import that would need an overlapping year leaves the chart of accounts alone too.
+    let overlap = tlk("Vuosi 2026-27", "2026 7 1", "2027 6 30", "1999");
+    let (ok, _, err) = run(&["import-tlk", db, "--input", &overlap]);
+    assert!(!ok);
+    assert!(err.contains("'Vuosi 2026'"), "{err}");
+    let (ok, accounts, _) = run(&["account", "list", db]);
+    assert!(ok);
+    assert!(accounts.contains("1910") && !accounts.contains("1999"));
+
+    let (ok, _, err) = run(&["check", db]);
+    assert!(ok, "{err}");
+}

@@ -883,13 +883,12 @@ impl LedgerStore {
         Ok(())
     }
 
-    /// Create an additional fiscal year.
-    pub fn create_fiscal_year(
+    /// Refuse a date range that is reversed or shares a day with an existing fiscal year.
+    fn check_new_fiscal_year_dates(
         &self,
-        name: &str,
         start_date: NaiveDate,
         end_date: NaiveDate,
-    ) -> Result<FiscalYear, StorageError> {
+    ) -> Result<(), StorageError> {
         if start_date > end_date {
             return Err(DomainError::InvalidDateRange {
                 start_date,
@@ -897,8 +896,34 @@ impl LedgerStore {
             }
             .into());
         }
+        match self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|fy| fy.start_date <= end_date && fy.end_date >= start_date)
+        {
+            Some(existing) => Err(StorageError::OverlappingFiscalYear {
+                start: start_date,
+                end: end_date,
+                existing_name: existing.name,
+                existing_start: existing.start_date,
+                existing_end: existing.end_date,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Create an additional fiscal year. Its dates must not overlap an existing one.
+    pub fn create_fiscal_year(
+        &self,
+        name: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<FiscalYear, StorageError> {
+        // Check and insert under one write lock, so another process cannot add a year in between.
+        let tx = begin_immediate(&self.conn)?;
+        self.check_new_fiscal_year_dates(start_date, end_date)?;
         let id = format!("fy-{}", Uuid::new_v4());
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
              VALUES (?1, ?2, ?3, ?4, 'open', NULL)",
             params![
@@ -908,6 +933,7 @@ impl LedgerStore {
                 end_date.format("%Y-%m-%d").to_string(),
             ],
         )?;
+        tx.commit()?;
         Ok(FiscalYear {
             id,
             name: name.trim().to_string(),
@@ -999,13 +1025,7 @@ impl LedgerStore {
         &mut self,
         params: OpenNewFiscalYearParams,
     ) -> Result<OpenedFiscalYear, StorageError> {
-        if params.start_date > params.end_date {
-            return Err(DomainError::InvalidDateRange {
-                start_date: params.start_date,
-                end_date: params.end_date,
-            }
-            .into());
-        }
+        self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
 
         // Prepare opening balance lines from the previous fiscal year BEFORE creating the new FY
         // so any validation/missing-account error fails cleanly without leaving an empty FY behind.
@@ -2527,6 +2547,29 @@ impl LedgerStore {
             .iter()
             .map(|f| (f.id.clone(), f.clone()))
             .collect();
+
+        // Sorted by start date, so a year overlaps an earlier one exactly when it starts before
+        // the latest end date so far.
+        let mut latest_ending: Option<&FiscalYear> = None;
+        for fy in &fiscal_years {
+            if let Some(prev) = latest_ending.filter(|prev| fy.start_date <= prev.end_date) {
+                issues.push(IntegrityIssue {
+                    check: "fiscal_year_overlap".into(),
+                    message: format!(
+                        "fiscal year '{}' ({}..={}) overlaps fiscal year '{}' ({}..={})",
+                        fy.name,
+                        fy.start_date,
+                        fy.end_date,
+                        prev.name,
+                        prev.start_date,
+                        prev.end_date
+                    ),
+                });
+            }
+            if latest_ending.is_none_or(|prev| fy.end_date > prev.end_date) {
+                latest_ending = Some(fy);
+            }
+        }
 
         let mut vouchers_checked = 0usize;
         for fy in &fiscal_years {

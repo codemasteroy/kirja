@@ -1460,11 +1460,7 @@ fn commit_tlk_review(
         open_active(&state)?
     };
 
-    let accounts = tlk.to_kirja_accounts();
-    for acc in &accounts {
-        store.upsert_account(acc).map_err(|e| e.to_string())?;
-    }
-
+    // Before the accounts, so that overlapping dates leave the ledger unchanged.
     let fy = store
         .list_fiscal_years()
         .map_err(|e| e.to_string())?
@@ -1473,6 +1469,11 @@ fn commit_tlk_review(
         .map(Ok)
         .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
         .map_err(|e| e.to_string())?;
+
+    let accounts = tlk.to_kirja_accounts();
+    for acc in &accounts {
+        store.upsert_account(acc).map_err(|e| e.to_string())?;
+    }
 
     let mut commit_drafts: Vec<VoucherDraft> = Vec::new();
     let mut stage_inputs: Vec<StagedVoucherInput> = Vec::new();
@@ -1675,11 +1676,7 @@ fn import_tlk_file(
         open_active(&state)?
     };
 
-    let accounts = tlk.to_kirja_accounts();
-    for acc in &accounts {
-        store.upsert_account(acc).map_err(|e| e.to_string())?;
-    }
-
+    // Before the accounts, so that overlapping dates leave the ledger unchanged.
     let fy = store
         .list_fiscal_years()
         .map_err(|e| e.to_string())?
@@ -1688,6 +1685,11 @@ fn import_tlk_file(
         .map(Ok)
         .unwrap_or_else(|| store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date))
         .map_err(|e| e.to_string())?;
+
+    let accounts = tlk.to_kirja_accounts();
+    for acc in &accounts {
+        store.upsert_account(acc).map_err(|e| e.to_string())?;
+    }
 
     // A single-series ledger keeps every imported voucher (including opening balances) in its series.
     let ledger_series = store.single_series_code().map_err(|e| e.to_string())?;

@@ -184,7 +184,8 @@ Runs a full audit covering:
 2. Presence and canonical SQL definition verification of all 20 `REQUIRED_TRIGGERS` in `sqlite_master`.
 3. Exact `Decimal` zero-sum, line count, line numbering, amount, account and fiscal-year date checks on every committed voucher.
 4. Gapless monotonic voucher numbering (`1..=N`) per `(fiscal_year_id, series_code)`.
-5. Re-hashing every receipt `BLOB` with SHA-256 and verifying against `sha256_hex` and `byte_size`.
+5. No two fiscal years share a day. `create_fiscal_year` and `open_new_fiscal_year` refuse overlapping dates, but versions before 0.11.1 accepted them.
+6. Re-hashing every receipt `BLOB` with SHA-256 and verifying against `sha256_hex` and `byte_size`.
 
 ---
 
