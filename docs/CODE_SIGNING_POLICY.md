@@ -30,7 +30,7 @@ Signing key fingerprint, also published at [kirjanpito.work/lataa](https://kirja
 
 ## 4. No Unsigned Releases
 
-After v0.10.0, the release workflow publishes a version only when the Windows, macOS and Linux files have all been built, signed and verified. If credentials are missing, or signing, notarization or verification fails on any platform, the workflow stops and nothing is published for any platform. From v0.12.1, this also covers the phone app (section 6). Earlier versions could be published unsigned if signing failed, so check their signatures before use.
+After v0.10.0, the release workflow publishes a version only when the Windows, macOS and Linux files have all been built, signed and verified. If credentials are missing, or signing, notarization or verification fails on any platform, the workflow stops and nothing is published for any platform. From v0.13.1, this also covers the phone app (section 6). Earlier versions could be published unsigned if signing failed, so check their signatures before use.
 
 ## 5. Checksums & Verification
 

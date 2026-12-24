@@ -3,6 +3,7 @@
 //! It knows nothing about accounts or ledgers and never uses the network: packages leave the
 //! phone only through the system share sheet.
 
+mod reading;
 mod store;
 
 use std::fs;
@@ -10,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
+use reading::Reading;
 use store::{Details, DraftReceipt, Packages, Store};
 use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
@@ -73,7 +75,29 @@ fn remove_draft_receipt<R: Runtime>(
     store.draft_receipts()
 }
 
+/// Suggest the total and the date of a photographed receipt.
+#[tauri::command(async)]
+fn read_draft_receipt<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: u64,
+    utc_offset_minutes: i32,
+) -> Result<Reading, String> {
+    let today = local_time(utc_offset_minutes)?.date_naive();
+    let path = state.store().draft_file(id)?;
+    let pieces = tauri_plugin_kirja_share::read_text(&app, &path)?;
+    Ok(reading::read(&pieces, today))
+}
+
 /// The page gives the UTC offset, since it knows the phone's time zone on every platform.
+fn local_time(utc_offset_minutes: i32) -> Result<DateTime<FixedOffset>, String> {
+    let offset = utc_offset_minutes
+        .checked_mul(60)
+        .and_then(FixedOffset::east_opt)
+        .ok_or("Puhelimen aikavyöhyke ei kelpaa.")?;
+    Ok(Utc::now().with_timezone(&offset))
+}
+
 #[tauri::command(async)]
 fn save_package<R: Runtime>(
     app: AppHandle<R>,
@@ -81,13 +105,8 @@ fn save_package<R: Runtime>(
     details: Details,
     utc_offset_minutes: i32,
 ) -> Result<Uuid, String> {
-    let offset = utc_offset_minutes
-        .checked_mul(60)
-        .and_then(FixedOffset::east_opt)
-        .ok_or("Puhelimen aikavyöhyke ei kelpaa.")?;
-    let id = state
-        .store()
-        .save_package(&details, Utc::now().with_timezone(&offset))?;
+    let now = local_time(utc_offset_minutes)?;
+    let id = state.store().save_package(&details, now)?;
     remove_camera_files(&app);
     Ok(id)
 }
@@ -148,6 +167,7 @@ fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         add_draft_receipt,
         draft_receipt_content,
         remove_draft_receipt,
+        read_draft_receipt,
         save_package,
         packages,
         share_packages,

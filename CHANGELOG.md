@@ -6,10 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.12.1] - 2026-12-24
+## [0.13.1] - 2026-12-24
 
 ### Added
 - **Phone App in Releases:** Every release now includes the phone app Kirja Kuitti for Android as a signed file, `kirja-kuitti-android.apk`, and sends the iPhone version to TestFlight, Apple's service for testers. A release is published only when both phone apps are signed and verified, like the desktop files. `docs/RELEASE_SIGNING.md` explains how to set up the keys.
+
+## [0.13.0] - 2026-12-24
+
+### Added
+- **Reading Receipts on iPhone:** Kirja Kuitti reads the total and the date from a photographed receipt and suggests them in the fields that are still empty. The suggestions are highlighted until they are changed or the package is saved, and the app suggests nothing when it is not sure. The text is recognized on the phone with Apple's Vision framework, so the photo is not sent anywhere. The Android app does not read receipts yet.
 
 ## [0.12.0] - 2026-12-24
 
