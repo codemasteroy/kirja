@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.14.2] - 2026-12-24
 
 ### Changed
+- **Paid macOS Runners:** Releases and the iPhone build in CI now use GitHub's paid larger macOS runners, because jobs on the free ones often failed without starting. Pull requests from forks still use the free ones.
 - **Faster CI for Pull Requests:** A pull request now builds and tests the phone app only when its changes can affect it, separately for Android and iPhone. GitHub's macOS runners are often in short supply, and the iPhone build then failed without starting. Fuzzing no longer starts because of a version bump alone. The phone builds still run for every change on `main` and in every release, and fuzzing still runs every night.
 
 ## [0.14.1] - 2026-12-24

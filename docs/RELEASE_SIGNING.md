@@ -2,6 +2,8 @@
 
 [.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS, and the phone app Kirja Kuitti for Android and iOS. Signing uses **GitHub Secrets & Variables** (Windows: variables of the `release` environment), and a release requires it on every platform: on a `v*` tag, missing credentials or any signing, notarization or verification error fails the workflow, and nothing is published. Only a manual run without credentials, for example in a fork, builds unsigned files. They stay as workflow artifacts and are never released.
 
+The macOS and iOS jobs run on `macos-26-xlarge`, a paid [larger runner](https://docs.github.com/en/actions/reference/runners/larger-runners), because the free macOS runners are often in short supply. It needs a GitHub Team plan, a payment method and an Actions budget above zero; without them these jobs fail. For a manual run in a fork, change the label to `macos-26`.
+
 ---
 
 ## Release Artifacts Produced
