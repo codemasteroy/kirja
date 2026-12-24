@@ -33,9 +33,9 @@ use kirja_reports::{
     ReportKind,
 };
 use kirja_storage::{
-    compute_sha256_hex, find_retained_earnings_account, CaptureImportOutcome, InitLedgerParams,
-    LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount,
-    StorageError, TappioImportOutcome, TappioYearImport,
+    compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
+    InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
+    RetainedEarningsAccount, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -1497,7 +1497,7 @@ fn commit_tlk_review(
     // store is closed first.
     let (provisional, target_pb, mut store) = if let Some(target) = req.target_kirja_path {
         let pb = require_approved_write_path(&state, &target)?;
-        let (provisional, store) = if pb.exists() {
+        let (provisional, store) = if ledger_file_exists(&pb) {
             (None, LedgerStore::open(&pb).map_err(|e| e.to_string())?)
         } else if req.repeat_approval.is_some() {
             // The ledger the user was asked about is gone: do not create another in its place.
@@ -1739,7 +1739,7 @@ fn import_tlk_file(
     // store is closed first.
     let (provisional, target_pb, mut store) = if let Some(target) = target_kirja_path {
         let pb = require_approved_write_path(&state, &target)?;
-        let (provisional, store) = if pb.exists() {
+        let (provisional, store) = if ledger_file_exists(&pb) {
             (None, LedgerStore::open(&pb).map_err(|e| e.to_string())?)
         } else {
             let (provisional, store) = LedgerStore::create_provisional(

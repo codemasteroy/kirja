@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **All-or-Nothing Tappio Import:** The fiscal year, accounts, vouchers and drafts of a Tappio import are now written together. If one of them fails, nothing is imported, and a new ledger file is not created. A file whose fiscal year ends before it starts is refused.
 - **Failed Tappio Import Switched Ledgers:** When an import into another ledger failed, the desktop app could keep showing the previous ledger while saving to the other one. It now switches only after a successful import.
 - **Reversed Dates Blocked a New Ledger:** Creating a ledger with a fiscal year that ends before it starts left an empty file, so a corrected retry failed. The dates are now checked first.
+- **Two Programs Creating the Same Ledger:** If two kirja processes created a ledger with the same name at the same time, both could write to the same file. Now one of them gets the name and the other reports that the file already exists.
 
 ## [0.11.2] - 2026-12-24
 

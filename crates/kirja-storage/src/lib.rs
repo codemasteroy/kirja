@@ -8,10 +8,10 @@ pub mod store;
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
-    compute_sha256_hex, find_retained_earnings_account, CaptureImportOutcome, EarlierTappioImport,
-    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
-    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, SettledInvoice,
-    TappioImportOutcome, TappioYearImport,
+    compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
+    EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
+    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
+    SettledInvoice, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -586,6 +586,111 @@ mod tests {
         assert!(report.issues.iter().any(|i| i.check == "fiscal_year_dates"));
     }
 
+    /// The files in a directory, without the `._` files that macOS adds on drives such as exFAT.
+    fn files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with("._"))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// A name reserved by a running process is taken. After a crash it is not.
+    #[test]
+    #[cfg(not(windows))]
+    fn only_an_abandoned_name_reservation_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uusi.kirja");
+        let params = || InitLedgerParams {
+            org_name: "Uusi Oy".into(),
+            domicile: None,
+            business_id: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        };
+        std::fs::write(&path, crate::store::NAME_RESERVATION).unwrap();
+        let reservation = std::fs::File::open(&path).unwrap();
+        reservation.lock().unwrap();
+        assert!(matches!(
+            LedgerStore::create(&path, params()),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert!(LedgerStore::open(&path).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            crate::store::NAME_RESERVATION
+        );
+
+        drop(reservation);
+        LedgerStore::create(&path, params()).unwrap();
+        assert!(LedgerStore::open(&path).is_ok());
+
+        // A failed rename does not leave the reserved name behind.
+        std::fs::remove_file(&path).unwrap();
+        let (provisional, store) = LedgerStore::create_provisional(&path, params()).unwrap();
+        drop(store);
+        for file in files_in(dir.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        provisional.rename_to_target().unwrap_err();
+        drop(provisional);
+        assert!(files_in(dir.path()).is_empty());
+    }
+
+    /// When several processes create the same ledger, one succeeds and the others change nothing.
+    #[test]
+    fn concurrent_creators_never_replace_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..5 {
+            let path = dir.path().join(format!("{round}.kirja"));
+            let start = std::sync::Barrier::new(6);
+            let winners: Vec<String> = std::thread::scope(|scope| {
+                let creators: Vec<_> = (0..6)
+                    .map(|i| {
+                        let (path, start) = (&path, &start);
+                        scope.spawn(move || {
+                            let name = format!("Yritys {i}");
+                            let params = InitLedgerParams {
+                                org_name: name.clone(),
+                                domicile: None,
+                                business_id: None,
+                                template: TemplateKind::Liikekirjuri,
+                                fiscal_year_name: "2026".into(),
+                                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                            };
+                            // Half go through the way used on drives without hard links.
+                            let (provisional, store) =
+                                LedgerStore::create_provisional(path, params).unwrap();
+                            start.wait();
+                            let published = if i % 2 == 0 {
+                                provisional.publish(store).is_ok()
+                            } else {
+                                store
+                                    .connection()
+                                    .pragma_update(None, "journal_mode", "DELETE")
+                                    .unwrap();
+                                drop(store);
+                                provisional.rename_to_target().is_ok()
+                            };
+                            published.then_some(name)
+                        })
+                    })
+                    .collect();
+                creators
+                    .into_iter()
+                    .filter_map(|c| c.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(winners.len(), 1);
+            let store = LedgerStore::open(&path).unwrap();
+            assert_eq!(store.organization().unwrap().name, winners[0]);
+        }
+    }
+
     #[test]
     fn provisional_ledger_appears_only_when_published() {
         let dir = tempfile::tempdir().unwrap();
@@ -605,15 +710,7 @@ mod tests {
             )
             .unwrap()
         };
-        let files = || std::fs::read_dir(dir.path()).unwrap().count();
-        let provisional_path = |dir: &std::path::Path| {
-            std::fs::read_dir(dir)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path()
-        };
+        let files = || files_in(dir.path()).len();
         let (provisional, store) = create();
         assert!(!path.exists());
         drop(store);
@@ -639,13 +736,15 @@ mod tests {
         drop(provisional);
         assert_eq!(files(), 1);
         std::fs::remove_file(&path).unwrap();
-        // A failed rename does not leave the reserved name behind.
+        // Someone else's file is never replaced, even an empty one.
         let (provisional, store) = create();
-        drop(store);
-        std::fs::remove_file(provisional_path(dir.path())).unwrap();
-        provisional.rename_to_target().unwrap_err();
-        drop(provisional);
-        assert_eq!(files(), 0);
+        std::fs::write(&path, b"").unwrap();
+        assert!(matches!(
+            provisional.publish(store),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        std::fs::remove_file(&path).unwrap();
 
         let (provisional, mut store) = create();
         let (late, late_store) = create();

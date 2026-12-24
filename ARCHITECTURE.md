@@ -146,7 +146,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 4. Inserts the `vouchers` header and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
 5. Commits the transaction (or rolls back atomically on any domain or trigger failure).
 
-`import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. An import into a new ledger is built under a temporary name and gets its final name only when it has succeeded (`create_provisional`). `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
+`import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. Every new ledger is built under a temporary name and gets its final name only when it is complete, without replacing an existing file. For a first import, that is after the import has succeeded (`create_provisional`). `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
 
 ### Voucher Series Mode (schema v9)
 - **Single series (default for new ledgers):** `organization.single_series_code` is `MU`. Every voucher, including invoices, payments, year openings, reversals and imports, is numbered in that one series. A voucher or draft naming another series is rejected, never moved.

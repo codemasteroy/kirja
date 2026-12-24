@@ -197,7 +197,12 @@ impl ProvisionalLedger {
 
         // Some file systems, such as exFAT, have no hard links.
         let result = match std::fs::hard_link(&self.temporary, &self.target) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => self.rename_to_target(),
+            Err(e)
+                if e.kind() != std::io::ErrorKind::AlreadyExists
+                    || is_name_reservation(&self.target) =>
+            {
+                self.rename_to_target()
+            }
             result => result,
         };
         result.map_err(|e| match e.kind() {
@@ -211,16 +216,49 @@ impl ProvisionalLedger {
         })
     }
 
-    /// Reserve the name with an empty file, then rename the finished ledger over it. So the
-    /// target is never an incomplete ledger, and the only file replaced is our own empty one,
-    /// which kirja refuses to open.
+    /// Windows can move a file without replacing another one.
+    #[cfg(windows)]
     pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.target)?;
+        tempfile::TempPath::try_from_path(&self.temporary)?
+            .persist_noclobber(&self.target)
+            .map_err(|e| e.error)
+    }
+
+    /// Reserve the name with a small locked file, then rename the finished ledger over it.
+    ///
+    /// Only a reservation is ever replaced: our own, or one whose process has crashed. Its text
+    /// tells it apart from other files, and its lock, which the system releases when a process
+    /// ends, tells whether it is still in use.
+    #[cfg(not(windows))]
+    pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, Write};
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        // Held until the rename is done.
+        let _reservation = match options.clone().create_new(true).open(&self.target) {
+            Ok(mut file) => {
+                // Locked before it is recognizable. Without lock support the reservation still
+                // works, because nobody can then take it over.
+                let _ = file.try_lock();
+                if let Err(e) = file.write_all(NAME_RESERVATION) {
+                    let _ = std::fs::remove_file(&self.target);
+                    return Err(e);
+                }
+                file
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && is_name_reservation(&self.target) => {
+                let file = options.open(&self.target)?;
+                // Checked again under the lock, because its owner may have just finished.
+                if file.try_lock().is_err() || !is_name_reservation(&self.target) {
+                    return Err(Error::from(ErrorKind::AlreadyExists));
+                }
+                file
+            }
+            Err(e) => return Err(e),
+        };
         let renamed = std::fs::rename(&self.temporary, &self.target);
-        if renamed.is_err() && std::fs::metadata(&self.target).is_ok_and(|m| m.len() == 0) {
+        if renamed.is_err() && is_name_reservation(&self.target) {
             let _ = std::fs::remove_file(&self.target);
         }
         renamed
@@ -246,11 +284,9 @@ impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
-        // Before the file is created, because an empty file would block a corrected retry.
-        params.check_dates()?;
-        prepare_new_ledger_path(path)?;
-        let conn = Connection::open(path)?;
-        Self::initialize_connection(conn, params)
+        let (provisional, store) = Self::create_provisional(path, params)?;
+        provisional.publish(store)?;
+        Self::open(path)
     }
 
     /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
@@ -4721,9 +4757,23 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+/// The content of a file that reserves the name of a ledger being published.
+pub(crate) const NAME_RESERVATION: &[u8] = b"kirja: name reserved for a new ledger\n";
+
+fn is_name_reservation(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == NAME_RESERVATION.len() as u64)
+        && std::fs::read(path).is_ok_and(|content| content == NAME_RESERVATION)
+}
+
+/// Whether there is something at the path that a new ledger must not replace. A name reservation
+/// does not count: it can be left behind by a crash, and publishing checks if it is in use.
+pub fn ledger_file_exists(path: &Path) -> bool {
+    path.exists() && !is_name_reservation(path)
+}
+
 /// Refuse an existing file and create the missing parent directories.
 fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
-    if path.exists() {
+    if ledger_file_exists(path) {
         return Err(StorageError::AlreadyExists(path.display().to_string()));
     }
     if let Some(parent) = path.parent() {

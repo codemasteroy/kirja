@@ -19,5 +19,9 @@ uuid.workspace = true
 sha2.workspace = true
 hex.workspace = true
 
+# Moving a file without replacing another one, which std does not offer on Windows.
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

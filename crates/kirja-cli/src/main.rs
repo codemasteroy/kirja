@@ -28,9 +28,9 @@ use kirja_reports::{
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{
-    CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    RepeatedTappioImport, RetainedEarningsAccount, StorageError, TappioImportOutcome,
-    TappioYearImport,
+    ledger_file_exists, CaptureImportOutcome, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount, StorageError,
+    TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -1122,7 +1122,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             // A new ledger appears only if the import succeeds. It is declared before the store, so
             // the store is closed first.
-            let (provisional, mut store) = if create && !file.exists() {
+            let (provisional, mut store) = if create && !ledger_file_exists(&file) {
                 let (provisional, store) = LedgerStore::create_provisional(
                     &file,
                     InitLedgerParams {
