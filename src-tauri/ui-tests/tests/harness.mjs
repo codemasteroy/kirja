@@ -102,7 +102,8 @@ function installFakeTauri({ snapshot, opts }) {
     open_download_page: () => null,
     pick_open_files: () => clone(opts.pickedFiles ?? []),
     import_captures: () => clone(opts.captureImport),
-    ask_confirm: () => state.confirm,
+    // "pending" leaves the question open.
+    ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     commit_voucher: ({ draft }) => {
       // Same rule as kirja-core: debits equal credits (compared in cents, as strings).

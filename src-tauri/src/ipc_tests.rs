@@ -693,8 +693,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             start_date: date(2027, 1, 1),
             end_date: date(2027, 12, 31),
             carry_forward_from_fy_id: None,
-            retained_earnings_account: None,
-            retained_earnings_account_name: None,
+            retained_earnings_account: kirja_storage::RetainedEarningsAccount::Automatic,
         })
         .unwrap();
     drop(store);
@@ -884,6 +883,17 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     );
     let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
     assert!(err.contains("Voitto/tappio -tili"), "{err}");
+    // Also when a suitable account has appeared since the user opened the dialog.
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    let set_active = |code: &str, active: bool| {
+        let mut acc = store.get_account(code).unwrap().unwrap();
+        acc.is_active = active;
+        store.upsert_account(&acc).unwrap();
+    };
+    set_active("2280", true);
+    let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
+    assert!(err.contains("Voitto/tappio -tili"), "{err}");
+    set_active("2280", false);
     // An account that is not equity (any more) is refused, and no year is left behind.
     let mut loan_account = start(&json!(fy), 2028);
     loan_account["req"]["retained_earnings_account"] = json!("2990");

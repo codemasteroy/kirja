@@ -9,8 +9,9 @@ pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, CaptureImportOutcome, EarlierTappioImport,
-    FinalizedInvoice, InitLedgerParams, LedgerStore, NewLedgerFile, OpenNewFiscalYearParams,
-    OpenedFiscalYear, RepeatedTappioImport, SettledInvoice, TappioImportOutcome, TappioYearImport,
+    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
+    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, SettledInvoice,
+    TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -406,8 +407,7 @@ mod tests {
                 start_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
                 end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
                 carry_forward_from_fy_id: Some(fy_2026),
-                retained_earnings_account: None,
-                retained_earnings_account_name: None,
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
             })
             .expect("open 2027");
 
@@ -459,9 +459,8 @@ mod tests {
 
         assert_eq!(default(&store).as_deref(), Some("2280"));
         // 2250 is the SVOP fund in this chart, so it is skipped.
+        // 2370 is the current year's result, so it is too.
         set_active(&store, "2280", false);
-        assert_eq!(default(&store).as_deref(), Some("2370"));
-        set_active(&store, "2370", false);
         assert_eq!(default(&store), None);
 
         let params = |account: Option<&str>| OpenNewFiscalYearParams {
@@ -469,8 +468,13 @@ mod tests {
             start_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
             end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
             carry_forward_from_fy_id: Some(fy_id.clone()),
-            retained_earnings_account: account.map(Into::into),
-            retained_earnings_account_name: None,
+            retained_earnings_account: match account {
+                Some(code) => RetainedEarningsAccount::Chosen {
+                    code: code.into(),
+                    seen_name: None,
+                },
+                None => RetainedEarningsAccount::Automatic,
+            },
         };
         let err = store.open_new_fiscal_year(params(None)).unwrap_err();
         assert!(matches!(err, StorageError::NoRetainedEarningsAccount));
@@ -485,8 +489,11 @@ mod tests {
         // An account that was renamed after the user saw it is refused.
         let err = store
             .open_new_fiscal_year(OpenNewFiscalYearParams {
-                retained_earnings_account_name: Some(original_name),
-                ..params(Some("2280"))
+                retained_earnings_account: RetainedEarningsAccount::Chosen {
+                    code: "2280".into(),
+                    seen_name: Some(original_name),
+                },
+                ..params(None)
             })
             .unwrap_err();
         assert!(matches!(err, StorageError::RetainedEarningsRenamed(_)));
@@ -551,7 +558,8 @@ mod tests {
         let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         // A ledger that cannot be created leaves no file, and an existing file is never touched.
-        assert!(LedgerStore::create(&path, params(end, start)).is_err());
+        assert!(LedgerStore::create_provisional(&path, params(end, start)).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         assert!(!path.exists());
         drop(LedgerStore::create(&path, params(start, end)).unwrap());
         assert!(matches!(
@@ -578,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn unkept_new_ledger_is_deleted_unless_someone_else_used_it() {
+    fn provisional_ledger_appears_only_when_published() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.kirja");
         let create = || {
@@ -596,24 +604,46 @@ mod tests {
             )
             .unwrap()
         };
-        let (file, store) = create();
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let (provisional, store) = create();
+        assert!(!path.exists());
         drop(store);
-        drop(file);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        drop(provisional);
+        assert_eq!(files(), 0);
 
-        // Another process imports into the new file first, so this import is refused.
-        let (file, mut store) = create();
-        LedgerStore::open(&path)
-            .unwrap()
-            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
-            .unwrap();
-        let outcome = store
-            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
-            .unwrap();
-        assert!(matches!(outcome, TappioImportOutcome::Refused(Some(_))));
+        // The way it is done where there are no hard links.
+        let (provisional, store) = create();
         drop(store);
-        drop(file);
+        provisional.copy_to_target().unwrap();
+        assert!(
+            LedgerStore::open(&path)
+                .unwrap()
+                .verify_integrity()
+                .unwrap()
+                .ok
+        );
+        assert_eq!(
+            provisional.copy_to_target().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(path.exists());
+        drop(provisional);
+        std::fs::remove_file(&path).unwrap();
+
+        let (provisional, mut store) = create();
+        let (late, late_store) = create();
+        store
+            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+            .unwrap();
+        provisional.publish(store).unwrap();
+        // Someone else's ledger is never replaced.
+        assert!(matches!(
+            late.publish(late_store),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert_eq!(files(), 1);
         let store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
         let fy = store.list_fiscal_years().unwrap().remove(0);
         assert_eq!(store.list_vouchers(&fy.id, None, None).unwrap().len(), 1);
     }
@@ -644,8 +674,7 @@ mod tests {
                     start_date: s,
                     end_date: e,
                     carry_forward_from_fy_id: Some(existing.id.clone()),
-                    retained_earnings_account: None,
-                    retained_earnings_account_name: None,
+                    retained_earnings_account: RetainedEarningsAccount::Automatic,
                 })
                 .unwrap_err();
             assert!(matches!(err, StorageError::OverlappingFiscalYear { .. }));
@@ -723,8 +752,7 @@ mod tests {
             start_date: start,
             end_date: end,
             carry_forward_from_fy_id: Some(fy_id.clone()),
-            retained_earnings_account: None,
-            retained_earnings_account_name: None,
+            retained_earnings_account: RetainedEarningsAccount::Automatic,
         };
         let mut inactive = bank.clone();
         inactive.is_active = false;

@@ -171,6 +171,19 @@ test.describe("repeated Tappio import", () => {
     });
   });
 
+  test.describe("while the question is open", () => {
+    test.use({ backend: { tlkPlan, confirm: "pending" } });
+    test("does not open another review", async ({ app }) => {
+      const { page } = app;
+      await importOnce(app);
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await expect(page.locator("#btn-tlk-review-commit")).toBeDisabled();
+      await page.locator("#btn-preview-tlk").click();
+      await expect(page.locator("#toast")).toContainText("Odota");
+      expect(await app.calls("preview_tlk_file")).toHaveLength(1);
+    });
+  });
+
   test.describe("when confirmed", () => {
     test.use({ backend: { tlkPlan, confirm: true } });
     test("imports after the warning", async ({ app }) => {

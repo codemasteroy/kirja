@@ -146,7 +146,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 4. Inserts the `vouchers` header and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
 5. Commits the transaction (or rolls back atomically on any domain or trigger failure).
 
-`import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
+`import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. An import into a new ledger is built under a temporary name and gets its final name only when it has succeeded (`create_provisional`). `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
 
 ### Voucher Series Mode (schema v9)
 - **Single series (default for new ledgers):** `organization.single_series_code` is `MU`. Every voucher, including invoices, payments, year openings, reversals and imports, is numbered in that one series. A voucher or draft naming another series is rejected, never moved.
@@ -175,7 +175,7 @@ Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kir
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
-2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2010`, `2370`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital and funds are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
+2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2010`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital, funds and the current year's result are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
 3. Commits a balanced opening balance voucher (*Tilinavaus*; `MU-0001` in a single-series ledger, `TP-0001` in multi-series mode) on the new fiscal year's `start_date`.
 
 ### Integrity Verification (`verify_integrity`)

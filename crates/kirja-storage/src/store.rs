@@ -48,13 +48,26 @@ pub struct OpenNewFiscalYearParams {
     pub end_date: NaiveDate,
     /// Optional previous fiscal year ID whose closing balance sheet & net result will be carried forward.
     pub carry_forward_from_fy_id: Option<String>,
-    /// Optional equity account code to receive the previous fiscal year's net profit/loss.
-    /// When `None`, uses [`find_retained_earnings_account`] and fails with
-    /// [`StorageError::NoRetainedEarningsAccount`] if there is a result to carry but no such account.
-    pub retained_earnings_account: Option<String>,
-    /// The name `retained_earnings_account` had when the user saw it. If it has another one now,
-    /// it may have become share capital, and nothing is written.
-    pub retained_earnings_account_name: Option<String>,
+    /// The equity account that receives the previous fiscal year's net profit/loss.
+    pub retained_earnings_account: RetainedEarningsAccount,
+}
+
+/// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
+/// It matters only when there is a result to carry forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetainedEarningsAccount {
+    /// Use [`find_retained_earnings_account`], and fail with
+    /// [`StorageError::NoRetainedEarningsAccount`] if it finds none.
+    Automatic,
+    /// The user has not chosen one: fail with [`StorageError::NoRetainedEarningsAccount`], even
+    /// if there is a suitable account by now that the user has not seen.
+    Ask,
+    Chosen {
+        code: String,
+        /// The name the account had when the user saw it. If it has another one now, it may have
+        /// become share capital, and nothing is written.
+        seen_name: Option<String>,
+    },
 }
 
 /// What [`LedgerStore::import_capture`] did.
@@ -142,61 +155,73 @@ pub struct SettledInvoice {
     pub payment_voucher: Option<Voucher>,
 }
 
-/// A ledger file that was just created. Dropping this deletes the file unless [`Self::keep`] is
-/// called, so that a failed first import leaves nothing behind. A file that another process has
-/// booked or drafted something in meanwhile stays. Drop the [`LedgerStore`] first, because Windows does
-/// not delete open files.
-#[must_use = "dropping this deletes the new ledger file"]
+/// A new ledger that is still being filled under a private temporary name next to its target.
+///
+/// Nobody else sees the ledger before [`Self::publish`], so a failed first import leaves nothing
+/// at the target, and there is never a ledger to delete that someone else may have used. Dropping
+/// this deletes the temporary file. Drop the [`LedgerStore`] first, because Windows does not
+/// delete open files.
+#[must_use = "the ledger is lost unless it is published"]
 #[derive(Debug)]
-pub struct NewLedgerFile {
-    /// `None` once the file is to be kept.
-    path: Option<PathBuf>,
-    /// [`LedgerStore::ledger_state`] of the new ledger, `None` until it is set up.
-    initial_state: Option<String>,
+pub struct ProvisionalLedger {
+    temporary: PathBuf,
+    target: PathBuf,
 }
 
-impl NewLedgerFile {
-    /// Create an empty file. Fails if there is one already, so this never owns a file that
-    /// someone else made.
-    fn create(path: &Path) -> Result<Self, StorageError> {
+impl ProvisionalLedger {
+    /// Close the ledger and give it its final name. Never replaces an existing file.
+    pub fn publish(self, store: LedgerStore) -> Result<(), StorageError> {
+        // Without a write-ahead log, the main file alone holds everything.
+        let mode: String = store
+            .conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(StorageError::CorruptedData(format!(
+                "could not finish writing the new ledger (journal mode '{mode}')"
+            )));
+        }
+        store.conn.close().map_err(|(_, e)| e)?;
+
+        // Some file systems, such as exFAT, have no hard links.
+        let result = match std::fs::hard_link(&self.temporary, &self.target) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => self.copy_to_target(),
+            result => result,
+        };
+        result.map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                StorageError::AlreadyExists(self.target.display().to_string())
+            }
+            _ => StorageError::CorruptedData(format!(
+                "failed to create '{}': {e}",
+                self.target.display()
+            )),
+        })
+    }
+
+    pub(crate) fn copy_to_target(&self) -> std::io::Result<()> {
+        let mut source = std::fs::File::open(&self.temporary)?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         // The same permissions as when SQLite creates the file.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
-        match options.open(path) {
-            Ok(_) => Ok(Self {
-                path: Some(path.to_path_buf()),
-                initial_state: None,
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(StorageError::AlreadyExists(path.display().to_string()))
-            }
-            Err(e) => Err(StorageError::CorruptedData(format!(
-                "failed to create '{}': {e}",
-                path.display()
-            ))),
+        let mut target = options.open(&self.target)?;
+        let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+        if copied.is_err() {
+            // For example a full disk. This is our own incomplete copy, not a usable ledger.
+            drop(target);
+            let _ = std::fs::remove_file(&self.target);
         }
-    }
-
-    pub fn keep(mut self) {
-        self.path = None;
+        copied
     }
 }
 
-impl Drop for NewLedgerFile {
+impl Drop for ProvisionalLedger {
     fn drop(&mut self) {
-        let Some(path) = self.path.take() else {
-            return;
-        };
-        // When in doubt, an empty ledger left behind is better than a lost one.
-        let unchanged = self.initial_state.as_ref().is_none_or(|initial| {
-            LedgerStore::open(&path)
-                .and_then(|store| store.ledger_state())
-                .is_ok_and(|state| state == *initial)
-        });
-        if unchanged {
-            let _ = std::fs::remove_file(path);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut file = self.temporary.clone().into_os_string();
+            file.push(suffix);
+            let _ = std::fs::remove_file(file);
         }
     }
 }
@@ -209,32 +234,26 @@ pub struct LedgerStore {
 impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
-        let (file, store) = Self::create_provisional(path, params)?;
-        file.keep();
-        Ok(store)
+        let path = path.as_ref();
+        prepare_new_ledger_path(path)?;
+        let conn = Connection::open(path)?;
+        Self::initialize_connection(conn, params)
     }
 
-    /// Like [`Self::create`], but the file is deleted again unless the caller keeps it.
+    /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
     pub fn create_provisional(
         path: impl AsRef<Path>,
         params: InitLedgerParams,
-    ) -> Result<(NewLedgerFile, Self), StorageError> {
+    ) -> Result<(ProvisionalLedger, Self), StorageError> {
         let path = path.as_ref();
-        if path.exists() {
-            return Err(StorageError::AlreadyExists(path.display().to_string()));
-        }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    StorageError::CorruptedData(format!("failed to create directory: {e}"))
-                })?;
-            }
-        }
-        let mut file = NewLedgerFile::create(path)?;
-        let conn = Connection::open(path)?;
+        prepare_new_ledger_path(path)?;
+        let provisional = ProvisionalLedger {
+            temporary: path.with_file_name(format!(".{}.kirja-tmp", Uuid::new_v4())),
+            target: path.to_path_buf(),
+        };
+        let conn = Connection::open(&provisional.temporary)?;
         let store = Self::initialize_connection(conn, params)?;
-        file.initial_state = Some(store.ledger_state()?);
-        Ok((file, store))
+        Ok((provisional, store))
     }
 
     /// Create an in-memory `.kirja` ledger (for tests and previews).
@@ -1400,8 +1419,7 @@ impl LedgerStore {
             if !prior_net_profit.is_zero() {
                 let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
-                    params.retained_earnings_account.as_deref(),
-                    params.retained_earnings_account_name.as_deref(),
+                    &params.retained_earnings_account,
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
                     kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
@@ -4698,6 +4716,21 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+/// Refuse an existing file and create the missing parent directories.
+fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
+    if path.exists() {
+        return Err(StorageError::AlreadyExists(path.display().to_string()));
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                StorageError::CorruptedData(format!("failed to create directory: {e}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> {
     match source {
         Some(TAPPIO_DRAFT_SOURCE) => Err(StorageError::ReservedDraftSource(
@@ -4936,26 +4969,29 @@ fn insert_staged_lines_in_tx(
 
 fn resolve_retained_earnings_account(
     accounts: &[Account],
-    explicit: Option<&str>,
-    expected_name: Option<&str>,
+    choice: &RetainedEarningsAccount,
 ) -> Result<Account, StorageError> {
-    if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let account = accounts
-            .iter()
-            .find(|a| a.code == code && !a.is_heading && a.is_active)
-            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
-        // The account can have been changed since a caller listed it.
-        if account.account_type != AccountType::Equity {
-            return Err(StorageError::RetainedEarningsNotEquity(code.to_string()));
+    let (code, seen_name) = match choice {
+        RetainedEarningsAccount::Automatic => {
+            return find_retained_earnings_account(accounts)
+                .cloned()
+                .ok_or(StorageError::NoRetainedEarningsAccount)
         }
-        if expected_name.is_some_and(|name| name != account.name) {
-            return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
-        }
-        return Ok(account.clone());
+        RetainedEarningsAccount::Ask => return Err(StorageError::NoRetainedEarningsAccount),
+        RetainedEarningsAccount::Chosen { code, seen_name } => (code.trim(), seen_name),
+    };
+    let account = accounts
+        .iter()
+        .find(|a| a.code == code && !a.is_heading && a.is_active)
+        .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
+    // The account can have been changed since a caller listed it.
+    if account.account_type != AccountType::Equity {
+        return Err(StorageError::RetainedEarningsNotEquity(code.to_string()));
     }
-    find_retained_earnings_account(accounts)
-        .cloned()
-        .ok_or(StorageError::NoRetainedEarningsAccount)
+    if seen_name.as_ref().is_some_and(|name| *name != account.name) {
+        return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
+    }
+    Ok(account.clone())
 }
 
 /// Account for the previous year's result when a new fiscal year carries balances forward, or
@@ -4980,13 +5016,14 @@ pub fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> 
         .filter(|(_, name)| {
             RETAINED_EARNINGS.iter().any(|w| name.contains(w))
                 && !NOT_RETAINED_EARNINGS.iter().any(|w| name.contains(w))
+                // "Tilikauden voitto" is the current year's result.
+                && (!name.contains("tilikauden") || name.contains("edellis"))
         })
         .collect();
 
     // Standard Finnish retained earnings account codes in priority order:
-    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys).
-    // 2370 is the current year's result, so it comes last.
-    ["2280", "2250", "2010", "2370"]
+    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys)
+    ["2280", "2250", "2010"]
         .iter()
         .find_map(|code| candidates.iter().find(|(a, _)| a.code == *code))
         // Custom charts can use any code.

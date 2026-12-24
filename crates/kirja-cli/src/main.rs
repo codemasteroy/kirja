@@ -29,7 +29,8 @@ use kirja_reports::{
 };
 use kirja_storage::{
     CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    RepeatedTappioImport, StorageError, TappioImportOutcome, TappioYearImport,
+    RepeatedTappioImport, RetainedEarningsAccount, StorageError, TappioImportOutcome,
+    TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -1119,10 +1120,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 return Ok(());
             }
 
-            // A new file is deleted again if the import fails. It is declared before the store, so
+            // A new ledger appears only if the import succeeds. It is declared before the store, so
             // the store is closed first.
-            let (new_file, mut store) = if create && !file.exists() {
-                let (new_file, store) = LedgerStore::create_provisional(
+            let (provisional, mut store) = if create && !file.exists() {
+                let (provisional, store) = LedgerStore::create_provisional(
                     &file,
                     InitLedgerParams {
                         org_name: tlk.title.clone(),
@@ -1134,7 +1135,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         fiscal_year_end: tlk.end_date,
                     },
                 )?;
-                (Some(new_file), store)
+                (Some(provisional), store)
             } else {
                 (None, LedgerStore::open(&file)?)
             };
@@ -1199,8 +1200,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                 }
                 let (fy, committed, staged) = import_tappio_year(&mut store, import, force)?;
-                if let Some(new_file) = new_file {
-                    new_file.keep();
+                if let Some(provisional) = provisional {
+                    provisional.publish(store)?;
                 }
                 let mut by_series: std::collections::BTreeMap<String, usize> =
                     std::collections::BTreeMap::new();
@@ -1229,8 +1230,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             let plan = tlk.plan_voucher_drafts("", &series, options);
             import.vouchers = plan.drafts;
             let (fy, committed, _) = import_tappio_year(&mut store, import, force)?;
-            if let Some(new_file) = new_file {
-                new_file.keep();
+            if let Some(provisional) = provisional {
+                provisional.publish(store)?;
             }
 
             let mut by_series: std::collections::BTreeMap<String, usize> =
@@ -1975,8 +1976,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     start_date: start,
                     end_date: end,
                     carry_forward_from_fy_id: carry_from,
-                    retained_earnings_account: retained_earnings,
-                    retained_earnings_account_name: None,
+                    retained_earnings_account: match retained_earnings {
+                        Some(code) if !code.trim().is_empty() => RetainedEarningsAccount::Chosen {
+                            code,
+                            seen_name: None,
+                        },
+                        _ => RetainedEarningsAccount::Automatic,
+                    },
                 })
                 .map_err(|e| match e {
                     StorageError::NoRetainedEarningsAccount => {

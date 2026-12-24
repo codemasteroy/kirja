@@ -3671,12 +3671,16 @@ async function loadTlkPreview() {
   const separateOpeningSeries =
     !ledgerSingleSeries && !($("imp-tlk-single-series") && $("imp-tlk-single-series").checked);
   if (!tlkPath) return showToast("Valitse ensin .tlk-tiedosto.", true);
+  // The import closes the open review and can switch the ledger, so a new review has to wait.
+  const waitForImport = () => showToast("Odota, että käynnissä oleva tuonti valmistuu.", true);
+  if (tlkImportRunning) return waitForImport();
   try {
     const plan = await invoke("preview_tlk_file", {
       tlkPath,
       sortOrder,
       separateOpeningSeries,
     });
+    if (tlkImportRunning) return waitForImport();
     const accountMap = new Map();
     if (snapshot && snapshot.accounts) {
       for (const a of snapshot.accounts) accountMap.set(a.code, a);
