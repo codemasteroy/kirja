@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -142,6 +142,46 @@ pub struct SettledInvoice {
     pub payment_voucher: Option<Voucher>,
 }
 
+/// A ledger file that was just created. Dropping this deletes the file unless [`Self::keep`] is
+/// called, so that a failed first import leaves nothing behind. Drop the [`LedgerStore`] first,
+/// because Windows does not delete open files.
+#[must_use = "dropping this deletes the new ledger file"]
+#[derive(Debug)]
+pub struct NewLedgerFile(Option<PathBuf>);
+
+impl NewLedgerFile {
+    /// Create an empty file. Fails if there is one already, so this never owns a file that
+    /// someone else made.
+    fn create(path: &Path) -> Result<Self, StorageError> {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(Self(Some(path.to_path_buf()))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(StorageError::AlreadyExists(path.display().to_string()))
+            }
+            Err(e) => Err(StorageError::CorruptedData(format!(
+                "failed to create '{}': {e}",
+                path.display()
+            ))),
+        }
+    }
+
+    pub fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for NewLedgerFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Single-file `.kirja` SQLite repository enforcing Kirjanpitolaki immutability & integrity.
 pub struct LedgerStore {
     conn: Connection,
@@ -150,6 +190,16 @@ pub struct LedgerStore {
 impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
+        let (file, store) = Self::create_provisional(path, params)?;
+        file.keep();
+        Ok(store)
+    }
+
+    /// Like [`Self::create`], but the file is deleted again unless the caller keeps it.
+    pub fn create_provisional(
+        path: impl AsRef<Path>,
+        params: InitLedgerParams,
+    ) -> Result<(NewLedgerFile, Self), StorageError> {
         let path = path.as_ref();
         if path.exists() {
             return Err(StorageError::AlreadyExists(path.display().to_string()));
@@ -161,8 +211,10 @@ impl LedgerStore {
                 })?;
             }
         }
+        let file = NewLedgerFile::create(path)?;
         let conn = Connection::open(path)?;
-        Self::initialize_connection(conn, params)
+        let store = Self::initialize_connection(conn, params)?;
+        Ok((file, store))
     }
 
     /// Create an in-memory `.kirja` ledger (for tests and previews).
@@ -995,6 +1047,14 @@ impl LedgerStore {
         import: TappioYearImport,
         repeated: RepeatedTappioImport,
     ) -> Result<TappioImportOutcome, StorageError> {
+        // Reversed dates could otherwise pass as being inside an existing year.
+        if import.start_date > import.end_date {
+            return Err(DomainError::InvalidDateRange {
+                start_date: import.start_date,
+                end_date: import.end_date,
+            }
+            .into());
+        }
         let tx = begin_immediate(&self.conn)?;
         let existing = self
             .list_fiscal_years()?
@@ -1141,15 +1201,15 @@ impl LedgerStore {
             .drafts
             .iter()
             .map(|d| (&d.reference, d.entry_date, &d.lines));
-        let Some((_, date, lines)) = vouchers
-            .chain(drafts)
-            .find(|(r, _, lines)| r.as_deref() == Some("TLK-AVAUS") && !lines.is_empty())
-        else {
+        let Some((_, date, lines)) = vouchers.chain(drafts).find(|(r, _, lines)| {
+            r.as_deref().map(str::trim) == Some("TLK-AVAUS") && !lines.is_empty()
+        }) else {
             return Ok(0);
         };
+        // The import itself trims the codes later.
         let opening = key(lines
             .iter()
-            .map(|l| (l.account_code.as_str(), l.side, l.amount)));
+            .map(|l| (l.account_code.trim(), l.side, l.amount)));
         let same = self
             .list_vouchers(fiscal_year_id, None, None)?
             .iter()
@@ -1166,11 +1226,13 @@ impl LedgerStore {
     }
 
     /// SHA-256 over the ids of all fiscal years, vouchers and drafts, when each draft was last
-    /// changed, and the chart of accounts. Ids are random, so two ledgers share a state only if
+    /// changed, year dates, locks, the series mode and the chart of accounts. Ids are random, so two ledgers share a state only if
     /// one is an unchanged copy.
     fn ledger_state(&self) -> Result<String, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT 'y', id, '' FROM fiscal_years
+            "SELECT 'o', '', json_array(single_series_code) FROM organization
+             UNION ALL SELECT 'y', id, json_array(start_date, end_date, status) FROM fiscal_years
+             UNION ALL SELECT 'p', id, json_array(start_date, end_date, status) FROM vat_periods
              UNION ALL SELECT 'v', id, '' FROM vouchers
              UNION ALL SELECT 'd', id, updated_at FROM staged_vouchers
              UNION ALL SELECT 'a', code, json_array(name, account_type, parent_code, is_heading,
@@ -2813,6 +2875,16 @@ impl LedgerStore {
         // the latest end date so far.
         let mut latest_ending: Option<&FiscalYear> = None;
         for fy in &fiscal_years {
+            if fy.start_date > fy.end_date {
+                issues.push(IntegrityIssue {
+                    check: "fiscal_year_dates".into(),
+                    message: format!(
+                        "fiscal year '{}' starts {} after it ends {}",
+                        fy.name, fy.start_date, fy.end_date
+                    ),
+                });
+                continue;
+            }
             if let Some(prev) = latest_ending.filter(|prev| fy.start_date <= prev.end_date) {
                 issues.push(IntegrityIssue {
                     check: "fiscal_year_overlap".into(),
@@ -4902,8 +4974,9 @@ fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
         .collect();
 
     // Standard Finnish retained earnings account codes in priority order:
-    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys)
-    ["2280", "2250", "2370", "2010"]
+    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys).
+    // 2370 is the current year's result, so it comes last.
+    ["2280", "2250", "2010", "2370"]
         .iter()
         .find_map(|code| candidates.iter().find(|(a, _)| a.code == *code))
         // Custom charts can use any code.

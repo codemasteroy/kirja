@@ -175,7 +175,7 @@ Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kir
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
-2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2370`, `2010`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital and funds are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
+2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2010`, `2370`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital and funds are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.
 3. Commits a balanced opening balance voucher (*Tilinavaus*; `MU-0001` in a single-series ledger, `TP-0001` in multi-series mode) on the new fiscal year's `start_date`.
 
 ### Integrity Verification (`verify_integrity`)

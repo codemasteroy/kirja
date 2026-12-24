@@ -1487,15 +1487,17 @@ fn commit_tlk_review(
     let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
     const CHANGED: &str = "Kirjanpito tai Tappio-tiedosto muuttui vahvistuksen aikana. Mitään ei tuotu. Tarkista tapahtumat ja yritä uudelleen.";
 
-    let (target_pb, mut store) = if let Some(target) = req.target_kirja_path {
+    // A new file is deleted again if the import fails. It is declared before the store, so the
+    // store is closed first.
+    let (new_file, target_pb, mut store) = if let Some(target) = req.target_kirja_path {
         let pb = require_approved_write_path(&state, &target)?;
-        let store = if pb.exists() {
-            LedgerStore::open(&pb).map_err(|e| e.to_string())?
+        let (new_file, store) = if pb.exists() {
+            (None, LedgerStore::open(&pb).map_err(|e| e.to_string())?)
         } else if req.repeat_approval.is_some() {
             // The ledger the user was asked about is gone: do not create another in its place.
             return Err(CHANGED.into());
         } else {
-            LedgerStore::create(
+            let (new_file, store) = LedgerStore::create_provisional(
                 &pb,
                 InitLedgerParams {
                     org_name: tlk.title.clone(),
@@ -1507,11 +1509,13 @@ fn commit_tlk_review(
                     fiscal_year_end: tlk.end_date,
                 },
             )
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            (Some(new_file), store)
         };
-        (pb, store)
+        (new_file, pb, store)
     } else {
-        open_active(&state)?
+        let (path, store) = open_active(&state)?;
+        (None, path, store)
     };
 
     let target_path = target_pb.display().to_string();
@@ -1682,6 +1686,9 @@ fn commit_tlk_review(
         TappioImportOutcome::Refused(_) => return Err(CHANGED.into()),
     };
 
+    if let Some(new_file) = new_file {
+        new_file.keep();
+    }
     // Only now, so that a refused or failed import does not switch the open ledger.
     activate_tlk_target(&state, &target_pb)?;
     set_current_fy_id(&state, Some(fy.id.clone()));
@@ -1722,12 +1729,14 @@ fn import_tlk_file(
     let bytes = read_bounded_file(&tlk_pb, MAX_IMPORT_BYTES, "TLK-tiedoston")?;
     let tlk = parse_tlk_bytes(&bytes).map_err(|e| e.to_string())?;
 
-    let (target_pb, mut store) = if let Some(target) = target_kirja_path {
+    // A new file is deleted again if the import fails. It is declared before the store, so the
+    // store is closed first.
+    let (new_file, target_pb, mut store) = if let Some(target) = target_kirja_path {
         let pb = require_approved_write_path(&state, &target)?;
-        let store = if pb.exists() {
-            LedgerStore::open(&pb).map_err(|e| e.to_string())?
+        let (new_file, store) = if pb.exists() {
+            (None, LedgerStore::open(&pb).map_err(|e| e.to_string())?)
         } else {
-            LedgerStore::create(
+            let (new_file, store) = LedgerStore::create_provisional(
                 &pb,
                 InitLedgerParams {
                     org_name: tlk.title.clone(),
@@ -1739,11 +1748,13 @@ fn import_tlk_file(
                     fiscal_year_end: tlk.end_date,
                 },
             )
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            (Some(new_file), store)
         };
-        (pb, store)
+        (new_file, pb, store)
     } else {
-        open_active(&state)?
+        let (path, store) = open_active(&state)?;
+        (None, path, store)
     };
 
     // A single-series ledger keeps every imported voucher (including opening balances) in its series.
@@ -1779,6 +1790,9 @@ fn import_tlk_file(
                     .into(),
             ),
         };
+    if let Some(new_file) = new_file {
+        new_file.keep();
+    }
     // Only now, so that a refused or failed import does not switch the open ledger.
     activate_tlk_target(&state, &target_pb)?;
     set_current_fy_id(&state, Some(fy.id.clone()));

@@ -1630,6 +1630,29 @@ fn cli_new_period_asks_for_the_retained_earnings_account() {
 }
 
 #[test]
+fn cli_failed_tlk_import_leaves_no_new_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    // The fiscal year ends before it starts.
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 12 31) (date 2025 1 1)
+  ((asset "1910" "Bank") (equity "2001" "Share capital"))
+  ()))"#,
+    )
+    .unwrap();
+    let db = dir.path().join("a.kirja");
+    let out = kirja_bin()
+        .args(["import-tlk", db.to_str().unwrap(), "--input"])
+        .args([tlk.to_str().unwrap(), "--create"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!db.exists());
+}
+
+#[test]
 fn cli_repeated_tlk_import_needs_force() {
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, balance: &str, docs: &str| {

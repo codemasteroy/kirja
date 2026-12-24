@@ -754,6 +754,13 @@ fn repeated_tappio_import_changes_nothing_until_confirmed() {
             ]
         }]
     });
+    // A failed import does not leave its new ledger file behind.
+    for amount in ["1.00", "x"] {
+        let mut bad = req.clone();
+        bad["items"][0]["lines"][0]["amount"] = json!(amount);
+        h.err("commit_tlk_review", json!({ "req": bad }));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
     assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
     assert_eq!(voucher_count(&h), 1);

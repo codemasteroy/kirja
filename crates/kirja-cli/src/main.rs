@@ -1119,8 +1119,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 return Ok(());
             }
 
-            let mut store = if create && !file.exists() {
-                LedgerStore::create(
+            // A new file is deleted again if the import fails. It is declared before the store, so
+            // the store is closed first.
+            let (new_file, mut store) = if create && !file.exists() {
+                let (new_file, store) = LedgerStore::create_provisional(
                     &file,
                     InitLedgerParams {
                         org_name: tlk.title.clone(),
@@ -1131,9 +1133,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         fiscal_year_start: tlk.start_date,
                         fiscal_year_end: tlk.end_date,
                     },
-                )?
+                )?;
+                (Some(new_file), store)
             } else {
-                LedgerStore::open(&file)?
+                (None, LedgerStore::open(&file)?)
             };
 
             let accounts = tlk.to_kirja_accounts();
@@ -1196,6 +1199,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                 }
                 let (fy, committed, staged) = import_tappio_year(&mut store, import, force)?;
+                if let Some(new_file) = new_file {
+                    new_file.keep();
+                }
                 let mut by_series: std::collections::BTreeMap<String, usize> =
                     std::collections::BTreeMap::new();
                 for v in &committed {
@@ -1223,6 +1229,9 @@ fn run_cli(cli: Cli) -> Result<()> {
             let plan = tlk.plan_voucher_drafts("", &series, options);
             import.vouchers = plan.drafts;
             let (fy, committed, _) = import_tappio_year(&mut store, import, force)?;
+            if let Some(new_file) = new_file {
+                new_file.keep();
+            }
 
             let mut by_series: std::collections::BTreeMap<String, usize> =
                 std::collections::BTreeMap::new();

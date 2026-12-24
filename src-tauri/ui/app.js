@@ -3853,6 +3853,8 @@ $("tlk-review-tbody").addEventListener("change", (ev) => {
 $("btn-tlk-review-commit").addEventListener("click", async () => {
   if (!tlkReviewState) return;
   const target = $("imp-tlk-target").value.trim() || null;
+  const button = $("btn-tlk-review-commit");
+  button.disabled = true;
   try {
     const req = {
       tlk_path: tlkReviewState.tlk_path,
@@ -3900,6 +3902,8 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     showToast(`Tappio-tuonti valmis: ${parts.join(", ")}.`);
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    button.disabled = false;
   }
 });
 

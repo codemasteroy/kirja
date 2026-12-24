@@ -156,6 +156,7 @@ test.describe("repeated Tappio import", () => {
       await importOnce(app);
       await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
       await expect(app.page.locator("#tlk-review-section")).toBeVisible();
+      await expect(app.page.locator("#btn-tlk-review-commit")).toBeEnabled();
       const commits = await app.calls("commit_tlk_review");
       expect(commits).toHaveLength(1);
       expect(commits[0].args.req.repeat_approval).toBeUndefined();
