@@ -123,7 +123,12 @@ gpg --armor --export-secret-keys <FINGERPRINT> | gh secret set LINUX_GPG_PRIVATE
 gh secret set LINUX_GPG_PASSPHRASE
 ```
 
-When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and in `src/pages/lataa.astro` in the website repository (`codemasteroy/kirjanpito.work`). The public key attached to a release only proves something if users can compare its fingerprint with another source.
+When the key changes, replace the secrets above and update the fingerprint in all three places before you create the next release tag:
+- `LINUX_KEY_FINGERPRINT` in the `release` job of [build.yml](../.github/workflows/build.yml). The job refuses to publish files signed with any other key, and a re-run of an existing tag still uses the old value.
+- [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+- `src/pages/lataa.astro` in the website repository (`codemasteroy/kirjanpito.work`)
+
+The public key attached to a release only proves something if users can compare its fingerprint with another source.
 
 ### What CI Does Automatically
 1. The `sign-linux` job downloads the finished `.deb` and `.tar.gz` on a fresh runner, so dependency build scripts cannot reach the key.
@@ -133,10 +138,10 @@ When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SI
 ---
 
 ## Testing Before a Tag Release
-1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to verify macOS, Windows and Linux signing end-to-end.
+1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to test macOS, Windows and Linux signing. Check in the log that no signing or notarization step was skipped: without credentials, a manual run also succeeds with unsigned files. The `release` job runs only on a tag, so this does not test its file list and Linux key fingerprint checks.
 2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, `tauri.conf.json` and a non-empty section in `CHANGELOG.md`.
 
 ## If a Release Fails
-The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows binaries passed between jobs are kept for one day, so after that choose **Re-run all jobs**. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
+The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows binaries passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
 
 Never run or re-run this workflow on a tag up to `v0.10.0`. Those tags contain the old workflow, which can replace the signed files of a published release with unsigned ones.
