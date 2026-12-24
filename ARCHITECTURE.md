@@ -38,7 +38,7 @@ flowchart TD
     core["kirja-core (Pure Domain, VAT & Invoicing Math, Zero I/O)"]
     capture["kirja-capture (.kuitti Receipt Packages)"]
     templates["kirja-templates (Charts, VAT Codes, Series)"]
-    storage["kirja-storage (SQLite .kirja Vault & 25 Triggers)"]
+    storage["kirja-storage (SQLite .kirja Vault & 26 Triggers)"]
     import["kirja-import (.tlk, CAMT.053, CSV Parsers)"]
     reports["kirja-reports (Statutory Calculators, Audit ZIP & Typst PDF)"]
     mcp["kirja-mcp (Local stdio MCP Server)"]
@@ -79,7 +79,7 @@ flowchart TD
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
 | `kirja-capture` | `crates/kirja-capture` | Receipt package (`.kuitti`) format for receipts captured on a phone: encoding, decoding, limits ([specification](docs/CAPTURE_FORMAT.md)) | `kirja-core` |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v10), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v10), 20 statutory + 5 invoice triggers + 1 draft trigger, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
 | `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
@@ -166,9 +166,11 @@ All 20 mandatory statutory triggers in `REQUIRED_TRIGGERS` are created at migrat
 - `trg_accounts_referenced_no_reclassify`, `trg_accounts_referenced_no_delete`
 - `trg_vat_codes_referenced_no_mutate`
 
-Schema v4 adds 5 finalized-invoice immutability triggers (`25` triggers total in current schemas):
+Schema v4 adds 5 finalized-invoice immutability triggers (`26` triggers total in current schemas, with the v10 one below):
 - `trg_invoices_issued_no_delete`, `trg_invoices_issued_no_mutate`
 - `trg_invoice_lines_issued_no_insert`, `trg_invoice_lines_issued_no_update`, `trg_invoice_lines_issued_no_delete`
+
+Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft without posting lines.
 
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:

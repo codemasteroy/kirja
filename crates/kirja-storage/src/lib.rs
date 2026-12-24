@@ -1598,6 +1598,43 @@ mod tests {
     }
 
     #[test]
+    fn older_versions_cannot_commit_a_capture_draft_without_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let c = capture(1, "2026-03-01");
+        let draft = imported(store.import_capture(&c).unwrap());
+        let memo = store
+            .create_staged_voucher(c.to_staged_input(&draft.fiscal_year_id, "MU"))
+            .unwrap();
+        drop(store);
+
+        // What every version runs last when it commits a draft.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let commit = |id: &str| {
+            conn.execute(
+                "UPDATE staged_vouchers SET status = 'committed' WHERE id = ?1",
+                [id],
+            )
+        };
+        let err = commit(&draft.id).unwrap_err().to_string();
+        assert!(err.contains("needs posting lines"), "{err}");
+        commit(&memo.id).unwrap();
+    }
+
+    #[test]
     fn capture_outside_open_fiscal_years_is_refused_without_side_effects() {
         let (mut store, fy_id) = test_ledger();
         assert!(matches!(

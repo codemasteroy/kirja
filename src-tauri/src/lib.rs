@@ -1202,12 +1202,21 @@ fn read_capture(state: &State<'_, AppState>, raw: &str) -> Result<Capture, Strin
 }
 
 /// Import receipt packages (`.kuitti`) as drafts. Each package succeeds or fails on its own.
+///
+/// `ledger_path` is the ledger on screen when the user started. Another one can be opened from
+/// the OS while the file dialog is up, and must not receive these receipts.
 #[tauri::command]
 fn import_captures(
     state: State<'_, AppState>,
+    ledger_path: String,
     paths: Vec<String>,
 ) -> Result<CaptureImportSummary, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let (path, mut store) = open_active(&state)?;
+    if path.display().to_string() != ledger_path {
+        return Err(
+            "Kirjanpito vaihtui kesken tuonnin. Kuittipaketteja ei tuotu, yritä uudelleen.".into(),
+        );
+    }
     let active_fy = current_fy_id(&state);
     let fiscal_years = store.list_fiscal_years().map_err(|e| e.to_string())?;
     let mut summary = CaptureImportSummary::default();

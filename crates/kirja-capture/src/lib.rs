@@ -341,6 +341,13 @@ impl Capture {
         if total > MAX_TOTAL_RECEIPT_BYTES {
             return Err(CaptureError::TooLarge);
         }
+        // RFC 3339 has no seconds in offsets, so the time would change on the way.
+        if self.captured_at.offset().local_minus_utc() % 60 != 0 {
+            return Err(CaptureError::InvalidField {
+                field: "captured_at",
+                reason: "UTC offset must be whole minutes",
+            });
+        }
         if let Some(amount) = self.amount {
             check_amount(amount)?;
         }
@@ -639,6 +646,11 @@ mod tests {
     fn encode_refuses_what_decode_would_refuse() {
         let mut c = sample();
         c.amount = Some(Decimal::from_str("1.005").unwrap());
+        assert!(c.encode().is_err());
+        let mut c = sample();
+        c.captured_at = c
+            .captured_at
+            .with_timezone(&FixedOffset::east_opt(61).unwrap());
         assert!(c.encode().is_err());
         let mut c = sample();
         c.receipts.clear();

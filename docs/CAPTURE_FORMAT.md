@@ -19,9 +19,9 @@ A receipt package carries one purchase from a phone to kirja: the receipt files 
 | Field | Required | Value |
 |---|---|---|
 | `id` | yes | UUID, chosen once per purchase and kept when the package is sent again |
-| `captured_at` | yes | RFC 3339 time with the phone's UTC offset |
+| `captured_at` | yes | RFC 3339 time with the phone's UTC offset, in whole minutes |
 | `date` | no | Date on the receipt, `YYYY-MM-DD` |
-| `amount` | no | Total including VAT in euros, as a string with two decimals: `"12.50"`. Greater than zero |
+| `amount` | no | Total including VAT in euros, as a string with two decimals: `"12.50"`. From `"0.01"` to `"999999999999.99"` |
 | `description` | no | One line, up to 200 characters |
 | `note` | no | Up to 2,000 characters; line breaks (`\n`) allowed |
 | `receipts` | yes | 1–10 objects with `filename`, `mime_type` (`application/pdf`, `image/jpeg` or `image/png`), `byte_size` and `sha256` (lowercase hex) |

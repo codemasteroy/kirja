@@ -2324,6 +2324,7 @@ $("btn-refresh-drafts").addEventListener("click", async () => {
 });
 $("btn-import-captures").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const ledgerPath = snapshot.file_path;
   try {
     const paths = await invoke("pick_open_files", {
       title: "Valitse kuittipaketit (.kuitti)",
@@ -2331,8 +2332,7 @@ $("btn-import-captures").addEventListener("click", async () => {
       extensions: ["kuitti"],
     });
     if (!paths.length) return;
-    const res = await invoke("import_captures", { paths });
-    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    const res = await invoke("import_captures", { ledgerPath, paths });
     const parts = [];
     if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
     if (res.other_fiscal_years.length) {
@@ -2344,7 +2344,15 @@ $("btn-import-captures").addEventListener("click", async () => {
       const more = res.failures.length > 1 ? ` (ja ${res.failures.length - 1} muuta)` : "";
       parts.push(`Tuonti epäonnistui: ${first.filename}: ${first.error}${more}`);
     }
-    showToast(parts.join(" "), res.failures.length > 0);
+    // The import is done, so its result is shown even if the view cannot be refreshed.
+    let refreshFailed = false;
+    try {
+      applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    } catch (err) {
+      refreshFailed = true;
+      parts.push(`Näkymän päivitys epäonnistui: ${err}`);
+    }
+    showToast(parts.join(" "), res.failures.length > 0 || refreshFailed);
   } catch (err) {
     showToast(String(err), true);
   }

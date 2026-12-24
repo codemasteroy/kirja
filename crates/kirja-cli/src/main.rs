@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use std::str::FromStr;
@@ -3163,14 +3164,18 @@ fn parse_invoice_line_arg(
 }
 
 fn read_capture_for_cli(path: &Path) -> Result<Capture> {
-    let meta = std::fs::metadata(path).context("failed to read the file")?;
-    if !meta.is_file() {
+    // Checked before opening: opening a named pipe would block.
+    if !std::fs::metadata(path)
+        .context("failed to read the file")?
+        .is_file()
+    {
         bail!("not a regular file");
     }
-    if meta.len() > MAX_PACKAGE_BYTES as u64 {
-        bail!("receipt package is too large ({} bytes)", meta.len());
-    }
-    let bytes = std::fs::read(path).context("failed to read the file")?;
+    // One byte over the limit is enough for `decode` to refuse the file as too large.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_PACKAGE_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .context("failed to read the file")?;
     Ok(Capture::decode(&bytes)?)
 }
 

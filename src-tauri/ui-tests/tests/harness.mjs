@@ -35,7 +35,10 @@ function installFakeTauri({ snapshot, opts }) {
   const handlers = {
     take_pending_open_path: () => state.pendingOpen.shift() ?? null,
     open_ledger: () => clone(state.snapshot),
-    get_ledger_snapshot: () => clone(state.snapshot),
+    get_ledger_snapshot: () => {
+      if (state.failRefresh) throw state.failRefresh;
+      return clone(state.snapshot);
+    },
     select_fiscal_year: () => clone(state.snapshot),
     get_app_info: () => ({
       version: "0.0.0-test",

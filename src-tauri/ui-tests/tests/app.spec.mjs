@@ -73,6 +73,18 @@ test.describe("receipt packages", () => {
       await expect(toast).toContainText("b.kuitti: <b>rikki</b>");
       const [{ args }] = await app.calls("import_captures");
       expect(args.paths).toEqual(["/demo/a.kuitti", "/demo/b.kuitti"]);
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+
+    test("still reports the import when the refresh fails", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F8");
+      await page.evaluate(() => (window.__kirjaTest.failRefresh = "levyvirhe"));
+      await page.locator("#btn-import-captures").click();
+      const toast = page.locator("#toast");
+      await expect(toast).toContainText("Tuotiin 1 kuittipakettia");
+      await expect(toast).toContainText("levyvirhe");
     });
   });
 

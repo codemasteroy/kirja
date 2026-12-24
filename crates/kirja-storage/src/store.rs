@@ -1789,6 +1789,15 @@ impl LedgerStore {
         if let Some(staged_voucher_id) = find_capture_draft(&tx, &capture_id)? {
             return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
         }
+        // Likewise, the year may have been locked meanwhile.
+        let still_open: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fiscal_years WHERE id = ?1 AND status = 'open')",
+            [&fy.id],
+            |r| r.get(0),
+        )?;
+        if !still_open {
+            return Err(StorageError::NoOpenFiscalYear(date));
+        }
         let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
         for r in &capture.receipts {
             insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;

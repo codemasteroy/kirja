@@ -664,6 +664,10 @@ FROM vat_codes WHERE code = 'OSTO14';
 ///
 /// The primary key makes importing a package twice harmless. The row disappears with its draft,
 /// so a package can be imported again after the draft is deleted; committed drafts are kept.
+///
+/// The trigger repeats the rule in `LedgerStore::validate_staged_voucher` for kirja versions
+/// that do not know it: they mark the draft committed in the transaction that writes the
+/// voucher, so the whole commit rolls back.
 const MIGRATION_V10: &str = r#"
 CREATE TABLE IF NOT EXISTS capture_imports (
     capture_id TEXT PRIMARY KEY,
@@ -673,6 +677,15 @@ CREATE TABLE IF NOT EXISTS capture_imports (
 
 CREATE INDEX IF NOT EXISTS idx_capture_imports_draft
     ON capture_imports (staged_voucher_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_staged_vouchers_capture_needs_lines
+BEFORE UPDATE OF status ON staged_vouchers
+WHEN NEW.status = 'committed'
+    AND EXISTS (SELECT 1 FROM capture_imports WHERE staged_voucher_id = OLD.id)
+    AND NOT EXISTS (SELECT 1 FROM staged_voucher_lines WHERE staged_voucher_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'A draft created from a phone receipt needs posting lines before approval');
+END;
 "#;
 
 pub const LATEST_SCHEMA_VERSION: i64 = 10;

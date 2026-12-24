@@ -657,7 +657,9 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     let wrong_year = write("b.kuitti", "2031-03-01");
     let damaged = dir.path().join("c.kuitti");
     std::fs::write(&damaged, b"KIRJACAP").unwrap();
-    let body = json!({ "paths": [good, wrong_year, damaged] });
+    let paths = json!([good, wrong_year, damaged]);
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let body = json!({ "ledgerPath": ledger, "paths": paths });
 
     // Nothing is read before the dialog approved it.
     let res = h.ok("import_captures", body.clone());
@@ -667,6 +669,11 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     for p in [&good, &wrong_year, &damaged] {
         h.approve_read(p);
     }
+    // Another ledger was opened while the file dialog was up.
+    h.err(
+        "import_captures",
+        json!({ "ledgerPath": "/muu/kirjanpito.kirja", "paths": paths }),
+    );
     let res = h.ok("import_captures", body.clone());
     assert_eq!(res["imported"], 1, "{res}");
     assert_eq!(res["failures"][0]["filename"], "b.kuitti");
