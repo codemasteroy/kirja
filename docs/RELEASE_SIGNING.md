@@ -177,9 +177,45 @@ gh variable set ANDROID_CERT_SHA256 --env release
 1. The `build-android` job compiles an unsigned app bundle (`.aab`) for 64-bit and 32-bit ARM.
 2. The `sign-android` job signs it on a fresh runner that compiles nothing. It then checks that the certificate matches `ANDROID_CERT_SHA256`, that the app has no network permission and that it is not a debug build.
 3. **On failure:** nothing is released. See [If a Release Fails](#if-a-release-fails).
+4. After the GitHub Release is published, `publish-google-play` uploads the app to **internal testing**. CI never moves it to another track: a person does that in Play Console. Until the upload is set up as below, the job only shows a warning.
 
-### Upload to Google Play
-CI does not upload to Google Play yet. After a release:
+### Set Up the Upload to Google Play
+CI logs in to Google with GitHub OIDC, so no Google key is stored in GitHub. Do this once.
+
+1. Upload the first version [by hand](#upload-by-hand). Google's API works only for an app that already has one.
+2. In a Google Cloud project, create the service account and let only jobs in the `release` environment use it:
+
+   ```bash
+   PROJECT_ID="..."   # your Google Cloud project
+   SUBJECT="repo:codemasteroy@3074467/kirja@1491718551:environment:release"
+   ACCOUNT="kirja-play-upload@$PROJECT_ID.iam.gserviceaccount.com"
+
+   gcloud services enable androidpublisher.googleapis.com iamcredentials.googleapis.com \
+     sts.googleapis.com --project "$PROJECT_ID"
+   gcloud iam service-accounts create kirja-play-upload --project "$PROJECT_ID"
+   gcloud iam workload-identity-pools create github --project "$PROJECT_ID" --location global
+   gcloud iam workload-identity-pools providers create-oidc kirja --project "$PROJECT_ID" \
+     --location global --workload-identity-pool github \
+     --issuer-uri "https://token.actions.githubusercontent.com" \
+     --attribute-mapping "google.subject=assertion.sub" \
+     --attribute-condition "assertion.sub == '$SUBJECT'"
+
+   POOL="$(gcloud iam workload-identity-pools describe github --project "$PROJECT_ID" \
+     --location global --format 'value(name)')"
+   gcloud iam service-accounts add-iam-policy-binding "$ACCOUNT" --project "$PROJECT_ID" \
+     --role roles/iam.workloadIdentityUser \
+     --member "principal://iam.googleapis.com/$POOL/subject/$SUBJECT"
+
+   gh variable set GOOGLE_PLAY_IDENTITY_PROVIDER --env release --body "$POOL/providers/kirja"
+   gh variable set GOOGLE_PLAY_SERVICE_ACCOUNT --env release --body "$ACCOUNT"
+   ```
+
+   The service account needs no role in the Cloud project. Azure and Google trust the same environment, so `sign-windows` and `publish-google-play` could each log in to both. Neither may compile anything or run dependency build scripts, and no other job in `release` may get `id-token: write`.
+3. In [Play Console](https://play.google.com/console) → **Users and permissions**, invite the service account's email address. Give it access only to Kirja Kuitti, with permission to release to testing tracks and not to production.
+
+If Google Play answers that only draft releases are allowed, the app has not been published yet. Set the variable `GOOGLE_PLAY_RELEASE_STATUS` of the `release` environment to `draft`: CI then uploads a draft, which you roll out in Play Console. Delete the variable later.
+
+### Upload by Hand
 1. Open the workflow run in **Actions** and download the artifact `android-signed`. It is kept for 30 days. Unzip it to get `kirja-kuitti.aab`.
 2. In [Play Console](https://play.google.com/console), create a release under **Test and release → Testing → Internal testing** and upload the file. Keep automatic protection off: it adds code that is not in this repository.
 
@@ -224,12 +260,14 @@ In App Store Connect, the build then appears in **TestFlight** once Apple has pr
 ---
 
 ## Testing Before a Tag Release
-1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) on `main` to test signing on every platform. Check in the log that no signing or notarization step was skipped: without credentials, a manual run also succeeds with unsigned files. The `release` job runs only on a tag, so this does not test its file list and Linux key fingerprint checks, or the TestFlight upload.
+1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) on `main` to test signing on every platform. Check in the log that no signing or notarization step was skipped: without credentials, a manual run also succeeds with unsigned files. The `release` job runs only on a tag, so this does not test its file list and Linux key fingerprint checks, or the TestFlight and Google Play uploads.
 2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, both `tauri.conf.json` files and a non-empty section in `CHANGELOG.md`.
 
 ## If a Release Fails
 The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows, Android and iOS builds passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
 
 If only `publish-testflight` failed, the GitHub Release is already out. Check in App Store Connect that the build is not there, then choose **Re-run failed jobs** within seven days. App Store Connect accepts each version only once.
+
+If only `publish-google-play` failed, the GitHub Release is also out. An upload that fails changes nothing in Google Play. Check in Play Console that the version is not there, fix the cause and choose **Re-run failed jobs** within 30 days, or upload the file [by hand](#upload-by-hand).
 
 Never run or re-run this workflow on a tag up to `v0.10.0`. Those tags contain the old workflow, which can replace the signed files of a published release with unsigned ones.

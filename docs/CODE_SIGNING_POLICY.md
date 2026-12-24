@@ -44,7 +44,7 @@ Every GitHub Release includes a `SHA256SUMS.txt` file covering all release artif
 
 ## 6. Phone App (Kirja Kuitti)
 
-- **Android:** The app is distributed only through Google Play. CI signs it with kirja's upload key in a separate job that compiles nothing, and Google Play accepts only uploads signed with that key. Google then signs the app that phones install with a key that Google keeps (Play app signing). Release pages contain no Android file.
+- **Android:** The app is distributed only through Google Play. CI signs it with kirja's upload key in a separate job that compiles nothing, and Google Play accepts only uploads signed with that key. After a release, another job uploads it to internal testing, and only a person can move it to other tracks. Google then signs the app that phones install with a key that Google keeps (Play app signing). Release pages contain no Android file.
 - **iOS:** The app is signed with an Apple Distribution certificate, in the same way, and distributed only through Apple (TestFlight). Release pages contain no iPhone file.
 
 Both signing jobs run in the protected `release` environment. The release build is refused if the Android app asks for network access.
