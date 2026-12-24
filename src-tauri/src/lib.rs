@@ -1792,7 +1792,7 @@ fn import_tlk_file(
                 ..
             } => (fiscal_year, vouchers),
             TappioImportOutcome::Refused(_) => return Err(
-                "Tilikaudella on jo Tappiosta tuotuja tositteita tai luonnoksia. Mitään ei tuotu."
+                "Tilikaudella on jo tositteita tai luonnoksia, jotka on tuotu Tappiosta tai voivat olla tilinavaus. Mitään ei tuotu."
                     .into(),
             ),
         };

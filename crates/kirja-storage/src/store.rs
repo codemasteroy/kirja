@@ -114,7 +114,7 @@ pub struct TappioYearImport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlierTappioImport {
     pub fiscal_year_name: String,
-    /// Vouchers and pending drafts.
+    /// Vouchers and pending drafts, including vouchers that only may be an earlier opening.
     pub count: u64,
     /// Identifies the ledger and its contents, for [`RepeatedTappioImport::AllowAfter`].
     pub ledger_state: String,
@@ -1194,7 +1194,7 @@ impl LedgerStore {
         let mut earlier = None;
         if let Some(fy) = &existing {
             let count = match self.count_tappio_imports(&fy.id)? {
-                0 => self.count_same_openings(&fy.id, &import)?,
+                0 => self.count_possible_openings(&fy.id, &import)?,
                 count => count,
             };
             if count > 0 {
@@ -1309,12 +1309,14 @@ impl LedgerStore {
         Ok(out)
     }
 
-    /// Vouchers with the same lines as the opening voucher that is about to be imported.
+    /// Vouchers that may already hold the opening balances that are about to be imported.
     ///
     /// Versions before 0.11.3 stored an opening voucher whose description was edited without
-    /// anything that tells it came from Tappio. Its date could be edited too. The same opening
-    /// balances twice are wrong wherever the first ones came from.
-    fn count_same_openings(
+    /// anything that tells it came from Tappio. It is recognised by the same lines, or, because
+    /// the lines could be edited too, as a voucher without a reference on the day of the opening.
+    /// That can also be another voucher, but a needless question does less harm than opening
+    /// balances booked twice, which are wrong wherever the first ones came from.
+    fn count_possible_openings(
         &self,
         fiscal_year_id: &str,
         import: &TappioYearImport,
@@ -1341,11 +1343,15 @@ impl LedgerStore {
             .list_vouchers(fiscal_year_id, None, None)?
             .iter()
             .filter(|v| {
-                key(v
-                    .lines
-                    .iter()
-                    .map(|l| (l.account_code.as_str(), l.side, l.amount)))
-                    == opening
+                let unmarked = v.reference.as_deref().unwrap_or("").trim().is_empty()
+                    && v.corrects_voucher_id.is_none()
+                    && !v.lines.is_empty();
+                (unmarked && v.entry_date == import.start_date)
+                    || key(v
+                        .lines
+                        .iter()
+                        .map(|l| (l.account_code.as_str(), l.side, l.amount)))
+                        == opening
             })
             .count();
         Ok(same as u64)

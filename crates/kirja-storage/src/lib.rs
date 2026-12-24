@@ -1091,7 +1091,7 @@ mod tests {
             matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
             "{outcome:?}"
         );
-        // Other balances are not a repeat.
+        // Other balances on another day are not a repeat.
         import.vouchers[0].lines[0].account_code = "1910".into();
         for line in &mut import.vouchers[0].lines {
             line.amount = dec("11.00");
@@ -1099,6 +1099,43 @@ mod tests {
         let outcome = store
             .import_tappio_year(import, RepeatedTappioImport::Refuse)
             .unwrap();
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+    }
+
+    #[test]
+    fn opening_voucher_of_an_old_import_is_recognised_by_its_day() {
+        let mut import = tappio_import(2026, "TLK-AVAUS");
+        import.drafts.clear();
+        // As older versions stored it, with a description and lines the user edited.
+        let mut old = import.vouchers[0].clone();
+        old.entry_date = import.start_date;
+        old.reference = None;
+        for line in &mut old.lines {
+            line.amount = dec("12.00");
+        }
+        let import_after = |voucher: &VoucherDraft, import: &TappioYearImport| {
+            let (mut store, fy_id) = test_ledger();
+            let mut voucher = voucher.clone();
+            voucher.fiscal_year_id = fy_id;
+            store.commit_voucher(voucher).unwrap();
+            store
+                .import_tappio_year(import.clone(), RepeatedTappioImport::Refuse)
+                .unwrap()
+        };
+        let outcome = import_after(&old, &import);
+        assert!(
+            matches!(&outcome, TappioImportOutcome::Refused(Some(e)) if e.count == 1),
+            "{outcome:?}"
+        );
+
+        // A voucher with a reference of its own is not an old opening.
+        let mut other = old.clone();
+        other.reference = Some("LASKU-1".into());
+        let outcome = import_after(&other, &import);
+        assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
+        // Without opening balances in the file, there is nothing to book twice.
+        import.vouchers[0].reference = Some("TLK-1".into());
+        let outcome = import_after(&old, &import);
         assert!(matches!(outcome, TappioImportOutcome::Imported { .. }));
     }
 

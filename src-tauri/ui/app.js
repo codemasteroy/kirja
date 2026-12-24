@@ -3887,9 +3887,9 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     let { summary: res, repeat } = await invoke("commit_tlk_review", { req });
     if (!res) {
       const ok = await invoke("ask_confirm", {
-        title: "Tappio-tuonti on jo tehty",
+        title: "Tappio-tuonti on ehkä jo tehty",
         message:
-          `Tilikaudella on jo Tappiosta tuotuja tositteita tai luonnoksia (${repeat.earlier_imports} kpl). ` +
+          `Tilikaudella on jo tositteita tai luonnoksia, jotka on tuotu Tappiosta tai voivat olla tilinavaus (${repeat.earlier_imports} kpl). ` +
           "Jos tuot saman tiedoston uudelleen, tapahtumat kirjataan kahteen kertaan, eikä kirjattuja tositteita voi poistaa. " +
           "Mitään ei ole vielä tuotu.",
         confirmLabel: "Tuo silti",

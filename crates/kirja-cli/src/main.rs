@@ -1001,7 +1001,7 @@ fn import_tappio_year(
                 .map(|e| (e.fiscal_year_name, e.count))
                 .unwrap_or_default();
             bail!(
-                "fiscal year '{name}' already has {count} voucher(s) or draft(s) from a Tappio import; importing again would book them twice, and committed vouchers cannot be deleted. Nothing was imported. Use --force to import anyway"
+                "fiscal year '{name}' already has {count} voucher(s) or draft(s) that are from a Tappio import or may be its opening balances; importing the same file again would book them twice, and committed vouchers cannot be deleted. Nothing was imported. Use --force to import anyway"
             )
         }
     }
