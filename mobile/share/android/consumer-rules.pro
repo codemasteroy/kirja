@@ -1,1 +1,1 @@
--keep class fi.kirja.share.** { *; }
+-keep class work.kirjanpito.share.** { *; }

@@ -1,6 +1,6 @@
 name: kirja-mobile
 options:
-  bundleIdPrefix: fi.kirja.kuitti
+  bundleIdPrefix: work.kirjanpito.kuitti
   deploymentTarget:
     iOS: 15.4
 fileGroups: [../../src]
@@ -11,7 +11,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: Kirja Kuitti
-      PRODUCT_BUNDLE_IDENTIFIER: fi.kirja.kuitti
+      PRODUCT_BUNDLE_IDENTIFIER: work.kirjanpito.kuitti
 targetTemplates:
   app:
     type: application

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "fi.kirja.share"
+    namespace = "work.kirjanpito.share"
     compileSdk = 36
 
     defaultConfig {

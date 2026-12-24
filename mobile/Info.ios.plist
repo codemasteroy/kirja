@@ -12,7 +12,7 @@
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>fi.kirja.receipt-package</string>
+      <string>work.kirjanpito.receipt-package</string>
       <key>UTTypeDescription</key>
       <string>Kirjan kuittipaketti</string>
       <key>UTTypeConformsTo</key>

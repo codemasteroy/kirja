@@ -1,4 +1,4 @@
-package fi.kirja.share
+package work.kirjanpito.share
 
 import android.app.Activity
 import android.app.PendingIntent

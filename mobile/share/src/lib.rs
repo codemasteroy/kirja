@@ -16,7 +16,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("kirja-share")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            let handle = _api.register_android_plugin("fi.kirja.share", "SharePlugin")?;
+            let handle = _api.register_android_plugin("work.kirjanpito.share", "SharePlugin")?;
             #[cfg(target_os = "ios")]
             let handle = _api.register_ios_plugin(init_plugin_kirja_share)?;
             #[cfg(mobile)]

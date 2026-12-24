@@ -1,4 +1,4 @@
-package fi.kirja.kuitti
+package work.kirjanpito.kuitti
 
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
