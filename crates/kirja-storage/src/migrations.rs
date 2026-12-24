@@ -907,21 +907,11 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
 
     conn.execute_batch(MIGRATION_V10)?;
     conn.execute_batch(CAPTURE_GUARD_TRIGGER_DEF.1)?;
-
-    let v10_applied: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 10)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
-
-    if !v10_applied {
-        conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
-            [chrono::Utc::now().to_rfc3339()],
-        )?;
-    }
+    // OR IGNORE: the desktop app and an MCP server can upgrade the same ledger at once.
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
 
     Ok(())
 }

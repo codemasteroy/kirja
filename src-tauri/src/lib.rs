@@ -1125,10 +1125,12 @@ fn commit_staged_vouchers_in_store(
             }
         }
         if store.validate_staged_voucher(&draft).is_ok() {
-            let v = store
-                .commit_staged_voucher(&draft.id)
-                .map_err(|e| e.to_string())?;
-            committed.push(v);
+            match store.commit_staged_voucher(&draft.id) {
+                Ok(v) => committed.push(v),
+                // Its lines were removed after the check above: it waits for review again.
+                Err(StorageError::CaptureDraftWithoutLines(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
     }
     Ok(committed)
@@ -1218,7 +1220,6 @@ fn import_captures(
         );
     }
     let active_fy = current_fy_id(&state);
-    let fiscal_years = store.list_fiscal_years().map_err(|e| e.to_string())?;
     let mut summary = CaptureImportSummary::default();
     for path in &paths {
         let outcome = read_capture(&state, path).and_then(|capture| {
@@ -1234,14 +1235,12 @@ fn import_captures(
             Ok(CaptureImportOutcome::Imported(draft)) => {
                 summary.imported += 1;
                 if active_fy.as_deref() != Some(draft.fiscal_year_id.as_str()) {
-                    let name = fiscal_years
-                        .iter()
-                        .find(|f| f.id == draft.fiscal_year_id)
-                        .map(|f| f.name.clone());
-                    if let Some(name) = name {
-                        if !summary.other_fiscal_years.contains(&name) {
-                            summary.other_fiscal_years.push(name);
-                        }
+                    // Looked up now: the year may have been created during the import.
+                    let name = store
+                        .get_fiscal_year(&draft.fiscal_year_id)
+                        .map_or(draft.fiscal_year_id, |f| f.name);
+                    if !summary.other_fiscal_years.contains(&name) {
+                        summary.other_fiscal_years.push(name);
                     }
                 }
             }

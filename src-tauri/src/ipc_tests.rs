@@ -684,6 +684,28 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     assert_eq!(res["failures"][1]["filename"], "c.kuitti");
     assert_eq!(h.ok("import_captures", body)["already_imported"], 1);
 
+    // A year another process has opened since: the draft lands there, and the user is told.
+    let mut store = kirja_storage::LedgerStore::open(ledger.as_str().unwrap()).unwrap();
+    let date = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    store
+        .open_new_fiscal_year(kirja_storage::OpenNewFiscalYearParams {
+            name: "Tilikausi 2027".into(),
+            start_date: date(2027, 1, 1),
+            end_date: date(2027, 12, 31),
+            carry_forward_from_fy_id: None,
+            retained_earnings_account: None,
+        })
+        .unwrap();
+    drop(store);
+    let next_year = write("d.kuitti", "2027-01-02");
+    h.approve_read(&next_year);
+    let res = h.ok(
+        "import_captures",
+        json!({ "ledgerPath": ledger, "paths": [next_year] }),
+    );
+    assert_eq!(res["imported"], 1, "{res}");
+    assert_eq!(res["other_fiscal_years"], json!(["Tilikausi 2027"]));
+
     // "Approve all ready" must not book the unfinished draft as an empty voucher.
     let snap = h.ok("get_ledger_snapshot", json!({}));
     let item = &snap["staged_vouchers"][0];
