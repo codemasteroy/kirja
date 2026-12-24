@@ -46,7 +46,7 @@ pub enum CaptureError {
     #[error("receipt package is damaged: {0}")]
     Damaged(&'static str),
     #[error("receipt package header is invalid: {0}")]
-    Header(#[from] serde_json::Error),
+    Header(String),
     #[error("invalid {field}: {reason}")]
     InvalidField {
         field: &'static str,
@@ -60,6 +60,13 @@ pub enum CaptureError {
     ChecksumMismatch(String),
     #[error(transparent)]
     Receipt(#[from] DomainError),
+}
+
+impl From<serde_json::Error> for CaptureError {
+    fn from(e: serde_json::Error) -> Self {
+        // The parser quotes the input, which may hold terminal escapes.
+        Self::Header(e.to_string().replace(is_unsafe_char, "?"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,7 +295,13 @@ impl Capture {
                 .ok_or(CaptureError::Damaged("the file is cut short"))?;
             content = rest;
             let receipt = CapturedReceipt {
-                mime_type: ReceiptMimeType::from_mime(&r.mime_type)?,
+                // Not `?`: that error repeats the raw text, which may hold terminal escapes.
+                mime_type: ReceiptMimeType::from_mime(&r.mime_type).map_err(|_| {
+                    CaptureError::InvalidField {
+                        field: "receipt type",
+                        reason: "must be PDF, JPEG or PNG",
+                    }
+                })?,
                 filename: r.filename,
                 content: own.to_vec(),
             };
@@ -600,6 +613,26 @@ mod tests {
             Capture::decode(&huge),
             Err(CaptureError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn errors_never_repeat_control_characters_from_the_package() {
+        let evil = "\u{1b}]0;x\u{7}";
+        let mut packages = Vec::new();
+        for field in ["id", "captured_at", "date", "amount", "description", "note"] {
+            let mut h = header();
+            h[field] = evil.into();
+            packages.push((field, h));
+        }
+        for field in ["filename", "mime_type", "byte_size"] {
+            let mut h = header();
+            h["receipts"][0][field] = evil.into();
+            packages.push((field, h));
+        }
+        for (field, h) in packages {
+            let err = Capture::decode(&package(&h, PDF)).unwrap_err().to_string();
+            assert!(!err.chars().any(is_unsafe_char), "{field}: {err:?}");
+        }
     }
 
     #[test]
