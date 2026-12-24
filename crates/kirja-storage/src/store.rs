@@ -921,9 +921,47 @@ impl LedgerStore {
     ) -> Result<FiscalYear, StorageError> {
         // Check and insert under one write lock, so another process cannot add a year in between.
         let tx = begin_immediate(&self.conn)?;
+        let fy = self.insert_fiscal_year(name, start_date, end_date)?;
+        tx.commit()?;
+        Ok(fy)
+    }
+
+    /// Prepare the ledger for importing a whole fiscal year: find the year that covers the dates
+    /// or create it, and add or update the accounts. All or nothing, because a year left behind
+    /// by a failed import could not be deleted and would block a corrected one.
+    pub fn prepare_year_import(
+        &self,
+        name: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        accounts: &[Account],
+    ) -> Result<FiscalYear, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let existing = self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|f| f.start_date <= start_date && f.end_date >= end_date);
+        let fy = match existing {
+            Some(fy) => fy,
+            None => self.insert_fiscal_year(name, start_date, end_date)?,
+        };
+        for account in accounts {
+            self.upsert_account(account)?;
+        }
+        tx.commit()?;
+        Ok(fy)
+    }
+
+    /// Insert a fiscal year after checking its dates. The caller holds the write lock.
+    fn insert_fiscal_year(
+        &self,
+        name: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<FiscalYear, StorageError> {
         self.check_new_fiscal_year_dates(start_date, end_date)?;
         let id = format!("fy-{}", Uuid::new_v4());
-        tx.execute(
+        self.conn.execute(
             "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
              VALUES (?1, ?2, ?3, ?4, 'open', NULL)",
             params![
@@ -933,7 +971,6 @@ impl LedgerStore {
                 end_date.format("%Y-%m-%d").to_string(),
             ],
         )?;
-        tx.commit()?;
         Ok(FiscalYear {
             id,
             name: name.trim().to_string(),
@@ -1025,10 +1062,11 @@ impl LedgerStore {
         &mut self,
         params: OpenNewFiscalYearParams,
     ) -> Result<OpenedFiscalYear, StorageError> {
+        // The year and its opening voucher are written together or not at all: a year left without
+        // its opening balances could not be deleted and would block a retry with the same dates.
+        let tx = begin_immediate(&self.conn)?;
         self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
 
-        // Prepare opening balance lines from the previous fiscal year BEFORE creating the new FY
-        // so any validation/missing-account error fails cleanly without leaving an empty FY behind.
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
         let mut source_fy_name: Option<String> = None;
 
@@ -1096,7 +1134,7 @@ impl LedgerStore {
             }
         }
 
-        let new_fy = self.create_fiscal_year(&params.name, params.start_date, params.end_date)?;
+        let new_fy = self.insert_fiscal_year(&params.name, params.start_date, params.end_date)?;
 
         let opening_voucher = if opening_lines.len() >= 2 {
             let opening_series = self.default_series("TP")?;
@@ -1105,7 +1143,7 @@ impl LedgerStore {
                 Some(ref prev) => format!("Tilinavaus (loppusaldot kaudelta {prev})"),
                 None => "Tilinavaus".into(),
             };
-            let v = self.commit_voucher(VoucherDraft {
+            let draft = self.validate_voucher_draft_internal(&VoucherDraft {
                 fiscal_year_id: new_fy.id.clone(),
                 series_code: opening_series,
                 entry_date: new_fy.start_date,
@@ -1114,10 +1152,11 @@ impl LedgerStore {
                 corrects_voucher_id: None,
                 lines: opening_lines,
             })?;
-            Some(v)
+            Some(commit_validated_voucher_in_tx(&tx, draft)?)
         } else {
             None
         };
+        tx.commit()?;
 
         Ok(OpenedFiscalYear {
             fiscal_year: new_fy,

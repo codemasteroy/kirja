@@ -483,6 +483,60 @@ mod tests {
     }
 
     #[test]
+    fn failed_year_opening_or_import_leaves_no_fiscal_year_behind() {
+        let (mut store, fy_id) = test_ledger();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 3, 3).unwrap(),
+                description: "Osakepääoma".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("2500.00")),
+                    VoucherLineDraft::credit("2001", dec("2500.00")),
+                ],
+            })
+            .unwrap();
+        let start = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
+        let bank = store.get_account("1910").unwrap().unwrap();
+
+        // The opening voucher cannot use an inactive account.
+        let params = || OpenNewFiscalYearParams {
+            name: "Tilikausi 2027".into(),
+            start_date: start,
+            end_date: end,
+            carry_forward_from_fy_id: Some(fy_id.clone()),
+            retained_earnings_account: None,
+        };
+        let mut inactive = bank.clone();
+        inactive.is_active = false;
+        store.upsert_account(&inactive).unwrap();
+        store.open_new_fiscal_year(params()).unwrap_err();
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+        store.upsert_account(&bank).unwrap();
+
+        // An account with postings cannot change its type. The new one before it is undone too.
+        let mut new_account = bank.clone();
+        new_account.code = "1999".into();
+        let mut reclassified = bank.clone();
+        reclassified.account_type = kirja_core::AccountType::Equity;
+        store
+            .prepare_year_import("Tuonti", start, end, &[new_account, reclassified])
+            .unwrap_err();
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+        assert!(store.get_account("1999").unwrap().is_none());
+
+        // The same dates work once the problem is fixed.
+        let opened = store.open_new_fiscal_year(params()).unwrap();
+        assert!(opened.opening_voucher.is_some());
+        let covered = store.prepare_year_import("Tuonti", start, end, &[bank]);
+        assert_eq!(covered.unwrap().id, opened.fiscal_year.id);
+    }
+
+    #[test]
     fn staging_voucher_drafts_lifecycle_and_atomic_promotion_with_receipts() {
         let (mut store, fy_id) = test_ledger();
 

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Overlapping Fiscal Years:** kirja accepted a new fiscal year with the same dates as an existing one, or with partly overlapping dates, and gave each its own opening voucher. A new fiscal year must now start after or end before every existing one. Otherwise the error names the existing year and nothing is written. This also applies when a Tappio `.tlk` import would create the year. The integrity check (`kirja check`) reports overlapping years in ledgers made with an earlier version.
+- **Half-Created Fiscal Years:** If the opening voucher of a new fiscal year could not be booked, for example because an account with a balance was inactive, the year stayed in the ledger without its opening balances. The same could happen in a Tappio import with an account that could not be updated. The year is now created together with its opening voucher or imported accounts, or not at all.
 
 ## [0.11.0] - 2026-12-24
 

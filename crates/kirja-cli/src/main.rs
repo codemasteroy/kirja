@@ -1104,20 +1104,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 LedgerStore::open(&file)?
             };
 
-            // Before the accounts, so that overlapping dates leave the ledger unchanged.
-            let fy = store
-                .list_fiscal_years()?
-                .into_iter()
-                .find(|f| f.start_date <= tlk.start_date && f.end_date >= tlk.end_date)
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    store.create_fiscal_year(&tlk.title, tlk.start_date, tlk.end_date)
-                })?;
-
             let accounts = tlk.to_kirja_accounts();
-            for acc in &accounts {
-                store.upsert_account(acc)?;
-            }
+            let fy =
+                store.prepare_year_import(&tlk.title, tlk.start_date, tlk.end_date, &accounts)?;
 
             if stage_invalid {
                 let review = tlk.build_review_plan(&series, options);
