@@ -170,7 +170,7 @@ Schema v4 adds 5 finalized-invoice immutability triggers (`26` triggers total in
 - `trg_invoices_issued_no_delete`, `trg_invoices_issued_no_mutate`
 - `trg_invoice_lines_issued_no_insert`, `trg_invoice_lines_issued_no_update`, `trg_invoice_lines_issued_no_delete`
 
-Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft without posting lines.
+Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft as a voucher without posting lines. `verify_integrity` checks it in ledgers on v10 or later.
 
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
 When opening a new fiscal year with `carry_forward_from_fy_id`:

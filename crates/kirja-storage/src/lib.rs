@@ -1621,17 +1621,49 @@ mod tests {
             .unwrap();
         drop(store);
 
+        // The older version read the draft before these lines were saved, and books it empty.
+        let mut store = LedgerStore::open(&path).unwrap();
+        let mut input = c.to_staged_input(&draft.fiscal_year_id, "MU");
+        input.lines = vec![
+            VoucherLineDraft::debit("4000", dec("12.50")),
+            VoucherLineDraft::credit("1910", dec("12.50")),
+        ];
+        store.update_staged_voucher(&draft.id, input).unwrap();
+        let empty = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: draft.fiscal_year_id.clone(),
+                series_code: draft.series_code.clone(),
+                entry_date: draft.entry_date,
+                description: "Tyhjä".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![],
+            })
+            .unwrap();
+        drop(store);
+
         // What every version runs last when it commits a draft.
         let conn = rusqlite::Connection::open(&path).unwrap();
         let commit = |id: &str| {
             conn.execute(
-                "UPDATE staged_vouchers SET status = 'committed' WHERE id = ?1",
-                [id],
+                "UPDATE staged_vouchers SET status = 'committed', committed_voucher_id = ?2
+                 WHERE id = ?1",
+                [id, &empty.id],
             )
         };
         let err = commit(&draft.id).unwrap_err().to_string();
         assert!(err.contains("needs posting lines"), "{err}");
         commit(&memo.id).unwrap();
+
+        // The integrity check notices when the guard is gone.
+        conn.execute_batch("DROP TRIGGER trg_staged_vouchers_capture_needs_lines")
+            .unwrap();
+        let report = LedgerStore::open(&path)
+            .unwrap()
+            .verify_integrity()
+            .unwrap();
+        assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+        assert_eq!(report.issues[0].check, "draft_triggers");
     }
 
     #[test]
@@ -1670,7 +1702,9 @@ mod tests {
         );
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP TABLE capture_imports; DELETE FROM schema_migrations WHERE version = 10;",
+            "DROP TRIGGER trg_staged_vouchers_capture_needs_lines;
+             DROP TABLE capture_imports;
+             DELETE FROM schema_migrations WHERE version = 10;",
         )
         .unwrap();
         drop(conn);
@@ -1685,6 +1719,7 @@ mod tests {
         );
         memo.fiscal_year_id = ro.list_fiscal_years().unwrap()[0].id.clone();
         ro.validate_staged_voucher(&memo).unwrap();
+        assert!(ro.verify_integrity().unwrap().ok);
         drop(ro);
 
         let mut store = LedgerStore::open(&path).unwrap();

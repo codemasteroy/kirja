@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
-    normalize_trigger_sql, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::StorageError;
 
@@ -2521,6 +2521,24 @@ impl LedgerStore {
                     });
                 }
             }
+        }
+
+        // 3b. The receipt package guard, in ledgers new enough to have it
+        let schema_version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?;
+        let (guard, guard_sql) = CAPTURE_GUARD_TRIGGER_DEF;
+        if schema_version >= 10
+            && existing_triggers
+                .get(guard)
+                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(guard_sql))
+        {
+            issues.push(IntegrityIssue {
+                check: "draft_triggers".into(),
+                message: format!("SQLite trigger '{guard}' is missing or has been modified"),
+            });
         }
 
         // 4. Fiscal years, double-entry zero-sum, gapless monotonic voucher numbering
