@@ -709,6 +709,7 @@
   "contacts": [],
   "default_bank_account": "1910",
   "default_receivable_account": "1701",
+  "default_retained_earnings_account": "2280",
   "default_sales_account": "3000",
   "file_path": "/demo/Demo Oy.kirja",
   "fiscal_years": [

@@ -11,6 +11,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Phone App (Android and iOS):** The new app Kirja Kuitti photographs receipts and collects them, with PDF files and an optional date, amount, description and note, into receipt packages (`.kuitti`). Packages are stored on the phone and shared to the computer with the phone's own share sheet, such as AirDrop, email or a cloud folder, and imported in Luonnokset (`F8`). One tap shares every package not shared yet. The app never uses the network and removes the location and other metadata from photos. It is not in the app stores yet; `mobile/AGENTS.md` explains how to build it.
 
+## [0.11.3] - 2026-12-24
+
+### Fixed
+- **Repeated Tappio Import:** Importing the same Tappio `.tlk` file twice booked every voucher twice without a warning, and committed vouchers cannot be deleted. kirja now stops before anything is imported if the fiscal year already has vouchers or drafts from a Tappio import. This also covers a file that was saved again in Tappio, and imports made with earlier versions. To import anyway, use `kirja import-tlk --force`, or confirm the warning in the desktop app. The confirmation covers only the ledger and file it was asked for, and is void if either changes in between. The opening voucher of an import now has the reference `TLK-AVAUS`, so it is recognised even if its description was edited. An opening voucher from an earlier version is also recognised by its lines. If the file has opening balances, kirja also asks when the year already has a voucher without a reference on the first day of the file, because an edited opening voucher from an earlier version looks like that. Drafts from an import keep the source `tappio-tlk` and their fiscal year when they are edited, and other drafts cannot use that source.
+- **All-or-Nothing Tappio Import:** The fiscal year, accounts, vouchers and drafts of a Tappio import are now written together. If one of them fails, nothing is imported, and a new ledger file is not created. A file whose fiscal year ends before it starts is refused.
+- **Failed Tappio Import Switched Ledgers:** When an import into another ledger failed, the desktop app could keep showing the previous ledger while saving to the other one. It now switches only after a successful import.
+- **Reversed Dates Blocked a New Ledger:** Creating a ledger with a fiscal year that ends before it starts left an empty file, so a corrected retry failed. The dates are now checked first.
+- **Two Programs Creating the Same Ledger:** If two kirja processes created a ledger with the same name at the same time, both could write to the same file. Now one of them gets the name and the other reports that the file already exists. If another ledger replaces the new one before it is opened, kirja reports an error instead of continuing with the wrong ledger.
+
+## [0.11.2] - 2026-12-24
+
+### Fixed
+- **Previous Year's Result Booked to Share Capital:** When a new fiscal year carried balances forward and the chart of accounts had no retained earnings account, kirja booked the previous year's result to the first equity account, often share capital, without saying so. This was easy to hit after a Tappio import. kirja now picks an account by itself only if its name says that it holds retained earnings, and never share capital or a fund. If it finds no retained earnings account, `kirja new-period` asks for `--retained-earnings`, and the desktop app asks for a choice in the **Voitto/tappio -tili** list. A year without profit or loss needs no account. The chosen account must be an equity account, and the desktop app stops if the account was renamed while the dialog was open. It never uses an account that the dialog did not show. The result message names the account that was used. The current year's result account (2370) is no longer used for earlier years, so association ledgers (`Yhdistys`) now use 2010.
+
+## [0.11.1] - 2026-12-24
+
+### Fixed
+- **Overlapping Fiscal Years:** kirja accepted a new fiscal year with the same dates as an existing one, or with partly overlapping dates, and gave each its own opening voucher. A new fiscal year must now start after or end before every existing one. Otherwise the error names the existing year and nothing is written. This also applies when a Tappio `.tlk` import would create the year. The integrity check (`kirja check`) reports overlapping years in ledgers made with an earlier version, and years that end before they start.
+- **Half-Created Fiscal Years:** If the opening voucher of a new fiscal year could not be booked, for example because an account with a balance was inactive, the year stayed in the ledger without its opening balances. The same could happen in a Tappio import with an account that could not be updated. The year is now created together with its opening voucher or imported accounts, or not at all.
+
 ## [0.11.0] - 2026-12-24
 
 ### Added
