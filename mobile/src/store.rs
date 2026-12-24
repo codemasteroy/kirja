@@ -160,7 +160,7 @@ impl Store {
         fs::remove_file(self.draft_file(id)?).map_err(io_error)
     }
 
-    fn draft_file(&self, id: u64) -> Result<PathBuf> {
+    pub fn draft_file(&self, id: u64) -> Result<PathBuf> {
         self.draft_files()?
             .into_iter()
             .find(|(r, _)| r.id == id)

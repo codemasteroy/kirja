@@ -36,6 +36,7 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
         return list();
       },
       draft_receipt_content: ({ id }) => state.receipts.find((r) => r.id === id).content,
+      read_draft_receipt: () => window.reading || { date: null, amount: null },
       remove_draft_receipt({ id }) {
         state.receipts = state.receipts.filter((r) => r.id !== id);
         return list();
@@ -200,6 +201,49 @@ test("details that cannot be read are never replaced and hide nothing else", asy
   expect(await calls(page, "save_package")).toEqual([]);
   await save.click();
   await expect(page.locator("#packages li")).toHaveCount(2);
+});
+
+test("the total and date of a photo are suggested, not forced", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.reading = { date: "2026-12-20", amount: "13,50" }; });
+  const amount = page.getByLabel("Summa, €");
+  const date = page.getByLabel("Kuitin päivä");
+  const hint = page.getByText("Luettu kuitista.");
+  await amount.fill("9,00");
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(date).toHaveValue("2026-12-20");
+  await expect(amount).toHaveValue("9,00");
+  await expect(hint).toBeVisible();
+
+  // Removing the photo takes back only what was read from it.
+  await page.getByRole("button", { name: "Poista kuitti 1" }).click();
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(date).toHaveValue("");
+  await expect(amount).toHaveValue("9,00");
+  await expect(hint).toBeHidden();
+
+  await amount.fill("");
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(amount).toHaveValue("13,50");
+  await expect(amount).toHaveClass(/suggested/);
+  await amount.fill("13,55");
+  await expect(amount).not.toHaveClass(/suggested/);
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
+  const [{ details }] = await calls(page, "save_package");
+  expect(details).toMatchObject({ date: "2026-12-20", amount: "13,55" });
+  await expect(hint).toBeHidden();
+});
+
+test("a photo that cannot be read is kept", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    Object.defineProperty(window, "reading", { get() { throw "Virhe"; } });
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Tallenna paketti" })).toBeEnabled();
+  await expect(page.getByRole("status")).toBeHidden();
 });
 
 test("a file that is not an image is refused", async ({ page }) => {

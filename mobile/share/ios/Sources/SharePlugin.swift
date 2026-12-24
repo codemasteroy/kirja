@@ -6,7 +6,27 @@ struct ShareArgs: Decodable {
   let paths: [String]
 }
 
+struct ReadTextArgs: Decodable {
+  let path: String
+}
+
+struct ReadTextResult: Encodable {
+  let pieces: [TextPiece]
+}
+
 class SharePlugin: Plugin {
+  @objc public func readText(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ReadTextArgs.self)
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        let pieces = try kirjaReadText(at: URL(fileURLWithPath: args.path))
+        invoke.resolve(ReadTextResult(pieces: pieces))
+      } catch {
+        invoke.reject(error.localizedDescription)
+      }
+    }
+  }
+
   @objc public func share(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ShareArgs.self)
     let urls = args.paths.map { URL(fileURLWithPath: $0) }
