@@ -65,6 +65,14 @@ test.describe("new fiscal year", () => {
     await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
   });
 
+  test.describe("when the suggested account is not in the list", () => {
+    test.use({ backend: { snapshot: { default_retained_earnings_account: "9999" } } });
+    test("selects nothing instead of the first account", async ({ app }) => {
+      await openDialog(app);
+      await expect(app.page.locator("#nfy-re-account")).toHaveValue("");
+    });
+  });
+
   test.describe("without a known retained earnings account", () => {
     const snapshot = { default_retained_earnings_account: null };
 

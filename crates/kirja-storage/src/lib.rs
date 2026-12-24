@@ -8,9 +8,9 @@ pub mod store;
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
-    compute_sha256_hex, CaptureImportOutcome, EarlierTappioImport, FinalizedInvoice,
-    InitLedgerParams, LedgerStore, NewLedgerFile, OpenNewFiscalYearParams, OpenedFiscalYear,
-    RepeatedTappioImport, SettledInvoice, TappioImportOutcome, TappioYearImport,
+    compute_sha256_hex, find_retained_earnings_account, CaptureImportOutcome, EarlierTappioImport,
+    FinalizedInvoice, InitLedgerParams, LedgerStore, NewLedgerFile, OpenNewFiscalYearParams,
+    OpenedFiscalYear, RepeatedTappioImport, SettledInvoice, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -453,7 +453,9 @@ mod tests {
             acc.is_active = active;
             store.upsert_account(&acc).unwrap();
         };
-        let default = |store: &LedgerStore| store.default_retained_earnings_account().unwrap();
+        let default = |store: &LedgerStore| {
+            find_retained_earnings_account(&store.list_accounts().unwrap()).map(|a| a.code.clone())
+        };
 
         assert_eq!(default(&store).as_deref(), Some("2280"));
         // 2250 is the SVOP fund in this chart, so it is skipped.
@@ -513,12 +515,10 @@ mod tests {
                 fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
             })
             .unwrap();
+            let accounts = store.list_accounts().unwrap();
             assert_eq!(
-                store
-                    .default_retained_earnings_account()
-                    .unwrap()
-                    .as_deref(),
-                Some(code)
+                find_retained_earnings_account(&accounts).unwrap().code,
+                code
             );
         }
     }
@@ -575,6 +575,47 @@ mod tests {
             .unwrap();
         assert!(!report.ok);
         assert!(report.issues.iter().any(|i| i.check == "fiscal_year_dates"));
+    }
+
+    #[test]
+    fn unkept_new_ledger_is_deleted_unless_someone_else_used_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let create = || {
+            LedgerStore::create_provisional(
+                &path,
+                InitLedgerParams {
+                    org_name: "Esimerkki Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap()
+        };
+        let (file, store) = create();
+        drop(store);
+        drop(file);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // Another process imports into the new file first, so this import is refused.
+        let (file, mut store) = create();
+        LedgerStore::open(&path)
+            .unwrap()
+            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+            .unwrap();
+        let outcome = store
+            .import_tappio_year(tappio_import(2026, "TLK-1"), RepeatedTappioImport::Refuse)
+            .unwrap();
+        assert!(matches!(outcome, TappioImportOutcome::Refused(Some(_))));
+        drop(store);
+        drop(file);
+        let store = LedgerStore::open(&path).unwrap();
+        let fy = store.list_fiscal_years().unwrap().remove(0);
+        assert_eq!(store.list_vouchers(&fy.id, None, None).unwrap().len(), 1);
     }
 
     #[test]
@@ -821,8 +862,9 @@ mod tests {
         let (mut store, fy_id) = test_ledger();
         let mut import = tappio_import(2026, "TLK-AVAUS");
         import.drafts.clear();
-        // As older versions stored it: no reference, and a description the user edited.
+        // As older versions stored it: no reference, and a description and date the user edited.
         let mut old = import.vouchers[0].clone();
+        old.entry_date = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
         old.fiscal_year_id = fy_id;
         old.reference = None;
         old.lines.reverse();

@@ -2533,11 +2533,13 @@ function openNewFiscalYearDialog() {
   const reSel = $("nfy-re-account");
   // Without a known account the user must choose one, so that the result does not end up in share
   // capital. The backend asks for it, because a zero result needs no account.
-  const defaultRe = snapshot.default_retained_earnings_account;
-  reSel.innerHTML = defaultRe ? "" : '<option value="">Valitse tili…</option>';
   const equityAccounts = snapshot.accounts.filter(
     (a) => !a.is_heading && a.is_active && a.account_type === "equity"
   );
+  const defaultRe = equityAccounts.find(
+    (a) => a.code === snapshot.default_retained_earnings_account
+  )?.code;
+  reSel.innerHTML = defaultRe ? "" : '<option value="">Valitse tili…</option>';
   for (const a of equityAccounts) {
     const opt = document.createElement("option");
     opt.value = a.code;
@@ -3333,6 +3335,7 @@ function renderTlkImportReport(res) {
 // =========================================================================
 
 let tlkReviewState = null;
+let tlkImportRunning = false;
 
 function parseEurToCentsExact(raw) {
   const cleaned = String(raw == null ? "" : raw)
@@ -3654,7 +3657,7 @@ function renderTlkReviewTable() {
   } else {
     commitBtn.textContent = `Tuo kirjanpitoon (${commitCount} kirjausta)`;
   }
-  commitBtn.disabled = totalImported === 0;
+  commitBtn.disabled = tlkImportRunning || totalImported === 0;
 }
 
 async function loadTlkPreview() {
@@ -3853,8 +3856,8 @@ $("tlk-review-tbody").addEventListener("change", (ev) => {
 $("btn-tlk-review-commit").addEventListener("click", async () => {
   if (!tlkReviewState) return;
   const target = $("imp-tlk-target").value.trim() || null;
-  const button = $("btn-tlk-review-commit");
-  button.disabled = true;
+  tlkImportRunning = true;
+  $("btn-tlk-review-commit").disabled = true;
   try {
     const req = {
       tlk_path: tlkReviewState.tlk_path,
@@ -3903,7 +3906,9 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
   } catch (err) {
     showToast(String(err), true);
   } finally {
-    button.disabled = false;
+    tlkImportRunning = false;
+    $("btn-tlk-review-commit").disabled = false;
+    if (tlkReviewState) renderTlkReviewTable();
   }
 });
 

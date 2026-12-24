@@ -49,7 +49,7 @@ pub struct OpenNewFiscalYearParams {
     /// Optional previous fiscal year ID whose closing balance sheet & net result will be carried forward.
     pub carry_forward_from_fy_id: Option<String>,
     /// Optional equity account code to receive the previous fiscal year's net profit/loss.
-    /// When `None`, uses [`LedgerStore::default_retained_earnings_account`] and fails with
+    /// When `None`, uses [`find_retained_earnings_account`] and fails with
     /// [`StorageError::NoRetainedEarningsAccount`] if there is a result to carry but no such account.
     pub retained_earnings_account: Option<String>,
     /// The name `retained_earnings_account` had when the user saw it. If it has another one now,
@@ -143,22 +143,32 @@ pub struct SettledInvoice {
 }
 
 /// A ledger file that was just created. Dropping this deletes the file unless [`Self::keep`] is
-/// called, so that a failed first import leaves nothing behind. Drop the [`LedgerStore`] first,
-/// because Windows does not delete open files.
+/// called, so that a failed first import leaves nothing behind. A file that another process has
+/// booked or drafted something in meanwhile stays. Drop the [`LedgerStore`] first, because Windows does
+/// not delete open files.
 #[must_use = "dropping this deletes the new ledger file"]
 #[derive(Debug)]
-pub struct NewLedgerFile(Option<PathBuf>);
+pub struct NewLedgerFile {
+    /// `None` once the file is to be kept.
+    path: Option<PathBuf>,
+    /// [`LedgerStore::ledger_state`] of the new ledger, `None` until it is set up.
+    initial_state: Option<String>,
+}
 
 impl NewLedgerFile {
     /// Create an empty file. Fails if there is one already, so this never owns a file that
     /// someone else made.
     fn create(path: &Path) -> Result<Self, StorageError> {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(_) => Ok(Self(Some(path.to_path_buf()))),
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // The same permissions as when SQLite creates the file.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        match options.open(path) {
+            Ok(_) => Ok(Self {
+                path: Some(path.to_path_buf()),
+                initial_state: None,
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 Err(StorageError::AlreadyExists(path.display().to_string()))
             }
@@ -170,13 +180,22 @@ impl NewLedgerFile {
     }
 
     pub fn keep(mut self) {
-        self.0 = None;
+        self.path = None;
     }
 }
 
 impl Drop for NewLedgerFile {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        // When in doubt, an empty ledger left behind is better than a lost one.
+        let unchanged = self.initial_state.as_ref().is_none_or(|initial| {
+            LedgerStore::open(&path)
+                .and_then(|store| store.ledger_state())
+                .is_ok_and(|state| state == *initial)
+        });
+        if unchanged {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -211,9 +230,10 @@ impl LedgerStore {
                 })?;
             }
         }
-        let file = NewLedgerFile::create(path)?;
+        let mut file = NewLedgerFile::create(path)?;
         let conn = Connection::open(path)?;
         let store = Self::initialize_connection(conn, params)?;
+        file.initial_state = Some(store.ledger_state()?);
         Ok((file, store))
     }
 
@@ -1060,18 +1080,20 @@ impl LedgerStore {
             .list_fiscal_years()?
             .into_iter()
             .find(|f| f.start_date <= import.start_date && f.end_date >= import.end_date);
-        let earlier = match &existing {
-            Some(fy) => Some(EarlierTappioImport {
-                fiscal_year_name: fy.name.clone(),
-                count: match self.count_tappio_imports(&fy.id)? {
-                    0 => self.count_same_openings(&fy.id, &import)?,
-                    count => count,
-                },
-                ledger_state: self.ledger_state()?,
-            })
-            .filter(|e| e.count > 0),
-            None => None,
-        };
+        let mut earlier = None;
+        if let Some(fy) = &existing {
+            let count = match self.count_tappio_imports(&fy.id)? {
+                0 => self.count_same_openings(&fy.id, &import)?,
+                count => count,
+            };
+            if count > 0 {
+                earlier = Some(EarlierTappioImport {
+                    fiscal_year_name: fy.name.clone(),
+                    count,
+                    ledger_state: self.ledger_state()?,
+                });
+            }
+        }
         let allowed = match &repeated {
             RepeatedTappioImport::Refuse => earlier.is_none(),
             RepeatedTappioImport::Allow => true,
@@ -1176,11 +1198,11 @@ impl LedgerStore {
         Ok(out)
     }
 
-    /// Vouchers with the same date and lines as the opening voucher that is about to be imported.
+    /// Vouchers with the same lines as the opening voucher that is about to be imported.
     ///
     /// Versions before 0.11.3 stored an opening voucher whose description was edited without
-    /// anything that tells it came from Tappio. The same opening balances twice are wrong
-    /// wherever the first ones came from.
+    /// anything that tells it came from Tappio. Its date could be edited too. The same opening
+    /// balances twice are wrong wherever the first ones came from.
     fn count_same_openings(
         &self,
         fiscal_year_id: &str,
@@ -1193,15 +1215,9 @@ impl LedgerStore {
             key.sort();
             key
         }
-        let vouchers = import
-            .vouchers
-            .iter()
-            .map(|v| (&v.reference, v.entry_date, &v.lines));
-        let drafts = import
-            .drafts
-            .iter()
-            .map(|d| (&d.reference, d.entry_date, &d.lines));
-        let Some((_, date, lines)) = vouchers.chain(drafts).find(|(r, _, lines)| {
+        let vouchers = import.vouchers.iter().map(|v| (&v.reference, &v.lines));
+        let drafts = import.drafts.iter().map(|d| (&d.reference, &d.lines));
+        let Some((_, lines)) = vouchers.chain(drafts).find(|(r, lines)| {
             r.as_deref().map(str::trim) == Some("TLK-AVAUS") && !lines.is_empty()
         }) else {
             return Ok(0);
@@ -1214,20 +1230,19 @@ impl LedgerStore {
             .list_vouchers(fiscal_year_id, None, None)?
             .iter()
             .filter(|v| {
-                v.entry_date == date
-                    && key(v
-                        .lines
-                        .iter()
-                        .map(|l| (l.account_code.as_str(), l.side, l.amount)))
-                        == opening
+                key(v
+                    .lines
+                    .iter()
+                    .map(|l| (l.account_code.as_str(), l.side, l.amount)))
+                    == opening
             })
             .count();
         Ok(same as u64)
     }
 
     /// SHA-256 over the ids of all fiscal years, vouchers and drafts, when each draft was last
-    /// changed, year dates, locks, the series mode and the chart of accounts. Ids are random, so two ledgers share a state only if
-    /// one is an unchanged copy.
+    /// changed, year dates, locks, the series mode and the chart of accounts. Ids are random, so
+    /// two ledgers share a state only if one is an unchanged copy.
     fn ledger_state(&self) -> Result<String, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT 'o', '', json_array(single_series_code) FROM organization
@@ -3285,13 +3300,6 @@ impl LedgerStore {
             .ok_or_else(|| StorageError::NotFound("no active asset account found".into()))
     }
 
-    /// Account for the previous year's result when a new fiscal year carries balances forward:
-    /// `2280`, `2250`, `2370` or `2010`, then one whose name suggests retained earnings.
-    /// `None` when no account clearly fits, so the user must choose one.
-    pub fn default_retained_earnings_account(&self) -> Result<Option<String>, StorageError> {
-        Ok(find_retained_earnings_account(&self.list_accounts()?).map(|a| a.code.clone()))
-    }
-
     /// Pick a sensible default sales revenue account (`3000` -> `3010` -> first active revenue account).
     pub fn default_sales_account(&self) -> Result<String, StorageError> {
         let accounts = self.list_accounts()?;
@@ -4950,9 +4958,11 @@ fn resolve_retained_earnings_account(
         .ok_or(StorageError::NoRetainedEarningsAccount)
 }
 
-/// The account that clearly holds retained earnings, or `None`. Never guesses: a result booked
-/// to share capital or a fund would be a wrong entry in an immutable voucher.
-fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
+/// Account for the previous year's result when a new fiscal year carries balances forward, or
+/// `None` when no account clearly holds retained earnings, so the user must choose one. Never
+/// guesses: a result booked to share capital or a fund would be a wrong entry in an immutable
+/// voucher.
+pub fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
     // The same code can mean something else in another chart (2250 is the SVOP fund in
     // Liikekirjuri), so the name must say retained earnings even for the known codes.
     const RETAINED_EARNINGS: [&str; 4] = ["edellisten", "retained", "ylijäämä", "voitto"];

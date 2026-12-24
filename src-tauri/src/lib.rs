@@ -33,8 +33,8 @@ use kirja_reports::{
     ReportKind,
 };
 use kirja_storage::{
-    compute_sha256_hex, CaptureImportOutcome, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, RepeatedTappioImport, StorageError, TappioImportOutcome,
+    compute_sha256_hex, find_retained_earnings_account, CaptureImportOutcome, InitLedgerParams,
+    LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport, StorageError, TappioImportOutcome,
     TappioYearImport,
 };
 use rust_decimal::Decimal;
@@ -739,9 +739,9 @@ fn build_snapshot(
     let default_receivable_account = store.default_receivable_account().ok();
     let default_sales_account = store.default_sales_account().ok();
     let default_bank_account = store.default_bank_account().ok();
-    let default_retained_earnings_account = store
-        .default_retained_earnings_account()
-        .map_err(|e| e.to_string())?;
+    // From the same read as `accounts`, so the dialog always finds it in its list.
+    let default_retained_earnings_account =
+        find_retained_earnings_account(&accounts).map(|a| a.code.clone());
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
