@@ -16,6 +16,10 @@ The phone app does one thing: it collects receipts into `.kuitti` packages ([for
 - The app ID is `work.kirjanpito.kuitti`, after the domain kirjanpito.work. Never change it once the app is in a store: phones would treat it as another app, without the user's receipts.
 - The icons come from `icons/source`. After `npm run tauri -- icon icons/source/icons.json`, check the diff: keep only the files that are committed now, and remove the alpha channel from the iOS icons, which the App Store refuses.
 
+## Releases
+
+`.github/workflows/build.yml` builds and signs both apps for every `v*` tag; see [docs/RELEASE_SIGNING.md](../docs/RELEASE_SIGNING.md), sections 4 and 5. An API on Apple's [required reason list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) must be declared in `gen/apple/kirja-mobile_iOS/PrivacyInfo.xcprivacy`, or Apple refuses the upload.
+
 ## Commands
 
 Run these in `mobile/`. Building needs the [Tauri mobile prerequisites](https://v2.tauri.app/start/prerequisites/#configure-for-mobile-targets) and `rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim`.

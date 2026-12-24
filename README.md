@@ -70,6 +70,7 @@ Installers and portable archives for every release are on [GitHub Releases](http
 | macOS (Apple Silicon) | `kirja-macos-arm64.dmg` | `kirja-macos-arm64.tar.gz` | Apple Developer ID, notarized |
 | Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Azure Artifact Signing) |
 | Linux (x86_64) | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` | Detached GPG signature (`.asc`) |
+| Android (Kirja Kuitti, receipts only) | `kirja-kuitti-android.apk`, from v0.12.1 | | kirja's own key |
 
 Every installer and archive is signed or contains signed programs. If signing fails on any platform, nothing is released. Versions up to 0.10.0 could be published unsigned if signing failed. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirjanpito.work/lataa) for a first-voucher walkthrough.
 
@@ -238,7 +239,7 @@ Review drafts proposed by an AI assistant or saved earlier, with notes, live val
 
 ![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
-The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not in the app stores yet and has to be built from source.
+The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The Android app is a file in each release from v0.12.1. The iPhone app is in testing (TestFlight), and neither is in the app stores yet.
 
 #### Invoicing and receivables (*Laskutus*, `F9`)
 Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:

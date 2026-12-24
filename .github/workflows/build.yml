@@ -1,4 +1,4 @@
-name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS)
+name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS, Android, iOS)
 
 # A release never contains unsigned files. On a `v*` tag, missing signing credentials fail the
 # signing job; a signing or verification error fails it on every run. The `release` job needs
@@ -44,10 +44,11 @@ jobs:
               print; exit
             }
           ' src-tauri/tauri.conf.json)"
-          echo "Cargo.toml=$cargo_ver, tauri.conf.json=$tauri_ver, ref=$GITHUB_REF"
+          mobile_ver="$(jq -r .version mobile/tauri.conf.json)"
+          echo "Cargo.toml=$cargo_ver, src-tauri=$tauri_ver, mobile=$mobile_ver, ref=$GITHUB_REF"
 
-          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" ]]; then
-            echo "::error::Version mismatch: Cargo.toml ($cargo_ver) != src-tauri/tauri.conf.json ($tauri_ver). Run ./scripts/release.sh first."
+          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" || "$cargo_ver" != "$mobile_ver" ]]; then
+            echo "::error::Version mismatch: Cargo.toml ($cargo_ver), src-tauri/tauri.conf.json ($tauri_ver), mobile/tauri.conf.json ($mobile_ver). Run ./scripts/release.sh first."
             exit 1
           fi
 
@@ -650,11 +651,313 @@ jobs:
             dist/kirja-macos-arm64.dmg
             dist/kirja-macos-arm64.tar.gz
 
+  build-android:
+    needs: [verify-version]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install Android NDK
+        # Exact version. From 28 on, libraries fit devices with 16 KB memory pages.
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+
+      - name: Install Tauri CLI
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build unsigned APK
+        run: |
+          set -euo pipefail
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          npm run tauri -- android build --apk --target aarch64 armv7 --ci
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          cp gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk \
+            "$RUNNER_TEMP/unsigned/unsigned.apk"
+
+      - name: Upload unsigned APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unsigned
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/unsigned/unsigned.apk
+
+  # Fresh runner, as in sign-linux: nothing is checked out or compiled where the key is.
+  sign-android:
+    needs: [build-android]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check Android signing credentials
+        id: android_signing
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_CERT_SHA256" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            message="Android signing not configured (ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_CERT_SHA256)."
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::$message Releases must be signed."
+              exit 1
+            fi
+            echo "::notice::$message The APK stays unsigned."
+          fi
+
+      - name: Download unsigned APK
+        if: steps.android_signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: android-unsigned
+          path: dist
+
+      - name: Sign & verify APK
+        if: steps.android_signing.outputs.enabled == 'true'
+        working-directory: dist
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)"
+          keystore="$RUNNER_TEMP/android.p12"
+          trap 'rm -f "$keystore"' EXIT
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE" | base64 --decode > "$keystore")
+
+          "$tools/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out kirja-kuitti-android.apk aligned.apk
+          "$tools/zipalign" -c -P 16 4 kirja-kuitti-android.apk
+
+          # Android refuses updates signed with another key, so never publish one.
+          certs="$("$tools/apksigner" verify --print-certs kirja-kuitti-android.apk)"
+          echo "$certs"
+          actual="$(grep -E 'certificate SHA-256 digest: ' <<< "$certs" | sed 's/.*: //' | sort -u)"
+          expected="$(tr -d ': ' <<< "$ANDROID_CERT_SHA256" | tr 'A-F' 'a-f')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::The APK is not signed with the key in ANDROID_CERT_SHA256."
+            exit 1
+          fi
+
+          badging="$("$tools/aapt2" dump badging kirja-kuitti-android.apk)"
+          head -n 1 <<< "$badging"
+          if grep -Eq "uses-permission.*(INTERNET|LOCAL_NETWORK)" <<< "$badging"; then
+            echo "::error::The phone app must not have network access."
+            exit 1
+          fi
+          if grep -q "application-debuggable" <<< "$badging"; then
+            echo "::error::The APK is a debug build."
+            exit 1
+          fi
+
+      - name: Upload signed APK
+        if: steps.android_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kirja-kuitti-android
+          if-no-files-found: error
+          path: dist/kirja-kuitti-android.apk
+
+  build-ios:
+    needs: [verify-version]
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+          components: llvm-tools # Links the share plugin with Xcode 27, see mobile/AGENTS.md.
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen libimobiledevice
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build unsigned archive
+        run: |
+          set -euo pipefail
+          npm run tauri -- ios build --target aarch64 --no-sign --archive-only --ci
+          # tar keeps the links and permissions that artifact uploads lose.
+          tar -C gen/apple/build -czf "$RUNNER_TEMP/kirja-kuitti.xcarchive.tar.gz" kirja-mobile_iOS.xcarchive
+
+      - name: Upload unsigned archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-unsigned
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/kirja-kuitti.xcarchive.tar.gz
+
+  sign-ios:
+    needs: [build-ios]
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check iOS signing credentials
+        id: ios_signing
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [[ -n "$IOS_CERTIFICATE" && -n "$IOS_CERTIFICATE_PASSWORD" && -n "$IOS_PROVISIONING_PROFILE" &&
+                -n "$APPLE_API_KEY" && -n "$APPLE_API_ISSUER" && -n "$APPLE_API_KEY_P8" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            message="iOS signing not configured (IOS_CERTIFICATE, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8)."
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::$message Releases must be signed."
+              exit 1
+            fi
+            echo "::notice::$message The iPhone app stays unsigned."
+          fi
+
+      - name: Download unsigned archive
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-unsigned
+          path: ios
+
+      - name: Sign & verify IPA for the App Store
+        if: steps.ios_signing.outputs.enabled == 'true'
+        working-directory: ios
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/ios-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          cleanup() {
+            security delete-keychain "$keychain" || true
+            rm -f "$RUNNER_TEMP/ios.p12" "$RUNNER_TEMP/ios.mobileprovision" "$profiles/${profile_uuid:-none}.mobileprovision"
+          }
+          trap cleanup EXIT
+
+          (
+            umask 077
+            printf '%s' "$IOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/ios.p12"
+            printf '%s' "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/ios.mobileprovision"
+          )
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/ios.p12" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          security cms -D -i "$RUNNER_TEMP/ios.mobileprovision" > profile.plist
+          profile_uuid="$(plutil -extract UUID raw profile.plist)"
+          team="$(plutil -extract TeamIdentifier.0 raw profile.plist)"
+          mkdir -p "$profiles"
+          cp "$RUNNER_TEMP/ios.mobileprovision" "$profiles/$profile_uuid.mobileprovision"
+
+          tar -xzf kirja-kuitti.xcarchive.tar.gz
+          plutil -create xml1 options.plist
+          plutil -insert method -string app-store-connect options.plist
+          plutil -insert destination -string export options.plist
+          plutil -insert signingStyle -string manual options.plist
+          plutil -insert signingCertificate -string "Apple Distribution" options.plist
+          plutil -insert teamID -string "$team" options.plist
+          plutil -insert manageAppVersionAndBuildNumber -bool false options.plist
+          plutil -insert provisioningProfiles -xml "<dict><key>work.kirjanpito.kuitti</key><string>$profile_uuid</string></dict>" options.plist
+          xcodebuild -exportArchive -archivePath kirja-mobile_iOS.xcarchive -exportOptionsPlist options.plist -exportPath export
+
+          mkdir check signed
+          ditto -x -k export/*.ipa check
+          app="$(find check/Payload -maxdepth 1 -name '*.app')"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - --xml "$app" > entitlements.plist
+          plutil -p entitlements.plist
+          if [[ "$(plutil -extract application-identifier raw entitlements.plist)" != "$team.work.kirjanpito.kuitti" ]]; then
+            echo "::error::The IPA has the wrong application identifier."
+            exit 1
+          fi
+          cp export/*.ipa signed/kirja-kuitti.ipa
+
+      # Before anything is published: Apple checks the IPA as it would on upload.
+      - name: Validate IPA with App Store Connect
+        if: steps.ios_signing.outputs.enabled == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          trap 'rm -rf "$API_PRIVATE_KEYS_DIR"' EXIT
+          (
+            umask 077
+            mkdir -p "$API_PRIVATE_KEYS_DIR"
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 --decode
+            fi > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+          )
+          xcrun altool --validate-app ios/signed/kirja-kuitti.ipa \
+            --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"
+
+      - name: Upload signed IPA
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-signed
+          if-no-files-found: error
+          retention-days: 7
+          path: ios/signed/kirja-kuitti.ipa
+
   release:
     name: Publish GitHub Release
     # No always(): the job is skipped unless every job in `needs` succeeded.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos]
+    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos, sign-android, sign-ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -677,6 +980,7 @@ jobs:
         run: |
           set -euo pipefail
           expected="$(printf '%s\n' \
+            kirja-kuitti-android.apk \
             kirja-linux-signing-key.asc \
             kirja-linux-x86_64.deb kirja-linux-x86_64.deb.asc \
             kirja-linux-x86_64.tar.gz kirja-linux-x86_64.tar.gz.asc \
@@ -748,3 +1052,40 @@ jobs:
               --title "$TAG_NAME" \
               "${extra_args[@]}"
           fi
+
+  # Last, because an uploaded build cannot be taken back or replaced. Testers get it through
+  # TestFlight; only a person can submit it to the App Store.
+  publish-testflight:
+    name: Upload to TestFlight
+    needs: [release, sign-ios]
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Download signed IPA
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-signed
+          path: ios
+
+      - name: Upload to App Store Connect
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          trap 'rm -rf "$API_PRIVATE_KEYS_DIR"' EXIT
+          (
+            umask 077
+            mkdir -p "$API_PRIVATE_KEYS_DIR"
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 --decode
+            fi > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+          )
+          xcrun altool --upload-app -f ios/kirja-kuitti.ipa \
+            --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"
