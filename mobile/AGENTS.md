@@ -17,6 +17,10 @@ The phone app does one thing: it collects receipts into `.kuitti` packages ([for
 - The app ID is `work.kirjanpito.kuitti`, after the domain kirjanpito.work. Never change it once the app is in a store: phones would treat it as another app, without the user's receipts.
 - The icons come from `icons/source`. After `npm run tauri -- icon icons/source/icons.json`, check the diff: keep only the files that are committed now, and remove the alpha channel from the iOS icons, which the App Store refuses.
 
+## Releases
+
+`.github/workflows/build.yml` builds and signs both apps for every `v*` tag; see [docs/RELEASE_SIGNING.md](../docs/RELEASE_SIGNING.md), sections 4 and 5. An API on Apple's [required reason list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) must be declared in `gen/apple/kirja-mobile_iOS/PrivacyInfo.xcprivacy`, or Apple refuses the upload.
+
 ## Commands
 
 Run these in `mobile/`. Building needs the [Tauri mobile prerequisites](https://v2.tauri.app/start/prerequisites/#configure-for-mobile-targets) and `rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim`.
@@ -28,5 +32,7 @@ npx playwright install chromium webkit && npm test   # when ui/ changes
 npm run tauri -- android dev
 npm run tauri -- ios dev "iPhone 17 Pro"
 ```
+
+A build you made yourself is signed with your own key, so the version from Google Play cannot update it. Uninstalling the old one deletes its receipts: first share every package, save and share the unfinished one too, and check on the computer that they all open.
 
 Android needs `ANDROID_HOME` and `NDK_HOME`. An iPhone build needs an Apple developer team in `APPLE_DEVELOPMENT_TEAM`; the simulator does not. Xcode 27 also needs `rustup component add llvm-tools`: without it, a release build fails with `Undefined symbols: _init_plugin_kirja_share`. After adding it, run `cargo clean -p tauri-plugin-kirja-share --release --target aarch64-apple-ios` once, or Cargo reuses the old result.

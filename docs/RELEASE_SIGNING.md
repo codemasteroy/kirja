@@ -1,6 +1,6 @@
 # Release Signing & Notarization Setup Guide
 
-[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS. Signing uses **GitHub Secrets & Variables** (Windows: variables of the `release` environment), and a release requires it on every platform: on a `v*` tag, missing credentials or any signing, notarization or verification error fails the workflow, and nothing is published. Only a manual run without credentials, for example in a fork, builds unsigned files. They stay as workflow artifacts and are never released.
+[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS, and the phone app Kirja Kuitti for Android and iOS. Signing uses **GitHub Secrets & Variables** (Windows: variables of the `release` environment), and a release requires it on every platform: on a `v*` tag, missing credentials or any signing, notarization or verification error fails the workflow, and nothing is published. Only a manual run without credentials, for example in a fork, builds unsigned files. They stay as workflow artifacts and are never released.
 
 ---
 
@@ -12,6 +12,8 @@
 | **Windows (x86_64)** | `kirja-windows-x86_64-setup.exe` (NSIS), `kirja-windows-x86_64.msi` (MSI) | `kirja-windows-x86_64.zip` |
 | **Linux (x86_64)** | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` |
 | **Linux signatures** | `kirja-linux-x86_64.deb.asc`, `kirja-linux-signing-key.asc` | `kirja-linux-x86_64.tar.gz.asc` |
+| **Android** | Kirja Kuitti for Google Play, not a file in the release | |
+| **iOS** | Kirja Kuitti in TestFlight, not a file in the release | |
 | **All platforms** | `SHA256SUMS.txt` | |
 
 ---
@@ -137,11 +139,97 @@ The public key attached to a release only proves something if users can compare 
 
 ---
 
+## 4. Android Signing & Google Play (Kirja Kuitti)
+
+The Android app is distributed only through Google Play. Two keys are involved:
+- **App signing key:** Google creates and keeps it, and signs the app that phones install (Play app signing, the default for new apps).
+- **Upload key:** kirja's own key. Google Play accepts only uploads signed with it. The first upload registers it.
+
+### Create the Upload Key
+Create it on your own machine, outside the repository:
+
+```bash
+keytool -genkeypair -storetype PKCS12 -keystore kirja-kuitti.p12 -alias kirja-kuitti \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Kirja Kuitti, O=Osuuskunta Vinde, C=FI"
+
+# The certificate's SHA-256 fingerprint
+keytool -list -v -keystore kirja-kuitti.p12 | grep SHA256:
+```
+
+Keep a backup of `kirja-kuitti.p12`, and its password in a password manager. If the key is lost or leaks, the account owner can ask for an upload key reset in Play Console. Installed apps are not affected.
+
+### Add to the `release` Environment
+Unlike repository secrets, environment secrets are available only to jobs on `main` and `v*` tags.
+
+| Name | Type | Value |
+|---|---|---|
+| `ANDROID_KEYSTORE` | Secret | Base64-encoded `kirja-kuitti.p12` |
+| `ANDROID_KEYSTORE_PASSWORD` | Secret | Its password |
+| `ANDROID_CERT_SHA256` | Variable | The fingerprint printed above, with colons |
+
+```bash
+openssl base64 -A -in kirja-kuitti.p12 | gh secret set ANDROID_KEYSTORE --env release
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release
+gh variable set ANDROID_CERT_SHA256 --env release
+```
+
+### What CI Does Automatically
+1. The `build-android` job compiles an unsigned app bundle (`.aab`) for 64-bit and 32-bit ARM.
+2. The `sign-android` job signs it on a fresh runner that compiles nothing. It then checks that the certificate matches `ANDROID_CERT_SHA256`, that the app has no network permission and that it is not a debug build.
+3. **On failure:** nothing is released. See [If a Release Fails](#if-a-release-fails).
+
+### Upload to Google Play
+CI does not upload to Google Play yet. After a release:
+1. Open the workflow run in **Actions** and download the artifact `android-signed`. It is kept for 30 days. Unzip it to get `kirja-kuitti.aab`.
+2. In [Play Console](https://play.google.com/console), create a release under **Test and release → Testing → Internal testing** and upload the file. Keep automatic protection off: it adds code that is not in this repository.
+
+Google Play accepts each version only once.
+
+---
+
+## 5. iOS Signing & TestFlight (Kirja Kuitti)
+
+The Developer ID certificate from section 1 is only for macOS. iPhone apps need their own certificate and a provisioning profile. Do these once, with the same Apple Developer account:
+
+1. [Identifiers](https://developer.apple.com/account/resources/identifiers/list): register the App ID `work.kirjanpito.kuitti` (explicit, no capabilities).
+2. [Certificates](https://developer.apple.com/account/resources/certificates/list): create an **Apple Distribution** certificate, and export it with its private key from Keychain Access as a password-protected `.p12` file.
+3. [Profiles](https://developer.apple.com/account/resources/profiles/list): create an **App Store Connect** distribution profile for `work.kirjanpito.kuitti` with that certificate, and download it.
+4. [App Store Connect → Apps](https://appstoreconnect.apple.com/apps): add a new iOS app named Kirja Kuitti with the bundle ID `work.kirjanpito.kuitti`. The bundle ID cannot be changed after the first upload.
+
+### Add to the `release` Environment
+
+| Secret | Value |
+|---|---|
+| `IOS_CERTIFICATE` | Base64-encoded `.p12` Apple Distribution certificate |
+| `IOS_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
+| `IOS_PROVISIONING_PROFILE` | Base64-encoded `.mobileprovision` file |
+
+```bash
+openssl base64 -A -in AppleDistribution.p12 | gh secret set IOS_CERTIFICATE --env release
+gh secret set IOS_CERTIFICATE_PASSWORD --env release
+openssl base64 -A -in KirjaKuitti.mobileprovision | gh secret set IOS_PROVISIONING_PROFILE --env release
+```
+
+The jobs also use `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` from section 1. The Apple ID method is not enough here.
+
+The certificate and the profile are valid for one year. Renew both and replace the secrets before they expire, or releases fail. Apps already installed from the App Store keep working.
+
+### What CI Does Automatically
+1. The `build-ios` job compiles an unsigned archive.
+2. The `sign-ios` job signs it on a fresh runner that compiles nothing, checks the signature, app ID and version, and lets App Store Connect validate the file. Nothing is uploaded yet.
+3. After the GitHub Release is published, `publish-testflight` uploads the app. This is the last step, because an uploaded build cannot be replaced.
+
+In App Store Connect, the build then appears in **TestFlight** once Apple has processed it. Members of the App Store Connect team can test it right away; other testers only after Apple's beta review. A TestFlight build works for 90 days. CI never submits the app to the App Store: a person does that in App Store Connect.
+
+---
+
 ## Testing Before a Tag Release
-1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to test macOS, Windows and Linux signing. Check in the log that no signing or notarization step was skipped: without credentials, a manual run also succeeds with unsigned files. The `release` job runs only on a tag, so this does not test its file list and Linux key fingerprint checks.
-2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, `tauri.conf.json` and a non-empty section in `CHANGELOG.md`.
+1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) on `main` to test signing on every platform. Check in the log that no signing or notarization step was skipped: without credentials, a manual run also succeeds with unsigned files. The `release` job runs only on a tag, so this does not test its file list and Linux key fingerprint checks, or the TestFlight upload.
+2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, both `tauri.conf.json` files and a non-empty section in `CHANGELOG.md`.
 
 ## If a Release Fails
-The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows binaries passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
+The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows, Android and iOS builds passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
+
+If only `publish-testflight` failed, the GitHub Release is already out. Check in App Store Connect that the build is not there, then choose **Re-run failed jobs** within seven days. App Store Connect accepts each version only once.
 
 Never run or re-run this workflow on a tag up to `v0.10.0`. Those tags contain the old workflow, which can replace the signed files of a published release with unsigned ones.

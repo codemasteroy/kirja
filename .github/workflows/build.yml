@@ -1,9 +1,12 @@
-name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS)
+name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS, Android, iOS)
 
 # A release never contains unsigned files. On a `v*` tag, missing signing credentials fail the
 # signing job; a signing or verification error fails it on every run. The `release` job needs
 # every job to succeed, so one failure publishes nothing. Only a manual run without credentials
 # (for example in a fork) builds unsigned files, as workflow artifacts that are never released.
+#
+# Jobs take files from each other by artifact ID, never by name: every job in a run can upload,
+# and replace, an artifact with any name.
 
 on:
   workflow_dispatch:
@@ -20,10 +23,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Verify Cargo.toml, tauri.conf.json, tag, and CHANGELOG.md
+        id: version
         env:
           GITHUB_REF: ${{ github.ref }}
           TAG_NAME: ${{ github.ref_name }}
@@ -44,10 +50,11 @@ jobs:
               print; exit
             }
           ' src-tauri/tauri.conf.json)"
-          echo "Cargo.toml=$cargo_ver, tauri.conf.json=$tauri_ver, ref=$GITHUB_REF"
+          mobile_ver="$(jq -r .version mobile/tauri.conf.json)"
+          echo "Cargo.toml=$cargo_ver, src-tauri=$tauri_ver, mobile=$mobile_ver, ref=$GITHUB_REF"
 
-          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" ]]; then
-            echo "::error::Version mismatch: Cargo.toml ($cargo_ver) != src-tauri/tauri.conf.json ($tauri_ver). Run ./scripts/release.sh first."
+          if [[ -z "$cargo_ver" || "$cargo_ver" != "$tauri_ver" || "$cargo_ver" != "$mobile_ver" ]]; then
+            echo "::error::Version mismatch: Cargo.toml ($cargo_ver), src-tauri/tauri.conf.json ($tauri_ver), mobile/tauri.conf.json ($mobile_ver). Run ./scripts/release.sh first."
             exit 1
           fi
 
@@ -68,12 +75,15 @@ jobs:
             fi
             echo "Verified tag ${TAG_NAME} matches Cargo.toml, tauri.conf.json, and CHANGELOG.md."
           fi
+          echo "version=$cargo_ver" >> "$GITHUB_OUTPUT"
 
   build-linux:
     needs: [verify-version]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -128,6 +138,7 @@ jobs:
           ls -lh dist/kirja-linux-x86_64.tar.gz dist/kirja-linux-x86_64.deb
 
       - name: Upload Linux release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-linux-x86_64
@@ -142,6 +153,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check Linux GPG signing secrets
         id: gpg_signing
@@ -164,7 +177,7 @@ jobs:
         if: steps.gpg_signing.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: kirja-linux-x86_64
+          artifact-ids: ${{ needs.build-linux.outputs.artifact-id }}
           path: dist
 
       - name: Sign & verify Linux release assets (detached GPG signatures)
@@ -214,6 +227,7 @@ jobs:
           done
 
       - name: Upload Linux signatures
+        id: upload
         if: steps.gpg_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -229,6 +243,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -249,8 +265,8 @@ jobs:
             Copy-Item target/release/WebView2Loader.dll unsigned/
           }
 
-      # Not named kirja-*: the release job publishes every kirja-* artifact.
       - name: Upload unsigned Windows binaries
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: windows-unsigned-binaries
@@ -269,6 +285,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -287,7 +305,7 @@ jobs:
       - name: Download unsigned Windows binaries
         uses: actions/download-artifact@v8
         with:
-          name: windows-unsigned-binaries
+          artifact-ids: ${{ needs.build-windows.outputs.artifact-id }}
           path: target/release
 
       - name: Check Azure Artifact Signing configuration
@@ -419,6 +437,7 @@ jobs:
           }
 
       - name: Upload Windows release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-windows-x86_64
@@ -432,6 +451,8 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -643,6 +664,7 @@ jobs:
           fi
 
       - name: Upload macOS release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-macos-arm64
@@ -650,11 +672,340 @@ jobs:
             dist/kirja-macos-arm64.dmg
             dist/kirja-macos-arm64.tar.gz
 
+  build-android:
+    needs: [verify-version]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install Android NDK
+        # Exact version. From 28 on, libraries fit devices with 16 KB memory pages.
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+
+      - name: Install Tauri CLI
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build unsigned app bundle
+        run: |
+          set -euo pipefail
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          npm run tauri -- android build --aab --target aarch64 armv7 --ci
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          cp gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab \
+            "$RUNNER_TEMP/unsigned/unsigned.aab"
+
+      - name: Upload unsigned app bundle
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unsigned
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/unsigned/unsigned.aab
+
+  # Fresh runner, as in sign-linux: nothing is checked out or compiled where the key is.
+  sign-android:
+    needs: [build-android]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check Android signing credentials
+        id: android_signing
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_CERT_SHA256" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            message="Android signing not configured (ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_CERT_SHA256)."
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::$message Releases must be signed."
+              exit 1
+            fi
+            echo "::notice::$message The Android app stays unsigned."
+          fi
+
+      - name: Download unsigned app bundle
+        if: steps.android_signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-android.outputs.artifact-id }}
+          path: dist
+
+      - name: Sign & verify app bundle for Google Play
+        if: steps.android_signing.outputs.enabled == 'true'
+        working-directory: dist
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/android.p12"
+          trap 'rm -f "$keystore"' EXIT
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE" | base64 --decode > "$keystore")
+
+          jarsigner -keystore "$keystore" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -digestalg SHA-256 -signedjar kirja-kuitti.aab unsigned.aab kirja-kuitti
+
+          # Without -strict: a self-signed certificate is normal for Android.
+          verified="$(jarsigner -verify kirja-kuitti.aab)"
+          if ! grep -q '^jar verified' <<< "$verified"; then
+            echo "$verified"
+            echo "::error::The signature of the app bundle is not valid."
+            exit 1
+          fi
+          # Google Play refuses a bundle signed with any other upload key.
+          actual="$(keytool -printcert -jarfile kirja-kuitti.aab | sed -n 's/.*SHA256: //p' | sort -u)"
+          expected="$(tr -d ' ' <<< "$ANDROID_CERT_SHA256" | tr 'a-f' 'A-F')"
+          echo "Upload certificate SHA-256: $actual"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::The app bundle is not signed with the key in ANDROID_CERT_SHA256."
+            exit 1
+          fi
+
+          # Manifests in a bundle are protobuf, where names are plain text.
+          unzip -p kirja-kuitti.aab '*/manifest/AndroidManifest.xml' > manifests.bin
+          if ! grep -aq "work.kirjanpito.kuitti" manifests.bin; then
+            echo "::error::The app bundle has no manifest for work.kirjanpito.kuitti."
+            exit 1
+          fi
+          if grep -aEq "android.permission.[A-Z_]*(INTERNET|LOCAL_NETWORK)" manifests.bin; then
+            echo "::error::The phone app must not have network access."
+            exit 1
+          fi
+          if grep -aq "debuggable" manifests.bin; then
+            echo "::error::The app bundle is a debug build."
+            exit 1
+          fi
+
+      # Not part of the GitHub release: only Google Play distributes the app.
+      - name: Upload signed app bundle
+        if: steps.android_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-signed
+          if-no-files-found: error
+          retention-days: 30
+          path: dist/kirja-kuitti.aab
+
+  build-ios:
+    needs: [verify-version]
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mobile
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+          components: llvm-tools # Links the share plugin with Xcode 27, see mobile/AGENTS.md.
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen libimobiledevice
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build unsigned archive
+        run: |
+          set -euo pipefail
+          npm run tauri -- ios build --target aarch64 --no-sign --archive-only --ci
+          # tar keeps the links and permissions that artifact uploads lose.
+          tar -C gen/apple/build -czf "$RUNNER_TEMP/kirja-kuitti.xcarchive.tar.gz" kirja-mobile_iOS.xcarchive
+
+      - name: Upload unsigned archive
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-unsigned
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/kirja-kuitti.xcarchive.tar.gz
+
+  sign-ios:
+    needs: [verify-version, build-ios]
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check iOS signing credentials
+        id: ios_signing
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [[ -n "$IOS_CERTIFICATE" && -n "$IOS_CERTIFICATE_PASSWORD" && -n "$IOS_PROVISIONING_PROFILE" &&
+                -n "$APPLE_API_KEY" && -n "$APPLE_API_ISSUER" && -n "$APPLE_API_KEY_P8" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            message="iOS signing not configured (IOS_CERTIFICATE, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8)."
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::$message Releases must be signed."
+              exit 1
+            fi
+            echo "::notice::$message The iPhone app stays unsigned."
+          fi
+
+      - name: Download unsigned archive
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-ios.outputs.artifact-id }}
+          path: ios
+
+      - name: Sign & verify IPA for the App Store
+        if: steps.ios_signing.outputs.enabled == 'true'
+        working-directory: ios
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          RELEASE_VERSION: ${{ needs.verify-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/ios-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          cleanup() {
+            security delete-keychain "$keychain" || true
+            rm -f "$RUNNER_TEMP/ios.p12" "$RUNNER_TEMP/ios.mobileprovision" "$profiles/${profile_uuid:-none}.mobileprovision"
+          }
+          trap cleanup EXIT
+
+          (
+            umask 077
+            printf '%s' "$IOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/ios.p12"
+            printf '%s' "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/ios.mobileprovision"
+          )
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/ios.p12" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          security cms -D -i "$RUNNER_TEMP/ios.mobileprovision" > profile.plist
+          profile_uuid="$(plutil -extract UUID raw profile.plist)"
+          team="$(plutil -extract TeamIdentifier.0 raw profile.plist)"
+          mkdir -p "$profiles"
+          cp "$RUNNER_TEMP/ios.mobileprovision" "$profiles/$profile_uuid.mobileprovision"
+
+          tar -xzf kirja-kuitti.xcarchive.tar.gz
+          plutil -create xml1 options.plist
+          plutil -insert method -string app-store-connect options.plist
+          plutil -insert destination -string export options.plist
+          plutil -insert signingStyle -string manual options.plist
+          plutil -insert signingCertificate -string "Apple Distribution" options.plist
+          plutil -insert teamID -string "$team" options.plist
+          plutil -insert manageAppVersionAndBuildNumber -bool false options.plist
+          plutil -insert provisioningProfiles -xml "<dict><key>work.kirjanpito.kuitti</key><string>$profile_uuid</string></dict>" options.plist
+          xcodebuild -exportArchive -archivePath kirja-mobile_iOS.xcarchive -exportOptionsPlist options.plist -exportPath export
+
+          mkdir check signed
+          ditto -x -k export/*.ipa check
+          app="$(find check/Payload -maxdepth 1 -name '*.app')"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - --xml "$app" > entitlements.plist
+          plutil -p entitlements.plist
+          if [[ "$(plutil -extract application-identifier raw entitlements.plist)" != "$team.work.kirjanpito.kuitti" ]]; then
+            echo "::error::The IPA has the wrong application identifier."
+            exit 1
+          fi
+          # The build job wrote these. iOS versions have no prerelease part.
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            actual="$(plutil -extract "$key" raw "$app/Info.plist")"
+            if [[ -z "$RELEASE_VERSION" || "$actual" != "${RELEASE_VERSION%%-*}" ]]; then
+              echo "::error::The IPA has $key $actual, but the release is ${RELEASE_VERSION:-unknown}."
+              exit 1
+            fi
+          done
+          cp export/*.ipa signed/kirja-kuitti.ipa
+
+      # Before anything is published: Apple checks the IPA as it would on upload.
+      - name: Validate IPA with App Store Connect
+        if: steps.ios_signing.outputs.enabled == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          trap 'rm -rf "$API_PRIVATE_KEYS_DIR"' EXIT
+          (
+            umask 077
+            mkdir -p "$API_PRIVATE_KEYS_DIR"
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 --decode
+            fi > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+          )
+          xcrun altool --validate-app ios/signed/kirja-kuitti.ipa \
+            --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"
+
+      - name: Upload signed IPA
+        id: upload
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-signed
+          if-no-files-found: error
+          retention-days: 7
+          path: ios/signed/kirja-kuitti.ipa
+
   release:
     name: Publish GitHub Release
     # No always(): the job is skipped unless every job in `needs` succeeded.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos]
+    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos, sign-android, sign-ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -665,7 +1016,11 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: kirja-*
+          artifact-ids: >-
+            ${{ needs.build-linux.outputs.artifact-id }},
+            ${{ needs.sign-linux.outputs.artifact-id }},
+            ${{ needs.sign-windows.outputs.artifact-id }},
+            ${{ needs.build-macos.outputs.artifact-id }}
           path: release-assets
           merge-multiple: true
 
@@ -748,3 +1103,40 @@ jobs:
               --title "$TAG_NAME" \
               "${extra_args[@]}"
           fi
+
+  # Last, because an uploaded build cannot be taken back or replaced. Testers get it through
+  # TestFlight; only a person can submit it to the App Store.
+  publish-testflight:
+    name: Upload to TestFlight
+    needs: [release, sign-ios]
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Download signed IPA
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.sign-ios.outputs.artifact-id }}
+          path: ios
+
+      - name: Upload to App Store Connect
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          trap 'rm -rf "$API_PRIVATE_KEYS_DIR"' EXIT
+          (
+            umask 077
+            mkdir -p "$API_PRIVATE_KEYS_DIR"
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "$APPLE_API_KEY_P8"
+            else
+              printf '%s' "$APPLE_API_KEY_P8" | base64 --decode
+            fi > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+          )
+          xcrun altool --upload-app -f ios/kirja-kuitti.ipa \
+            --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"

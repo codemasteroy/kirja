@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-24
+
+### Added
+- **Phone App in Releases:** Every release now also builds and signs the phone app Kirja Kuitti. The iPhone version is sent to TestFlight, Apple's service for testers. The Android version is built for Google Play, where it is uploaded by hand for now. Neither is a file in the GitHub release. A release is published only when both phone apps are signed and verified, like the desktop files. `docs/RELEASE_SIGNING.md` explains how to set up the keys. Each release job takes files only from the job that is meant to produce them, so another build job cannot replace them.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

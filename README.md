@@ -238,7 +238,7 @@ Review drafts proposed by an AI assistant or saved earlier, with notes, live val
 
 ![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
-The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not in the app stores yet and has to be built from source.
+The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Neither is publicly available in the stores yet.
 
 #### Invoicing and receivables (*Laskutus*, `F9`)
 Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:
