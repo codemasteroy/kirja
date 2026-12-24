@@ -425,6 +425,58 @@ mod tests {
     }
 
     #[test]
+    fn previous_result_is_never_booked_to_share_capital_by_default() {
+        let (mut store, fy_id) = test_ledger();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 4, 14).unwrap(),
+                description: "Myynti".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("1000.00")),
+                    VoucherLineDraft::credit("3000", dec("1000.00")),
+                ],
+            })
+            .unwrap();
+        let set_active = |store: &LedgerStore, code: &str, active: bool| {
+            let mut acc = store
+                .list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.code == code)
+                .unwrap();
+            acc.is_active = active;
+            store.upsert_account(&acc).unwrap();
+        };
+        let default = |store: &LedgerStore| store.default_retained_earnings_account().unwrap();
+
+        assert_eq!(default(&store).as_deref(), Some("2280"));
+        // 2250 is the SVOP fund in this chart, so it is skipped.
+        set_active(&store, "2280", false);
+        assert_eq!(default(&store).as_deref(), Some("2370"));
+        set_active(&store, "2370", false);
+        assert_eq!(default(&store), None);
+
+        let params = |account: Option<&str>| OpenNewFiscalYearParams {
+            name: "Tilikausi 2027".into(),
+            start_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            carry_forward_from_fy_id: Some(fy_id.clone()),
+            retained_earnings_account: account.map(Into::into),
+        };
+        let err = store.open_new_fiscal_year(params(None)).unwrap_err();
+        assert!(matches!(err, StorageError::NoRetainedEarningsAccount));
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+
+        // Any account the user names is accepted.
+        let opened = store.open_new_fiscal_year(params(Some("2001"))).unwrap();
+        assert_eq!(opened.retained_earnings_account.unwrap().code, "2001");
+    }
+
+    #[test]
     fn overlapping_fiscal_years_are_refused_and_reported() {
         let (mut store, _) = test_ledger();
         let existing = store.list_fiscal_years().unwrap().remove(0);

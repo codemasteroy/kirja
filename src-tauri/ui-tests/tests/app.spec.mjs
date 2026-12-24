@@ -49,6 +49,51 @@ test.describe("keyboard navigation", () => {
   });
 });
 
+test.describe("new fiscal year", () => {
+  const openDialog = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F7");
+    await page.locator("#btn-audit-new-fy").click();
+    await expect(page.locator("#new-fy-dialog")).toBeVisible();
+  };
+
+  test("preselects the known account and names it in the result", async ({ app }) => {
+    const { page } = app;
+    await openDialog(app);
+    await expect(page.locator("#nfy-re-account")).toHaveValue("2280");
+    await page.locator("#new-fy-form button[type=submit]").click();
+    await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
+  });
+
+  test.describe("without a known retained earnings account", () => {
+    test.use({ backend: { snapshot: { default_retained_earnings_account: null } } });
+    test("requires a choice before anything is sent", async ({ app }) => {
+      const { page } = app;
+      await openDialog(app);
+      await expect(page.locator("#nfy-re-account")).toHaveValue("");
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#new-fy-dialog")).toBeVisible();
+      expect(await app.calls("start_new_fiscal_year")).toHaveLength(0);
+
+      await page.locator("#nfy-re-account").selectOption("2001");
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#new-fy-dialog")).toBeHidden();
+      const [{ args }] = await app.calls("start_new_fiscal_year");
+      expect(args.req.retained_earnings_account).toBe("2001");
+    });
+
+    test("needs no account when balances are not carried forward", async ({ app }) => {
+      const { page } = app;
+      await openDialog(app);
+      await page.locator("#nfy-carry").uncheck();
+      await page.locator("#new-fy-form button[type=submit]").click();
+      await expect(page.locator("#new-fy-dialog")).toBeHidden();
+      const [{ args }] = await app.calls("start_new_fiscal_year");
+      expect(args.req.retained_earnings_account).toBeNull();
+    });
+  });
+});
+
 test.describe("receipt packages", () => {
   test.describe("when some fail", () => {
     test.use({

@@ -264,6 +264,7 @@ pub struct LedgerSnapshot {
     pub default_receivable_account: Option<String>,
     pub default_sales_account: Option<String>,
     pub default_bank_account: Option<String>,
+    pub default_retained_earnings_account: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -279,6 +280,7 @@ pub struct StartFiscalYearRequest {
 pub struct StartFiscalYearResponse {
     pub snapshot: LedgerSnapshot,
     pub opening_voucher: Option<Voucher>,
+    pub retained_earnings_account: Option<Account>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -712,6 +714,9 @@ fn build_snapshot(
     let default_receivable_account = store.default_receivable_account().ok();
     let default_sales_account = store.default_sales_account().ok();
     let default_bank_account = store.default_bank_account().ok();
+    let default_retained_earnings_account = store
+        .default_retained_earnings_account()
+        .map_err(|e| e.to_string())?;
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -734,6 +739,7 @@ fn build_snapshot(
         default_receivable_account,
         default_sales_account,
         default_bank_account,
+        default_retained_earnings_account,
     })
 }
 
@@ -853,6 +859,7 @@ fn start_new_fiscal_year(
     Ok(StartFiscalYearResponse {
         snapshot,
         opening_voucher: opened.opening_voucher,
+        retained_earnings_account: opened.retained_earnings_account,
     })
 }
 

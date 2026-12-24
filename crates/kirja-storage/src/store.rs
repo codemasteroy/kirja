@@ -49,9 +49,8 @@ pub struct OpenNewFiscalYearParams {
     /// Optional previous fiscal year ID whose closing balance sheet & net result will be carried forward.
     pub carry_forward_from_fy_id: Option<String>,
     /// Optional equity account code to receive the previous fiscal year's net profit/loss.
-    /// When `None`, selects the first active, postable (non-heading) equity account among
-    /// `2280`, `2250`, `2370` and `2010`, then one whose name suggests retained earnings,
-    /// then any active postable equity account. Heading accounts are never selected.
+    /// When `None`, uses [`LedgerStore::default_retained_earnings_account`] and fails with
+    /// [`StorageError::NoRetainedEarningsAccount`] if there is a result to carry but no such account.
     pub retained_earnings_account: Option<String>,
 }
 
@@ -70,6 +69,8 @@ pub enum CaptureImportOutcome {
 pub struct OpenedFiscalYear {
     pub fiscal_year: FiscalYear,
     pub opening_voucher: Option<Voucher>,
+    /// Account that received the previous year's profit or loss, if there was one to carry.
+    pub retained_earnings_account: Option<Account>,
 }
 
 /// Result of finalizing a draft invoice into an immutable issued invoice.
@@ -1069,6 +1070,7 @@ impl LedgerStore {
 
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
         let mut source_fy_name: Option<String> = None;
+        let mut retained_earnings_account: Option<Account> = None;
 
         if let Some(ref prev_fy_id) = params.carry_forward_from_fy_id {
             let prev_fy = self.get_fiscal_year(prev_fy_id)?;
@@ -1119,18 +1121,19 @@ impl LedgerStore {
             }
 
             if !prior_net_profit.is_zero() {
-                let re_code = resolve_retained_earnings_account(
+                let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
                     params.retained_earnings_account.as_deref(),
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
-                    kirja_core::VoucherLineDraft::credit(&re_code, prior_net_profit)
+                    kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
                         .with_description("Edellisen tilikauden voitto")
                 } else {
-                    kirja_core::VoucherLineDraft::debit(&re_code, prior_net_profit.abs())
+                    kirja_core::VoucherLineDraft::debit(&re_acc.code, prior_net_profit.abs())
                         .with_description("Edellisen tilikauden tappio")
                 };
                 opening_lines.push(line);
+                retained_earnings_account = Some(re_acc);
             }
         }
 
@@ -1161,6 +1164,7 @@ impl LedgerStore {
         Ok(OpenedFiscalYear {
             fiscal_year: new_fy,
             opening_voucher,
+            retained_earnings_account,
         })
     }
 
@@ -2991,6 +2995,13 @@ impl LedgerStore {
             .ok_or_else(|| StorageError::NotFound("no active asset account found".into()))
     }
 
+    /// Account for the previous year's result when a new fiscal year carries balances forward:
+    /// `2280`, `2250`, `2370` or `2010`, then one whose name suggests retained earnings.
+    /// `None` when no account clearly fits, so the user must choose one.
+    pub fn default_retained_earnings_account(&self) -> Result<Option<String>, StorageError> {
+        Ok(find_retained_earnings_account(&self.list_accounts()?).map(|a| a.code.clone()))
+    }
+
     /// Pick a sensible default sales revenue account (`3000` -> `3010` -> first active revenue account).
     pub fn default_sales_account(&self) -> Result<String, StorageError> {
         let accounts = self.list_accounts()?;
@@ -4619,51 +4630,52 @@ fn insert_staged_lines_in_tx(
 fn resolve_retained_earnings_account(
     accounts: &[Account],
     explicit: Option<&str>,
-) -> Result<String, StorageError> {
+) -> Result<Account, StorageError> {
     if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let acc = accounts
+        return accounts
             .iter()
             .find(|a| a.code == code && !a.is_heading && a.is_active)
-            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()))?;
-        return Ok(acc.code.clone());
+            .cloned()
+            .ok_or_else(|| DomainError::UnknownAccount(code.to_string()).into());
     }
+    find_retained_earnings_account(accounts)
+        .cloned()
+        .ok_or(StorageError::NoRetainedEarningsAccount)
+}
+
+/// The account that clearly holds retained earnings, or `None`. Never guesses: a result booked
+/// to share capital or a fund would be a wrong entry in an immutable voucher.
+fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> {
+    // The same code can mean something else in another chart (2250 is the SVOP fund in
+    // Liikekirjuri), so the name rules out capital and funds even for the known codes.
+    const NOT_RETAINED_EARNINGS: [&str; 5] = [
+        "osakepääoma",
+        "osuuspääoma",
+        "peruspääoma",
+        "rahasto",
+        "share capital",
+    ];
+    let candidates: Vec<(&Account, String)> = accounts
+        .iter()
+        .filter(|a| !a.is_heading && a.is_active && a.account_type == AccountType::Equity)
+        .map(|a| (a, a.name.to_lowercase()))
+        .filter(|(_, name)| !NOT_RETAINED_EARNINGS.iter().any(|w| name.contains(w)))
+        .collect();
 
     // Standard Finnish retained earnings account codes in priority order:
-    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio / SVOP/Retained earnings), 2010 (Yhdistys)
-    for preferred in ["2280", "2250", "2370", "2010"] {
-        if let Some(acc) = accounts.iter().find(|a| {
-            a.code == preferred
-                && !a.is_heading
-                && a.is_active
-                && a.account_type == AccountType::Equity
-        }) {
-            return Ok(acc.code.clone());
-        }
-    }
-
-    // Name-based match for custom charts
-    if let Some(acc) = accounts.iter().find(|a| {
-        !a.is_heading && a.is_active && a.account_type == AccountType::Equity && {
-            let low = a.name.to_ascii_lowercase();
-            low.contains("edellisten")
-                || low.contains("retained")
-                || low.contains("ylijäämä")
-                || low.contains("voitto")
-        }
-    }) {
-        return Ok(acc.code.clone());
-    }
-
-    // Fallback to any active postable equity account
-    accounts
+    // 2280 (Liikekirjuri / Asunto-Oy / Vuokraustoiminta), 2250 (Tappio), 2010 (Yhdistys)
+    ["2280", "2250", "2370", "2010"]
         .iter()
-        .find(|a| !a.is_heading && a.is_active && a.account_type == AccountType::Equity)
-        .map(|a| a.code.clone())
-        .ok_or_else(|| {
-            StorageError::NotFound(
-                "no active equity account found for retained earnings carry-forward".into(),
-            )
+        .find_map(|code| candidates.iter().find(|(a, _)| a.code == *code))
+        .or_else(|| {
+            // Name-based match for custom charts
+            candidates.iter().find(|(_, name)| {
+                ["edellisten", "retained", "ylijäämä", "voitto"]
+                    .iter()
+                    .any(|w| name.contains(w))
+            })
         })
+        .map(|(a, _)| *a)
 }
 
 fn parse_date(s: &str) -> Result<NaiveDate, StorageError> {

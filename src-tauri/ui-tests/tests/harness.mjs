@@ -24,6 +24,7 @@ const MIME = {
 
 /** Runs in the page before app.js. `snapshot` is the fixture, `opts` per-test overrides. */
 function installFakeTauri({ snapshot, opts }) {
+  Object.assign(snapshot, opts.snapshot);
   const state = {
     snapshot,
     calls: [],
@@ -40,6 +41,13 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(state.snapshot);
     },
     select_fiscal_year: () => clone(state.snapshot),
+    start_new_fiscal_year: ({ req }) => ({
+      snapshot: clone(state.snapshot),
+      opening_voucher: { series_code: "MU", voucher_number: 1 },
+      retained_earnings_account: clone(
+        state.snapshot.accounts.find((a) => a.code === req.retained_earnings_account) ?? null,
+      ),
+    }),
     get_app_info: () => ({
       version: "0.0.0-test",
       schema_version: 1,

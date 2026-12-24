@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-24
+
+### Fixed
+- **Previous Year's Result Booked to Share Capital:** When a new fiscal year carried balances forward and the chart of accounts had no retained earnings account, kirja booked the previous year's result to the first equity account, often share capital, without saying so. This was easy to hit after a Tappio import. kirja now never picks share capital or a fund by itself. If it finds no retained earnings account, `kirja new-period` asks for `--retained-earnings`, and the desktop app requires a choice in the **Voitto/tappio -tili** list. The result message names the account that was used.
+
 ## [0.11.1] - 2026-12-24
 
 ### Fixed

@@ -1583,3 +1583,48 @@ fn cli_refuses_overlapping_fiscal_years() {
     let (ok, _, err) = run(&["check", db]);
     assert!(ok, "{err}");
 }
+
+#[test]
+fn cli_new_period_asks_for_the_retained_earnings_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("b.kirja");
+    let db = db.to_str().unwrap();
+    let tlk = dir.path().join("example.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank") (equity "2001" "Share capital") (income "3000" "Sales"))
+  ((document 1 (date 2025 3 3) "Share capital" (entry "1910" (money 250000)) (entry "2001" (money -250000)))
+   (document 2 (date 2025 4 14) "Invoice 1" (entry "1910" (money 100000)) (entry "3000" (money -100000))))))"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, _, err) = run(&[
+        "import-tlk",
+        db,
+        "--input",
+        tlk.to_str().unwrap(),
+        "--create",
+    ]);
+    assert!(ok, "{err}");
+
+    let mut args = vec!["new-period", db, "--name", "2026"];
+    args.extend(["--start", "2026-01-01", "--end", "2026-12-31"]);
+    let (ok, _, err) = run(&args);
+    assert!(!ok);
+    assert!(err.contains("--retained-earnings"), "{err}");
+
+    // The refused command left no year behind, so the same dates still work.
+    args.extend(["--retained-earnings", "2001"]);
+    let (ok, out, err) = run(&args);
+    assert!(ok, "{err}");
+    assert!(out.contains("2001 Share capital"), "{out}");
+}
