@@ -5,7 +5,6 @@ const $ = (id) => document.getElementById(id);
 
 /** Long side of a stored photo. Small print stays legible and a page takes about 1 MB. */
 const MAX_PHOTO_SIDE = 2600;
-const DETAILS_KEY = "kirja-kuitti-details";
 
 /** Build an element. Text always goes in as text, never as HTML. */
 function el(tag, props = {}, ...children) {
@@ -156,25 +155,51 @@ function details() {
   return Object.fromEntries(new FormData($("details")));
 }
 
-function restoreDetails() {
+let detailsTimer = null;
+let detailsWritten = Promise.resolve();
+
+/**
+ * Write the details to the phone now, since Android may close the app at any time. Writes go
+ * one after another, so that an old one never lands on top of a new one or in the next purchase.
+ */
+function storeDetails(values = details()) {
+  clearTimeout(detailsTimer);
+  detailsTimer = null;
+  detailsWritten = detailsWritten
+    .catch(() => {}) // Reported by the call that made it.
+    .then(() => invoke("save_draft_details", { details: values }));
+  return detailsWritten;
+}
+
+function storeDetailsInBackground() {
+  storeDetails().catch((e) => toast(String(e), true));
+}
+
+async function restoreDetails() {
   try {
-    const saved = JSON.parse(localStorage.getItem(DETAILS_KEY)) || {};
-    for (const [name, value] of Object.entries(saved)) {
-      const field = $("details").elements.namedItem(name);
-      if (field) field.value = value;
+    for (const [name, value] of Object.entries(await invoke("draft_details"))) {
+      $("details").elements.namedItem(name).value = value;
     }
-  } catch {
-    // Nothing usable was saved.
+  } finally {
+    $("details-fields").disabled = false;
   }
 }
 
 async function save() {
-  await invoke("save_package", {
-    details: details(),
-    utcOffsetMinutes: -new Date().getTimezoneOffset(),
-  });
-  localStorage.removeItem(DETAILS_KEY);
-  $("details").reset();
+  // Read before disabling: a disabled field is left out of the form data.
+  const values = details();
+  // Whatever was typed while saving would end up in neither package.
+  $("details-fields").disabled = true;
+  try {
+    await storeDetails(values);
+    await invoke("save_package", {
+      details: values,
+      utcOffsetMinutes: -new Date().getTimezoneOffset(),
+    });
+    $("details").reset();
+  } finally {
+    $("details-fields").disabled = false;
+  }
   document.activeElement?.blur();
   await renderReceipts(await invoke("draft_receipts"));
   await loadPackages();
@@ -190,7 +215,11 @@ function formatDate(iso) {
 }
 
 async function share(ids) {
-  if (await invoke("share_packages", { ids })) await loadPackages();
+  try {
+    await invoke("share_packages", { ids });
+  } finally {
+    await loadPackages(); // Some may have been marked as shared even if one failed.
+  }
 }
 
 async function loadPackages() {
@@ -238,15 +267,19 @@ $("tab-packages").addEventListener("click", () => show("packages"));
 $("input-camera").addEventListener("change", (e) => addFiles(e.target));
 $("input-files").addEventListener("change", (e) => addFiles(e.target));
 $("details").addEventListener("input", () => {
-  localStorage.setItem(DETAILS_KEY, JSON.stringify(details()));
+  clearTimeout(detailsTimer);
+  detailsTimer = setTimeout(storeDetailsInBackground, 300);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && detailsTimer !== null) storeDetailsInBackground();
 });
 $("details").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!$("btn-save").disabled) run(save);
 });
 
-restoreDetails();
 run(async () => {
+  await restoreDetails();
   await renderReceipts(await invoke("draft_receipts"));
   await loadPackages();
 });

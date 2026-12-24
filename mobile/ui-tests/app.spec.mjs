@@ -12,17 +12,21 @@ const photo = { name: "IMG_1.png", mimeType: "image/png", buffer: PNG };
 const pdf = { name: "lasku <b>.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 x") };
 
 /** The app in a page whose backend keeps everything in memory. */
-async function open(page, { packages = [], chooseTarget = true, saveError = null } = {}) {
+async function open(page, { packages = [], chooseTarget = true, saveError = null, shareError = null } = {}) {
   await page.route("http://kuitti.test/**", (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     return route.fulfill({ path: path.join(UI, name) });
   });
-  await page.addInitScript(({ packages, chooseTarget, saveError }) => {
+  await page.addInitScript(({ packages, chooseTarget, saveError, shareError }) => {
     const state = { receipts: [], nextId: 1, packages, calls: [] };
     window.backend = state;
     const list = () => state.receipts.map(({ content, ...r }) => r);
+    // Unlike the rest, the details survive a reload, as they do on the phone's disk.
+    const noDetails = { date: "", amount: "", description: "", note: "" };
     const commands = {
       draft_receipts: list,
+      draft_details: () => JSON.parse(localStorage.getItem("details")) || noDetails,
+      save_draft_details({ details }) { localStorage.setItem("details", JSON.stringify(details)); },
       add_draft_receipt({ filename, content }) {
         const mime_type = atob(content).startsWith("%PDF") ? "application/pdf" : "image/jpeg";
         state.receipts.push({ id: state.nextId++, filename, mime_type, content });
@@ -40,20 +44,23 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
           description: details.description || null, receipt_count: state.receipts.length, shared: false,
         });
         state.receipts = [];
+        localStorage.removeItem("details");
         return "new";
       },
       packages: () => ({ packages: state.packages, unreadable: 0 }),
       share_packages({ ids }) {
         if (chooseTarget) state.packages.filter((p) => ids.includes(p.id)).forEach((p) => { p.shared = true; });
+        if (shareError) throw shareError;
         return chooseTarget;
       },
       delete_package({ id }) { state.packages = state.packages.filter((p) => p.id !== id); },
     };
     window.__TAURI__ = { core: { async invoke(name, args) {
       state.calls.push({ name, args });
+      await state.hold?.[name];
       return structuredClone(commands[name](args));
     } } };
-  }, { packages, chooseTarget, saveError });
+  }, { packages, chooseTarget, saveError, shareError });
   await page.goto("/");
 }
 
@@ -103,6 +110,41 @@ test("typed details survive a restart and a refused save", async ({ page }) => {
   await expect(page.getByLabel("Summa, €")).toHaveValue("abc");
 });
 
+test("typed details are stored without saving", async ({ page }) => {
+  await open(page);
+  await page.getByLabel("Selite").fill("Kahvi");
+  await expect.poll(() => calls(page, "save_draft_details")).toHaveLength(1);
+  await page.reload();
+  await expect(page.getByLabel("Selite")).toHaveValue("Kahvi");
+});
+
+test("a slow save takes no edits and leaves nothing for the next purchase", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.evaluate(() => {
+    window.backend.hold = {
+      save_draft_details: new Promise((r) => { window.releaseDetails = r; }),
+      save_package: new Promise((r) => { window.releaseSave = r; }),
+    };
+  });
+  const description = page.getByLabel("Selite");
+  await description.fill("Kahvi");
+  await expect.poll(() => calls(page, "save_draft_details")).toHaveLength(1);
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(description).toBeDisabled();
+  // The package waits until the details written before it are on disk.
+  expect(await calls(page, "save_package")).toEqual([]);
+  await page.evaluate(() => window.releaseDetails());
+  await expect.poll(() => calls(page, "save_package")).toHaveLength(1);
+  await expect(description).toBeDisabled();
+  await page.evaluate(() => window.releaseSave());
+  await expect(page.locator("#packages li")).toContainText("Kahvi");
+  await page.reload();
+  await expect(description).toBeEnabled();
+  await expect(description).toHaveValue("");
+});
+
 test("a file that is not an image is refused", async ({ page }) => {
   await open(page);
   await page.locator("#input-files").setInputFiles({ name: "a.jpg", mimeType: "image/jpeg", buffer: Buffer.from("no") });
@@ -137,6 +179,14 @@ test("sharing all sends only the packages not shared yet", async ({ page }) => {
   await page.getByRole("button", { name: "Jaa kaikki jakamattomat (2)" }).click();
   await expect(page.locator("#unshared-count")).toBeHidden();
   expect(await calls(page, "share_packages")).toEqual([{ ids: ["a", "c"] }]);
+});
+
+test("the list shows what was shared even if an error followed", async ({ page }) => {
+  await open(page, { packages: [pkg("a")], shareError: "Levy on täynnä." });
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  await page.getByRole("button", { name: "Jaa", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Levy on täynnä.");
+  await expect(page.locator("#packages li")).toContainText("Jaettu");
 });
 
 test("closing the share sheet leaves the package unshared", async ({ page }) => {

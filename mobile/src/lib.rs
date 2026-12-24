@@ -30,6 +30,16 @@ fn draft_receipts(state: State<AppState>) -> Result<Vec<DraftReceipt>, String> {
     state.store().draft_receipts()
 }
 
+#[tauri::command(async)]
+fn draft_details(state: State<AppState>) -> Result<Details, String> {
+    state.store().draft_details()
+}
+
+#[tauri::command(async)]
+fn save_draft_details(state: State<AppState>, details: Details) -> Result<(), String> {
+    state.store().save_draft_details(&details)
+}
+
 /// `content` is Base64: Android passes command arguments as JSON, where raw bytes would become
 /// an array of numbers.
 #[tauri::command(async)]
@@ -47,14 +57,19 @@ fn add_draft_receipt(
 }
 
 #[tauri::command(async)]
-fn draft_receipt_content(state: State<AppState>, id: u32) -> Result<String, String> {
+fn draft_receipt_content(state: State<AppState>, id: u64) -> Result<String, String> {
     Ok(STANDARD.encode(state.store().draft_receipt_content(id)?))
 }
 
 #[tauri::command(async)]
-fn remove_draft_receipt(state: State<AppState>, id: u32) -> Result<Vec<DraftReceipt>, String> {
+fn remove_draft_receipt<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: u64,
+) -> Result<Vec<DraftReceipt>, String> {
     let store = state.store();
     store.remove_draft_receipt(id)?;
+    remove_camera_files(&app);
     store.draft_receipts()
 }
 
@@ -128,6 +143,8 @@ fn remove_camera_files<R: Runtime>(app: &AppHandle<R>) {
 fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
         draft_receipts,
+        draft_details,
+        save_draft_details,
         add_draft_receipt,
         draft_receipt_content,
         remove_draft_receipt,
@@ -145,9 +162,9 @@ pub fn run() {
         .setup(|app| {
             let store = Store::open(&app.path().app_data_dir()?)?;
             app.manage(AppState(Mutex::new(store)));
-            // Copies made for earlier shares. The receiving apps have read them by now.
+            remove_camera_files(app.handle());
             if let Ok(dir) = share_dir(app.handle()) {
-                let _ = fs::remove_dir_all(dir);
+                store::remove_old_exports(&dir);
             }
             Ok(())
         })

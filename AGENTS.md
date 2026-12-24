@@ -104,7 +104,7 @@ Each PR carries its own version bump, so no separate release PR is needed. Befor
 
 1. Describe the change under `## [Unreleased]` in `CHANGELOG.md`. The script refuses an empty section.
 2. Run `./scripts/release.sh <patch|minor> --prepare-only`: `patch` for fixes, docs and CI, `minor` for new features. Ask the user before a `major` bump.
-3. Run the commands in section 3, then commit the changed `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock` and `src-tauri/tauri.conf.json` with the rest of the PR.
+3. Run the commands in section 3, then commit the changed `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, `src-tauri/tauri.conf.json` and `mobile/tauri.conf.json` with the rest of the PR.
 
 Run the script once per PR. For later changes on the same branch, edit the new version's changelog section by hand. If another PR has taken the version in the meantime, rebase and move to the next one.
 

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! draft/id                 id of the package being saved, removed when the draft is empty
-//! draft/0001_name.jpg      its receipts, in order
+//! draft/details.json       what the user has typed so far
+//! draft/<number>_name.jpg  its receipts, in order
 //! packages/<id>.kuitti     finished packages
 //! packages/<id>.shared     empty; the package has been shared at least once
 //! ```
@@ -14,8 +15,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use kirja_capture::{
     Capture, CaptureError, CapturedReceipt, FILE_EXTENSION, MAX_DESCRIPTION_CHARS, MAX_NOTE_CHARS,
     MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// What the user typed, exactly as typed.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Details {
     pub date: String,
@@ -36,7 +38,7 @@ pub struct Details {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DraftReceipt {
-    pub id: u32,
+    pub id: u64,
     pub filename: String,
     pub mime_type: String,
 }
@@ -75,6 +77,7 @@ impl Store {
         };
         fs::create_dir_all(&store.draft).map_err(io_error)?;
         fs::create_dir_all(&store.packages).map_err(io_error)?;
+        sync_dir(dir).map_err(io_error)?;
         Ok(store)
     }
 
@@ -88,9 +91,9 @@ impl Store {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .and_then(|n| n.split_once('_'))
-                .and_then(|(id, name)| Some((id.parse::<u32>().ok()?, name.to_string())))
+                .and_then(|(id, name)| Some((id.parse::<u64>().ok()?, name.to_string())))
             else {
-                continue; // `id`, or a file whose writing was interrupted
+                continue; // `id`, `details.json`, or a file whose writing was interrupted
             };
             let mime_type = kirja_core::ReceiptMimeType::from_filename(&filename)
                 .map_err(|e| message(e.into()))?
@@ -126,20 +129,38 @@ impl Store {
         if total > MAX_TOTAL_RECEIPT_BYTES as u64 {
             return Err(message(CaptureError::TooLarge));
         }
-        let id = files.last().map_or(1, |(r, _)| r.id + 1);
-        let name = format!("{id:04}_{}", receipt.filename());
+        // From the clock, so that a removed receipt's id is not given to another one: the page
+        // could still ask to remove the old one.
+        let now = Utc::now().timestamp_millis().unsigned_abs();
+        let id = files.last().map_or(now, |(r, _)| now.max(r.id + 1));
+        let name = format!("{id}_{}", receipt.filename());
         write_atomically(&self.draft.join(name), receipt.content())
     }
 
-    pub fn draft_receipt_content(&self, id: u32) -> Result<Vec<u8>> {
+    pub fn draft_details(&self) -> Result<Details> {
+        self.clear_saved_draft()?;
+        match fs::read(self.draft.join("details.json")) {
+            Ok(json) => Ok(serde_json::from_slice(&json).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Details::default()),
+            Err(e) => Err(io_error(e)),
+        }
+    }
+
+    pub fn save_draft_details(&self, details: &Details) -> Result<()> {
+        self.clear_saved_draft()?;
+        let json = serde_json::to_vec(details).map_err(|e| e.to_string())?;
+        write_atomically(&self.draft.join("details.json"), &json)
+    }
+
+    pub fn draft_receipt_content(&self, id: u64) -> Result<Vec<u8>> {
         fs::read(self.draft_file(id)?).map_err(io_error)
     }
 
-    pub fn remove_draft_receipt(&self, id: u32) -> Result<()> {
+    pub fn remove_draft_receipt(&self, id: u64) -> Result<()> {
         fs::remove_file(self.draft_file(id)?).map_err(io_error)
     }
 
-    fn draft_file(&self, id: u32) -> Result<PathBuf> {
+    fn draft_file(&self, id: u64) -> Result<PathBuf> {
         self.draft_files()?
             .into_iter()
             .find(|(r, _)| r.id == id)
@@ -211,6 +232,7 @@ impl Store {
                 fs::remove_file(path).map_err(io_error)?;
             }
         }
+        sync_dir(&self.draft).map_err(io_error)?;
         fs::remove_file(id_file).map_err(io_error)
     }
 
@@ -265,9 +287,15 @@ impl Store {
             .collect()
     }
 
+    /// One failure doesn't keep the other packages from being marked.
     pub fn mark_shared(&self, ids: &[Uuid]) -> Result<()> {
-        ids.iter()
-            .try_for_each(|id| fs::write(self.shared_marker(*id), b"").map_err(io_error))
+        let mut result = Ok(());
+        for id in ids {
+            if let Err(e) = fs::write(self.shared_marker(*id), b"") {
+                result = Err(io_error(e));
+            }
+        }
+        result
     }
 
     pub fn delete_package(&self, id: Uuid) -> Result<()> {
@@ -287,16 +315,41 @@ impl Store {
     }
 }
 
-/// Never leaves half a receipt behind under its real name.
+/// Delete the copies made for shares more than a day ago. Newer ones may still be in use: a
+/// mail app can read the file only when the message is sent.
+pub fn remove_old_exports(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| t.elapsed().unwrap_or_default());
+        if age.is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Never leaves half a receipt behind under its real name. Once this returns, the file is
+/// still there after a power cut.
 fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
     let tmp = path.with_file_name("incomplete.tmp");
     let write = || -> io::Result<()> {
         let mut file = fs::File::create(&tmp)?;
         io::Write::write_all(&mut file, content)?;
         file.sync_all()?;
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        path.parent().map_or(Ok(()), sync_dir)
     };
     write().map_err(io_error)
+}
+
+/// A new or renamed file survives a power cut only when its directory is on disk as well.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    // Windows, where only the tests run, cannot open a directory as a file.
+    if cfg!(unix) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Pasted text may contain tabs and invisible characters, which the format refuses.
@@ -405,7 +458,10 @@ mod tests {
         store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
         store.add_draft_receipt("b.jpg", JPEG.to_vec()).unwrap();
         store.add_draft_receipt("c.jpg", JPEG.to_vec()).unwrap();
-        store.remove_draft_receipt(2).unwrap();
+        let ids =
+            |s: &Store| -> Vec<u64> { s.draft_receipts().unwrap().iter().map(|r| r.id).collect() };
+        let [a, b, c] = ids(&store)[..] else { panic!() };
+        store.remove_draft_receipt(b).unwrap();
         for amount in ["abc", "0", "-5", "1e5"] {
             let details = Details {
                 amount: amount.into(),
@@ -414,13 +470,56 @@ mod tests {
             assert_eq!(store.save_package(&details, now()).unwrap_err(), BAD_AMOUNT);
         }
         let reopened = Store::open(dir.path()).unwrap();
-        let ids: Vec<_> = reopened
-            .draft_receipts()
+        assert_eq!(ids(&reopened), [a, c]);
+    }
+
+    #[test]
+    fn a_removed_receipts_id_is_not_given_to_another() {
+        let (_dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let old = store.draft_receipts().unwrap()[0].id;
+        store.remove_draft_receipt(old).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        store.add_draft_receipt("b.jpg", JPEG.to_vec()).unwrap();
+        assert!(store.remove_draft_receipt(old).is_err());
+        assert_eq!(store.draft_receipts().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn typed_details_belong_to_one_purchase() {
+        let (dir, store) = store();
+        let details = Details {
+            amount: "12,".into(),
+            ..Details::default()
+        };
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+        store.save_draft_details(&details).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.draft_details().unwrap(), details);
+
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let id = store.save_package(&Details::default(), now()).unwrap();
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+
+        // As if the app had been closed before the saved purchase was cleared.
+        store.save_draft_details(&details).unwrap();
+        fs::write(dir.path().join("draft/id"), id.to_string()).unwrap();
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+    }
+
+    #[test]
+    fn only_old_exports_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old.kuitti"), dir.path().join("new.kuitti"));
+        fs::write(&new, b"").unwrap();
+        let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        fs::File::create(&old)
             .unwrap()
-            .iter()
-            .map(|r| r.id)
-            .collect();
-        assert_eq!(ids, [1, 3]);
+            .set_modified(two_days_ago)
+            .unwrap();
+        remove_old_exports(dir.path());
+        assert!(!old.exists() && new.exists());
+        remove_old_exports(&dir.path().join("missing"));
     }
 
     #[test]
@@ -468,7 +567,10 @@ mod tests {
         assert_eq!(list.packages[0].date.to_string(), "2026-12-24");
         assert!(!list.packages[0].shared);
 
-        store.mark_shared(&[id]).unwrap();
+        // A marker that cannot be written does not stop the next one.
+        let blocked = Uuid::new_v4();
+        fs::create_dir(store.shared_marker(blocked)).unwrap();
+        assert!(store.mark_shared(&[blocked, id]).is_err());
         assert!(store.packages().unwrap().packages[0].shared);
         store.delete_package(id).unwrap();
         assert!(store.packages().unwrap().packages.is_empty());

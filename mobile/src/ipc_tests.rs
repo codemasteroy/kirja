@@ -52,6 +52,10 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     );
 
     let details = json!({ "date": "", "amount": "12,5", "description": "Kahvi", "note": "" });
+    let args = json!({ "details": details });
+    call(&window, "save_draft_details", args).unwrap();
+    let saved = call(&window, "draft_details", json!({})).unwrap();
+    assert_eq!(saved, details);
     let save = |offset: i32| {
         let args = json!({ "details": details, "utcOffsetMinutes": offset });
         call(&window, "save_package", args)
@@ -92,4 +96,11 @@ fn the_page_calls_only_registered_commands() {
         .filter(|s| !s.is_empty())
         .collect();
     assert_eq!(called, registered);
+}
+
+/// Stores and Android compare versions, and Tauri does not read the workspace version.
+#[test]
+fn the_app_has_the_workspace_version() {
+    let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
 }
