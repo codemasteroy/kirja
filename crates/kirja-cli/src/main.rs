@@ -2339,8 +2339,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                         for d in pending {
                             let v = match store.commit_staged_voucher(&d.id) {
                                 Ok(v) => v,
-                                Err(e @ StorageError::CaptureDraftWithoutLines(_)) => {
-                                    println!("Skipped: {e}");
+                                Err(StorageError::CaptureDraftWithoutLines(id)) => {
+                                    println!("Skipped {id}: phone receipt without posting lines");
                                     continue;
                                 }
                                 Err(e) => return Err(e.into()),
