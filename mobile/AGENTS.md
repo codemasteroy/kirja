@@ -23,7 +23,7 @@ The phone app does one thing: it collects receipts into `.kuitti` packages ([for
 
 ## CI
 
-Pull requests build the iPhone app only when `scripts/ios-build-needed.sh` finds a change that can affect it. If the app starts to depend on something new outside `mobile/`, such as another crate, add its path to that script.
+Pull requests run the Android job (with the UI tests) and the iPhone build only when `scripts/phone-build-needed.sh` finds a change that can affect them. If the app starts to depend on something new outside `mobile/`, such as another crate, add its path to that script.
 
 ## Commands
 

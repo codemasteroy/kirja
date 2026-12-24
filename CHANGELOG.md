@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.14.2] - 2026-12-24
 
 ### Changed
-- **iOS Build Only When Needed:** The CI check of a pull request builds the iPhone app only when the changes can affect it, because GitHub's macOS runners are often in short supply and the job then failed without starting. A version bump alone does not count. The build still runs for every change on `main` and in every release.
+- **Faster CI for Pull Requests:** A pull request now builds and tests the phone app only when its changes can affect it, separately for Android and iPhone. GitHub's macOS runners are often in short supply, and the iPhone build then failed without starting. Fuzzing no longer starts because of a version bump alone. The phone builds still run for every change on `main` and in every release, and fuzzing still runs every night.
 
 ## [0.14.1] - 2026-12-24
 
