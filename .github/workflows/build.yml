@@ -682,10 +682,17 @@ jobs:
             kirja-linux-x86_64.tar.gz kirja-linux-x86_64.tar.gz.asc \
             kirja-macos-arm64.dmg kirja-macos-arm64.tar.gz \
             kirja-windows-x86_64-setup.exe kirja-windows-x86_64.msi kirja-windows-x86_64.zip | LC_ALL=C sort)"
-          actual="$(find . -type f -size +0c | sed 's|^\./||' | LC_ALL=C sort)"
+          # Every entry counts, also empty files: the publish step uploads release-assets/*.
+          actual="$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
           if [[ "$actual" != "$expected" ]]; then
             echo "::error::Unexpected or missing release files. Nothing is published."
             diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          invalid="$(find . -mindepth 1 \( ! -type f -o -empty \))"
+          if [[ -n "$invalid" ]]; then
+            echo "::error::Empty or irregular release files. Nothing is published."
+            echo "$invalid"
             exit 1
           fi
 
