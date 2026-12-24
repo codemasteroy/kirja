@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Added
 - **Sentti on the Website:** Sentti, the kirja mascot, greets visitors on the front page and presents each screenshot in a speech bubble. Sentti also introduces the features, AI and download pages.
 - **Screenshot Script:** `npm run screenshots` in `src-tauri/ui-tests` builds a demo ledger and retakes all website and README screenshots from the real desktop backend.
@@ -13,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - **Website in Its Own Repository:** The kirjanpito.work website moved out of `website/` to a separate repository, where it also has a blog. The screenshot script writes the website images to a checkout of that repository (`KIRJA_WEBSITE_DIR`).
 - **Screenshots:** The website and README screenshots show version 0.10.0. The Tappio import review, the integrity check, the new ledger dialog and the update notice have screenshots for the first time.
+- **No Unsigned Releases:** A release is now published only when the Windows, macOS and Linux files are all signed and verified. Until now, the release workflow published Windows or Linux files unsigned, with only a warning in the build log, if signing failed or its credentials were missing. Now nothing is published until the problem is fixed.
 
 ## [0.10.0] - 2026-12-21
 

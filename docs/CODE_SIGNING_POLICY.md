@@ -9,7 +9,7 @@ Official Windows release binaries (`kirja.exe`, `kirja-desktop.exe`) and install
 - **Trusted Build Provenance:** All signed release artifacts are built and signed directly inside public **GitHub-hosted runners** via [.github/workflows/build.yml](../.github/workflows/build.yml). Windows binaries are compiled in one job and signed in a separate job, the only one that can get an Azure token (GitHub OIDC, no stored secret). That job runs in the protected `release` environment, limited to `main` and `v*` tags.
 - **Privacy & Integrity Guarantee:** `kirja` is 100% local-first. Apart from the desktop app's daily version check (which sends only the app version, installs nothing and can be turned off), it works offline. Signed releases do not collect telemetry, transmit user accounting data to external servers, bundle third-party installers, or include proprietary components.
 
-- **If signing fails:** The release workflow publishes the Windows files unsigned and logs a warning instead of blocking the release. Check a download with `Get-AuthenticodeSignature` (section 4).
+- **If signing fails:** Nothing is released (section 4).
 
 ## 2. macOS Code Signing & Notarization (Apple Developer ID)
 
@@ -25,15 +25,19 @@ Signing key fingerprint, also published at [kirjanpito.work/lataa](https://kirja
 8C5E6131B27F5A5F18B6D9A136291D00EFB5FBA1
 ```
 
-- **`apt` does not check these signatures.** `apt` and `dpkg` verify signed package repositories, not a downloaded `.deb`, so check the signature by hand before installing (section 4).
-- **If signing fails:** The release workflow publishes the Linux files without `.asc` files and logs a warning.
+- **`apt` does not check these signatures.** `apt` and `dpkg` verify signed package repositories, not a downloaded `.deb`, so check the signature by hand before installing (section 5).
+- **If signing fails:** Nothing is released (section 4).
 
-## 4. Checksums & Verification
+## 4. No Unsigned Releases
+
+After v0.10.0, the release workflow publishes a version only when the Windows, macOS and Linux files have all been built, signed and verified. If credentials are missing, or signing, notarization or verification fails on any platform, the workflow stops and nothing is published for any platform. Earlier versions could be published unsigned if signing failed, so check their signatures before use.
+
+## 5. Checksums & Verification
 
 Every GitHub Release includes a `SHA256SUMS.txt` file covering all release artifacts. Users can verify signatures and checksums locally:
 
 - **SHA-256 (macOS / Linux):** `shasum -a 256 -c SHA256SUMS.txt`
 - **SHA-256 (Windows PowerShell):** `Get-FileHash kirja-windows-x86_64-setup.exe -Algorithm SHA256`
 - **Linux GPG:** `gpg --import kirja-linux-signing-key.asc`, then `gpg --verify kirja-linux-x86_64.deb.asc kirja-linux-x86_64.deb`. The output must say `Good signature` and show the fingerprint from section 3. GnuPG also warns that the key is not certified until you mark it as trusted.
-- **macOS Gatekeeper:** `spctl -a -vv /Applications/kirja.app` and `xcrun stapler validate kirja-macos-arm64.dmg`
-- **Windows Authenticode:** `Get-AuthenticodeSignature .\kirja-windows-x86_64-setup.exe`
+- **macOS Gatekeeper:** `spctl -a -vv /Applications/kirja.app` and `xcrun stapler validate kirja-macos-arm64.dmg`. The first must say `accepted`, `source=Notarized Developer ID` and `Osuuskunta Vinde`.
+- **Windows Authenticode:** `Get-AuthenticodeSignature .\kirja-windows-x86_64-setup.exe | Format-List Status, SignerCertificate`. The status must be `Valid` and the signer `Osuuskunta Vinde`.

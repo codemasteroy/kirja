@@ -1,6 +1,6 @@
 # Release Signing & Notarization Setup Guide
 
-[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS. Signing is **opt-in via GitHub Secrets & Variables** (Windows: variables of the `release` environment): if credentials are not configured yet, builds still succeed cleanly (producing unsigned artifacts with a CI notice). Once configured, every release is automatically signed and notarized.
+[.github/workflows/build.yml](../.github/workflows/build.yml) builds native installers and portable CLI/desktop archives for Linux, Windows, and macOS. Signing uses **GitHub Secrets & Variables** (Windows: variables of the `release` environment), and a release requires it on every platform: on a `v*` tag, missing credentials or any signing, notarization or verification error fails the workflow, and nothing is published. Only a manual run without credentials, for example in a fork, builds unsigned files. They stay as workflow artifacts and are never released.
 
 ---
 
@@ -93,7 +93,7 @@ These are identifiers, not secrets. Add them as variables of the `release` envir
 3. It packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI). `tauri bundle` runs with `--no-binary-patching`, because patching would change the signed executable and break its signature.
 4. It signs both installers and checks that they return `Valid`.
 5. The signing tools are downloaded fresh on each run (`cache-dependencies: false`), so a cache entry from another run cannot replace them.
-6. **Fallback on signing failure:** If the variables are missing, the Azure login fails, or signing or verification fails, the job logs GitHub Actions warnings (and a job summary warning) instead of failing, and the Windows files are published unsigned.
+6. **On failure:** if the Azure login, signing or verification fails, the job fails and nothing is released. See [If a Release Fails](#if-a-release-fails).
 
 ---
 
@@ -123,15 +123,20 @@ gpg --armor --export-secret-keys <FINGERPRINT> | gh secret set LINUX_GPG_PRIVATE
 gh secret set LINUX_GPG_PASSPHRASE
 ```
 
-When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and in `public/lataa.html` in the website repository (`codemasteroy/kirjanpito.work`). The public key attached to a release only proves something if users can compare its fingerprint with another source.
+When the key changes, update the fingerprint in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and in `src/pages/lataa.astro` in the website repository (`codemasteroy/kirjanpito.work`). The public key attached to a release only proves something if users can compare its fingerprint with another source.
 
 ### What CI Does Automatically
 1. The `sign-linux` job downloads the finished `.deb` and `.tar.gz` on a fresh runner, so dependency build scripts cannot reach the key.
 2. Signs both files, exports the public key and verifies the signatures against a clean keyring.
-3. **Fallback on signing failure:** the `sign-linux` job fails, but the release is still published with the Linux files unsigned and a warning in the log.
+3. **On failure:** the `sign-linux` job fails and nothing is released. See [If a Release Fails](#if-a-release-fails).
 
 ---
 
 ## Testing Before a Tag Release
 1. Trigger **Actions → Build & Sign Cross-Platform Releases → Run workflow** (`workflow_dispatch`) to verify macOS, Windows and Linux signing end-to-end.
 2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, `tauri.conf.json` and a non-empty section in `CHANGELOG.md`.
+
+## If a Release Fails
+The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows binaries passed between jobs are kept for one day, so after that choose **Re-run all jobs**. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
+
+Never run or re-run this workflow on a tag up to `v0.10.0`. Those tags contain the old workflow, which can replace the signed files of a published release with unsigned ones.
