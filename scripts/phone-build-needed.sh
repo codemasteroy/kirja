@@ -42,9 +42,9 @@ fi
 # the same version number, so in Cargo.lock only kirja's own packages count.
 without_version() {
   git show "$1:$2" | sed \
-    -e '/^\[workspace\.package\]/,/^version = /s/^version = .*/version = X/' \
-    -e '/^name = ".*kirja.*"$/{n;s/^version = .*/version = X/;}' \
-    -e 's/^  "version": .*/  "version": X,/'
+    -e '/^\[workspace\.package\]/,/^version = /s/^version = "[^"]*"/version = X/' \
+    -e '/^name = ".*kirja.*"$/{n;s/^version = "[^"]*"/version = X/;}' \
+    -e 's/^  "version": "[^"]*"/  "version": X/'
 }
 
 # Every PR bumps the version in these files, so only other changes in them count.
