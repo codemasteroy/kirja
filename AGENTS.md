@@ -43,13 +43,14 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | Crate | Purpose | Allowed Internal Dependencies |
 |---|---|---|
 | `kirja-core` | Pure domain models, validation, VAT math, reversal builders | *(none — pure Rust, zero I/O)* |
+| `kirja-capture` | Receipt package (`.kuitti`) format, see `docs/CAPTURE_FORMAT.md` | `kirja-core` |
 | `kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, series | `kirja-core` |
-| `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-templates` |
+| `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
 | `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
-| `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
-| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
+| `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
+| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
 
 Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja-core`.
 
@@ -115,7 +116,7 @@ Before opening a PR, and again before pushing further code changes to it, agents
 
 1. **Review the diff against `origin/main`.** In Claude Code, run `/security-review`. With other tools, review `git diff origin/main...HEAD` by hand. Commit first, so that nothing is left out of the diff.
 2. **Check the areas that matter most in `kirja`:**
-   - **Untrusted input:** `.kirja`, `.tlk`, CAMT.053, CSV and receipt files, and MCP arguments. Keep size, depth and amount limits, and never panic on bad input.
+   - **Untrusted input:** `.kirja`, `.tlk`, `.kuitti`, CAMT.053, CSV and receipt files, and MCP arguments. Keep size, depth and amount limits, and never panic on bad input.
    - **Ledger integrity:** no way around the immutability triggers, period locks, gapless numbering or receipt SHA-256 checks.
    - **MCP permissions:** `--read-only`, `--allow-dir` and `--allow-direct-commit` still hold, and period locks are never exposed.
    - **Output and UI:** SQL parameters, Typst and HTML escaping, CSV formula neutralization, Tauri path approval and CSP.

@@ -312,6 +312,7 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 ├── ONBOARDING.md             # Getting started as a contributor
 ├── crates/
 │   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
+│   ├── kirja-capture/        # Receipt package (.kuitti) format for receipts captured on a phone
 │   ├── kirja-templates/      # Embedded Finnish charts (Liikekirjuri, Yhdistys, AsuntoOy, Vuokraustoiminta) and VAT codes
 │   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
 │   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML and configurable CSV parsers

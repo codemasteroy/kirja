@@ -8,8 +8,8 @@ pub mod store;
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
-    compute_sha256_hex, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    OpenedFiscalYear, SettledInvoice,
+    compute_sha256_hex, CaptureImportOutcome, FinalizedInvoice, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, OpenedFiscalYear, SettledInvoice,
 };
 
 #[cfg(test)]
@@ -1507,5 +1507,151 @@ mod tests {
                 .unwrap_err(),
             StorageError::SeriesNotAllowed { .. }
         ));
+    }
+
+    fn capture(id: u128, date: &str) -> kirja_capture::Capture {
+        kirja_capture::Capture {
+            id: uuid::Uuid::from_u128(id),
+            captured_at: chrono::DateTime::parse_from_rfc3339(&format!("{date}T12:00:00+02:00"))
+                .unwrap(),
+            date: None,
+            amount: Some(dec("12.50")),
+            description: Some("Työkaluja".into()),
+            note: None,
+            receipts: vec![
+                kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4 a".to_vec()).unwrap(),
+                kirja_capture::CapturedReceipt::new("b.pdf", b"%PDF-1.4 b".to_vec()).unwrap(),
+            ],
+        }
+    }
+
+    fn imported(outcome: CaptureImportOutcome) -> kirja_core::StagedVoucher {
+        match outcome {
+            CaptureImportOutcome::Imported(d) => *d,
+            other => panic!("expected an import, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capture_import_is_idempotent_and_can_be_repeated_after_deleting_the_draft() {
+        let (mut store, fy_id) = test_ledger();
+        let c = capture(1, "2026-03-01");
+        let draft = imported(store.import_capture(&c).unwrap());
+        assert_eq!(draft.fiscal_year_id, fy_id);
+        assert_eq!(draft.notes.as_deref(), Some("Kuitin summa: 12,50 €"));
+        assert_eq!(
+            store.list_staged_voucher_receipts(&draft.id).unwrap().len(),
+            2
+        );
+
+        assert_eq!(
+            store.import_capture(&c).unwrap(),
+            CaptureImportOutcome::AlreadyImported {
+                staged_voucher_id: draft.id.clone()
+            }
+        );
+        assert_eq!(store.list_staged_vouchers(None, None).unwrap().len(), 1);
+
+        store.delete_staged_voucher(&draft.id).unwrap();
+        imported(store.import_capture(&c).unwrap());
+    }
+
+    #[test]
+    fn capture_draft_cannot_be_committed_before_it_has_lines() {
+        let (mut store, fy_id) = test_ledger();
+        let c = capture(1, "2026-03-01");
+        let draft = imported(store.import_capture(&c).unwrap());
+        assert!(matches!(
+            store.validate_staged_voucher(&draft),
+            Err(StorageError::CaptureDraftWithoutLines(_))
+        ));
+        assert!(matches!(
+            store.commit_staged_voucher(&draft.id),
+            Err(StorageError::CaptureDraftWithoutLines(_))
+        ));
+        assert!(store.list_vouchers(&fy_id, None, None).unwrap().is_empty());
+
+        let mut input = c.to_staged_input(&fy_id, &draft.series_code);
+        input.lines = vec![
+            VoucherLineDraft::debit("4000", dec("12.50")),
+            VoucherLineDraft::credit("1910", dec("12.50")),
+        ];
+        let draft = store.update_staged_voucher(&draft.id, input).unwrap();
+        store.validate_staged_voucher(&draft).unwrap();
+        let voucher = store.commit_staged_voucher(&draft.id).unwrap();
+        assert_eq!(store.list_voucher_receipts(&voucher.id).unwrap().len(), 2);
+
+        // A booked package stays known, also once its year is locked.
+        store.lock_fiscal_year(&fy_id).unwrap();
+        assert!(matches!(
+            store.import_capture(&c).unwrap(),
+            CaptureImportOutcome::AlreadyImported { .. }
+        ));
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // A deliberate memo draft without lines is still allowed.
+        let (mut store, fy_id) = test_ledger();
+        let memo = store
+            .create_staged_voucher(c.to_staged_input(&fy_id, "MU"))
+            .unwrap();
+        store.commit_staged_voucher(&memo.id).unwrap();
+    }
+
+    #[test]
+    fn capture_outside_open_fiscal_years_is_refused_without_side_effects() {
+        let (mut store, fy_id) = test_ledger();
+        assert!(matches!(
+            store.import_capture(&capture(1, "2027-01-01")),
+            Err(StorageError::NoOpenFiscalYear(_))
+        ));
+        store.lock_fiscal_year(&fy_id).unwrap();
+        assert!(matches!(
+            store.import_capture(&capture(1, "2026-12-31")),
+            Err(StorageError::NoOpenFiscalYear(_))
+        ));
+        assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrades_a_v9_ledger_to_accept_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v9.kirja");
+        drop(
+            LedgerStore::create(
+                &path,
+                InitLedgerParams {
+                    org_name: "Esimerkki Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap(),
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE capture_imports; DELETE FROM schema_migrations WHERE version = 10;",
+        )
+        .unwrap();
+        drop(conn);
+
+        // Read-only connections do not migrate, and must still validate drafts.
+        let ro = LedgerStore::open_read_only(&path).unwrap();
+        let mut memo = imported(
+            test_ledger()
+                .0
+                .import_capture(&capture(1, "2026-03-01"))
+                .unwrap(),
+        );
+        memo.fiscal_year_id = ro.list_fiscal_years().unwrap()[0].id.clone();
+        ro.validate_staged_voucher(&memo).unwrap();
+        drop(ro);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        imported(store.import_capture(&capture(1, "2026-03-01")).unwrap());
+        assert!(store.verify_integrity().unwrap().ok);
     }
 }

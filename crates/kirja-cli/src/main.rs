@@ -5,6 +5,7 @@ use std::str::FromStr;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
@@ -25,7 +26,9 @@ use kirja_reports::{
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
-use kirja_storage::{InitLedgerParams, LedgerStore, OpenNewFiscalYearParams};
+use kirja_storage::{
+    CaptureImportOutcome, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, StorageError,
+};
 use rust_decimal::Decimal;
 
 #[derive(Debug, Parser)]
@@ -504,6 +507,14 @@ enum DraftCommands {
         /// Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
         #[arg(long = "receipt")]
         receipts: Vec<PathBuf>,
+    },
+
+    /// Import receipt packages (.kuitti) from the phone as drafts without posting lines
+    ImportCapture {
+        file: PathBuf,
+        /// Receipt packages; ones already imported are skipped
+        #[arg(required = true)]
+        packages: Vec<PathBuf>,
     },
 
     /// List staging voucher drafts (defaults to pending drafts)
@@ -2152,11 +2163,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     );
                 }
 
-                let validation_status =
-                    match store.validate_voucher_draft(&draft.to_voucher_draft()) {
-                        Ok(()) => "READY".to_string(),
-                        Err(e) => format!("NEEDS REVIEW ({e})"),
-                    };
+                let validation_status = match store.validate_staged_voucher(&draft) {
+                    Ok(()) => "READY".to_string(),
+                    Err(e) => format!("NEEDS REVIEW ({e})"),
+                };
                 println!(
                     "Saved staging draft {} [{}] ({}) {} — Debet {} € / Kredit {} € [{}]",
                     draft.id,
@@ -2167,6 +2177,37 @@ fn run_cli(cli: Cli) -> Result<()> {
                     format_fi_eur(draft.total_credit()),
                     validation_status
                 );
+            }
+
+            DraftCommands::ImportCapture { file, packages } => {
+                let mut store = LedgerStore::open(&file)?;
+                let mut failed = 0usize;
+                for path in &packages {
+                    let outcome = read_capture_for_cli(path)
+                        .and_then(|capture| Ok(store.import_capture(&capture)?));
+                    match outcome {
+                        Ok(CaptureImportOutcome::Imported(d)) => println!(
+                            "Imported '{}' -> {} ({}) {}",
+                            path.display(),
+                            d.id,
+                            d.entry_date,
+                            d.description
+                        ),
+                        Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id }) => {
+                            println!(
+                                "Skipped '{}': already imported as {staged_voucher_id}",
+                                path.display()
+                            )
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!("Failed '{}': {e:#}", path.display());
+                        }
+                    }
+                }
+                if failed > 0 {
+                    bail!("{failed} of {} receipt packages failed", packages.len());
+                }
             }
 
             DraftCommands::List {
@@ -2195,7 +2236,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                                 d.committed_voucher_id.as_deref().unwrap_or("-")
                             ),
                             StagedVoucherStatus::Pending => {
-                                match store.validate_voucher_draft(&d.to_voucher_draft()) {
+                                match store.validate_staged_voucher(d) {
                                     Ok(()) => "PENDING (READY)".to_string(),
                                     Err(e) => format!("PENDING (INVALID: {e})"),
                                 }
@@ -2224,9 +2265,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let receipts = store.list_staged_voucher_receipts(&draft.id)?;
                 let validation = match draft.status {
                     StagedVoucherStatus::Committed => Ok(()),
-                    StagedVoucherStatus::Pending => {
-                        store.validate_voucher_draft(&draft.to_voucher_draft())
-                    }
+                    StagedVoucherStatus::Pending => store.validate_staged_voucher(&draft),
                 };
                 if json {
                     println!(
@@ -2297,7 +2336,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                         println!("No pending staging drafts to commit.");
                     } else {
                         for d in pending {
-                            let v = store.commit_staged_voucher(&d.id)?;
+                            let v = match store.commit_staged_voucher(&d.id) {
+                                Ok(v) => v,
+                                Err(e @ StorageError::CaptureDraftWithoutLines(_)) => {
+                                    println!("Skipped: {e}");
+                                    continue;
+                                }
+                                Err(e) => return Err(e.into()),
+                            };
                             println!(
                                 "Committed draft {} -> {} ({}) {} — {} €",
                                 d.id,
@@ -3114,6 +3160,18 @@ fn parse_invoice_line_arg(
         vat_rate,
         account_code,
     })
+}
+
+fn read_capture_for_cli(path: &Path) -> Result<Capture> {
+    let meta = std::fs::metadata(path).context("failed to read the file")?;
+    if !meta.is_file() {
+        bail!("not a regular file");
+    }
+    if meta.len() > MAX_PACKAGE_BYTES as u64 {
+        bail!("receipt package is too large ({} bytes)", meta.len());
+    }
+    let bytes = std::fs::read(path).context("failed to read the file")?;
+    Ok(Capture::decode(&bytes)?)
 }
 
 fn read_receipt_for_cli(path: &Path) -> Result<(String, ReceiptMimeType, Vec<u8>)> {

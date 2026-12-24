@@ -631,6 +631,71 @@ fn file_commands_require_a_path_picked_in_a_native_dialog() {
 }
 
 #[test]
+fn receipt_packages_become_drafts_that_need_postings_before_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    h.create_ledger(&dir.path().join("ipc.kirja"));
+
+    let write = |name: &str, date: &str| {
+        let capture = kirja_capture::Capture {
+            id: uuid::Uuid::new_v4(),
+            captured_at: chrono::DateTime::parse_from_rfc3339(&format!("{date}T12:00:00+02:00"))
+                .unwrap(),
+            date: None,
+            amount: None,
+            description: Some("Työkaluja".into()),
+            note: None,
+            receipts: vec![
+                kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4".to_vec()).unwrap(),
+            ],
+        };
+        let path = dir.path().join(name);
+        std::fs::write(&path, capture.encode().unwrap()).unwrap();
+        path
+    };
+    let good = write("a.kuitti", "2026-03-01");
+    let wrong_year = write("b.kuitti", "2031-03-01");
+    let damaged = dir.path().join("c.kuitti");
+    std::fs::write(&damaged, b"KIRJACAP").unwrap();
+    let body = json!({ "paths": [good, wrong_year, damaged] });
+
+    // Nothing is read before the dialog approved it.
+    let res = h.ok("import_captures", body.clone());
+    assert_eq!(res["imported"], 0);
+    assert_eq!(res["failures"].as_array().unwrap().len(), 3);
+
+    for p in [&good, &wrong_year, &damaged] {
+        h.approve_read(p);
+    }
+    let res = h.ok("import_captures", body.clone());
+    assert_eq!(res["imported"], 1, "{res}");
+    assert_eq!(res["failures"][0]["filename"], "b.kuitti");
+    assert!(res["failures"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("1.3.2031"));
+    assert_eq!(res["failures"][1]["filename"], "c.kuitti");
+    assert_eq!(h.ok("import_captures", body)["already_imported"], 1);
+
+    // "Approve all ready" must not book the unfinished draft as an empty voucher.
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let item = &snap["staged_vouchers"][0];
+    assert!(item["validation_error"]
+        .as_str()
+        .unwrap()
+        .contains("tiliöinnit"));
+    h.ok(
+        "commit_all_staged_vouchers",
+        json!({ "stagedVoucherIds": null }),
+    );
+    h.err(
+        "commit_staged_voucher",
+        json!({ "stagedVoucherId": item["draft"]["id"] }),
+    );
+    assert_eq!(voucher_count(&h), 0);
+}
+
+#[test]
 fn commands_without_an_open_ledger_fail_cleanly() {
     let h = Harness::new();
     for (cmd, body) in [

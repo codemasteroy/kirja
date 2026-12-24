@@ -252,12 +252,13 @@ Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable comm
 Usage: kirja draft <COMMAND>
 
 Commands:
-  add     Save a new mutable staging voucher draft (tositeluonnos)
-  list    List staging voucher drafts (defaults to pending drafts)
-  show    Show details and live validation status of a single staging draft
-  commit  Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
-  delete  Discard and delete a pending staging draft
-  help    Print this message or the help of the given subcommand(s)
+  add             Save a new mutable staging voucher draft (tositeluonnos)
+  import-capture  Import receipt packages (.kuitti) from the phone as drafts without posting lines
+  list            List staging voucher drafts (defaults to pending drafts)
+  show            Show details and live validation status of a single staging draft
+  commit          Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
+  delete          Discard and delete a pending staging draft
+  help            Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -281,6 +282,18 @@ Options:
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
   -h, --help                Print help
+
+===== kirja draft import-capture --help =====
+Import receipt packages (.kuitti) from the phone as drafts without posting lines
+
+Usage: kirja draft import-capture <FILE> <PACKAGES>...
+
+Arguments:
+  <FILE>         
+  <PACKAGES>...  Receipt packages; ones already imported are skipped
+
+Options:
+  -h, --help  Print help
 
 ===== kirja draft list --help =====
 List staging voucher drafts (defaults to pending drafts)

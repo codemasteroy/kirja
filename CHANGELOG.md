@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
+### Added
+- **Receipt Packages:** kirja can import receipt packages (`.kuitti`), the format a coming mobile app will use to send photographed receipts to the computer. **Tuo kuittipaketteja…** in Luonnokset (`F8`) and `kirja draft import-capture` turn each package into a draft with its receipts, date, description and note. Importing the same package twice changes nothing. A draft made from a package cannot be approved before it has posting lines, so an unfinished receipt never becomes a permanent empty voucher. The format is specified in `docs/CAPTURE_FORMAT.md`. Opening a ledger with this version updates it to schema version 10.
+
 ## [0.10.1] - 2026-12-24
 
 ### Added

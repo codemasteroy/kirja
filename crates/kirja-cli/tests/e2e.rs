@@ -1454,3 +1454,68 @@ fn cli_new_ledgers_use_single_series_and_reject_other_series() {
         .success());
     assert!(add(Some("PA")).status.success());
 }
+
+#[test]
+fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("kuitit.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, _, err) = run(&[
+        "init",
+        db,
+        "--org",
+        "Testi Oy",
+        "--template",
+        "liikekirjuri",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    assert!(ok, "{err}");
+
+    let capture = kirja_capture::Capture {
+        id: uuid::Uuid::new_v4(),
+        captured_at: chrono::DateTime::parse_from_rfc3339("2026-03-01T12:00:00+02:00").unwrap(),
+        date: None,
+        amount: None,
+        description: Some("Työkaluja".into()),
+        note: None,
+        receipts: vec![kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4".to_vec()).unwrap()],
+    };
+    let good = dir.path().join("a.kuitti");
+    std::fs::write(&good, capture.encode().unwrap()).unwrap();
+    let good = good.to_str().unwrap();
+    let bad = dir.path().join("b.kuitti");
+    std::fs::write(&bad, b"not a package").unwrap();
+
+    // One bad file does not stop the others, but the command reports failure.
+    let (ok, out, err) = run(&["draft", "import-capture", db, bad.to_str().unwrap(), good]);
+    assert!(!ok);
+    assert!(
+        out.contains("Imported") && out.contains("Työkaluja"),
+        "{out}"
+    );
+    assert!(err.contains("not a kirja receipt package"), "{err}");
+
+    let (ok, out, _) = run(&["draft", "import-capture", db, good]);
+    assert!(ok && out.contains("already imported"), "{out}");
+
+    let (ok, out, err) = run(&["draft", "commit", db, "--all"]);
+    assert!(ok && out.contains("Skipped"), "{out}{err}");
+    let (_, out, _) = run(&["draft", "list", db]);
+    assert!(
+        out.contains("receipts=1") && out.contains("INVALID"),
+        "{out}"
+    );
+}

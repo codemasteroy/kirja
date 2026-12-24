@@ -15,6 +15,7 @@ tauri-build.workspace = true
 
 [dependencies]
 kirja-core.workspace = true
+kirja-capture.workspace = true
 kirja-templates.workspace = true
 kirja-storage.workspace = true
 kirja-import.workspace = true
@@ -30,5 +31,6 @@ ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+uuid.workspace = true
 # `test` adds Tauri's mock runtime, used by src/ipc_tests.rs to drive commands over IPC.
 tauri = { workspace = true, features = ["test"] }

@@ -36,6 +36,7 @@ The workspace is structured as a strict directed acyclic graph (DAG) with a pure
 ```mermaid
 flowchart TD
     core["kirja-core (Pure Domain, VAT & Invoicing Math, Zero I/O)"]
+    capture["kirja-capture (.kuitti Receipt Packages)"]
     templates["kirja-templates (Charts, VAT Codes, Series)"]
     storage["kirja-storage (SQLite .kirja Vault & 25 Triggers)"]
     import["kirja-import (.tlk, CAMT.053, CSV Parsers)"]
@@ -44,8 +45,10 @@ flowchart TD
     cli["kirja-cli (Command-Line Interface)"]
     desktop["src-tauri / kirja-desktop (Tauri v2 Desktop App)"]
 
+    capture --> core
     templates --> core
     storage --> core
+    storage --> capture
     storage --> templates
     import --> core
     reports --> core
@@ -56,12 +59,14 @@ flowchart TD
     mcp --> import
     mcp --> reports
     cli --> core
+    cli --> capture
     cli --> templates
     cli --> storage
     cli --> import
     cli --> reports
     cli --> mcp
     desktop --> core
+    desktop --> capture
     desktop --> templates
     desktop --> storage
     desktop --> import
@@ -72,8 +77,9 @@ flowchart TD
 | Crate | Path | Responsibility | Internal Dependencies |
 |---|---|---|---|
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
+| `kirja-capture` | `crates/kirja-capture` | Receipt package (`.kuitti`) format for receipts captured on a phone: encoding, decoding, limits ([specification](docs/CAPTURE_FORMAT.md)) | `kirja-core` |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v9), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v10), 20 statutory + 5 invoice triggers, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
 | `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
@@ -118,7 +124,7 @@ Every `.kirja` file is configured on open/create with:
 A `.kirja` file may come from someone else, so its schema is treated as untrusted. Every connection also sets `trusted_schema = OFF`, `SQLITE_DBCONFIG_DEFENSIVE` and `cell_size_check = ON`. Read-only connections add `query_only = ON` and leave the journal mode unchanged.
 
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v9`).
+- `schema_migrations` — tracks applied schema versions (currently `v10`).
 - `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer, bank name), `single_series_code` (v9, `NULL` = several series), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
@@ -128,6 +134,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 - `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
 - `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed.
+- `capture_imports` (v10) — which receipt package each phone draft came from, so a package is imported only once and its draft is not committed without posting lines.
 - `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
 
 ### Atomic Voucher Commits & Gapless Numbering

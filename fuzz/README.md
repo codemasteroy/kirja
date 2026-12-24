@@ -9,6 +9,7 @@ using unbounded memory.
 | `tlk` | Legacy Tappio `.tlk` bytes (Windows-1252 or UTF-8), parsed and turned into voucher drafts |
 | `camt053` | ISO 20022 CAMT.053 XML bank statements |
 | `csv` | CSV bank statements: encoding, delimiter and column detection, then parsing |
+| `capture` | Receipt packages (`.kuitti`) from the phone. Also asserts that whatever decodes survives a round trip. |
 | `mcp_message` | MCP JSON-RPC messages in the default staging-drafts mode. Also asserts that no voucher reaches the immutable ledger. |
 | `ledger_file` | Byte patches applied to a valid `.kirja` file, then a read-only open and `verify_integrity` |
 

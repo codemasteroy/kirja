@@ -1,0 +1,18 @@
+[package]
+name = "kirja-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Receipt package (.kuitti) format: receipts captured on a phone, on their way to kirja drafts"
+
+[dependencies]
+kirja-core.workspace = true
+rust_decimal.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

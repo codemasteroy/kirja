@@ -660,7 +660,22 @@ SELECT 'OSTO135', 'Kotimaan vähennettävä osto 13,5 %', '13.5', direction, vat
 FROM vat_codes WHERE code = 'OSTO14';
 "#;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 9;
+/// Schema version 10: which receipt package (`.kuitti`) each draft came from.
+///
+/// The primary key makes importing a package twice harmless. The row disappears with its draft,
+/// so a package can be imported again after the draft is deleted; committed drafts are kept.
+const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS capture_imports (
+    capture_id TEXT PRIMARY KEY,
+    staged_voucher_id TEXT NOT NULL REFERENCES staged_vouchers(id) ON DELETE CASCADE,
+    imported_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_capture_imports_draft
+    ON capture_imports (staged_voucher_id);
+"#;
+
+pub const LATEST_SCHEMA_VERSION: i64 = 10;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -873,6 +888,23 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v9_applied {
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    conn.execute_batch(MIGRATION_V10)?;
+
+    let v10_applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 10)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v10_applied {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
             [chrono::Utc::now().to_rfc3339()],
         )?;
     }

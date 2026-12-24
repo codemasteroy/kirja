@@ -3,6 +3,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
     generate_invoice_reference, normalize_eur, normalize_finnish_iban, normalize_reference,
@@ -52,6 +53,16 @@ pub struct OpenNewFiscalYearParams {
     /// `2280`, `2250`, `2370` and `2010`, then one whose name suggests retained earnings,
     /// then any active postable equity account. Heading accounts are never selected.
     pub retained_earnings_account: Option<String>,
+}
+
+/// What [`LedgerStore::import_capture`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureImportOutcome {
+    Imported(Box<StagedVoucher>),
+    /// The package was imported earlier, into this draft. Nothing changed.
+    AlreadyImported {
+        staged_voucher_id: String,
+    },
 }
 
 /// Result of opening a new fiscal year.
@@ -1739,52 +1750,83 @@ impl LedgerStore {
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
         let normalized = normalize_staged_input(self, input)?;
-        let id = format!("draft-{}", Uuid::new_v4());
-        let now = Utc::now();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
+        tx.commit()?;
+        Ok(draft)
+    }
+
+    /// Import a receipt package as a pending draft with its receipts, all or nothing.
+    ///
+    /// The draft goes to the open fiscal year that contains its date and has no posting lines;
+    /// [`Self::commit_staged_voucher`] refuses it until someone adds them. A package whose id is
+    /// already in the ledger changes nothing.
+    pub fn import_capture(
+        &mut self,
+        capture: &Capture,
+    ) -> Result<CaptureImportOutcome, StorageError> {
+        let capture_id = capture.id.to_string();
+        // Before the fiscal year check: a repeat stays harmless after the year is locked.
+        if let Some(staged_voucher_id) = find_capture_draft(&self.conn, &capture_id)? {
+            return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
+        }
+
+        let date = capture.entry_date();
+        let fy = self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|f| f.status == PeriodStatus::Open && f.start_date <= date && date <= f.end_date)
+            .ok_or(StorageError::NoOpenFiscalYear(date))?;
+        let series = self.default_series("MU")?;
+        let normalized = normalize_staged_input(self, capture.to_staged_input(&fy.id, &series))?;
 
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
+        // Again under the write lock, in case another process imported it meanwhile.
+        if let Some(staged_voucher_id) = find_capture_draft(&tx, &capture_id)? {
+            return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
+        }
+        let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
+        for r in &capture.receipts {
+            insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;
+        }
         tx.execute(
-            "INSERT INTO staged_vouchers
-                (id, fiscal_year_id, series_code, entry_date, description, reference,
-                 corrects_voucher_id, source, notes, status, committed_voucher_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL, ?10, ?11)",
-            params![
-                id,
-                normalized.fiscal_year_id,
-                normalized.series_code,
-                normalized.entry_date.format("%Y-%m-%d").to_string(),
-                normalized.description,
-                normalized.reference,
-                normalized.corrects_voucher_id,
-                normalized.source,
-                normalized.notes,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
+            "INSERT INTO capture_imports (capture_id, staged_voucher_id, imported_at)
+             VALUES (?1, ?2, ?3)",
+            params![capture_id, draft.id, Utc::now().to_rfc3339()],
         )?;
-
-        let lines = insert_staged_lines_in_tx(&tx, &id, normalized.lines)?;
         tx.commit()?;
+        Ok(CaptureImportOutcome::Imported(Box::new(draft)))
+    }
 
-        Ok(StagedVoucher {
-            id,
-            fiscal_year_id: normalized.fiscal_year_id,
-            series_code: normalized.series_code,
-            entry_date: normalized.entry_date,
-            description: normalized.description,
-            reference: normalized.reference,
-            corrects_voucher_id: normalized.corrects_voucher_id,
-            source: normalized.source,
-            notes: normalized.notes,
-            status: StagedVoucherStatus::Pending,
-            committed_voucher_id: None,
-            created_at: now,
-            updated_at: now,
-            lines,
-        })
+    /// Check whether a pending draft can be committed as it is.
+    ///
+    /// Use this rather than [`Self::validate_voucher_draft`] for stored drafts. A voucher
+    /// without lines is valid as such (a memo voucher), but a phone receipt without lines is
+    /// unfinished work, and committing it would be permanent.
+    pub fn validate_staged_voucher(&self, draft: &StagedVoucher) -> Result<(), StorageError> {
+        self.validate_staged_voucher_internal(draft).map(|_| ())
+    }
+
+    fn validate_staged_voucher_internal(
+        &self,
+        draft: &StagedVoucher,
+    ) -> Result<VoucherDraft, StorageError> {
+        // Read-only connections can have an older schema without the table.
+        if draft.lines.is_empty() && self.has_table("capture_imports")? {
+            let from_capture: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM capture_imports WHERE staged_voucher_id = ?1)",
+                [&draft.id],
+                |r| r.get(0),
+            )?;
+            if from_capture {
+                return Err(StorageError::CaptureDraftWithoutLines(draft.id.clone()));
+            }
+        }
+        self.validate_voucher_draft_internal(&draft.to_voucher_draft())
     }
 
     /// Update an existing pending staging voucher draft (metadata and posting lines).
@@ -2114,10 +2156,6 @@ impl LedgerStore {
     ) -> Result<StagedReceiptMeta, StorageError> {
         mime_type.validate_content(filename, bytes)?;
 
-        let id = format!("srcpt-{}", Uuid::new_v4());
-        let sha256_hex = compute_sha256_hex(bytes);
-        let now = Utc::now();
-
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2143,32 +2181,9 @@ impl LedgerStore {
             }
         }
 
-        tx.execute(
-            "INSERT INTO staged_voucher_receipts
-                (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                staged_voucher_id,
-                filename,
-                mime_type.as_str(),
-                sha256_hex,
-                bytes.len() as i64,
-                bytes,
-                now.to_rfc3339(),
-            ],
-        )?;
+        let meta = insert_staged_receipt_in_tx(&tx, staged_voucher_id, filename, mime_type, bytes)?;
         tx.commit()?;
-
-        Ok(StagedReceiptMeta {
-            id,
-            staged_voucher_id: staged_voucher_id.to_string(),
-            filename: filename.to_string(),
-            mime_type: mime_type.as_str().to_string(),
-            sha256_hex,
-            byte_size: bytes.len() as u64,
-            attached_at: now,
-        })
+        Ok(meta)
     }
 
     /// List receipts attached to a specific staging voucher draft.
@@ -2353,7 +2368,7 @@ impl LedgerStore {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
 
-        let validated = self.validate_voucher_draft_internal(&staged.to_voucher_draft())?;
+        let validated = self.validate_staged_voucher_internal(&staged)?;
 
         // Load and verify all staged receipts prior to entering the write transaction.
         let staged_receipt_metas = self.list_staged_voucher_receipts(id)?;
@@ -4372,6 +4387,98 @@ fn normalize_staged_input(
     }
 
     Ok(input)
+}
+
+fn find_capture_draft(conn: &Connection, capture_id: &str) -> Result<Option<String>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT staged_voucher_id FROM capture_imports WHERE capture_id = ?1",
+            [capture_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Insert a pending draft whose input went through [`normalize_staged_input`].
+fn insert_staged_voucher_in_tx(
+    tx: &Transaction<'_>,
+    normalized: StagedVoucherInput,
+) -> Result<StagedVoucher, StorageError> {
+    let id = format!("draft-{}", Uuid::new_v4());
+    let now = Utc::now();
+    tx.execute(
+        "INSERT INTO staged_vouchers
+            (id, fiscal_year_id, series_code, entry_date, description, reference,
+             corrects_voucher_id, source, notes, status, committed_voucher_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL, ?10, ?11)",
+        params![
+            id,
+            normalized.fiscal_year_id,
+            normalized.series_code,
+            normalized.entry_date.format("%Y-%m-%d").to_string(),
+            normalized.description,
+            normalized.reference,
+            normalized.corrects_voucher_id,
+            normalized.source,
+            normalized.notes,
+            now.to_rfc3339(),
+            now.to_rfc3339(),
+        ],
+    )?;
+    let lines = insert_staged_lines_in_tx(tx, &id, normalized.lines)?;
+    Ok(StagedVoucher {
+        id,
+        fiscal_year_id: normalized.fiscal_year_id,
+        series_code: normalized.series_code,
+        entry_date: normalized.entry_date,
+        description: normalized.description,
+        reference: normalized.reference,
+        corrects_voucher_id: normalized.corrects_voucher_id,
+        source: normalized.source,
+        notes: normalized.notes,
+        status: StagedVoucherStatus::Pending,
+        committed_voucher_id: None,
+        created_at: now,
+        updated_at: now,
+        lines,
+    })
+}
+
+fn insert_staged_receipt_in_tx(
+    tx: &Transaction<'_>,
+    staged_voucher_id: &str,
+    filename: &str,
+    mime_type: ReceiptMimeType,
+    bytes: &[u8],
+) -> Result<StagedReceiptMeta, StorageError> {
+    mime_type.validate_content(filename, bytes)?;
+    let id = format!("srcpt-{}", Uuid::new_v4());
+    let sha256_hex = compute_sha256_hex(bytes);
+    let now = Utc::now();
+    tx.execute(
+        "INSERT INTO staged_voucher_receipts
+            (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            staged_voucher_id,
+            filename,
+            mime_type.as_str(),
+            sha256_hex,
+            bytes.len() as i64,
+            bytes,
+            now.to_rfc3339(),
+        ],
+    )?;
+    Ok(StagedReceiptMeta {
+        id,
+        staged_voucher_id: staged_voucher_id.to_string(),
+        filename: filename.to_string(),
+        mime_type: mime_type.as_str().to_string(),
+        sha256_hex,
+        byte_size: bytes.len() as u64,
+        attached_at: now,
+    })
 }
 
 fn insert_staged_lines_in_tx(

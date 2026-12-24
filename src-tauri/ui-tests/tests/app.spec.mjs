@@ -49,6 +49,43 @@ test.describe("keyboard navigation", () => {
   });
 });
 
+test.describe("receipt packages", () => {
+  test.describe("when some fail", () => {
+    test.use({
+      backend: {
+        pickedFiles: ["/demo/a.kuitti", "/demo/b.kuitti"],
+        captureImport: {
+          imported: 1,
+          already_imported: 0,
+          other_fiscal_years: ["Tilikausi 2027"],
+          failures: [{ filename: "b.kuitti", error: "<b>rikki</b>" }],
+        },
+      },
+    });
+    test("reports what was imported and what failed", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F8");
+      await page.locator("#btn-import-captures").click();
+      const toast = page.locator("#toast");
+      await expect(toast).toContainText("Tuotiin 1 kuittipakettia");
+      await expect(toast).toContainText("Tilikausi 2027");
+      await expect(toast).toContainText("b.kuitti: <b>rikki</b>");
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.paths).toEqual(["/demo/a.kuitti", "/demo/b.kuitti"]);
+    });
+  });
+
+  test("cancelling the file dialog imports nothing", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F8");
+    await page.locator("#btn-import-captures").click();
+    await expect.poll(async () => (await app.calls("pick_open_files")).length).toBe(1);
+    expect(await app.calls("import_captures")).toHaveLength(0);
+  });
+});
+
 test.describe("ledger text is shown as text, never as markup", () => {
   test("voucher and draft descriptions with HTML are escaped", async ({ app }) => {
     const { page } = app;

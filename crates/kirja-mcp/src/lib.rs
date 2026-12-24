@@ -2481,12 +2481,10 @@ fn enrich_staged_voucher(store: &LedgerStore, draft: StagedVoucher) -> Result<Va
     let receipts = store.list_staged_voucher_receipts(&draft.id)?;
     let validation = match draft.status {
         StagedVoucherStatus::Committed => json!({ "valid": true, "error": null }),
-        StagedVoucherStatus::Pending => {
-            match store.validate_voucher_draft(&draft.to_voucher_draft()) {
-                Ok(()) => json!({ "valid": true, "error": null }),
-                Err(e) => json!({ "valid": false, "error": e.to_string() }),
-            }
-        }
+        StagedVoucherStatus::Pending => match store.validate_staged_voucher(&draft) {
+            Ok(()) => json!({ "valid": true, "error": null }),
+            Err(e) => json!({ "valid": false, "error": e.to_string() }),
+        },
     };
     let total_debit = format!("{:.2}", draft.total_debit());
     let total_credit = format!("{:.2}", draft.total_credit());
