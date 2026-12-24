@@ -238,6 +238,8 @@ Review drafts proposed by an AI assistant or saved earlier, with notes, live val
 
 ![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
+The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Neither is publicly available in the stores yet.
+
 #### Invoicing and receivables (*Laskutus*, `F9`)
 Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:
 
@@ -320,6 +322,7 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 │   ├── kirja-mcp/            # Local stdio Model Context Protocol (MCP) server for AI assistants
 │   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
 ├── src-tauri/                # Tauri v2 desktop application and keyboard-first UI (also `kirja-desktop mcp`)
+├── mobile/                   # Phone app (Android, iOS) that photographs receipts into .kuitti packages
 ├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
 ├── docs/                     # Code signing policy, release signing guide and screenshots
 └── scripts/release.sh        # Version bump and changelog promotion

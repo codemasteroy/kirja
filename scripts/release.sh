@@ -3,7 +3,7 @@ set -euo pipefail
 
 # kirja release helper:
 # Promotes CHANGELOG.md [Unreleased] -> [X.Y.Z] - YYYY-MM-DD,
-# bumps Cargo.toml, src-tauri/tauri.conf.json, and Cargo.lock,
+# bumps Cargo.toml, both tauri.conf.json files, and Cargo.lock,
 # verifies the embedded changelog test, and optionally commits & tags vX.Y.Z.
 
 usage() {
@@ -77,9 +77,10 @@ cd "$REPO_ROOT"
 
 CARGO_TOML="Cargo.toml"
 TAURI_CONF="src-tauri/tauri.conf.json"
+MOBILE_CONF="mobile/tauri.conf.json"
 CHANGELOG="CHANGELOG.md"
 
-for f in "$CARGO_TOML" "$TAURI_CONF" "$CHANGELOG"; do
+for f in "$CARGO_TOML" "$TAURI_CONF" "$MOBILE_CONF" "$CHANGELOG"; do
   if [[ ! -f "$f" ]]; then
     echo "Error: required file '$f' not found in $REPO_ROOT" >&2
     exit 1
@@ -190,7 +191,7 @@ echo "kirja release plan:"
 echo "  Current version : ${CURRENT_VERSION}"
 echo "  Target version  : ${TARGET_VERSION} (tag: ${TAG_NAME})"
 echo "  Release date    : ${RELEASE_DATE}"
-echo "  Files to update : ${CHANGELOG}, ${CARGO_TOML}, ${TAURI_CONF}, Cargo.lock"
+echo "  Files to update : ${CHANGELOG}, ${CARGO_TOML}, ${TAURI_CONF}, ${MOBILE_CONF}, Cargo.lock"
 echo ""
 echo "Promoted release notes preview:"
 echo "----------------------------------------"
@@ -231,7 +232,8 @@ awk -v ver="$TARGET_VERSION" '
 ' "$CARGO_TOML" > "$tmp_cargo"
 mv "$tmp_cargo" "$CARGO_TOML"
 
-# 3. Bump "version" in src-tauri/tauri.conf.json
+# 3. Bump "version" in the desktop and phone app configuration
+for conf in "$TAURI_CONF" "$MOBILE_CONF"; do
 tmp_tauri="$(mktemp)"
 awk -v ver="$TARGET_VERSION" '
   !done && /"version"[[:space:]]*:/ {
@@ -239,8 +241,9 @@ awk -v ver="$TARGET_VERSION" '
     done=1
   }
   { print }
-' "$TAURI_CONF" > "$tmp_tauri"
-mv "$tmp_tauri" "$TAURI_CONF"
+' "$conf" > "$tmp_tauri"
+mv "$tmp_tauri" "$conf"
+done
 
 # 4. Sync workspace crate versions in Cargo.lock (offline, zero external updates)
 cargo update --workspace --offline
@@ -258,7 +261,7 @@ if [[ "$PREPARE_ONLY" == "true" ]]; then
   exit 0
 fi
 
-git add "$CHANGELOG" "$CARGO_TOML" "$TAURI_CONF" Cargo.lock
+git add "$CHANGELOG" "$CARGO_TOML" "$TAURI_CONF" "$MOBILE_CONF" Cargo.lock
 git commit -m "chore(release): ${TAG_NAME}"
 
 if [[ "$NO_TAG" == "false" ]]; then

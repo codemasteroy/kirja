@@ -1,0 +1,468 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		095F791806635CCA43B36455 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 04140E77228F04921AC1A264 /* MetalKit.framework */; };
+		0AEDC8DC29BF8AD673779403 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 531CD6BE20FA2428367060DA /* Assets.xcassets */; };
+		161DC3F9EF0A9497954EDADB /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6BEAECB09B65D7C2DE192D68 /* PrivacyInfo.xcprivacy */; };
+		1B374231EC2F55829408953E /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1C9673500B16D44C2E8A9716 /* main.mm */; };
+		2F1A05287AA17766376896C8 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = ADD5B90EA987FED4F2E8AD0C /* LaunchScreen.storyboard */; };
+		5F5A2FE46CE8C57EA191C439 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B734B14626603DC1A3C653E /* Security.framework */; };
+		6C9B2AD6127A6269AC801027 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C5D892CECA10BBA325E212F2 /* CoreGraphics.framework */; };
+		7152C0FDCF839EB59159D0CD /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 82C54A0E9E7798E58FC09E19 /* WebKit.framework */; };
+		77CCA82D813812309515EDB6 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B2F706833B52019F09B3D545 /* libapp.a */; };
+		8425F474800A410A11E541F7 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 91EDC621B75C645873219542 /* assets */; };
+		9BE82FC00935E448F4B7083B /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9E3D46C7992465B4D6666E8 /* QuartzCore.framework */; };
+		B34958311590EE8EBBCEC321 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F6474C59A6FB45EEDC29C225 /* UIKit.framework */; };
+		CD543BD80C0FB3EC7C38599A /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D3EC734A41A11F95B09C848B /* Metal.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		04140E77228F04921AC1A264 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		1A934141D0186CB2D3CEA2AB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		1C9673500B16D44C2E8A9716 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		3B734B14626603DC1A3C653E /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		531CD6BE20FA2428367060DA /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5E89596323A2C785A1A5C9AE /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		6A09CBA9BDB6625F1620052B /* kirja-mobile_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "kirja-mobile_iOS.entitlements"; sourceTree = "<group>"; };
+		6BEAECB09B65D7C2DE192D68 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		6DF54139CA6FCB264D6FCBDE /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		7C6D9B4B7B6D1D8129D31D08 /* ipc_tests.rs */ = {isa = PBXFileReference; path = ipc_tests.rs; sourceTree = "<group>"; };
+		82C54A0E9E7798E58FC09E19 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		8BB856F3AF42C00CF194F767 /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		91EDC621B75C645873219542 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
+		ADD5B90EA987FED4F2E8AD0C /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		B2F706833B52019F09B3D545 /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		B9E3D46C7992465B4D6666E8 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		C5D892CECA10BBA325E212F2 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		D3EC734A41A11F95B09C848B /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		E35FEE73299AE799E99A1D4E /* store.rs */ = {isa = PBXFileReference; path = store.rs; sourceTree = "<group>"; };
+		EC96B79F82D2C266FBFFE8AB /* kirja-mobile_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "kirja-mobile_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		F6474C59A6FB45EEDC29C225 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1E0933170233CA4F119AB48E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				77CCA82D813812309515EDB6 /* libapp.a in Frameworks */,
+				6C9B2AD6127A6269AC801027 /* CoreGraphics.framework in Frameworks */,
+				CD543BD80C0FB3EC7C38599A /* Metal.framework in Frameworks */,
+				095F791806635CCA43B36455 /* MetalKit.framework in Frameworks */,
+				9BE82FC00935E448F4B7083B /* QuartzCore.framework in Frameworks */,
+				5F5A2FE46CE8C57EA191C439 /* Security.framework in Frameworks */,
+				B34958311590EE8EBBCEC321 /* UIKit.framework in Frameworks */,
+				7152C0FDCF839EB59159D0CD /* WebKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0A94025842EEBD7E4650D44F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EC96B79F82D2C266FBFFE8AB /* kirja-mobile_iOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		2E3D623E5E4B974BCE0CFC86 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				C5D892CECA10BBA325E212F2 /* CoreGraphics.framework */,
+				B2F706833B52019F09B3D545 /* libapp.a */,
+				D3EC734A41A11F95B09C848B /* Metal.framework */,
+				04140E77228F04921AC1A264 /* MetalKit.framework */,
+				B9E3D46C7992465B4D6666E8 /* QuartzCore.framework */,
+				3B734B14626603DC1A3C653E /* Security.framework */,
+				F6474C59A6FB45EEDC29C225 /* UIKit.framework */,
+				82C54A0E9E7798E58FC09E19 /* WebKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		384873407E0C911035592F09 /* bindings */ = {
+			isa = PBXGroup;
+			children = (
+				8BB856F3AF42C00CF194F767 /* bindings.h */,
+			);
+			path = bindings;
+			sourceTree = "<group>";
+		};
+		4D33C9FD3045E117509DE8FE /* kirja-mobile */ = {
+			isa = PBXGroup;
+			children = (
+				1C9673500B16D44C2E8A9716 /* main.mm */,
+				384873407E0C911035592F09 /* bindings */,
+			);
+			path = "kirja-mobile";
+			sourceTree = "<group>";
+		};
+		56A3624B87AA630685CAC1AF /* kirja-mobile_iOS */ = {
+			isa = PBXGroup;
+			children = (
+				1A934141D0186CB2D3CEA2AB /* Info.plist */,
+				6A09CBA9BDB6625F1620052B /* kirja-mobile_iOS.entitlements */,
+				6BEAECB09B65D7C2DE192D68 /* PrivacyInfo.xcprivacy */,
+			);
+			path = "kirja-mobile_iOS";
+			sourceTree = "<group>";
+		};
+		6E05B1A479CFA8129CBE5896 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				7C6D9B4B7B6D1D8129D31D08 /* ipc_tests.rs */,
+				6DF54139CA6FCB264D6FCBDE /* lib.rs */,
+				5E89596323A2C785A1A5C9AE /* main.rs */,
+				E35FEE73299AE799E99A1D4E /* store.rs */,
+			);
+			name = src;
+			path = ../../src;
+			sourceTree = "<group>";
+		};
+		91D80A58DF28AFB9D5942505 /* Externals */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = Externals;
+			sourceTree = "<group>";
+		};
+		9BA97448FE5836CBF9F37815 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				4D33C9FD3045E117509DE8FE /* kirja-mobile */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		ED46FE046398B3200CB0B8FF = {
+			isa = PBXGroup;
+			children = (
+				91EDC621B75C645873219542 /* assets */,
+				531CD6BE20FA2428367060DA /* Assets.xcassets */,
+				ADD5B90EA987FED4F2E8AD0C /* LaunchScreen.storyboard */,
+				91D80A58DF28AFB9D5942505 /* Externals */,
+				56A3624B87AA630685CAC1AF /* kirja-mobile_iOS */,
+				9BA97448FE5836CBF9F37815 /* Sources */,
+				6E05B1A479CFA8129CBE5896 /* src */,
+				2E3D623E5E4B974BCE0CFC86 /* Frameworks */,
+				0A94025842EEBD7E4650D44F /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4C75309E5FDB64FEC5F4F5F6 /* kirja-mobile_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C16B2EDDD1E07C2F42442184 /* Build configuration list for PBXNativeTarget "kirja-mobile_iOS" */;
+			buildPhases = (
+				E553196AC4161B4A4D0C4146 /* Build Rust Code */,
+				8BE1139D48FC0B0C91F49C9B /* Sources */,
+				FB9C2562CEC1C2AA56DD3E20 /* Resources */,
+				1E0933170233CA4F119AB48E /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "kirja-mobile_iOS";
+			packageProductDependencies = (
+			);
+			productName = "kirja-mobile_iOS";
+			productReference = EC96B79F82D2C266FBFFE8AB /* kirja-mobile_iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9F822C22EF0675CFF6B14A79 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 850DB02F7B18F37DD9EB1ECE /* Build configuration list for PBXProject "kirja-mobile" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = ED46FE046398B3200CB0B8FF;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 0A94025842EEBD7E4650D44F /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4C75309E5FDB64FEC5F4F5F6 /* kirja-mobile_iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FB9C2562CEC1C2AA56DD3E20 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0AEDC8DC29BF8AD673779403 /* Assets.xcassets in Resources */,
+				2F1A05287AA17766376896C8 /* LaunchScreen.storyboard in Resources */,
+				161DC3F9EF0A9497954EDADB /* PrivacyInfo.xcprivacy in Resources */,
+				8425F474800A410A11E541F7 /* assets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		E553196AC4161B4A4D0C4146 /* Build Rust Code */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Code";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a",
+				"$(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "npm run -- tauri ios xcode-script -v --platform \"${PLATFORM_DISPLAY_NAME:?}\" --sdk-root \"${SDKROOT:?}\" --framework-search-paths \"${FRAMEWORK_SEARCH_PATHS:?}\" --header-search-paths \"${HEADER_SEARCH_PATHS:?}\" --gcc-preprocessor-definitions \"${GCC_PREPROCESSOR_DEFINITIONS:-}\" --configuration \"${CONFIGURATION:?}\" ${ARCHS:?}\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		8BE1139D48FC0B0C91F49C9B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1B374231EC2F55829408953E /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		69B6618EFCB5187BB0FB9D73 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+		DC1A5185F599E38DEBAFA09E /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "kirja-mobile_iOS/kirja-mobile_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "kirja-mobile_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = work.kirjanpito.kuitti;
+				PRODUCT_NAME = "Kirja Kuitti";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		E9FD37CEAF20D5443B6BE4DD /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = debug;
+		};
+		FC0F759ED9B9A01BC286B62A /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "kirja-mobile_iOS/kirja-mobile_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "kirja-mobile_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = work.kirjanpito.kuitti;
+				PRODUCT_NAME = "Kirja Kuitti";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		850DB02F7B18F37DD9EB1ECE /* Build configuration list for PBXProject "kirja-mobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E9FD37CEAF20D5443B6BE4DD /* debug */,
+				69B6618EFCB5187BB0FB9D73 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		C16B2EDDD1E07C2F42442184 /* Build configuration list for PBXNativeTarget "kirja-mobile_iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC1A5185F599E38DEBAFA09E /* debug */,
+				FC0F759ED9B9A01BC286B62A /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 9F822C22EF0675CFF6B14A79 /* Project object */;
+}

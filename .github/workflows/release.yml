@@ -110,7 +110,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git checkout -b "$branch"
-          git add CHANGELOG.md Cargo.toml src-tauri/tauri.conf.json Cargo.lock
+          git add CHANGELOG.md Cargo.toml src-tauri/tauri.conf.json mobile/tauri.conf.json Cargo.lock
           git commit -m "chore(release): ${TAG_NAME}"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}" --force
 

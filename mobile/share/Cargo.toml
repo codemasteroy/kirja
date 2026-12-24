@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-kirja-share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Share sheet and text recognition of the phone, for the kirja phone app"
+links = "tauri-plugin-kirja-share"
+
+[build-dependencies]
+tauri-plugin.workspace = true
+
+[dependencies]
+tauri.workspace = true
+serde.workspace = true

@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.12.0] - 2026-12-24
+## [0.14.0] - 2026-12-24
 
 ### Added
 - **Accounts for Phone Receipts:** When a receipt from the phone is opened for editing in the desktop app, kirja suggests the accounts and VAT codes of the latest voucher with the same description in the fiscal year. The amount of a line with a VAT code is left open, because the receipt's total includes VAT. Nothing is saved before the user does it.
@@ -14,6 +14,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **Receipt Total Missing When Editing:** Editing a draft made from a phone receipt opened an empty form, and the total had to be remembered from the draft list. The form now starts with the total on the credit line, and the notes of a draft, including the receipt's total, stay visible while it is edited.
 - **Overwriting Someone Else's Changes to a Draft:** If a draft was changed elsewhere, for example by an AI assistant, while it was open for editing in the desktop app, saving or approving it replaced those changes. kirja now refuses and asks to open the draft again.
+
+## [0.13.1] - 2026-12-24
+
+### Added
+- **Phone App in Releases:** Every release now also builds and signs the phone app Kirja Kuitti. The iPhone version is sent to TestFlight, Apple's service for testers. The Android version is built for Google Play, where it is uploaded by hand for now. Neither is a file in the GitHub release. A release is published only when both phone apps are signed and verified, like the desktop files. `docs/RELEASE_SIGNING.md` explains how to set up the keys. Each release job takes files only from the job that is meant to produce them, so another build job cannot replace them.
+
+## [0.13.0] - 2026-12-24
+
+### Added
+- **Reading Receipts on iPhone:** Kirja Kuitti reads the total and the date from a photographed receipt and suggests them in the fields that are still empty. The suggestions are highlighted until they are changed or the package is saved, and the app suggests nothing when it is not sure. The text is recognized on the phone with Apple's Vision framework, so the photo is not sent anywhere. The Android app does not read receipts yet.
+
+## [0.12.0] - 2026-12-24
+
+### Added
+- **Phone App (Android and iOS):** The new app Kirja Kuitti photographs receipts and collects them, with PDF files and an optional date, amount, description and note, into receipt packages (`.kuitti`). Packages are stored on the phone and shared to the computer with the phone's own share sheet, such as AirDrop, email or a cloud folder, and imported in Luonnokset (`F8`). One tap shares every package not shared yet. The app never uses the network and removes the location and other metadata from photos. It is not in the app stores yet; `mobile/AGENTS.md` explains how to build it.
 
 ## [0.11.3] - 2026-12-24
 
