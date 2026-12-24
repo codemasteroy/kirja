@@ -144,6 +144,9 @@ enum Commands {
         /// Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
         #[arg(long)]
         stage_invalid: bool,
+        /// Import even if the fiscal year already has vouchers from a Tappio import (books them again)
+        #[arg(long)]
+        force: bool,
     },
 
     /// Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
@@ -283,7 +286,7 @@ enum Commands {
         /// Source fiscal year ID to carry forward closing balances from (defaults to latest existing period)
         #[arg(long)]
         from_fy: Option<String>,
-        /// Equity account code for prior-year profit/loss (defaults to 2280 / 2250 / 2010)
+        /// Equity account code for prior-year profit/loss (defaults to a known retained earnings account, such as 2280; required if there is none)
         #[arg(long)]
         retained_earnings: Option<String>,
         /// Create an empty period without carrying forward closing balances
@@ -1027,6 +1030,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             single_series,
             preview,
             stage_invalid,
+            force,
         } => {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
@@ -1103,6 +1107,16 @@ fn run_cli(cli: Cli) -> Result<()> {
             } else {
                 LedgerStore::open(&file)?
             };
+
+            if let Some(fy) = store.find_covering_fiscal_year(tlk.start_date, tlk.end_date)? {
+                let earlier = store.count_tappio_imports(&fy.id)?;
+                if earlier > 0 && !force {
+                    bail!(
+                        "fiscal year '{}' already has {earlier} voucher(s) or draft(s) from a Tappio import; importing again would book them twice, and committed vouchers cannot be deleted. Nothing was imported. Use --force to import anyway",
+                        fy.name
+                    );
+                }
+            }
 
             let accounts = tlk.to_kirja_accounts();
             let fy =
@@ -1927,13 +1941,20 @@ fn run_cli(cli: Cli) -> Result<()> {
                 store.list_fiscal_years()?.last().map(|f| f.id.clone())
             };
 
-            let opened = store.open_new_fiscal_year(OpenNewFiscalYearParams {
-                name,
-                start_date: start,
-                end_date: end,
-                carry_forward_from_fy_id: carry_from,
-                retained_earnings_account: retained_earnings,
-            })?;
+            let opened = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name,
+                    start_date: start,
+                    end_date: end,
+                    carry_forward_from_fy_id: carry_from,
+                    retained_earnings_account: retained_earnings,
+                })
+                .map_err(|e| match e {
+                    StorageError::NoRetainedEarningsAccount => {
+                        anyhow::anyhow!("{e} with --retained-earnings <CODE>")
+                    }
+                    e => e.into(),
+                })?;
 
             if let Some(ref ov) = opened.opening_voucher {
                 println!(
@@ -1952,6 +1973,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     opened.fiscal_year.id,
                     opened.fiscal_year.start_date,
                     opened.fiscal_year.end_date
+                );
+            }
+            if let Some(acc) = &opened.retained_earnings_account {
+                println!(
+                    "Booked the previous year's result to account {} {}.",
+                    acc.code, acc.name
                 );
             }
         }

@@ -2504,6 +2504,12 @@ function addDaysIso(isoDate, days) {
   return dt.toISOString().slice(0, 10);
 }
 
+function syncNewFiscalYearCarry() {
+  const carry = $("nfy-carry").checked;
+  $("nfy-carry-options").classList.toggle("hidden", !carry);
+  $("nfy-re-account").required = carry;
+}
+
 function openNewFiscalYearDialog() {
   if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
   const lastFy = snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
@@ -2531,7 +2537,9 @@ function openNewFiscalYearDialog() {
   }
 
   const reSel = $("nfy-re-account");
-  reSel.innerHTML = '<option value="">Automaattinen (2280 / 2250 / 2010)</option>';
+  // Without a known account the user must choose: the result must not end up in share capital.
+  const defaultRe = snapshot.default_retained_earnings_account;
+  reSel.innerHTML = defaultRe ? "" : '<option value="">Valitse tili…</option>';
   const equityAccounts = snapshot.accounts.filter(
     (a) => !a.is_heading && a.is_active && a.account_type === "equity"
   );
@@ -2539,12 +2547,12 @@ function openNewFiscalYearDialog() {
     const opt = document.createElement("option");
     opt.value = a.code;
     opt.textContent = `${a.code} ${a.name}`;
-    if (a.code === "2280" || a.code === "2250") opt.selected = true;
+    if (a.code === defaultRe) opt.selected = true;
     reSel.appendChild(opt);
   }
 
   $("nfy-carry").checked = snapshot.fiscal_years.length > 0;
-  $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
+  syncNewFiscalYearCarry();
   $("new-fy-dialog").showModal();
 }
 
@@ -2554,9 +2562,7 @@ $("btn-new-fy").addEventListener("click", () => {
 });
 $("btn-audit-new-fy").addEventListener("click", openNewFiscalYearDialog);
 $("nfy-cancel").addEventListener("click", () => $("new-fy-dialog").close());
-$("nfy-carry").addEventListener("change", () => {
-  $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
-});
+$("nfy-carry").addEventListener("change", syncNewFiscalYearCarry);
 $("new-fy-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -2574,7 +2580,9 @@ $("new-fy-form").addEventListener("submit", async (e) => {
     if (res.opening_voucher) {
       const ov = res.opening_voucher;
       const num = `${ov.series_code}-${String(ov.voucher_number).padStart(4, "0")}`;
-      showToast(`Uusi tilikausi '${req.name}' aloitettu — tilinavaustosite ${num} kirjattu automaattisesti.`);
+      const re = res.retained_earnings_account;
+      const reNote = re ? ` Edellisen tilikauden tulos kirjattiin tilille ${re.code} ${re.name}.` : "";
+      showToast(`Uusi tilikausi '${req.name}' aloitettu — tilinavaustosite ${num} kirjattu automaattisesti.${reNote}`);
     } else {
       showToast(`Uusi tilikausi '${req.name}' aloitettu.`);
     }
@@ -3865,7 +3873,19 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
         })),
       })),
     };
-    const res = await invoke("commit_tlk_review", { req });
+    let { summary: res, earlier_imports: earlier } = await invoke("commit_tlk_review", { req });
+    if (!res) {
+      const ok = await invoke("ask_confirm", {
+        title: "Tappio-tuonti on jo tehty",
+        message:
+          `Tilikaudella on jo Tappiosta tuotuja tositteita tai luonnoksia (${earlier} kpl). ` +
+          "Jos tuot saman tiedoston uudelleen, tapahtumat kirjataan kahteen kertaan, eikä kirjattuja tositteita voi poistaa. " +
+          "Mitään ei ole vielä tuotu.",
+        confirmLabel: "Tuo silti",
+      });
+      if (!ok) return;
+      ({ summary: res } = await invoke("commit_tlk_review", { req: { ...req, allow_repeat: true } }));
+    }
     tlkReviewState = null;
     $("tlk-review-section").classList.add("hidden");
     $("import-output").classList.add("hidden");

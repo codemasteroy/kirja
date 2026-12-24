@@ -45,6 +45,9 @@ pub enum StorageError {
         existing_end: NaiveDate,
     },
 
+    #[error("no retained earnings account found for the previous year's result; choose the equity account that receives it")]
+    NoRetainedEarningsAccount,
+
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
 
