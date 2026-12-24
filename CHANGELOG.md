@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-24
+
+### Fixed
+- **Repeated Tappio Import:** Importing the same Tappio `.tlk` file twice booked every voucher twice without a warning, and committed vouchers cannot be deleted. kirja now stops before anything is written if the fiscal year already has vouchers or drafts from a Tappio import. This also covers a file that was saved again in Tappio, and imports made with earlier versions. To import anyway, use `kirja import-tlk --force`, or confirm the warning in the desktop app.
+
 ## [0.11.2] - 2026-12-24
 
 ### Fixed

@@ -144,6 +144,9 @@ enum Commands {
         /// Stage non-committable events (single-line, unbalanced, out-of-range) into F8 Luonnokset instead of skipping them
         #[arg(long)]
         stage_invalid: bool,
+        /// Import even if the fiscal year already has vouchers from a Tappio import (books them again)
+        #[arg(long)]
+        force: bool,
     },
 
     /// Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
@@ -1027,6 +1030,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             single_series,
             preview,
             stage_invalid,
+            force,
         } => {
             let bytes = std::fs::read(&input)
                 .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
@@ -1103,6 +1107,16 @@ fn run_cli(cli: Cli) -> Result<()> {
             } else {
                 LedgerStore::open(&file)?
             };
+
+            if let Some(fy) = store.find_covering_fiscal_year(tlk.start_date, tlk.end_date)? {
+                let earlier = store.count_tappio_imports(&fy.id)?;
+                if earlier > 0 && !force {
+                    bail!(
+                        "fiscal year '{}' already has {earlier} voucher(s) or draft(s) from a Tappio import; importing again would book them twice, and committed vouchers cannot be deleted. Nothing was imported. Use --force to import anyway",
+                        fy.name
+                    );
+                }
+            }
 
             let accounts = tlk.to_kirja_accounts();
             let fy =

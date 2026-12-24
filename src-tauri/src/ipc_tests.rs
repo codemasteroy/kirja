@@ -725,6 +725,59 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
 }
 
 #[test]
+fn repeated_tappio_import_changes_nothing_until_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let tlk = dir.path().join("a.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Esimerkki Oy 2025" (date 2025 1 1) (date 2025 12 31)
+  ((asset "1910" "Bank") (equity "2001" "Share capital"))
+  ((document 1 (date 2025 3 3) "Share capital" (entry "1910" (money 250000)) (entry "2001" (money -250000))))))"#,
+    )
+    .unwrap();
+    let h = Harness::new();
+    let target = dir.path().join("tuotu.kirja");
+    h.approve_read(&tlk);
+    h.approve_write(&target);
+    let mut req = json!({
+        "tlk_path": tlk, "target_kirja_path": target,
+        "sort_order": null, "separate_opening_series": null,
+        "items": [{
+            "original_number": 1, "reference": "TLK-1", "series_code": "MU",
+            "entry_date": "2025-03-03", "description": "Share capital",
+            "action": "commit", "issue": null,
+            "lines": [
+                { "account_code": "1910", "side": "debit", "amount": "2500.00", "description": null },
+                { "account_code": "2001", "side": "credit", "amount": "2500.00", "description": null }
+            ]
+        }]
+    });
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    assert_eq!(voucher_count(&h), 1);
+
+    // Refused while another ledger is open: that one stays open.
+    let other = dir.path().join("muu.kirja");
+    h.create_ledger(&other);
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["earlier_imports"], 1);
+    assert_eq!(res["summary"], Value::Null);
+    let import = json!({
+        "tlkPath": tlk, "targetKirjaPath": target,
+        "sortOrder": null, "separateOpeningSeries": null
+    });
+    assert!(h.err("import_tlk_file", import).contains("Mitään ei tuotu"));
+    let open = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(open["organization"]["name"], "IPC Testi Oy");
+
+    req["allow_repeat"] = json!(true);
+    let res = h.ok("commit_tlk_review", json!({ "req": req }));
+    assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
+    assert_eq!(voucher_count(&h), 2);
+}
+
+#[test]
 fn commands_without_an_open_ledger_fail_cleanly() {
     let h = Harness::new();
     for (cmd, body) in [
