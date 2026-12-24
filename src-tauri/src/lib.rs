@@ -361,7 +361,7 @@ pub struct TlkRepeat {
 #[derive(Debug, Serialize)]
 pub struct CommitTlkReviewResponse {
     pub summary: Option<ImportTlkSummary>,
-    /// Nothing was written: the user must confirm a repeated import first.
+    /// Nothing was imported: the user must confirm a repeated import first.
     pub repeat: Option<TlkRepeat>,
 }
 

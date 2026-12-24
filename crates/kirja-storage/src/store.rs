@@ -139,7 +139,8 @@ pub enum TappioImportOutcome {
         vouchers: Vec<Voucher>,
         drafts: Vec<StagedVoucher>,
     },
-    /// Nothing was written. `None` if an earlier import the user approved is no longer there.
+    /// Nothing was imported, though opening an older ledger has already upgraded its schema.
+    /// `None` if an earlier import the user approved is no longer there.
     Refused(Option<EarlierTappioImport>),
 }
 
@@ -292,8 +293,31 @@ impl LedgerStore {
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
         let (provisional, store) = Self::create_provisional(path, params)?;
+        let fiscal_year_id = store.first_fiscal_year_id()?;
         provisional.publish(store)?;
-        Self::open(path)
+        Self::open_created(path, &fiscal_year_id)
+    }
+
+    /// Open a ledger that was just published, unless another ledger has taken its place. Fiscal
+    /// year ids are random, so they tell ledgers apart.
+    pub(crate) fn open_created(path: &Path, fiscal_year_id: &str) -> Result<Self, StorageError> {
+        let store = Self::open(path)?;
+        if store.first_fiscal_year_id()? != fiscal_year_id {
+            return Err(StorageError::CorruptedData(format!(
+                "'{}' was replaced by another ledger while it was being created",
+                path.display()
+            )));
+        }
+        Ok(store)
+    }
+
+    /// The id of the fiscal year the ledger was created with.
+    pub(crate) fn first_fiscal_year_id(&self) -> Result<String, StorageError> {
+        Ok(self.conn.query_row(
+            "SELECT id FROM fiscal_years ORDER BY rowid LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
@@ -4768,8 +4792,17 @@ fn store_and_attach_receipt_in_tx(
 pub(crate) const NAME_RESERVATION: &[u8] = b"kirja: name reserved for a new ledger\n";
 
 fn is_name_reservation(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == NAME_RESERVATION.len() as u64)
-        && std::fs::read(path).is_ok_and(|content| content == NAME_RESERVATION)
+    use std::io::Read;
+
+    let expected = NAME_RESERVATION.len() as u64;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == expected) {
+        return false;
+    }
+    // Limited, because the file can grow after the check.
+    let mut content = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(expected + 1).read_to_end(&mut content))
+        .is_ok_and(|_| content == NAME_RESERVATION)
 }
 
 /// Whether there is something at the path that a new ledger must not replace. A name reservation

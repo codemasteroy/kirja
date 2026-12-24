@@ -628,6 +628,14 @@ mod tests {
         LedgerStore::create(&path, params()).unwrap();
         assert!(LedgerStore::open(&path).is_ok());
 
+        // A longer file that starts with the same text is someone else's.
+        let other = dir.path().join("muu.kirja");
+        let longer = [crate::store::NAME_RESERVATION, b"x"].concat();
+        std::fs::write(&other, &longer).unwrap();
+        assert!(LedgerStore::create(&other, params()).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), longer);
+        std::fs::remove_file(&other).unwrap();
+
         // A failed rename does not leave the reserved name behind.
         std::fs::remove_file(&path).unwrap();
         let (provisional, store) = LedgerStore::create_provisional(&path, params()).unwrap();
@@ -638,6 +646,36 @@ mod tests {
         provisional.rename_to_target().unwrap_err();
         drop(provisional);
         assert!(files_in(dir.path()).is_empty());
+    }
+
+    /// Creating a ledger never returns another ledger that has taken its place.
+    #[test]
+    fn a_substituted_new_ledger_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |name: &str| {
+            let path = dir.path().join(name);
+            let store = LedgerStore::create(
+                &path,
+                InitLedgerParams {
+                    org_name: "Uusi Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            (path, store.first_fiscal_year_id().unwrap())
+        };
+        let (path, id) = create("a.kirja");
+        let (_, other_id) = create("b.kirja");
+        assert!(LedgerStore::open_created(&path, &id).is_ok());
+        assert!(matches!(
+            LedgerStore::open_created(&path, &other_id),
+            Err(StorageError::CorruptedData(_))
+        ));
     }
 
     /// When several processes create the same ledger, one succeeds and the others change nothing.
