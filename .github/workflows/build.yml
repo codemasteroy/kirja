@@ -4,6 +4,9 @@ name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS, Android, iOS)
 # signing job; a signing or verification error fails it on every run. The `release` job needs
 # every job to succeed, so one failure publishes nothing. Only a manual run without credentials
 # (for example in a fork) builds unsigned files, as workflow artifacts that are never released.
+#
+# Jobs take files from each other by artifact ID, never by name: every job in a run can upload,
+# and replace, an artifact with any name.
 
 on:
   workflow_dispatch:
@@ -20,10 +23,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Verify Cargo.toml, tauri.conf.json, tag, and CHANGELOG.md
+        id: version
         env:
           GITHUB_REF: ${{ github.ref }}
           TAG_NAME: ${{ github.ref_name }}
@@ -69,12 +75,15 @@ jobs:
             fi
             echo "Verified tag ${TAG_NAME} matches Cargo.toml, tauri.conf.json, and CHANGELOG.md."
           fi
+          echo "version=$cargo_ver" >> "$GITHUB_OUTPUT"
 
   build-linux:
     needs: [verify-version]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -129,6 +138,7 @@ jobs:
           ls -lh dist/kirja-linux-x86_64.tar.gz dist/kirja-linux-x86_64.deb
 
       - name: Upload Linux release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-linux-x86_64
@@ -143,6 +153,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check Linux GPG signing secrets
         id: gpg_signing
@@ -165,7 +177,7 @@ jobs:
         if: steps.gpg_signing.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: kirja-linux-x86_64
+          artifact-ids: ${{ needs.build-linux.outputs.artifact-id }}
           path: dist
 
       - name: Sign & verify Linux release assets (detached GPG signatures)
@@ -215,6 +227,7 @@ jobs:
           done
 
       - name: Upload Linux signatures
+        id: upload
         if: steps.gpg_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -230,6 +243,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -250,8 +265,8 @@ jobs:
             Copy-Item target/release/WebView2Loader.dll unsigned/
           }
 
-      # Not named kirja-*: the release job publishes every kirja-* artifact.
       - name: Upload unsigned Windows binaries
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: windows-unsigned-binaries
@@ -270,6 +285,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -288,7 +305,7 @@ jobs:
       - name: Download unsigned Windows binaries
         uses: actions/download-artifact@v8
         with:
-          name: windows-unsigned-binaries
+          artifact-ids: ${{ needs.build-windows.outputs.artifact-id }}
           path: target/release
 
       - name: Check Azure Artifact Signing configuration
@@ -420,6 +437,7 @@ jobs:
           }
 
       - name: Upload Windows release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-windows-x86_64
@@ -433,6 +451,8 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -644,6 +664,7 @@ jobs:
           fi
 
       - name: Upload macOS release artifacts
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: kirja-macos-arm64
@@ -659,6 +680,8 @@ jobs:
     defaults:
       run:
         working-directory: mobile
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -694,6 +717,7 @@ jobs:
             "$RUNNER_TEMP/unsigned/unsigned.aab"
 
       - name: Upload unsigned app bundle
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: android-unsigned
@@ -732,7 +756,7 @@ jobs:
         if: steps.android_signing.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: android-unsigned
+          artifact-ids: ${{ needs.build-android.outputs.artifact-id }}
           path: dist
 
       - name: Sign & verify app bundle for Google Play
@@ -782,7 +806,7 @@ jobs:
             exit 1
           fi
 
-      # Not named kirja-*: the release job must not pick it up. Only Google Play distributes the app.
+      # Not part of the GitHub release: only Google Play distributes the app.
       - name: Upload signed app bundle
         if: steps.android_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
@@ -800,6 +824,8 @@ jobs:
     defaults:
       run:
         working-directory: mobile
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -827,6 +853,7 @@ jobs:
           tar -C gen/apple/build -czf "$RUNNER_TEMP/kirja-kuitti.xcarchive.tar.gz" kirja-mobile_iOS.xcarchive
 
       - name: Upload unsigned archive
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           name: ios-unsigned
@@ -835,11 +862,13 @@ jobs:
           path: ${{ runner.temp }}/kirja-kuitti.xcarchive.tar.gz
 
   sign-ios:
-    needs: [build-ios]
+    needs: [verify-version, build-ios]
     runs-on: macos-latest
     environment: release
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check iOS signing credentials
         id: ios_signing
@@ -868,7 +897,7 @@ jobs:
         if: steps.ios_signing.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: ios-unsigned
+          artifact-ids: ${{ needs.build-ios.outputs.artifact-id }}
           path: ios
 
       - name: Sign & verify IPA for the App Store
@@ -878,6 +907,7 @@ jobs:
           IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          RELEASE_VERSION: ${{ needs.verify-version.outputs.version }}
         run: |
           set -euo pipefail
           keychain="$RUNNER_TEMP/ios-signing.keychain-db"
@@ -928,6 +958,14 @@ jobs:
             echo "::error::The IPA has the wrong application identifier."
             exit 1
           fi
+          # The build job wrote these. iOS versions have no prerelease part.
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            actual="$(plutil -extract "$key" raw "$app/Info.plist")"
+            if [[ -z "$RELEASE_VERSION" || "$actual" != "${RELEASE_VERSION%%-*}" ]]; then
+              echo "::error::The IPA has $key $actual, but the release is ${RELEASE_VERSION:-unknown}."
+              exit 1
+            fi
+          done
           cp export/*.ipa signed/kirja-kuitti.ipa
 
       # Before anything is published: Apple checks the IPA as it would on upload.
@@ -954,6 +992,7 @@ jobs:
             --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"
 
       - name: Upload signed IPA
+        id: upload
         if: steps.ios_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -977,7 +1016,11 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: kirja-*
+          artifact-ids: >-
+            ${{ needs.build-linux.outputs.artifact-id }},
+            ${{ needs.sign-linux.outputs.artifact-id }},
+            ${{ needs.sign-windows.outputs.artifact-id }},
+            ${{ needs.build-macos.outputs.artifact-id }}
           path: release-assets
           merge-multiple: true
 
@@ -1074,7 +1117,7 @@ jobs:
       - name: Download signed IPA
         uses: actions/download-artifact@v8
         with:
-          name: ios-signed
+          artifact-ids: ${{ needs.sign-ios.outputs.artifact-id }}
           path: ios
 
       - name: Upload to App Store Connect

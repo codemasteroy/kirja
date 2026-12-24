@@ -216,7 +216,7 @@ The certificate and the profile are valid for one year. Renew both and replace t
 
 ### What CI Does Automatically
 1. The `build-ios` job compiles an unsigned archive.
-2. The `sign-ios` job signs it on a fresh runner that compiles nothing, checks the signature and app ID, and lets App Store Connect validate the file. Nothing is uploaded yet.
+2. The `sign-ios` job signs it on a fresh runner that compiles nothing, checks the signature, app ID and version, and lets App Store Connect validate the file. Nothing is uploaded yet.
 3. After the GitHub Release is published, `publish-testflight` uploads the app. This is the last step, because an uploaded build cannot be replaced.
 
 In App Store Connect, the build then appears in **TestFlight** once Apple has processed it. Members of the App Store Connect team can test it right away; other testers only after Apple's beta review. A TestFlight build works for 90 days. CI never submits the app to the App Store: a person does that in App Store Connect.

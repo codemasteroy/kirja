@@ -33,4 +33,6 @@ npm run tauri -- android dev
 npm run tauri -- ios dev "iPhone 17 Pro"
 ```
 
+A build you made yourself is signed with your own key, so the version from Google Play cannot update it. Uninstalling the old one deletes its receipts: first share every package, save and share the unfinished one too, and check on the computer that they all open.
+
 Android needs `ANDROID_HOME` and `NDK_HOME`. An iPhone build needs an Apple developer team in `APPLE_DEVELOPMENT_TEAM`; the simulator does not. Xcode 27 also needs `rustup component add llvm-tools`: without it, a release build fails with `Undefined symbols: _init_plugin_kirja_share`. After adding it, run `cargo clean -p tauri-plugin-kirja-share --release --target aarch64-apple-ios` once, or Cargo reuses the old result.
