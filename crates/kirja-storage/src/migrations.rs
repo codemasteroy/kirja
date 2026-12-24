@@ -701,7 +701,7 @@ pub const LATEST_SCHEMA_VERSION: i64 = 10;
 ///   building blocks for corrupting a database from SQL.
 /// - `cell_size_check` makes SQLite verify b-tree cell sizes on malformed pages instead of
 ///   trusting them.
-fn harden_connection(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn harden_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.pragma_update(None, "cell_size_check", "ON")?;

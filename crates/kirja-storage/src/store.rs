@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
-    normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    harden_connection, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID,
+    REQUIRED_TRIGGER_DEFS,
 };
 use crate::StorageError;
 
@@ -183,7 +184,12 @@ pub struct ProvisionalLedger {
 }
 
 impl ProvisionalLedger {
-    /// Close the ledger and give it its final name. Never replaces an existing file.
+    /// Close the ledger and give it its final name.
+    ///
+    /// Refuses a name that is taken, and never replaces a ledger that another kirja process
+    /// creates. Only on file systems without hard links and without a move that never replaces
+    /// (see `rename_to_target`) can a file that another program puts there at the same moment be
+    /// replaced.
     pub fn publish(self, store: LedgerStore) -> Result<(), StorageError> {
         // Without a write-ahead log, the main file alone holds everything.
         let mode: String = store
@@ -244,6 +250,9 @@ impl ProvisionalLedger {
     /// This is the last resort, for file systems without a move that never replaces, such as
     /// exFAT on macOS. A program other than kirja that replaces the reservation just before the
     /// rename would lose its file, and such a file system offers no way to prevent that.
+    ///
+    /// A failure deletes nothing at the target, because the file there may no longer be ours. A
+    /// complete reservation that is left behind does not block the next attempt.
     #[cfg(not(windows))]
     pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind, Write};
@@ -257,10 +266,7 @@ impl ProvisionalLedger {
                 // Locked before it is recognizable. Without lock support the reservation still
                 // works, because nobody can then take it over.
                 let _ = file.try_lock();
-                if let Err(e) = file.write_all(NAME_RESERVATION) {
-                    let _ = std::fs::remove_file(&self.target);
-                    return Err(e);
-                }
+                file.write_all(NAME_RESERVATION)?;
                 file
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists && is_name_reservation(&self.target) => {
@@ -279,11 +285,7 @@ impl ProvisionalLedger {
             }
             Err(e) => return Err(e),
         };
-        let renamed = std::fs::rename(&self.temporary, &self.target);
-        if renamed.is_err() && is_name_reservation(&self.target) {
-            let _ = std::fs::remove_file(&self.target);
-        }
-        renamed
+        std::fs::rename(&self.temporary, &self.target)
     }
 }
 
@@ -307,31 +309,23 @@ impl LedgerStore {
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
         let (provisional, store) = Self::create_provisional(path, params)?;
-        let fiscal_year_id = store.first_fiscal_year_id()?;
+        let fiscal_year_id = first_fiscal_year_id(&store.conn)?;
         provisional.publish(store)?;
         Self::open_created(path, &fiscal_year_id)
     }
 
     /// Open a ledger that was just published, unless another ledger has taken its place. Fiscal
-    /// year ids are random, so they tell ledgers apart.
+    /// year ids are random, so they tell ledgers apart. The other ledger is not changed.
     pub(crate) fn open_created(path: &Path, fiscal_year_id: &str) -> Result<Self, StorageError> {
-        let store = Self::open(path)?;
-        if store.first_fiscal_year_id()? != fiscal_year_id {
-            return Err(StorageError::CorruptedData(format!(
-                "'{}' was replaced by another ledger while it was being created",
-                path.display()
-            )));
-        }
-        Ok(store)
-    }
-
-    /// The id of the fiscal year the ledger was created with.
-    pub(crate) fn first_fiscal_year_id(&self) -> Result<String, StorageError> {
-        Ok(self.conn.query_row(
-            "SELECT id FROM fiscal_years ORDER BY rowid LIMIT 1",
-            [],
-            |r| r.get(0),
-        )?)
+        Self::open_checked(path, |conn| {
+            if first_fiscal_year_id(conn)? != fiscal_year_id {
+                return Err(StorageError::CorruptedData(format!(
+                    "'{}' was replaced by another ledger while it was being created",
+                    path.display()
+                )));
+            }
+            Ok(())
+        })
     }
 
     /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
@@ -358,7 +352,14 @@ impl LedgerStore {
 
     /// Open an existing `.kirja` file on disk.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let path = path.as_ref();
+        Self::open_checked(path.as_ref(), |_| Ok(()))
+    }
+
+    /// Open a ledger, and change the file only after `check` has accepted it.
+    fn open_checked(
+        path: &Path,
+        check: impl FnOnce(&Connection) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
         if !path.exists() {
             return Err(StorageError::NotFound(format!(
                 "ledger file not found: {}",
@@ -370,7 +371,7 @@ impl LedgerStore {
             path,
             OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE,
         )?;
-        configure_connection(&conn)?;
+        harden_connection(&conn)?;
         // Verify schema exists
         let has_org: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization')",
@@ -382,6 +383,8 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        check(&conn)?;
+        configure_connection(&conn)?;
         ensure_latest_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -1347,9 +1350,9 @@ impl LedgerStore {
         Ok(same as u64)
     }
 
-    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, when each draft was last
-    /// changed, year dates, locks, the series mode and the chart of accounts. Ids are random, so
-    /// two ledgers share a state only if one is an unchanged copy.
+    /// SHA-256 over the ids of all fiscal years, vouchers and drafts, their receipts, when each
+    /// draft was last changed, year dates, locks, the series mode and the chart of accounts. Ids
+    /// are random, so two ledgers share a state only if one is an unchanged copy.
     fn ledger_state(&self) -> Result<String, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT 'o', '', json_array(single_series_code) FROM organization
@@ -1357,6 +1360,8 @@ impl LedgerStore {
              UNION ALL SELECT 'p', id, json_array(start_date, end_date, status) FROM vat_periods
              UNION ALL SELECT 'v', id, '' FROM vouchers
              UNION ALL SELECT 'd', id, updated_at FROM staged_vouchers
+             UNION ALL SELECT 'r', id, staged_voucher_id FROM staged_voucher_receipts
+             UNION ALL SELECT 's', json_array(voucher_id, receipt_id), '' FROM voucher_receipts
              UNION ALL SELECT 'a', code, json_array(name, account_type, parent_code, is_heading,
                  default_vat_code, report_group, is_active) FROM accounts
              ORDER BY 1, 2",
@@ -4800,6 +4805,15 @@ fn store_and_attach_receipt_in_tx(
     )?;
 
     Ok(meta)
+}
+
+/// The id of the fiscal year a ledger was created with.
+pub(crate) fn first_fiscal_year_id(conn: &Connection) -> Result<String, StorageError> {
+    Ok(conn.query_row(
+        "SELECT id FROM fiscal_years ORDER BY rowid LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 /// The content of a file that reserves the name of a ledger being published.

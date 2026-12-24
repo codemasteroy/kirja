@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(std::fs::read(&other).unwrap(), longer);
         std::fs::remove_file(&other).unwrap();
 
-        // A failed rename does not leave the reserved name behind.
+        // What a failed rename leaves behind does not block the next attempt.
         std::fs::remove_file(&path).unwrap();
         let (provisional, store) = LedgerStore::create_provisional(&path, params()).unwrap();
         drop(store);
@@ -645,7 +645,8 @@ mod tests {
         }
         provisional.rename_to_target().unwrap_err();
         drop(provisional);
-        assert!(files_in(dir.path()).is_empty());
+        LedgerStore::create(&path, params()).unwrap();
+        assert_eq!(files_in(dir.path()).len(), 1);
     }
 
     /// Creating a ledger never returns another ledger that has taken its place.
@@ -667,15 +668,24 @@ mod tests {
                 },
             )
             .unwrap();
-            (path, store.first_fiscal_year_id().unwrap())
+            // So that switching to a write-ahead log would change the file.
+            let id = crate::store::first_fiscal_year_id(store.connection()).unwrap();
+            let mode: String = store
+                .connection()
+                .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "delete");
+            (path, id)
         };
         let (path, id) = create("a.kirja");
         let (_, other_id) = create("b.kirja");
-        assert!(LedgerStore::open_created(&path, &id).is_ok());
+        let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             LedgerStore::open_created(&path, &other_id),
             Err(StorageError::CorruptedData(_))
         ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(LedgerStore::open_created(&path, &id).is_ok());
     }
 
     /// When several processes create the same ledger, one succeeds and the others change nothing.
@@ -1031,10 +1041,25 @@ mod tests {
         let mut unrelated = tappio_import(2026, "").drafts.remove(0);
         unrelated.fiscal_year_id = fy_id;
         unrelated.source = None;
-        store.create_staged_voucher(unrelated).unwrap();
+        let draft = store.create_staged_voucher(unrelated).unwrap();
         let (count, now) = refused(&mut store, approve(&shown));
         assert_eq!(count, 1);
         assert_ne!(now, shown);
+        // Nor does it cover receipts attached or removed since.
+        let shown = now;
+        let receipt = store
+            .attach_staged_receipt(
+                &draft.id,
+                "kuitti.pdf",
+                kirja_core::ReceiptMimeType::Pdf,
+                b"%PDF-1.4 kuitti",
+            )
+            .unwrap();
+        let (_, with_receipt) = refused(&mut store, approve(&shown));
+        assert_ne!(with_receipt, shown);
+        store.delete_staged_receipt(&receipt.id).unwrap();
+        let (_, now) = refused(&mut store, approve(&with_receipt));
+        assert_ne!(now, with_receipt);
         assert!(matches!(
             store
                 .import_tappio_year(tappio_import(2026, "TLK-1"), approve(&now))
