@@ -232,6 +232,7 @@ impl ProvisionalLedger {
     #[cfg(not(windows))]
     pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind, Write};
+        use std::os::unix::fs::MetadataExt;
 
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true);
@@ -250,7 +251,13 @@ impl ProvisionalLedger {
             Err(e) if e.kind() == ErrorKind::AlreadyExists && is_name_reservation(&self.target) => {
                 let file = options.open(&self.target)?;
                 // Checked again under the lock, because its owner may have just finished.
-                if file.try_lock().is_err() || !is_name_reservation(&self.target) {
+                // The path must also still be the file we locked, not a newer reservation.
+                let locked = file.try_lock().is_ok();
+                let (ours, current) = (file.metadata()?, std::fs::metadata(&self.target)?);
+                if !locked
+                    || (ours.dev(), ours.ino()) != (current.dev(), current.ino())
+                    || !is_name_reservation(&self.target)
+                {
                     return Err(Error::from(ErrorKind::AlreadyExists));
                 }
                 file
@@ -4767,8 +4774,9 @@ fn is_name_reservation(path: &Path) -> bool {
 
 /// Whether there is something at the path that a new ledger must not replace. A name reservation
 /// does not count: it can be left behind by a crash, and publishing checks if it is in use.
+/// Windows does not use reservations and never replaces one.
 pub fn ledger_file_exists(path: &Path) -> bool {
-    path.exists() && !is_name_reservation(path)
+    path.exists() && (cfg!(windows) || !is_name_reservation(path))
 }
 
 /// Refuse an existing file and create the missing parent directories.
