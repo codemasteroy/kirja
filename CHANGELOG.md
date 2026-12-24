@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.14.3] - 2026-12-24
 
+### Changed
+- **Paid Runners Only for Releases:** The iPhone build in CI is back on GitHub's free macOS runners. Only release builds use the paid ones.
+
 ### Fixed
 - **Phone App Check in Pull Requests:** The check that decides whether a pull request needs the phone app builds ignored everything on the line with the version number, so another setting added to that line could go unnoticed. Now it ignores only the version itself.
 
