@@ -700,11 +700,11 @@ mod tests {
                                 fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
                                 fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
                             };
-                            // Half go through the way used on drives without hard links.
+                            // The ways used on drives without hard links are tried as well.
                             let (provisional, store) =
                                 LedgerStore::create_provisional(path, params).unwrap();
                             start.wait();
-                            let published = if i % 2 == 0 {
+                            let published = if i % 3 == 0 {
                                 provisional.publish(store).is_ok()
                             } else {
                                 store
@@ -712,7 +712,11 @@ mod tests {
                                     .pragma_update(None, "journal_mode", "DELETE")
                                     .unwrap();
                                 drop(store);
-                                provisional.rename_to_target().is_ok()
+                                #[cfg(not(windows))]
+                                if i % 3 == 1 {
+                                    return provisional.rename_to_target().is_ok().then_some(name);
+                                }
+                                provisional.move_to_target().is_ok()
                             };
                             published.then_some(name)
                         })
@@ -758,7 +762,7 @@ mod tests {
         // The way it is done where there are no hard links.
         let (provisional, store) = create();
         drop(store);
-        provisional.rename_to_target().unwrap();
+        provisional.move_to_target().unwrap();
         assert!(
             LedgerStore::open(&path)
                 .unwrap()
@@ -767,7 +771,7 @@ mod tests {
                 .ok
         );
         assert_eq!(
-            provisional.rename_to_target().unwrap_err().kind(),
+            provisional.move_to_target().unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
         assert!(path.exists());

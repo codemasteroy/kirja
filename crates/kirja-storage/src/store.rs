@@ -202,7 +202,7 @@ impl ProvisionalLedger {
                 if e.kind() != std::io::ErrorKind::AlreadyExists
                     || is_name_reservation(&self.target) =>
             {
-                self.rename_to_target()
+                self.move_to_target()
             }
             result => result,
         };
@@ -217,12 +217,22 @@ impl ProvisionalLedger {
         })
     }
 
-    /// Windows can move a file without replacing another one.
-    #[cfg(windows)]
-    pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
-        tempfile::TempPath::try_from_path(&self.temporary)?
+    /// Move the ledger to its final name without hard links.
+    pub(crate) fn move_to_target(&self) -> std::io::Result<()> {
+        let moved = tempfile::TempPath::try_from_path(&self.temporary)?
             .persist_noclobber(&self.target)
-            .map_err(|e| e.error)
+            .map_err(|e| {
+                // Otherwise dropping the path deletes the ledger, which may be moved another way.
+                let _ = e.path.keep();
+                e.error
+            });
+        #[cfg(not(windows))]
+        if let Err(e) = &moved {
+            if e.kind() != std::io::ErrorKind::AlreadyExists || is_name_reservation(&self.target) {
+                return self.rename_to_target();
+            }
+        }
+        moved
     }
 
     /// Reserve the name with a small locked file, then rename the finished ledger over it.
@@ -230,6 +240,10 @@ impl ProvisionalLedger {
     /// Only a reservation is ever replaced: our own, or one whose process has crashed. Its text
     /// tells it apart from other files, and its lock, which the system releases when a process
     /// ends, tells whether it is still in use.
+    ///
+    /// This is the last resort, for file systems without a move that never replaces, such as
+    /// exFAT on macOS. A program other than kirja that replaces the reservation just before the
+    /// rename would lose its file, and such a file system offers no way to prevent that.
     #[cfg(not(windows))]
     pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind, Write};
