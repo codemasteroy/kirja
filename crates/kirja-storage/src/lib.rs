@@ -1667,6 +1667,49 @@ mod tests {
     }
 
     #[test]
+    fn commit_books_a_correction_saved_while_it_waited_for_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let c = capture(1, "2026-03-01");
+        let draft = imported(store.import_capture(&c).unwrap());
+        let mut input = c.to_staged_input(&draft.fiscal_year_id, "MU");
+        input.lines = vec![
+            VoucherLineDraft::debit("4000", dec("12.50")),
+            VoucherLineDraft::credit("1910", dec("12.50")),
+        ];
+        store.update_staged_voucher(&draft.id, input).unwrap();
+
+        // Another process has the lock and is saving a corrected amount.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let id = draft.id.clone();
+        let commit = std::thread::spawn(move || store.commit_staged_voucher(&id).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other
+            .execute(
+                "UPDATE staged_voucher_lines SET amount = '99.00' WHERE staged_voucher_id = ?1",
+                [&draft.id],
+            )
+            .unwrap();
+        other.execute_batch("COMMIT").unwrap();
+
+        assert_eq!(commit.join().unwrap().total_debit(), dec("99.00"));
+    }
+
+    #[test]
     fn capture_outside_open_fiscal_years_is_refused_without_side_effects() {
         let (mut store, fy_id) = test_ledger();
         assert!(matches!(

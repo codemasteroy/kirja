@@ -1768,8 +1768,11 @@ impl LedgerStore {
         capture: &Capture,
     ) -> Result<CaptureImportOutcome, StorageError> {
         let capture_id = capture.id.to_string();
+        // Everything is read under the write lock, so no other process can import the package or
+        // lock the year in between.
+        let tx = begin_immediate(&self.conn)?;
         // Before the fiscal year check: a repeat stays harmless after the year is locked.
-        if let Some(staged_voucher_id) = find_capture_draft(&self.conn, &capture_id)? {
+        if let Some(staged_voucher_id) = find_capture_draft(&tx, &capture_id)? {
             return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
         }
 
@@ -1781,23 +1784,6 @@ impl LedgerStore {
             .ok_or(StorageError::NoOpenFiscalYear(date))?;
         let series = self.default_series("MU")?;
         let normalized = normalize_staged_input(self, capture.to_staged_input(&fy.id, &series))?;
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Again under the write lock, in case another process imported it meanwhile.
-        if let Some(staged_voucher_id) = find_capture_draft(&tx, &capture_id)? {
-            return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
-        }
-        // Likewise, the year may have been locked meanwhile.
-        let still_open: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fiscal_years WHERE id = ?1 AND status = 'open')",
-            [&fy.id],
-            |r| r.get(0),
-        )?;
-        if !still_open {
-            return Err(StorageError::NoOpenFiscalYear(date));
-        }
         let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
         for r in &capture.receipts {
             insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;
@@ -2372,6 +2358,9 @@ impl LedgerStore {
     /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
     /// into an immutable committed voucher (*tosite*) in the statutory ledger.
     pub fn commit_staged_voucher(&mut self, id: &str) -> Result<Voucher, StorageError> {
+        // Take the write lock before reading: a draft corrected by another process between the
+        // read and the lock would otherwise be booked, permanently, as it was before.
+        let tx = begin_immediate(&self.conn)?;
         let staged = self.get_staged_voucher(id)?;
         if staged.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
@@ -2379,26 +2368,12 @@ impl LedgerStore {
 
         let validated = self.validate_staged_voucher_internal(&staged)?;
 
-        // Load and verify all staged receipts prior to entering the write transaction.
         let staged_receipt_metas = self.list_staged_voucher_receipts(id)?;
         let mut staged_receipts = Vec::with_capacity(staged_receipt_metas.len());
         for meta in staged_receipt_metas {
             let full = self.get_staged_receipt(&meta.id)?;
             let mime = ReceiptMimeType::from_mime(&full.meta.mime_type)?;
             staged_receipts.push((full.meta.filename, mime, full.content));
-        }
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        let current_status: String = tx.query_row(
-            "SELECT status FROM staged_vouchers WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        if current_status != "pending" {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
 
         let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
@@ -4414,6 +4389,16 @@ fn normalize_staged_input(
     }
 
     Ok(input)
+}
+
+/// Take the write lock while `&self` readers stay usable. Rolls back when dropped.
+///
+/// "Unchecked" means that nesting is an SQLite error instead of a compile error.
+fn begin_immediate(conn: &Connection) -> Result<Transaction<'_>, StorageError> {
+    Ok(Transaction::new_unchecked(
+        conn,
+        TransactionBehavior::Immediate,
+    )?)
 }
 
 fn find_capture_draft(conn: &Connection, capture_id: &str) -> Result<Option<String>, StorageError> {
