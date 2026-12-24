@@ -3873,7 +3873,19 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
         })),
       })),
     };
-    const res = await invoke("commit_tlk_review", { req });
+    let { summary: res, earlier_imports: earlier } = await invoke("commit_tlk_review", { req });
+    if (!res) {
+      const ok = await invoke("ask_confirm", {
+        title: "Tappio-tuonti on jo tehty",
+        message:
+          `Tilikaudella on jo Tappiosta tuotuja tositteita tai luonnoksia (${earlier} kpl). ` +
+          "Jos tuot saman tiedoston uudelleen, tapahtumat kirjataan kahteen kertaan, eikä kirjattuja tositteita voi poistaa. " +
+          "Mitään ei ole vielä tuotu.",
+        confirmLabel: "Tuo silti",
+      });
+      if (!ok) return;
+      ({ summary: res } = await invoke("commit_tlk_review", { req: { ...req, allow_repeat: true } }));
+    }
     tlkReviewState = null;
     $("tlk-review-section").classList.add("hidden");
     $("import-output").classList.add("hidden");

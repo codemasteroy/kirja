@@ -927,6 +927,18 @@ impl LedgerStore {
         Ok(fy)
     }
 
+    /// The fiscal year that contains the whole date range, if there is one.
+    pub fn find_covering_fiscal_year(
+        &self,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<Option<FiscalYear>, StorageError> {
+        Ok(self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|f| f.start_date <= start_date && f.end_date >= end_date))
+    }
+
     /// Prepare the ledger for importing a whole fiscal year: find the year that covers the dates
     /// or create it, and add or update the accounts. All or nothing, because a year left behind
     /// by a failed import could not be deleted and would block a corrected one.
@@ -938,11 +950,7 @@ impl LedgerStore {
         accounts: &[Account],
     ) -> Result<FiscalYear, StorageError> {
         let tx = begin_immediate(&self.conn)?;
-        let existing = self
-            .list_fiscal_years()?
-            .into_iter()
-            .find(|f| f.start_date <= start_date && f.end_date >= end_date);
-        let fy = match existing {
+        let fy = match self.find_covering_fiscal_year(start_date, end_date)? {
             Some(fy) => fy,
             None => self.insert_fiscal_year(name, start_date, end_date)?,
         };
@@ -1012,6 +1020,34 @@ impl LedgerStore {
             )?);
         }
         Ok(out)
+    }
+
+    /// How many vouchers and pending drafts an earlier Tappio import left in a fiscal year.
+    ///
+    /// The importers give every document the reference `TLK-<number>`, and an opening voucher,
+    /// which has no number, the description `Tilikauden avaus (…)`. Matching those instead of a
+    /// file hash also finds imports by older versions and files saved again in Tappio.
+    pub fn count_tappio_imports(&self, fiscal_year_id: &str) -> Result<u64, StorageError> {
+        let vouchers: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM vouchers
+             WHERE fiscal_year_id = ?1
+               AND (reference GLOB 'TLK-[0-9]*'
+                    OR (reference IS NULL AND description GLOB 'Tilikauden avaus (*'))",
+            [fiscal_year_id],
+            |r| r.get(0),
+        )?;
+        // Read-only connections can have an older schema without the table.
+        let drafts: i64 = if self.has_table("staged_vouchers")? {
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM staged_vouchers
+                 WHERE fiscal_year_id = ?1 AND status = 'pending' AND source = 'tappio-tlk'",
+                [fiscal_year_id],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        Ok((vouchers + drafts) as u64)
     }
 
     /// Fetch a fiscal year by ID.

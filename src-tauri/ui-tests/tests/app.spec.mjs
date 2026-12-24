@@ -94,6 +94,70 @@ test.describe("new fiscal year", () => {
   });
 });
 
+test.describe("repeated Tappio import", () => {
+  const tlkPlan = {
+    title: "Demo",
+    start_date: "2026-01-01",
+    end_date: "2026-12-31",
+    sort_order: "chronological",
+    separate_opening_series: false,
+    accounts_count: 2,
+    accounts: [],
+    warnings: [],
+    ready_count: 1,
+    needs_attention_count: 0,
+    items: [
+      {
+        row_id: 1,
+        original_number: 1,
+        reference: "TLK-1",
+        series_code: "MU",
+        entry_date: "2026-03-03",
+        description: "Osto",
+        action: "commit",
+        status: "ready",
+        issue: null,
+        lines: [
+          { account_code: "4000", side: "debit", amount: "10.00", description: null },
+          { account_code: "1910", side: "credit", amount: "10.00", description: null },
+        ],
+      },
+    ],
+  };
+  const importOnce = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator('[data-import-tab="tlk"]').click();
+    await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+    await page.locator("#btn-preview-tlk").click();
+    await page.locator("#btn-tlk-review-commit").click();
+  };
+
+  test.describe("when cancelled", () => {
+    test.use({ backend: { tlkPlan, confirm: false } });
+    test("imports nothing and keeps the review", async ({ app }) => {
+      await importOnce(app);
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await expect(app.page.locator("#tlk-review-section")).toBeVisible();
+      const commits = await app.calls("commit_tlk_review");
+      expect(commits).toHaveLength(1);
+      expect(commits[0].args.req.allow_repeat).toBeUndefined();
+    });
+  });
+
+  test.describe("when confirmed", () => {
+    test.use({ backend: { tlkPlan, confirm: true } });
+    test("imports after the warning", async ({ app }) => {
+      await importOnce(app);
+      await expect(app.page.locator("#toast")).toContainText("Tappio-tuonti valmis: 1 kirjattu");
+      const [{ args }] = await app.calls("ask_confirm");
+      expect(args.message).toContain("3 kpl");
+      const commits = await app.calls("commit_tlk_review");
+      expect(commits.map((c) => c.args.req.allow_repeat)).toEqual([undefined, true]);
+    });
+  });
+});
+
 test.describe("receipt packages", () => {
   test.describe("when some fail", () => {
     test.use({
