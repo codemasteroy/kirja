@@ -488,6 +488,36 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
         }),
     );
     let staged_id = staged["id"].as_str().unwrap().to_string();
+
+    // A form opened before someone else's change does not overwrite it.
+    let edit = |description: &str, version: &Value| {
+        json!({
+            "draftId": staged_id,
+            "draftVersion": version,
+            "input": {
+                "fiscal_year_id": fy, "series_code": "MU", "entry_date": "2026-02-02",
+                "description": description, "reference": null, "corrects_voucher_id": null,
+                "source": "desktop", "notes": null, "lines": staged["lines"]
+            },
+            "receiptPaths": []
+        })
+    };
+    let opened = h.ok("get_ledger_snapshot", json!({}))["staged_vouchers"][0]["draft"].clone();
+    let changed = h.ok(
+        "save_staged_voucher",
+        edit("Muutettu", &opened["updated_at"]),
+    );
+    h.err(
+        "save_staged_voucher",
+        edit("Vanhentunut", &opened["updated_at"]),
+    );
+    let now = h.ok("get_ledger_snapshot", json!({}))["staged_vouchers"][0]["draft"].clone();
+    assert_eq!(now["description"], "Muutettu");
+    assert_eq!(now["lines"], changed["lines"]);
+    h.ok(
+        "save_staged_voucher",
+        edit("Luonnos", &changed["updated_at"]),
+    );
     let committed = h.ok(
         "commit_staged_voucher",
         json!({ "stagedVoucherId": staged_id }),
@@ -642,7 +672,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             captured_at: chrono::DateTime::parse_from_rfc3339(&format!("{date}T12:00:00+02:00"))
                 .unwrap(),
             date: None,
-            amount: None,
+            amount: Some(rust_decimal::Decimal::new(3260, 2)),
             description: Some("Työkaluja".into()),
             note: None,
             receipts: vec![
@@ -713,6 +743,12 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
         .as_str()
         .unwrap()
         .contains("tiliöinnit"));
+    // Editing starts from the receipt's total.
+    let suggested = &item["suggested_lines"];
+    assert_eq!(suggested[0]["side"], "debit");
+    assert_eq!(suggested[0]["amount"], Value::Null);
+    assert_eq!(suggested[1]["side"], "credit");
+    assert_eq!(suggested[1]["amount"], "32.60");
     h.ok(
         "commit_all_staged_vouchers",
         json!({ "stagedVoucherIds": null }),

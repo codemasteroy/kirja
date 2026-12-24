@@ -809,6 +809,7 @@
         "updated_at": "2026-03-01T09:00:00Z"
       },
       "is_balanced": true,
+      "suggested_lines": [],
       "total_credit": "49.90",
       "total_debit": "49.90",
       "validation_error": null

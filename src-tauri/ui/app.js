@@ -14,6 +14,10 @@ let mcpAllowedDirs = [];
 let editingDraftId = null;
 let editingDraftSource = null;
 let editingDraftNotes = null;
+// `updated_at` of the opened draft: saving is refused if someone else has changed it since.
+let editingDraftVersion = null;
+// The rows as suggested, if they still lack accounts or amounts (see entryRowsState).
+let unfinishedSuggestion = null;
 let activePreviewReceipt = null;
 let appInfoCache = null;
 let selectedAccountCode = null;
@@ -1029,6 +1033,8 @@ function clearDraftEditingState() {
   editingDraftId = null;
   editingDraftSource = null;
   editingDraftNotes = null;
+  editingDraftVersion = null;
+  unfinishedSuggestion = null;
   const banner = $("editing-draft-banner");
   if (banner) banner.classList.add("hidden");
   const saveBtn = $("btn-save-draft");
@@ -1339,13 +1345,23 @@ function collectEntryFormLines() {
   return lines;
 }
 
+function entryRowsState() {
+  return JSON.stringify(
+    [...$("v-lines-body").children].map((tr) =>
+      [...tr.querySelectorAll("input, select")].map((el) => el.value.trim())
+    )
+  );
+}
+
 async function saveCurrentAsDraft() {
   const fy = activeFiscalYear();
   if (!fy) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
-  const lines = collectEntryFormLines();
+  // An unfinished suggestion the user has not touched is not theirs to save: the draft stays
+  // without lines, and its date or description can still be changed.
+  const lines = entryRowsState() === unfinishedSuggestion ? [] : collectEntryFormLines();
   if (!lines) return;
 
   let entryDate;
@@ -1373,6 +1389,7 @@ async function saveCurrentAsDraft() {
     const wasEditing = Boolean(editingDraftId);
     await invoke("save_staged_voucher", {
       draftId: editingDraftId,
+      draftVersion: editingDraftVersion,
       input,
       receiptPaths,
     });
@@ -1401,6 +1418,10 @@ async function submitVoucher(e) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
+  if (entryRowsState() === unfinishedSuggestion) {
+    showToast("Täydennä tiliöinnit ennen hyväksymistä.", true);
+    return;
+  }
   const lines = collectEntryFormLines();
   if (!lines) return;
 
@@ -1419,8 +1440,9 @@ async function submitVoucher(e) {
     let committed;
     if (editingDraftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
-      await invoke("save_staged_voucher", {
+      const saved = await invoke("save_staged_voucher", {
         draftId: editingDraftId,
+        draftVersion: editingDraftVersion,
         input: {
           fiscal_year_id: fy.id,
           series_code: $("v-series").value,
@@ -1434,6 +1456,8 @@ async function submitVoucher(e) {
         },
         receiptPaths,
       });
+      // If the approval fails, the form is still open and can be saved again.
+      editingDraftVersion = saved.updated_at;
       committed = await invoke("commit_staged_voucher", { stagedVoucherId: editingDraftId });
     } else {
       const draft = {
@@ -2040,6 +2064,8 @@ function loadDraftIntoEntryForm(item) {
   editingDraftId = d.id;
   editingDraftSource = d.source || "desktop";
   editingDraftNotes = d.notes || null;
+  editingDraftVersion = d.updated_at;
+  unfinishedSuggestion = null;
   pendingReceiptPaths = [];
   renderPendingReceipts();
 
@@ -2049,11 +2075,14 @@ function loadDraftIntoEntryForm(item) {
   $("v-ref").value = d.reference || "";
 
   $("v-lines-body").innerHTML = "";
-  for (const l of d.lines) {
+  // A phone receipt without lines starts from the lines Rust suggests for its total.
+  const suggested = d.lines.length ? [] : item.suggested_lines;
+  for (const l of d.lines.length ? d.lines : suggested) {
+    const amount = (l.amount || "").replace(".", ",");
     addEntryLine({
       account: l.account_code,
-      debit: l.side === "debit" ? l.amount.replace(".", ",") : "",
-      credit: l.side === "credit" ? l.amount.replace(".", ",") : "",
+      debit: l.side === "debit" ? amount : "",
+      credit: l.side === "credit" ? amount : "",
       vat: l.vat_code || "",
       desc: l.description || "",
     });
@@ -2062,6 +2091,9 @@ function loadDraftIntoEntryForm(item) {
     addEntryLine();
   }
   recalcBalance();
+  if (suggested.some((l) => !l.account_code || !l.amount)) {
+    unfinishedSuggestion = entryRowsState();
+  }
 
   const banner = $("editing-draft-banner");
   const label = $("editing-draft-label");
@@ -2069,11 +2101,18 @@ function loadDraftIntoEntryForm(item) {
     const srcText = d.source ? ` (${d.source.toUpperCase()})` : "";
     label.textContent = `Muokataan luonnosta: ${d.description}${srcText}`;
   }
+  // The notes hold the receipt's total and what the sender wrote.
+  const notes = $("editing-draft-notes");
+  notes.textContent = d.notes || "";
+  notes.classList.toggle("hidden", !d.notes);
   if (banner) banner.classList.remove("hidden");
   const saveBtn = $("btn-save-draft");
   if (saveBtn) saveBtn.textContent = "Päivitä luonnos";
 
   switchView("entry");
+  if (suggested.length) {
+    $("v-lines-body").querySelector(".line-account").focus();
+  }
 }
 
 function renderDrafts() {

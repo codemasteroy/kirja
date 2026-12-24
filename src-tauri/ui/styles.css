@@ -1239,6 +1239,17 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   color: var(--err);
 }
 
+.draft-edit-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 7.5em;
+  overflow-y: auto;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text);
+}
+
 .draft-notes {
   white-space: pre-line;
   margin: 10px 0;

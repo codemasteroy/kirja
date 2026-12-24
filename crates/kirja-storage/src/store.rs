@@ -2297,6 +2297,17 @@ impl LedgerStore {
         id: &str,
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
+        self.update_staged_voucher_if_unchanged(id, input, None)
+    }
+
+    /// Like [`Self::update_staged_voucher`], but refused if the draft's `updated_at` is no
+    /// longer `opened_version`, so that an open form does not overwrite someone else's changes.
+    pub fn update_staged_voucher_if_unchanged(
+        &mut self,
+        id: &str,
+        input: StagedVoucherInput,
+        opened_version: Option<DateTime<Utc>>,
+    ) -> Result<StagedVoucher, StorageError> {
         let existing = self.get_staged_voucher(id)?;
         if existing.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
@@ -2317,13 +2328,18 @@ impl LedgerStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let current_status: String = tx.query_row(
-            "SELECT status FROM staged_vouchers WHERE id = ?1",
+        let (current_status, updated_at): (String, String) = tx.query_row(
+            "SELECT status, updated_at FROM staged_vouchers WHERE id = ?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if current_status != "pending" {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+        if let Some(opened) = opened_version {
+            if parse_dt(&updated_at)? != opened {
+                return Err(StorageError::StagedVoucherChanged(id.to_string()));
+            }
         }
 
         tx.execute(

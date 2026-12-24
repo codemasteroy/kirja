@@ -105,6 +105,14 @@ function installFakeTauri({ snapshot, opts }) {
     // "pending" leaves the question open.
     ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
+    save_staged_voucher: ({ draftId, input }) => ({
+      ...clone(input),
+      id: draftId ?? "draft-test",
+      updated_at: "2026-03-02T09:00:00Z",
+    }),
+    commit_staged_voucher: () => {
+      throw "fake backend: approval refused";
+    },
     commit_voucher: ({ draft }) => {
       // Same rule as kirja-core: debits equal credits (compared in cents, as strings).
       const cents = (amount) => {

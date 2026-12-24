@@ -67,6 +67,9 @@ pub enum StorageError {
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
     StagedVoucherAlreadyCommitted(String),
 
+    #[error("staged voucher '{0}' has been changed since it was opened")]
+    StagedVoucherChanged(String),
+
     #[error("no open fiscal year contains the date {0}")]
     NoOpenFiscalYear(NaiveDate),
 
