@@ -242,6 +242,33 @@ test.describe("receipt packages", () => {
     });
   });
 
+  test("a receipt without lines is edited starting from its total", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.evaluate(() => {
+      const [item] = window.__kirjaTest.snapshot.staged_vouchers;
+      item.draft.lines = [];
+      item.draft.notes = "Kuitin summa: 1 232,60 €\n<b>Projekti</b>";
+      const line = { account_code: "", vat_code: null };
+      item.suggested_lines = [
+        { ...line, side: "debit", amount: null },
+        { ...line, side: "credit", amount: "1232.60" },
+      ];
+    });
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").click();
+    await expect(page.locator("#editing-draft-notes")).toHaveText(/1 232,60 €\s*<b>Projekti<\/b>/);
+    const rows = page.locator("#v-lines-body tr");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1).locator(".line-credit")).toHaveValue("1232,60");
+    await expect(page.locator("#balance-pill")).toHaveClass(/unbalanced/);
+    await expect(rows.nth(0).locator(".line-account")).toBeFocused();
+    await page.keyboard.type("4000");
+    await page.keyboard.press("Alt+b");
+    await expect(rows.nth(0).locator(".line-debit")).toHaveValue("1232,60");
+    await expect(page.locator("#balance-pill")).toHaveClass(/ balanced/);
+  });
+
   test("cancelling the file dialog imports nothing", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);

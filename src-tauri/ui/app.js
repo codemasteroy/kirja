@@ -2049,11 +2049,13 @@ function loadDraftIntoEntryForm(item) {
   $("v-ref").value = d.reference || "";
 
   $("v-lines-body").innerHTML = "";
-  for (const l of d.lines) {
+  // A phone receipt without lines starts from the lines Rust suggests for its total.
+  for (const l of d.lines.length ? d.lines : item.suggested_lines) {
+    const amount = (l.amount || "").replace(".", ",");
     addEntryLine({
       account: l.account_code,
-      debit: l.side === "debit" ? l.amount.replace(".", ",") : "",
-      credit: l.side === "credit" ? l.amount.replace(".", ",") : "",
+      debit: l.side === "debit" ? amount : "",
+      credit: l.side === "credit" ? amount : "",
       vat: l.vat_code || "",
       desc: l.description || "",
     });
@@ -2069,11 +2071,18 @@ function loadDraftIntoEntryForm(item) {
     const srcText = d.source ? ` (${d.source.toUpperCase()})` : "";
     label.textContent = `Muokataan luonnosta: ${d.description}${srcText}`;
   }
+  // The notes hold the receipt's total and what the sender wrote.
+  const notes = $("editing-draft-notes");
+  notes.textContent = d.notes || "";
+  notes.classList.toggle("hidden", !d.notes);
   if (banner) banner.classList.remove("hidden");
   const saveBtn = $("btn-save-draft");
   if (saveBtn) saveBtn.textContent = "Päivitä luonnos";
 
   switchView("entry");
+  if (!d.lines.length && item.suggested_lines.length) {
+    $("v-lines-body").querySelector(".line-account").focus();
+  }
 }
 
 function renderDrafts() {

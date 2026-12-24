@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::str::FromStr;
 
 use chrono::{NaiveDate, Utc};
-use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
+use kirja_capture::{suggest_lines, Capture, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
@@ -204,6 +204,8 @@ pub struct StagedVoucherSnapshotItem {
     pub total_credit: String,
     pub is_balanced: bool,
     pub validation_error: Option<String>,
+    /// What the entry form starts from when a phone receipt has no lines yet.
+    pub suggested_lines: Vec<SuggestedLine>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -679,6 +681,9 @@ fn build_snapshot(
         let pending_drafts = store
             .list_staged_vouchers(Some(&fy.id), Some(StagedVoucherStatus::Pending))
             .map_err(|e| e.to_string())?;
+        let vouchers = store
+            .list_vouchers(&fy.id, None, None)
+            .map_err(|e| e.to_string())?;
         let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
             .into_iter()
             .map(|draft| {
@@ -696,6 +701,7 @@ fn build_snapshot(
                             e => e.to_string(),
                         });
                 StagedVoucherSnapshotItem {
+                    suggested_lines: suggest_lines(&draft, &vouchers, &accounts),
                     draft,
                     total_debit,
                     total_credit,
@@ -706,9 +712,7 @@ fn build_snapshot(
             .collect();
         (
             Some(fy.id.clone()),
-            store
-                .list_vouchers(&fy.id, None, None)
-                .map_err(|e| e.to_string())?,
+            vouchers,
             store
                 .list_fiscal_year_receipts(&fy.id)
                 .map_err(|e| e.to_string())?,

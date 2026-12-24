@@ -642,7 +642,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             captured_at: chrono::DateTime::parse_from_rfc3339(&format!("{date}T12:00:00+02:00"))
                 .unwrap(),
             date: None,
-            amount: None,
+            amount: Some(rust_decimal::Decimal::new(3260, 2)),
             description: Some("Työkaluja".into()),
             note: None,
             receipts: vec![
@@ -713,6 +713,12 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
         .as_str()
         .unwrap()
         .contains("tiliöinnit"));
+    // Editing starts from the receipt's total.
+    let suggested = &item["suggested_lines"];
+    assert_eq!(suggested[0]["side"], "debit");
+    assert_eq!(suggested[0]["amount"], Value::Null);
+    assert_eq!(suggested[1]["side"], "credit");
+    assert_eq!(suggested[1]["amount"], "32.60");
     h.ok(
         "commit_all_staged_vouchers",
         json!({ "stagedVoucherIds": null }),
