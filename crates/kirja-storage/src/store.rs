@@ -1019,6 +1019,8 @@ impl LedgerStore {
                 locked_s.as_deref(),
             )?);
         }
+        // The database sorts dates as text, which is wrong outside the years 0–9999.
+        out.sort_by_key(|fy| fy.start_date);
         Ok(out)
     }
 

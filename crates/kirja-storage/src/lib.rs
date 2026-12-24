@@ -535,6 +535,25 @@ mod tests {
     }
 
     #[test]
+    fn fiscal_years_sort_by_date_and_not_as_text() {
+        let (store, _) = test_ledger();
+        for year in [-1, -2, 10_000] {
+            store
+                .create_fiscal_year(
+                    &year.to_string(),
+                    NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
+                    NaiveDate::from_ymd_opt(year, 12, 31).unwrap(),
+                )
+                .unwrap();
+        }
+        let years = store.list_fiscal_years().unwrap();
+        let names: Vec<&str> = years.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["-2", "-1", "Tilikausi 2026", "10000"]);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+    }
+
+    #[test]
     fn failed_year_opening_or_import_leaves_no_fiscal_year_behind() {
         let (mut store, fy_id) = test_ledger();
         store
