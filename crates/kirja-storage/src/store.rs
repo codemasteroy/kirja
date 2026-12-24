@@ -251,8 +251,9 @@ impl ProvisionalLedger {
     /// exFAT on macOS. A program other than kirja that replaces the reservation just before the
     /// rename would lose its file, and such a file system offers no way to prevent that.
     ///
-    /// A failure deletes nothing at the target, because the file there may no longer be ours. A
-    /// complete reservation that is left behind does not block the next attempt.
+    /// A failure deletes nothing at the target, because the file there may no longer be ours. The
+    /// next attempt takes over a complete reservation that is left behind. An incomplete one, or
+    /// any on a file system without lock support, blocks the name until the user deletes it.
     #[cfg(not(windows))]
     pub(crate) fn rename_to_target(&self) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind, Write};
@@ -264,7 +265,7 @@ impl ProvisionalLedger {
         let _reservation = match options.clone().create_new(true).open(&self.target) {
             Ok(mut file) => {
                 // Locked before it is recognizable. Without lock support the reservation still
-                // works, because nobody can then take it over.
+                // protects the name, because nobody can then take it over, even after a crash.
                 let _ = file.try_lock();
                 file.write_all(NAME_RESERVATION)?;
                 file
