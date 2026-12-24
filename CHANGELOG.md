@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-24
+
+### Added
+- **Reading Receipts on iPhone:** Kirja Kuitti reads the total and the date from a photographed receipt and suggests them in the fields that are still empty. The suggestions are highlighted until they are changed or the package is saved, and the app suggests nothing when it is not sure. The text is recognized on the phone with Apple's Vision framework, so the photo is not sent anywhere. The Android app does not read receipts yet.
+
 ## [0.12.0] - 2026-12-24
 
 ### Added

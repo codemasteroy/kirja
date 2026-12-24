@@ -154,6 +154,9 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 }
 #details .money { font-family: "Spline Sans Mono", monospace; text-align: right; }
 
+#details input.suggested { border-color: var(--accent); background: var(--accent-soft); }
+#suggested { padding: 10px 12px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent); }
+
 .packages { border-top: 1px solid var(--border); margin: 16px 0; }
 .packages:empty { display: none; }
 .packages li { padding: 14px 0; border-bottom: 1px solid var(--border); }

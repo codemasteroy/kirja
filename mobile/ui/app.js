@@ -69,6 +69,53 @@ function show(view) {
 
 const thumbnails = new Map();
 
+/** Field name → the value read from a photo and the receipt it came from. */
+const suggestions = new Map();
+
+function utcOffsetMinutes() {
+  return -new Date().getTimezoneOffset();
+}
+
+/** A suggestion that the user has changed is the user's own. */
+function showSuggestions() {
+  for (const [name, { value }] of suggestions) {
+    if ($("details").elements.namedItem(name).value !== value) suggestions.delete(name);
+  }
+  for (const name of ["date", "amount"]) {
+    $("details").elements.namedItem(name).classList.toggle("suggested", suggestions.has(name));
+  }
+  $("suggested").hidden = suggestions.size === 0;
+}
+
+/** Fill empty fields from a photo. The photo is already stored, so a failure loses nothing. */
+async function suggestDetails(id) {
+  const empty = (name) => $("details").elements.namedItem(name).value === "";
+  if ($("details-fields").disabled || !["date", "amount"].some(empty)) return;
+  const reading = await invoke("read_draft_receipt", { id, utcOffsetMinutes: utcOffsetMinutes() })
+    .catch(() => ({}));
+  for (const [name, value] of Object.entries(reading)) {
+    // Checked again: the user may have typed something meanwhile.
+    if (!value || !empty(name)) continue;
+    $("details").elements.namedItem(name).value = value;
+    suggestions.set(name, { id, value });
+  }
+  if (suggestions.size === 0) return;
+  showSuggestions();
+  await storeDetails();
+}
+
+/** What was read from a removed photo must not stay for the next one. */
+async function withdrawSuggestions(id) {
+  const withdrawn = [...suggestions].filter(([, s]) => s.id === id);
+  if (withdrawn.length === 0) return;
+  for (const [name] of withdrawn) {
+    $("details").elements.namedItem(name).value = "";
+    suggestions.delete(name);
+  }
+  showSuggestions();
+  await storeDetails();
+}
+
 async function renderReceipts(receipts) {
   for (const id of thumbnails.keys()) {
     if (!receipts.some((r) => r.id === id)) thumbnails.delete(id);
@@ -90,6 +137,7 @@ async function renderReceipts(receipts) {
     remove.addEventListener("click", () => run(async () => {
       if (!(await confirmDelete(`Poistetaanko ${label.toLowerCase()}?`))) return;
       await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
+      await withdrawSuggestions(r.id);
     }));
     items.push(el("li", {}, preview, remove));
   }
@@ -146,7 +194,9 @@ async function addFiles(input) {
       const isPdf = (await file.slice(0, 5).text()) === "%PDF-";
       const content = await toBase64(isPdf ? file : await preparePhoto(file));
       const filename = isPdf ? file.name : "kuitti.jpg";
-      await renderReceipts(await invoke("add_draft_receipt", { filename, content }));
+      const receipts = await invoke("add_draft_receipt", { filename, content });
+      await renderReceipts(receipts);
+      if (!isPdf) await suggestDetails(receipts.at(-1).id);
     }
   }, { wait: true });
 }
@@ -181,6 +231,7 @@ async function restoreDetails() {
     $("details").elements.namedItem(name).value = value;
   }
   $("details-fields").disabled = false;
+  showSuggestions();
 }
 
 async function save() {
@@ -203,7 +254,7 @@ async function save() {
   try {
     await invoke("save_package", {
       details: values,
-      utcOffsetMinutes: -new Date().getTimezoneOffset(),
+      utcOffsetMinutes: utcOffsetMinutes(),
     });
   } catch (e) {
     // The package may have been written before the error, and then the next purchase must not
@@ -287,6 +338,7 @@ $("tab-packages").addEventListener("click", () => show("packages"));
 $("input-camera").addEventListener("change", (e) => addFiles(e.target));
 $("input-files").addEventListener("change", (e) => addFiles(e.target));
 $("details").addEventListener("input", () => {
+  showSuggestions();
   clearTimeout(detailsTimer);
   detailsTimer = setTimeout(storeDetailsInBackground, 300);
 });
