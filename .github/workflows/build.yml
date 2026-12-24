@@ -1,5 +1,10 @@
 name: Build & Sign Cross-Platform Releases (Linux, Windows, macOS)
 
+# A release never contains unsigned files. On a `v*` tag, missing signing credentials fail the
+# signing job; a signing or verification error fails it on every run. The `release` job needs
+# every job to succeed, so one failure publishes nothing. Only a manual run without credentials
+# (for example in a fork) builds unsigned files, as workflow artifacts that are never released.
+
 on:
   workflow_dispatch:
   push:
@@ -148,6 +153,10 @@ jobs:
             echo "Linux GPG signing enabled."
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::Linux GPG signing secret not configured (LINUX_GPG_PRIVATE_KEY). Releases must be signed."
+              exit 1
+            fi
             echo "::notice::Linux GPG signing secret not configured (LINUX_GPG_PRIVATE_KEY). Linux artifacts stay unsigned."
           fi
 
@@ -299,14 +308,15 @@ jobs:
 
           if ($enabled) {
             Write-Host "Azure Artifact Signing enabled."
+          } elseif ($env:GITHUB_REF -like "refs/tags/*") {
+            Write-Host "::error::Azure Artifact Signing variables not configured ($($missing -join ', ')). Releases must be signed."
+            exit 1
           } else {
             Write-Host "::notice::Azure Artifact Signing variables not configured ($($missing -join ', ')). Building unsigned Windows artifacts."
           }
 
       - name: Log in to Azure (GitHub OIDC)
-        id: azure_login
         if: steps.azure_signing.outputs.enabled == 'true'
-        continue-on-error: true
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -316,9 +326,7 @@ jobs:
       # cache-dependencies is off: a cache entry written by another workflow run must not be
       # able to replace the signing tools.
       - name: Sign Windows executables (Azure Artifact Signing)
-        id: sign_exe
-        if: steps.azure_signing.outputs.enabled == 'true' && steps.azure_login.outcome == 'success'
-        continue-on-error: true
+        if: steps.azure_signing.outputs.enabled == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -337,32 +345,20 @@ jobs:
           cache-dependencies: false
 
       - name: Verify signed Windows executables
-        id: verify_exe_sig
         if: steps.azure_signing.outputs.enabled == 'true'
         shell: pwsh
-        env:
-          LOGIN_OUTCOME: ${{ steps.azure_login.outcome }}
-          SIGN_EXE_OUTCOME: ${{ steps.sign_exe.outcome }}
         run: |
-          $exeSigned = $false
-          if ($env:LOGIN_OUTCOME -ne "success") {
-            Write-Host "::warning::Azure login failed (outcome=$($env:LOGIN_OUTCOME)). Continuing with unsigned Windows build."
-          } elseif ($env:SIGN_EXE_OUTCOME -ne "success") {
-            Write-Host "::warning::Windows executable signing failed (outcome=$($env:SIGN_EXE_OUTCOME)). Continuing with unsigned Windows build."
-          } else {
-            $allValid = $true
-            foreach ($bin in @("target/release/kirja.exe", "target/release/kirja-desktop.exe")) {
-              $sig = Get-AuthenticodeSignature -FilePath $bin
-              $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
-              Write-Host "$bin -> Status=$($sig.Status), Subject=$subject"
-              if ($sig.Status -ne "Valid") {
-                Write-Host "::warning::Expected Valid Authenticode signature for $bin, got $($sig.Status). Continuing with release upload."
-                $allValid = $false
-              }
+          $files = @("target/release/kirja.exe", "target/release/kirja-desktop.exe")
+          # Microsoft signs this file. It goes into the zip when the build produces it.
+          if (Test-Path target/release/WebView2Loader.dll) { $files += "target/release/WebView2Loader.dll" }
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
+            Write-Host "$file -> Status=$($sig.Status), Subject=$subject"
+            if ($sig.Status -ne "Valid") {
+              throw "Expected a Valid Authenticode signature for $file, got $($sig.Status)."
             }
-            $exeSigned = $allValid
           }
-          "signed=$($exeSigned.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Package Windows portable zip archive (CLI + Desktop)
         shell: pwsh
@@ -391,9 +387,7 @@ jobs:
           Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
 
       - name: Sign Windows NSIS & MSI installers (Azure Artifact Signing)
-        id: sign_inst
-        if: steps.azure_signing.outputs.enabled == 'true' && steps.verify_exe_sig.outputs.signed == 'true'
-        continue-on-error: true
+        if: steps.azure_signing.outputs.enabled == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -412,36 +406,17 @@ jobs:
           cache-dependencies: false
 
       - name: Verify signed Windows installers
+        if: steps.azure_signing.outputs.enabled == 'true'
         shell: pwsh
-        env:
-          SIGNING_ENABLED: ${{ steps.azure_signing.outputs.enabled }}
-          EXE_SIGNED: ${{ steps.verify_exe_sig.outputs.signed }}
-          SIGN_INST_OUTCOME: ${{ steps.sign_inst.outcome }}
         run: |
-          if ($env:SIGNING_ENABLED -eq "true") {
-            $allValid = $true
-            if ($env:EXE_SIGNED -ne "true") {
-              Write-Host "::warning::Windows signing failed earlier; uploading unsigned Windows artifacts to the release."
-              $allValid = $false
-            } elseif ($env:SIGN_INST_OUTCOME -ne "success") {
-              Write-Host "::warning::Windows installer signing failed (outcome=$($env:SIGN_INST_OUTCOME)); uploading Windows artifacts without signed installers."
-              $allValid = $false
-            } else {
-              foreach ($inst in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {
-                $sig = Get-AuthenticodeSignature -FilePath $inst
-                $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
-                Write-Host "$inst -> Status=$($sig.Status), Subject=$subject"
-                if ($sig.Status -ne "Valid") {
-                  Write-Host "::warning::Expected Valid Authenticode signature for $inst, got $($sig.Status). Uploading Windows artifacts anyway."
-                  $allValid = $false
-                }
-              }
-            }
-            if (-not $allValid -and $env:GITHUB_STEP_SUMMARY) {
-              "> **Warning:** Windows code signing failed or produced an invalid signature; Windows release artifacts were uploaded without full Authenticode signatures." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          foreach ($file in @("dist/kirja-windows-x86_64-setup.exe", "dist/kirja-windows-x86_64.msi")) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "<none>" }
+            Write-Host "$file -> Status=$($sig.Status), Subject=$subject"
+            if ($sig.Status -ne "Valid") {
+              throw "Expected a Valid Authenticode signature for $file, got $($sig.Status)."
             }
           }
-          Get-ChildItem dist/kirja-windows-x86_64* | Format-Table Name, Length
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v7
@@ -500,6 +475,11 @@ jobs:
             elif [[ -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
               notarization_mode=apple_id
             fi
+          fi
+
+          if [[ "$GITHUB_REF" == refs/tags/* && ( "$signing_enabled" != "true" || "$notarization_mode" == "none" ) ]]; then
+            echo "::error::Apple signing or notarization secrets not configured (signing=$signing_enabled, notarization=$notarization_mode). Releases must be signed and notarized."
+            exit 1
           fi
 
           echo "signing_enabled=$signing_enabled" >> "$GITHUB_OUTPUT"
@@ -603,20 +583,20 @@ jobs:
 
           cp target/release/kirja target/release/kirja-desktop dist/kirja-macos-arm64/
 
+          # Check the answer, not only the exit code: only "Accepted" means notarized.
           submit_notary() {
-            local target="$1"
+            local target="$1" result status credentials
             if [[ "$NOTARIZATION_MODE" == "api_key" ]]; then
-              xcrun notarytool submit "$target" \
-                --key "$KIRJA_APPLE_API_KEY_PATH" \
-                --key-id "$APPLE_API_KEY" \
-                --issuer "$APPLE_API_ISSUER" \
-                --wait
-            elif [[ "$NOTARIZATION_MODE" == "apple_id" ]]; then
-              xcrun notarytool submit "$target" \
-                --apple-id "$APPLE_ID" \
-                --password "$APPLE_PASSWORD" \
-                --team-id "$APPLE_TEAM_ID" \
-                --wait
+              credentials=(--key "$KIRJA_APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+            else
+              credentials=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+            fi
+            result="$(xcrun notarytool submit "$target" "${credentials[@]}" --wait --output-format json)" || true
+            printf '%s\n' "$result"
+            status="$(jq -r '.status // empty' <<< "$result" || true)"
+            if [[ "$status" != "Accepted" ]]; then
+              echo "::error::Apple did not notarize $target (status=${status:-none})."
+              exit 1
             fi
           }
 
@@ -672,37 +652,13 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: >-
-      always() &&
-      !cancelled() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      (needs.build-linux.result == 'success' ||
-      needs.sign-windows.result == 'success' ||
-      needs.build-macos.result == 'success')
+    # No always(): the job is skipped unless every job in `needs` succeeded.
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Check platform build outcomes
-        env:
-          LINUX_RESULT: ${{ needs.build-linux.result }}
-          LINUX_SIGN_RESULT: ${{ needs.sign-linux.result }}
-          WINDOWS_RESULT: ${{ needs.sign-windows.result }}
-          MACOS_RESULT: ${{ needs.build-macos.result }}
-        run: |
-          echo "Build outcomes: linux=$LINUX_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT"
-          for pair in "Linux:$LINUX_RESULT" "Windows:$WINDOWS_RESULT" "macOS:$MACOS_RESULT"; do
-            platform="${pair%%:*}"
-            result="${pair#*:}"
-            if [[ "$result" != "success" ]]; then
-              echo "::warning::$platform build did not succeed (result=$result); publishing only the succeeded platform artifacts."
-            fi
-          done
-          if [[ "$LINUX_RESULT" == "success" && "$LINUX_SIGN_RESULT" != "success" ]]; then
-            echo "::warning::Linux GPG signing did not succeed (result=$LINUX_SIGN_RESULT); publishing Linux artifacts without signatures."
-          fi
-
       - name: Checkout repository (for CHANGELOG.md release notes)
         uses: actions/checkout@v7
 
@@ -713,17 +669,48 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Check release files and Linux signatures
+        working-directory: release-assets
+        env:
+          # The published key: docs/CODE_SIGNING_POLICY.md and https://kirjanpito.work/lataa
+          LINUX_KEY_FINGERPRINT: 8C5E6131B27F5A5F18B6D9A136291D00EFB5FBA1
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' \
+            kirja-linux-signing-key.asc \
+            kirja-linux-x86_64.deb kirja-linux-x86_64.deb.asc \
+            kirja-linux-x86_64.tar.gz kirja-linux-x86_64.tar.gz.asc \
+            kirja-macos-arm64.dmg kirja-macos-arm64.tar.gz \
+            kirja-windows-x86_64-setup.exe kirja-windows-x86_64.msi kirja-windows-x86_64.zip | LC_ALL=C sort)"
+          # Every entry counts, also empty files: the publish step uploads release-assets/*.
+          actual="$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Unexpected or missing release files. Nothing is published."
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          invalid="$(find . -mindepth 1 \( ! -type f -o -empty \))"
+          if [[ -n "$invalid" ]]; then
+            echo "::error::Empty or irregular release files. Nothing is published."
+            echo "$invalid"
+            exit 1
+          fi
+
+          keyring="$(mktemp -d)"
+          gpg --homedir "$keyring" --batch --import kirja-linux-signing-key.asc
+          for asset in kirja-linux-x86_64.deb kirja-linux-x86_64.tar.gz; do
+            signature="$(gpg --homedir "$keyring" --batch --status-fd 1 --verify "$asset.asc" "$asset")" || signature=""
+            if ! grep -Eq "^\[GNUPG:\] VALIDSIG .* ${LINUX_KEY_FINGERPRINT}\$" <<< "$signature"; then
+              echo "::error::$asset is not signed with the published key. Nothing is published."
+              exit 1
+            fi
+          done
+
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
-          shopt -s nullglob
-          assets=(kirja-*)
-          if [[ ${#assets[@]} -eq 0 ]]; then
-            echo "::error::No release artifacts found to publish."
-            exit 1
-          fi
-          ls -lh "${assets[@]}"
-          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          ls -lh kirja-*
+          sha256sum kirja-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -732,7 +719,8 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            echo "::error::Release $TAG_NAME already exists. Published files are never replaced: release a new version. If it is only a leftover draft, delete it and re-run."
+            exit 1
           else
             extra_args=()
             if [[ "$TAG_NAME" == *-* ]]; then

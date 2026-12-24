@@ -71,11 +71,11 @@ Installers and portable archives for every release are on [GitHub Releases](http
 | Windows (x86_64) | `kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi` | `kirja-windows-x86_64.zip` | Authenticode (Azure Artifact Signing) |
 | Linux (x86_64) | `kirja-linux-x86_64.deb` | `kirja-linux-x86_64.tar.gz` | Detached GPG signature (`.asc`) |
 
-Release files are signed when the signing secrets are available in CI; otherwise they are published unsigned, and the build log says so. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirjanpito.work/lataa) for a first-voucher walkthrough.
+Every installer and archive is signed or contains signed programs. If signing fails on any platform, nothing is released. Versions up to 0.10.0 could be published unsigned if signing failed. See the [code signing policy](docs/CODE_SIGNING_POLICY.md) for how to verify a download, and the Finnish [download page](https://kirjanpito.work/lataa) for a first-voucher walkthrough.
 
 The installers register `.kirja` files with the app, so a ledger opens with a double-click or *Open with*. The portable builds do not register the file type, but accept a path: `kirja-desktop yritys.kirja`.
 
-If you run an unsigned pre-release build:
+If you run an unsigned build that you or someone you trust made from source:
 - **macOS:** `xattr -dr com.apple.quarantine /Applications/kirja.app` (or *System Settings → Privacy & Security → Open Anyway*).
 - **Windows:** Choose *More info → Run anyway* in SmartScreen (or `Unblock-File .\kirja-windows-x86_64-setup.exe`).
 
