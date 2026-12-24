@@ -275,8 +275,8 @@ jobs:
           path: unsigned/
 
   # Separate job on a fresh runner: dependency build scripts run in build-windows and must not
-  # be able to get an Azure token. Only this job has `id-token: write` and the `release`
-  # environment that the Azure federated credential trusts. Nothing is compiled here:
+  # be able to get an Azure token. Only this job and publish-google-play have `id-token: write`
+  # and the `release` environment that the Azure federated credential trusts. Nothing is compiled here:
   # `tauri bundle` only packs the signed binaries that build-windows produced.
   sign-windows:
     needs: [build-windows]
@@ -732,6 +732,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check Android signing credentials
         id: android_signing
@@ -808,6 +810,7 @@ jobs:
 
       # Not part of the GitHub release: only Google Play distributes the app.
       - name: Upload signed app bundle
+        id: upload
         if: steps.android_signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -1140,3 +1143,91 @@ jobs:
           )
           xcrun altool --upload-app -f ios/kirja-kuitti.ipa \
             --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER"
+
+  # Also last: Google Play accepts each version only once. Testers get it through internal
+  # testing; only a person can move it to other tracks. Azure trusts every `id-token: write` job
+  # in `release` to sign for Windows, so nothing is checked out, installed or compiled here.
+  publish-google-play:
+    name: Upload to Google Play
+    needs: [release, sign-android]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Not an error: the GitHub Release is already out, and the file can be uploaded by hand.
+      - name: Check Google Play configuration
+        id: google_play
+        env:
+          PROVIDER: ${{ vars.GOOGLE_PLAY_IDENTITY_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.GOOGLE_PLAY_SERVICE_ACCOUNT }}
+        run: |
+          if [[ -n "$PROVIDER" && -n "$SERVICE_ACCOUNT" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$PROVIDER$SERVICE_ACCOUNT" ]]; then
+            echo "::error::Set both GOOGLE_PLAY_IDENTITY_PROVIDER and GOOGLE_PLAY_SERVICE_ACCOUNT."
+            exit 1
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Google Play upload not configured. Upload the artifact android-signed by hand: docs/RELEASE_SIGNING.md, section 4."
+          fi
+
+      - name: Download signed app bundle
+        if: steps.google_play.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.sign-android.outputs.artifact-id }}
+          path: android
+
+      - name: Log in to Google (GitHub OIDC)
+        if: steps.google_play.outputs.enabled == 'true'
+        id: google_auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GOOGLE_PLAY_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GOOGLE_PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
+
+      # Nothing changes in Google Play before the commit at the end.
+      - name: Upload to internal testing
+        if: steps.google_play.outputs.enabled == 'true'
+        env:
+          ACCESS_TOKEN: ${{ steps.google_auth.outputs.access_token }}
+          # Until the app is first published, Google Play may accept only `draft`.
+          RELEASE_STATUS: ${{ vars.GOOGLE_PLAY_RELEASE_STATUS || 'completed' }}
+        run: |
+          set -euo pipefail
+          host="https://androidpublisher.googleapis.com"
+          app="androidpublisher/v3/applications/work.kirjanpito.kuitti"
+
+          call() {
+            local response
+            if ! response="$(curl --silent --show-error --fail-with-body --max-time 600 \
+              -H "Authorization: Bearer $ACCESS_TOKEN" "$@")"; then
+              echo "$response" >&2
+              echo "::error::Google Play refused the upload. The reason is in the log above." >&2
+              return 1
+            fi
+            printf '%s' "$response"
+          }
+
+          edit="$(call -X POST -H "Content-Type: application/json" -d '{}' "$host/$app/edits")"
+          edit_id="$(jq -er .id <<< "$edit")"
+
+          bundle="$(call -X POST -H "Content-Type: application/octet-stream" \
+            --data-binary @android/kirja-kuitti.aab \
+            "$host/upload/$app/edits/$edit_id/bundles?uploadType=media")"
+          version_code="$(jq -er .versionCode <<< "$bundle")"
+
+          track="$(jq -n --arg code "$version_code" --arg status "$RELEASE_STATUS" \
+            '{track: "internal", releases: [{versionCodes: [$code], status: $status}]}')"
+          call -X PUT -H "Content-Type: application/json" -d "$track" \
+            "$host/$app/edits/$edit_id/tracks/internal" > /dev/null
+
+          call -X POST -H "Content-Length: 0" "$host/$app/edits/$edit_id:commit" > /dev/null
+          echo "Uploaded version code $version_code to internal testing ($RELEASE_STATUS)."

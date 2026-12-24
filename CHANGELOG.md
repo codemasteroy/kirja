@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
+### Added
+- **Android App Uploaded to Google Play:** A release can now send the Android version of Kirja Kuitti to Google Play's internal testing by itself, after the GitHub release is published. It has to be set up once, as `docs/RELEASE_SIGNING.md` explains. Until then, the app is still uploaded by hand. No Google key is stored in GitHub, and only a person can publish the app beyond internal testing.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added
