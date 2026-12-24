@@ -1,0 +1,214 @@
+/* Sama ulkoasu kuin työpöytäsovelluksessa, ks. src-tauri/ui/styles.css. */
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-weight: 400 900;
+  font-display: block;
+  src: url("fonts/schibsted-grotesk.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Spline Sans Mono";
+  font-weight: 300 700;
+  font-display: block;
+  src: url("fonts/spline-sans-mono.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f5f8fa;
+  --surface: #ffffff;
+  --border: #cfdae4;
+  --input-border: #8ea3b5;
+  --text: #13202c;
+  --muted: #596775;
+  --accent: #0f4c81;
+  --accent-solid: #0f4c81;
+  --accent-soft: #e2edf7;
+  --err: #b3392f;
+  --err-solid: #b3392f;
+  --warn: #9a3412;
+  --warn-bg: #fffaeb;
+  --money-rule: #dd9f98;
+  --radius: 5px;
+  --tabs: 56px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f141b;
+    --surface: #161d27;
+    --border: #283445;
+    --input-border: #4a5d78;
+    --text: #e6edf5;
+    --muted: #8f9eb2;
+    --accent: #6cb0ff;
+    --accent-solid: #1e62b5;
+    --accent-soft: rgba(76, 154, 255, 0.16);
+    --err: #f87171;
+    --err-solid: #c9332b;
+    --warn: #fbbf24;
+    --warn-bg: rgba(245, 158, 11, 0.14);
+    --money-rule: #7d4a47;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.45 "Schibsted Grotesk", -apple-system, Roboto, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  overflow-wrap: anywhere;
+}
+
+main {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 20px)
+    calc(env(safe-area-inset-bottom) + var(--tabs) + 28px) calc(env(safe-area-inset-left) + 20px);
+}
+
+h1 { margin: 0 0 16px; font-size: 28px; line-height: 1.15; letter-spacing: -0.01em; }
+.hint, .empty { color: var(--muted); font-size: 15px; }
+.empty { margin: 0 0 16px; }
+.warning { padding: 10px 12px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); }
+ul { margin: 0; padding: 0; list-style: none; }
+
+.btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 8px 14px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+}
+.btn-primary { border-color: var(--accent-solid); background: var(--accent-solid); color: #fff; }
+.btn-danger { border-color: var(--err-solid); background: var(--err-solid); color: #fff; }
+.btn-wide { width: 100%; }
+.btn:disabled, .busy .btn { opacity: 0.45; }
+.add { display: flex; gap: 10px; }
+
+/* Näkymättömissä mutta ruudunlukijan ja näppäimistön ulottuvilla. */
+.file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.add { position: relative; }
+:focus-visible, .file:focus-visible + .btn { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.receipts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.receipts:not(:empty) { margin-bottom: 16px; }
+.receipts li {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.receipts img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.receipts .pdf { display: block; padding: 10px 8px; font-size: 13px; line-height: 1.3; }
+.receipts button {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  min-width: 48px;
+  min-height: 44px;
+  border: 0;
+  border-top-left-radius: var(--radius);
+  background: var(--surface);
+  color: var(--err);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+form#details { margin-top: 24px; border-top: 1px solid var(--border); }
+#details label { display: block; margin-bottom: 16px; font-size: 15px; font-weight: 600; }
+#details .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#details input, #details textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 400;
+  -webkit-appearance: none;
+  appearance: none;
+}
+#details .money { font-family: "Spline Sans Mono", monospace; text-align: right; }
+
+.packages { border-top: 1px solid var(--border); margin: 16px 0; }
+.packages:empty { display: none; }
+.packages li { padding: 14px 0; border-bottom: 1px solid var(--border); }
+.packages .head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
+.packages .amount {
+  flex: none;
+  padding-left: 10px;
+  border-left: 3px double var(--money-rule);
+  font-family: "Spline Sans Mono", monospace;
+  font-weight: 500;
+}
+.packages .meta { margin: 2px 0 10px; color: var(--muted); font-size: 15px; }
+.packages .new { color: var(--accent); font-weight: 600; }
+
+.tabs {
+  position: fixed;
+  inset: auto 0 0;
+  display: flex;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.tabs button {
+  flex: 1;
+  height: var(--tabs);
+  border: 0;
+  border-top: 3px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+}
+.tabs button[aria-current] { border-top-color: var(--accent); color: var(--accent); }
+.badge { padding: 1px 7px; border-radius: 10px; background: var(--accent-solid); color: #fff; font-size: 13px; }
+
+.toast {
+  position: fixed;
+  z-index: 1;
+  inset: auto 20px calc(env(safe-area-inset-bottom) + var(--tabs) + 12px);
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--text);
+  color: var(--bg);
+}
+.toast.error { background: var(--err-solid); color: #fff; }
+
+dialog {
+  width: min(400px, calc(100vw - 40px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+dialog::backdrop { background: rgba(16, 36, 58, 0.48); }
+dialog p { margin: 0 0 20px; }

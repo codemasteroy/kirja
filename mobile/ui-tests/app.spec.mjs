@@ -1,0 +1,167 @@
+import { test, expect } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const UI = fileURLToPath(new URL("../ui/", import.meta.url));
+// A 1×1 PNG.
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+const photo = { name: "IMG_1.png", mimeType: "image/png", buffer: PNG };
+const pdf = { name: "lasku <b>.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 x") };
+
+/** The app in a page whose backend keeps everything in memory. */
+async function open(page, { packages = [], chooseTarget = true, saveError = null } = {}) {
+  await page.route("http://kuitti.test/**", (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    return route.fulfill({ path: path.join(UI, name) });
+  });
+  await page.addInitScript(({ packages, chooseTarget, saveError }) => {
+    const state = { receipts: [], nextId: 1, packages, calls: [] };
+    window.backend = state;
+    const list = () => state.receipts.map(({ content, ...r }) => r);
+    const commands = {
+      draft_receipts: list,
+      add_draft_receipt({ filename, content }) {
+        const mime_type = atob(content).startsWith("%PDF") ? "application/pdf" : "image/jpeg";
+        state.receipts.push({ id: state.nextId++, filename, mime_type, content });
+        return list();
+      },
+      draft_receipt_content: ({ id }) => state.receipts.find((r) => r.id === id).content,
+      remove_draft_receipt({ id }) {
+        state.receipts = state.receipts.filter((r) => r.id !== id);
+        return list();
+      },
+      save_package({ details }) {
+        if (saveError) throw saveError;
+        state.packages.unshift({
+          id: "new", date: details.date || "2026-12-24", amount: details.amount || null,
+          description: details.description || null, receipt_count: state.receipts.length, shared: false,
+        });
+        state.receipts = [];
+        return "new";
+      },
+      packages: () => ({ packages: state.packages, unreadable: 0 }),
+      share_packages({ ids }) {
+        if (chooseTarget) state.packages.filter((p) => ids.includes(p.id)).forEach((p) => { p.shared = true; });
+        return chooseTarget;
+      },
+      delete_package({ id }) { state.packages = state.packages.filter((p) => p.id !== id); },
+    };
+    window.__TAURI__ = { core: { async invoke(name, args) {
+      state.calls.push({ name, args });
+      return structuredClone(commands[name](args));
+    } } };
+  }, { packages, chooseTarget, saveError });
+  await page.goto("/");
+}
+
+const calls = (page, name) =>
+  page.evaluate((n) => window.backend.calls.filter((c) => c.name === n).map((c) => c.args), name);
+const pkg = (id, extra = {}) => ({
+  id, date: "2026-12-01", amount: "12,50", description: `Ostos ${id}`, receipt_count: 1, shared: false, ...extra,
+});
+
+test("a photo and a PDF become one package", async ({ page }) => {
+  await open(page);
+  const save = page.getByRole("button", { name: "Tallenna paketti" });
+  await expect(save).toBeDisabled();
+  await page.locator("#input-camera").setInputFiles(photo);
+  await page.locator("#input-files").setInputFiles(pdf);
+  await expect(page.locator("#receipts li")).toHaveCount(2);
+  await expect(page.locator("#receipts .pdf")).toHaveText("lasku <b>.pdf");
+
+  const added = await calls(page, "add_draft_receipt");
+  // Photos are redrawn as JPEG, which drops their metadata. PDFs stay as they are.
+  expect(Buffer.from(added[0].content, "base64").subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+  expect(Buffer.from(added[1].content, "base64")).toEqual(pdf.buffer);
+
+  await page.getByLabel("Summa, €").fill("12,50");
+  await page.getByLabel("Selite").fill("Kahvi");
+  await save.click();
+  await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
+  await expect(page.locator("#packages li")).toContainText("Kahvi");
+  await expect(page.locator("#packages li")).toContainText("2 kuittia");
+
+  const [{ details, utcOffsetMinutes }] = await calls(page, "save_package");
+  expect(details).toEqual({ date: "", amount: "12,50", description: "Kahvi", note: "" });
+  expect([120, 180]).toContain(utcOffsetMinutes);
+  await page.getByRole("button", { name: "Uusi kuitti" }).click();
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+});
+
+test("typed details survive a restart and a refused save", async ({ page }) => {
+  await open(page, { saveError: "Tarkista summa." });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.getByLabel("Summa, €").fill("abc");
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.getByRole("status")).toHaveText("Tarkista summa.");
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.reload();
+  await expect(page.getByLabel("Summa, €")).toHaveValue("abc");
+});
+
+test("a file that is not an image is refused", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-files").setInputFiles({ name: "a.jpg", mimeType: "image/jpeg", buffer: Buffer.from("no") });
+  await expect(page.getByRole("status")).toContainText("Kuvaa ei voi avata");
+  expect(await calls(page, "add_draft_receipt")).toEqual([]);
+});
+
+test("a photo named as a PDF is still redrawn", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-files").setInputFiles({ ...pdf, buffer: PNG });
+  await expect(page.locator("#receipts img")).toHaveCount(1);
+  const [{ content }] = await calls(page, "add_draft_receipt");
+  expect(Buffer.from(content, "base64").subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+});
+
+test("a receipt is removed only after confirming", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-camera").setInputFiles(photo);
+  const remove = page.getByRole("button", { name: "Poista kuitti 1" });
+  await remove.click();
+  await page.locator("#confirm").getByRole("button", { name: "Peruuta" }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await remove.click();
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(0);
+});
+
+test("sharing all sends only the packages not shared yet", async ({ page }) => {
+  await open(page, { packages: [pkg("a"), pkg("b", { shared: true }), pkg("c")] });
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  await expect(page.locator("#unshared-count")).toHaveText("2");
+  await page.getByRole("button", { name: "Jaa kaikki jakamattomat (2)" }).click();
+  await expect(page.locator("#unshared-count")).toBeHidden();
+  expect(await calls(page, "share_packages")).toEqual([{ ids: ["a", "c"] }]);
+});
+
+test("closing the share sheet leaves the package unshared", async ({ page }) => {
+  await open(page, { packages: [pkg("a")], chooseTarget: false });
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  await page.getByRole("button", { name: "Jaa", exact: true }).click();
+  await expect.poll(() => calls(page, "share_packages")).toHaveLength(1);
+  await expect(page.locator("#packages li")).toContainText("Jakamatta");
+});
+
+test("deleting an unshared package warns that the receipts are lost", async ({ page }) => {
+  await open(page, { packages: [pkg("a", { description: "<img src=x>" })] });
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  await expect(page.locator("#packages .head")).toContainText("<img src=x>");
+  await page.locator("#packages").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm-text")).toContainText("katoavat pysyvästi");
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#packages li")).toHaveCount(0);
+});
+
+test("the page fits a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page, { packages: [pkg("a", { amount: "999 999 999 999,99", description: "x".repeat(200) })] });
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  expect(await overflow()).toBeLessThanOrEqual(0);
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  expect(await overflow()).toBeLessThanOrEqual(0);
+});

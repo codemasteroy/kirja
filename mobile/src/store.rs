@@ -1,0 +1,477 @@
+//! What the app keeps on the phone: the purchase being put together and the finished packages.
+//!
+//! ```text
+//! draft/id                 id of the package being saved, removed when the draft is empty
+//! draft/0001_name.jpg      its receipts, in order
+//! packages/<id>.kuitti     finished packages
+//! packages/<id>.shared     empty; the package has been shared at least once
+//! ```
+//!
+//! Receipts go to disk as soon as they are added, because Android may close the app while
+//! the camera is open.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use chrono::{DateTime, FixedOffset, NaiveDate};
+use kirja_capture::{
+    Capture, CaptureError, CapturedReceipt, FILE_EXTENSION, MAX_DESCRIPTION_CHARS, MAX_NOTE_CHARS,
+    MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
+};
+use kirja_core::{format_fi_eur, parse_eur, DomainError};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// What the user typed, exactly as typed.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    pub date: String,
+    pub amount: String,
+    pub description: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DraftReceipt {
+    pub id: u32,
+    pub filename: String,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Package {
+    pub id: Uuid,
+    pub captured_at: DateTime<FixedOffset>,
+    pub date: NaiveDate,
+    /// Formatted for display: `1 234,50`.
+    pub amount: Option<String>,
+    pub description: Option<String>,
+    pub receipt_count: usize,
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Packages {
+    pub packages: Vec<Package>,
+    /// Files that could not be read. They are kept, never deleted silently.
+    pub unreadable: usize,
+}
+
+pub struct Store {
+    draft: PathBuf,
+    packages: PathBuf,
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let store = Self {
+            draft: dir.join("draft"),
+            packages: dir.join("packages"),
+        };
+        fs::create_dir_all(&store.draft).map_err(io_error)?;
+        fs::create_dir_all(&store.packages).map_err(io_error)?;
+        Ok(store)
+    }
+
+    /// The receipts of the unfinished purchase with their files, in the order they were added.
+    fn draft_files(&self) -> Result<Vec<(DraftReceipt, PathBuf)>> {
+        self.clear_saved_draft()?;
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&self.draft).map_err(io_error)? {
+            let path = entry.map_err(io_error)?.path();
+            let Some((id, filename)) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.split_once('_'))
+                .and_then(|(id, name)| Some((id.parse::<u32>().ok()?, name.to_string())))
+            else {
+                continue; // `id`, or a file whose writing was interrupted
+            };
+            let mime_type = kirja_core::ReceiptMimeType::from_filename(&filename)
+                .map_err(|e| message(e.into()))?
+                .as_str()
+                .to_string();
+            files.push((
+                DraftReceipt {
+                    id,
+                    filename,
+                    mime_type,
+                },
+                path,
+            ));
+        }
+        files.sort_by_key(|(r, _)| r.id);
+        Ok(files)
+    }
+
+    pub fn draft_receipts(&self) -> Result<Vec<DraftReceipt>> {
+        Ok(self.draft_files()?.into_iter().map(|(r, _)| r).collect())
+    }
+
+    pub fn add_draft_receipt(&self, filename: &str, content: Vec<u8>) -> Result<()> {
+        let files = self.draft_files()?;
+        if files.len() >= MAX_RECEIPTS {
+            return Err(message(CaptureError::ReceiptCount(files.len() + 1)));
+        }
+        let receipt = CapturedReceipt::new(filename, content).map_err(message)?;
+        let mut total = receipt.content().len() as u64;
+        for (_, path) in &files {
+            total += fs::metadata(path).map_err(io_error)?.len();
+        }
+        if total > MAX_TOTAL_RECEIPT_BYTES as u64 {
+            return Err(message(CaptureError::TooLarge));
+        }
+        let id = files.last().map_or(1, |(r, _)| r.id + 1);
+        let name = format!("{id:04}_{}", receipt.filename());
+        write_atomically(&self.draft.join(name), receipt.content())
+    }
+
+    pub fn draft_receipt_content(&self, id: u32) -> Result<Vec<u8>> {
+        fs::read(self.draft_file(id)?).map_err(io_error)
+    }
+
+    pub fn remove_draft_receipt(&self, id: u32) -> Result<()> {
+        fs::remove_file(self.draft_file(id)?).map_err(io_error)
+    }
+
+    fn draft_file(&self, id: u32) -> Result<PathBuf> {
+        self.draft_files()?
+            .into_iter()
+            .find(|(r, _)| r.id == id)
+            .map(|(_, path)| path)
+            .ok_or_else(|| "Kuittia ei löydy.".to_string())
+    }
+
+    /// Turn the unfinished purchase into a package and start a new one.
+    pub fn save_package(&self, details: &Details, now: DateTime<FixedOffset>) -> Result<Uuid> {
+        let files = self.draft_files()?;
+        if files.is_empty() {
+            return Err("Lisää ensin vähintään yksi kuitti.".to_string());
+        }
+        let receipts = files
+            .iter()
+            .map(|(r, path)| {
+                CapturedReceipt::new(&r.filename, fs::read(path).map_err(io_error)?)
+                    .map_err(message)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let capture = Capture {
+            id: self.draft_id()?,
+            captured_at: now,
+            date: match details.date.trim() {
+                "" => None,
+                d => Some(NaiveDate::from_str(d).map_err(|_| "Tarkista päivämäärä.".to_string())?),
+            },
+            amount: match details.amount.trim() {
+                "" => None,
+                a => Some(parse_eur(a).map_err(|_| BAD_AMOUNT.to_string())?),
+            },
+            description: clean_text(&details.description, false),
+            note: clean_text(&details.note, true),
+            receipts,
+        };
+        let bytes = capture.encode().map_err(message)?;
+        write_atomically(&self.package_path(capture.id), &bytes)?;
+
+        self.clear_saved_draft()?;
+        Ok(capture.id)
+    }
+
+    fn draft_id(&self) -> Result<Uuid> {
+        if let Some(id) = self.existing_draft_id() {
+            return Ok(id);
+        }
+        let id = Uuid::new_v4();
+        write_atomically(&self.draft.join("id"), id.to_string().as_bytes())?;
+        Ok(id)
+    }
+
+    fn existing_draft_id(&self) -> Option<Uuid> {
+        let id = fs::read_to_string(self.draft.join("id")).ok()?;
+        Uuid::from_str(id.trim()).ok()
+    }
+
+    /// Empty the draft if its package has been written. Also finishes a save that was
+    /// interrupted at any point, since the id goes last: otherwise the leftover receipts could
+    /// be saved again, as a second package or over the complete one.
+    fn clear_saved_draft(&self) -> Result<()> {
+        match self.existing_draft_id() {
+            Some(id) if self.package_path(id).exists() => {}
+            _ => return Ok(()),
+        }
+        let id_file = self.draft.join("id");
+        for entry in fs::read_dir(&self.draft).map_err(io_error)? {
+            let path = entry.map_err(io_error)?.path();
+            if path != id_file {
+                fs::remove_file(path).map_err(io_error)?;
+            }
+        }
+        fs::remove_file(id_file).map_err(io_error)
+    }
+
+    /// Finished packages, newest first.
+    pub fn packages(&self) -> Result<Packages> {
+        let mut packages = Vec::new();
+        let mut unreadable = 0;
+        for entry in fs::read_dir(&self.packages).map_err(io_error)? {
+            let path = entry.map_err(io_error)?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION) {
+                continue;
+            }
+            let capture = fs::read(&path)
+                .ok()
+                .and_then(|bytes| Capture::decode(&bytes).ok());
+            let Some(capture) = capture else {
+                unreadable += 1;
+                continue;
+            };
+            packages.push(Package {
+                id: capture.id,
+                captured_at: capture.captured_at,
+                date: capture.entry_date(),
+                amount: capture.amount.map(format_fi_eur),
+                description: capture.description,
+                receipt_count: capture.receipts.len(),
+                shared: self.shared_marker(capture.id).exists(),
+            });
+        }
+        packages.sort_by_key(|p| std::cmp::Reverse((p.captured_at, p.id)));
+        Ok(Packages {
+            packages,
+            unreadable,
+        })
+    }
+
+    /// Copy packages to `dir` under names a person recognizes, to be handed to other apps.
+    pub fn export_packages(&self, ids: &[Uuid], dir: &Path) -> Result<Vec<PathBuf>> {
+        if ids.is_empty() {
+            return Err("Valitse ensin paketti.".to_string());
+        }
+        fs::create_dir_all(dir).map_err(io_error)?;
+        ids.iter()
+            .map(|id| {
+                let bytes = fs::read(self.package_path(*id)).map_err(io_error)?;
+                let date = Capture::decode(&bytes).map_err(message)?.entry_date();
+                let short_id = &id.simple().to_string()[..8];
+                let path = dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
+                write_atomically(&path, &bytes)?;
+                Ok(path)
+            })
+            .collect()
+    }
+
+    pub fn mark_shared(&self, ids: &[Uuid]) -> Result<()> {
+        ids.iter()
+            .try_for_each(|id| fs::write(self.shared_marker(*id), b"").map_err(io_error))
+    }
+
+    pub fn delete_package(&self, id: Uuid) -> Result<()> {
+        fs::remove_file(self.package_path(id)).map_err(io_error)?;
+        match fs::remove_file(self.shared_marker(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(e)),
+            _ => Ok(()),
+        }
+    }
+
+    fn package_path(&self, id: Uuid) -> PathBuf {
+        self.packages.join(format!("{id}.{FILE_EXTENSION}"))
+    }
+
+    fn shared_marker(&self, id: Uuid) -> PathBuf {
+        self.packages.join(format!("{id}.shared"))
+    }
+}
+
+/// Never leaves half a receipt behind under its real name.
+fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
+    let tmp = path.with_file_name("incomplete.tmp");
+    let write = || -> io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, content)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    };
+    write().map_err(io_error)
+}
+
+/// Pasted text may contain tabs and invisible characters, which the format refuses.
+fn clean_text(raw: &str, multiline: bool) -> Option<String> {
+    let text: String = raw
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| match c {
+            '\n' if multiline => c,
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+const BAD_AMOUNT: &str = "Tarkista summa. Kirjoita se muodossa 12,50.";
+
+fn io_error(e: io::Error) -> String {
+    format!("Tallennus puhelimeen ei onnistunut: {e}")
+}
+
+fn message(e: CaptureError) -> String {
+    match e {
+        CaptureError::ReceiptCount(_) => {
+            format!("Yhteen pakettiin mahtuu enintään {MAX_RECEIPTS} kuittia.")
+        }
+        CaptureError::TooLarge => "Kuitit ovat yhteensä liian suuria (enintään 50 Mt).".into(),
+        CaptureError::Receipt(DomainError::ReceiptTooLarge { .. }) => {
+            "Tiedosto on liian suuri (enintään 25 Mt).".into()
+        }
+        CaptureError::Receipt(DomainError::UnsupportedReceiptMimeType(_)) => {
+            "Vain PDF-, JPEG- ja PNG-tiedostot käyvät.".into()
+        }
+        CaptureError::Receipt(DomainError::InvalidMoney(_))
+        | CaptureError::InvalidField {
+            field: "amount", ..
+        } => BAD_AMOUNT.into(),
+        CaptureError::InvalidField {
+            field: "description",
+            ..
+        } => format!("Selite on liian pitkä (enintään {MAX_DESCRIPTION_CHARS} merkkiä)."),
+        CaptureError::InvalidField { field: "note", .. } => {
+            format!("Muistiinpano on liian pitkä (enintään {MAX_NOTE_CHARS} merkkiä).")
+        }
+        e => format!("Kuittipaketti ei kelpaa: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0 photo";
+    const PDF: &[u8] = b"%PDF-1.7 receipt";
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    fn now() -> DateTime<FixedOffset> {
+        "2026-12-24T00:30:00+02:00".parse().unwrap()
+    }
+
+    #[test]
+    fn a_saved_package_is_what_kirja_imports() {
+        let (dir, store) = store();
+        store.add_draft_receipt("photo.jpg", JPEG.to_vec()).unwrap();
+        store.add_draft_receipt("../lasku", PDF.to_vec()).unwrap();
+        let id = store
+            .save_package(
+                &Details {
+                    date: "2026-12-20".into(),
+                    amount: " 1 234,5 € ".into(),
+                    description: " Kahvit\tja pulla ".into(),
+                    note: "rivi 1\r\nrivi 2\u{202E}".into(),
+                },
+                now(),
+            )
+            .unwrap();
+        let files = store
+            .export_packages(&[id], &dir.path().join("share"))
+            .unwrap();
+        let name = files[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("kuitti-2026-12-20-") && name.ends_with(".kuitti"));
+
+        let c = Capture::decode(&fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(c.id, id);
+        assert_eq!(c.captured_at, now());
+        assert_eq!(c.amount.unwrap().to_string(), "1234.50");
+        assert_eq!(c.description.as_deref(), Some("Kahvit ja pulla"));
+        assert_eq!(c.note.as_deref(), Some("rivi 1\nrivi 2"));
+        assert_eq!(c.receipts[0].content(), JPEG);
+        assert_eq!(c.receipts[1].content(), PDF);
+        assert_eq!(c.receipts[1].filename(), "_lasku.pdf");
+        assert!(store.draft_receipts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_draft_survives_a_restart_and_a_refused_save() {
+        let (dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        store.add_draft_receipt("b.jpg", JPEG.to_vec()).unwrap();
+        store.add_draft_receipt("c.jpg", JPEG.to_vec()).unwrap();
+        store.remove_draft_receipt(2).unwrap();
+        for amount in ["abc", "0", "-5", "1e5"] {
+            let details = Details {
+                amount: amount.into(),
+                ..Details::default()
+            };
+            assert_eq!(store.save_package(&details, now()).unwrap_err(), BAD_AMOUNT);
+        }
+        let reopened = Store::open(dir.path()).unwrap();
+        let ids: Vec<_> = reopened
+            .draft_receipts()
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [1, 3]);
+    }
+
+    #[test]
+    fn an_interrupted_save_is_finished_and_not_repeated() {
+        let (dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        store.add_draft_receipt("b.jpg", JPEG.to_vec()).unwrap();
+        let id = store.save_package(&Details::default(), now()).unwrap();
+
+        // As if the app had been closed when only the first receipt was removed.
+        fs::write(dir.path().join("draft/id"), id.to_string()).unwrap();
+        fs::write(dir.path().join("draft/0002_b.jpg"), JPEG).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.packages().unwrap().packages[0].receipt_count, 2);
+
+        store.add_draft_receipt("c.jpg", JPEG.to_vec()).unwrap();
+        assert_ne!(store.save_package(&Details::default(), now()).unwrap(), id);
+        assert_eq!(store.packages().unwrap().packages.len(), 2);
+    }
+
+    #[test]
+    fn limits_are_checked_when_a_receipt_is_added() {
+        let (_dir, store) = store();
+        assert!(store.save_package(&Details::default(), now()).is_err());
+        assert!(store.add_draft_receipt("a.jpg", b"text".to_vec()).is_err());
+        for _ in 0..MAX_RECEIPTS {
+            store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        }
+        assert!(store.add_draft_receipt("a.jpg", JPEG.to_vec()).is_err());
+        assert_eq!(store.draft_receipts().unwrap().len(), MAX_RECEIPTS);
+    }
+
+    #[test]
+    fn packages_are_listed_shared_and_deleted() {
+        let (dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let id = store.save_package(&Details::default(), now()).unwrap();
+        fs::write(dir.path().join("packages/bad.kuitti"), b"junk").unwrap();
+
+        let list = store.packages().unwrap();
+        assert_eq!(list.unreadable, 1);
+        assert_eq!(list.packages.len(), 1);
+        // Half past midnight in Finland is still the previous day in UTC.
+        assert_eq!(list.packages[0].date.to_string(), "2026-12-24");
+        assert!(!list.packages[0].shared);
+
+        store.mark_shared(&[id]).unwrap();
+        assert!(store.packages().unwrap().packages[0].shared);
+        store.delete_package(id).unwrap();
+        assert!(store.packages().unwrap().packages.is_empty());
+        assert!(!store.shared_marker(id).exists());
+    }
+}

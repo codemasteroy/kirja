@@ -1,0 +1,95 @@
+//! Drives the commands over Tauri's IPC, as the page does.
+
+use super::*;
+use serde_json::{json, Value};
+use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+
+fn call(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, Value> {
+    get_ipc_response(
+        window,
+        tauri::webview::InvokeRequest {
+            cmd: cmd.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(any(windows, target_os = "android")) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: args.into(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .map(|b| b.deserialize().unwrap())
+}
+
+#[test]
+fn a_receipt_goes_from_the_page_to_a_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = builder(mock_builder())
+        .manage(AppState(Mutex::new(Store::open(dir.path()).unwrap())))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+
+    let content = STANDARD.encode(b"\xFF\xD8\xFF\xE0 photo");
+    let args = json!({ "filename": "kuitti.jpg", "content": content });
+    let receipts = call(&window, "add_draft_receipt", args).unwrap();
+    assert_eq!(receipts[0]["mime_type"], "image/jpeg");
+    let id = receipts[0]["id"].clone();
+    assert_eq!(
+        call(&window, "draft_receipt_content", json!({ "id": id })).unwrap(),
+        content
+    );
+
+    let details = json!({ "date": "", "amount": "12,5", "description": "Kahvi", "note": "" });
+    let save = |offset: i32| {
+        let args = json!({ "details": details, "utcOffsetMinutes": offset });
+        call(&window, "save_package", args)
+    };
+    assert!(save(i32::MAX).is_err());
+    let id = save(120).unwrap();
+
+    let list = call(&window, "packages", json!({})).unwrap();
+    assert_eq!(list["packages"][0]["id"], id);
+    assert_eq!(list["packages"][0]["amount"], "12,50");
+    assert_eq!(list["packages"][0]["shared"], false);
+    let captured_at = list["packages"][0]["captured_at"].as_str().unwrap();
+    assert!(captured_at.ends_with("+02:00"));
+
+    // An id is a UUID, never a path.
+    assert!(call(&window, "delete_package", json!({ "id": "../x" })).is_err());
+    call(&window, "delete_package", json!({ "id": id })).unwrap();
+}
+
+/// A misspelled command or argument fails only when the user taps the button.
+#[test]
+fn the_page_calls_only_registered_commands() {
+    let js = include_str!("../ui/app.js");
+    let called: std::collections::BTreeSet<_> = js
+        .split("invoke(\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    let registered = include_str!("lib.rs")
+        .split_once("generate_handler![")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(called, registered);
+}

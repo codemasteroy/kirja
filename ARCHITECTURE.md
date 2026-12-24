@@ -44,6 +44,7 @@ flowchart TD
     mcp["kirja-mcp (Local stdio MCP Server)"]
     cli["kirja-cli (Command-Line Interface)"]
     desktop["src-tauri / kirja-desktop (Tauri v2 Desktop App)"]
+    mobile["mobile / kirja-mobile (Tauri v2 Phone App)"]
 
     capture --> core
     templates --> core
@@ -72,6 +73,8 @@ flowchart TD
     desktop --> import
     desktop --> reports
     desktop --> mcp
+    mobile --> core
+    mobile --> capture
 ```
 
 | Crate | Path | Responsibility | Internal Dependencies |
@@ -85,6 +88,7 @@ flowchart TD
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | `crates/kirja-cli` | Full-featured CLI (`kirja`) for scripting, automation, imports, invoicing, drafts, MCP, integrity checks, and report generation | all library crates |
 | `kirja-desktop` | `src-tauri` | Tauri v2 desktop backend IPC commands, headless `kirja-desktop mcp`, & keyboard-first vanilla HTML/CSS/JS frontend | all library crates |
+| `kirja-mobile` | `mobile` | Tauri v2 phone app for Android and iOS: photographs receipts, stores them as `.kuitti` packages on the phone and opens the system share sheet through the in-repo plugin `mobile/share`. Never uses the network | `kirja-core`, `kirja-capture` |
 
 ---
 

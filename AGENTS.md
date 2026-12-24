@@ -6,6 +6,7 @@ These rules apply everywhere. Some directories have their own `AGENTS.md` with m
 - [`crates/kirja-mcp/AGENTS.md`](crates/kirja-mcp/AGENTS.md): permission modes and adding MCP tools
 - [`crates/kirja-storage/AGENTS.md`](crates/kirja-storage/AGENTS.md): migrations, triggers and untrusted `.kirja` files
 - [`src-tauri/AGENTS.md`](src-tauri/AGENTS.md): desktop commands, path approval and UI tests
+- [`mobile/AGENTS.md`](mobile/AGENTS.md): phone app, building it for Android and iOS
 
 Each of these directories, and the root, also has a `CLAUDE.md` that only imports its `AGENTS.md`, for Claude Code. Edit the `AGENTS.md`, not the `CLAUDE.md`. New developers start with [ONBOARDING.md](ONBOARDING.md).
 
@@ -51,6 +52,7 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
 | `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
+| `mobile` | Tauri v2 phone app (Android, iOS) that collects receipts into `.kuitti` packages; `mobile/share` is its share sheet plugin | `kirja-core`, `kirja-capture` |
 
 Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja-core`.
 
@@ -77,7 +79,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p kirja-cli -- --help
 ```
 
-When `src-tauri/ui` changes, also run the Playwright UI tests (see [`src-tauri/AGENTS.md`](src-tauri/AGENTS.md)).
+When `src-tauri/ui` or `mobile/ui` changes, also run its Playwright UI tests (see [`src-tauri/AGENTS.md`](src-tauri/AGENTS.md) and [`mobile/AGENTS.md`](mobile/AGENTS.md)).
 
 Contract snapshots fail on purpose when a public interface changes. If the change is intended, regenerate them with `UPDATE_SNAPSHOTS=1` and review the diff:
 - `cargo test -p kirja-mcp --test tools_list_snapshot`: MCP tool names and input schemas per permission mode.

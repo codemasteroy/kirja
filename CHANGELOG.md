@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
+### Added
+- **Phone App (Android and iOS):** The new app Kirja Kuitti photographs receipts and collects them, with PDF files and an optional date, amount, description and note, into receipt packages (`.kuitti`). Packages are stored on the phone and shared to the computer with the phone's own share sheet, such as AirDrop, email or a cloud folder, and imported in Luonnokset (`F8`). One tap shares every package not shared yet. The app never uses the network and removes the location and other metadata from photos. It is not in the app stores yet; `mobile/AGENTS.md` explains how to build it.
+
 ## [0.11.0] - 2026-12-24
 
 ### Added

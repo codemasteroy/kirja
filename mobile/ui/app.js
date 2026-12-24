@@ -1,0 +1,252 @@
+"use strict";
+
+const { invoke } = window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+
+/** Long side of a stored photo. Small print stays legible and a page takes about 1 MB. */
+const MAX_PHOTO_SIDE = 2600;
+const DETAILS_KEY = "kirja-kuitti-details";
+
+/** Build an element. Text always goes in as text, never as HTML. */
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+let toastTimer;
+function toast(text, isError = false) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = text;
+  $("toast").classList.toggle("error", isError);
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, isError ? 8000 : 4000);
+}
+
+/**
+ * Run one action at a time and show its error. A second tap while it runs does nothing, but
+ * with `wait` the action runs afterwards.
+ */
+let running = null;
+async function run(action, { wait = false } = {}) {
+  if (running && !wait) return;
+  while (running) await running;
+  running = (async () => {
+    document.body.classList.add("busy");
+    try {
+      await action();
+    } catch (e) {
+      toast(typeof e === "string" ? e : e?.message || "Jokin meni pieleen.", true);
+    } finally {
+      document.body.classList.remove("busy");
+      running = null;
+    }
+  })();
+  await running;
+}
+
+function confirmDelete(text) {
+  const dialog = $("confirm");
+  $("confirm-text").textContent = text;
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+  });
+}
+
+// --- Views
+
+function show(view) {
+  for (const name of ["new", "packages"]) {
+    $(`view-${name}`).hidden = name !== view;
+    if (name === view) $(`tab-${name}`).setAttribute("aria-current", "page");
+    else $(`tab-${name}`).removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+}
+
+// --- New receipt
+
+const thumbnails = new Map();
+
+async function renderReceipts(receipts) {
+  for (const id of thumbnails.keys()) {
+    if (!receipts.some((r) => r.id === id)) thumbnails.delete(id);
+  }
+  const items = [];
+  for (const [i, r] of receipts.entries()) {
+    const label = `Kuitti ${i + 1}`;
+    let preview;
+    if (r.mime_type === "application/pdf") {
+      preview = el("span", { className: "pdf" }, r.filename);
+    } else {
+      if (!thumbnails.has(r.id)) {
+        const content = await invoke("draft_receipt_content", { id: r.id });
+        thumbnails.set(r.id, `data:${r.mime_type};base64,${content}`);
+      }
+      preview = el("img", { alt: label, src: thumbnails.get(r.id) });
+    }
+    const remove = el("button", { type: "button", textContent: "Poista", ariaLabel: `Poista ${label.toLowerCase()}` });
+    remove.addEventListener("click", () => run(async () => {
+      if (!(await confirmDelete(`Poistetaanko ${label.toLowerCase()}?`))) return;
+      await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
+    }));
+    items.push(el("li", {}, preview, remove));
+  }
+  $("receipts").replaceChildren(...items);
+  $("receipts-empty").hidden = items.length > 0;
+  $("btn-save").disabled = items.length === 0;
+}
+
+/**
+ * Redraw a photo as an upright JPEG of reasonable size. This also drops the metadata, such as
+ * where the photo was taken, and turns the iPhone's HEIC into a type kirja accepts.
+ */
+async function preparePhoto(file) {
+  // Without its declared type, which WebKit would trust over the content.
+  const url = URL.createObjectURL(file.slice());
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => {
+      throw new Error("Kuvaa ei voi avata. Vain PDF-, JPEG- ja PNG-tiedostot käyvät.");
+    });
+    const scale = Math.min(1, MAX_PHOTO_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff"; // JPEG has no transparency
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob) throw new Error("Kuvan käsittely ei onnistunut.");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function toBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => reject(new Error("Tiedoston lukeminen ei onnistunut."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function addFiles(input) {
+  const files = [...input.files];
+  input.value = ""; // So that the same file can be chosen again.
+  // Never drop a receipt because the previous one is still being handled.
+  await run(async () => {
+    for (const file of files) {
+      // By content: a photo named .pdf must not skip the redraw and keep its location.
+      const isPdf = (await file.slice(0, 5).text()) === "%PDF-";
+      const content = await toBase64(isPdf ? file : await preparePhoto(file));
+      const filename = isPdf ? file.name : "kuitti.jpg";
+      await renderReceipts(await invoke("add_draft_receipt", { filename, content }));
+    }
+  }, { wait: true });
+}
+
+function details() {
+  return Object.fromEntries(new FormData($("details")));
+}
+
+function restoreDetails() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DETAILS_KEY)) || {};
+    for (const [name, value] of Object.entries(saved)) {
+      const field = $("details").elements.namedItem(name);
+      if (field) field.value = value;
+    }
+  } catch {
+    // Nothing usable was saved.
+  }
+}
+
+async function save() {
+  await invoke("save_package", {
+    details: details(),
+    utcOffsetMinutes: -new Date().getTimezoneOffset(),
+  });
+  localStorage.removeItem(DETAILS_KEY);
+  $("details").reset();
+  document.activeElement?.blur();
+  await renderReceipts(await invoke("draft_receipts"));
+  await loadPackages();
+  show("packages");
+  toast("Paketti on tallennettu puhelimeen. Jaa se seuraavaksi.");
+}
+
+// --- Packages
+
+function formatDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${d}.${m}.${y}`;
+}
+
+async function share(ids) {
+  if (await invoke("share_packages", { ids })) await loadPackages();
+}
+
+async function loadPackages() {
+  const { packages, unreadable } = await invoke("packages");
+  const unshared = packages.filter((p) => !p.shared).map((p) => p.id);
+
+  $("packages").replaceChildren(...packages.map((p) => {
+    const head = el("div", { className: "head" }, el("span", {}, p.description || "Kuitti"));
+    if (p.amount) head.append(el("span", { className: "amount" }, `${p.amount} €`));
+
+    const count = p.receipt_count === 1 ? "1 kuitti" : `${p.receipt_count} kuittia`;
+    const status = p.shared
+      ? el("span", {}, "Jaettu")
+      : el("span", { className: "new" }, "Jakamatta");
+    const meta = el("p", { className: "meta" }, `${formatDate(p.date)} · ${count} · `, status);
+
+    const shareButton = el("button", { type: "button", className: "btn" }, p.shared ? "Jaa uudelleen" : "Jaa");
+    shareButton.addEventListener("click", () => run(() => share([p.id])));
+    const deleteButton = el("button", { type: "button", className: "btn" }, "Poista");
+    deleteButton.addEventListener("click", () => run(async () => {
+      const text = p.shared
+        ? "Poistetaanko paketti puhelimesta? Varmista ensin, että se on tuotu kirjaan."
+        : "Pakettia ei ole jaettu. Jos poistat sen, kuitit katoavat pysyvästi. Poistetaanko?";
+      if (!(await confirmDelete(text))) return;
+      await invoke("delete_package", { id: p.id });
+      await loadPackages();
+    }));
+    return el("li", {}, head, meta, el("div", { className: "add" }, shareButton, deleteButton));
+  }));
+
+  $("packages-empty").hidden = packages.length > 0;
+  $("unshared-count").hidden = unshared.length === 0;
+  $("unshared-count").textContent = unshared.length;
+  $("btn-share-new").hidden = unshared.length < 2;
+  $("btn-share-new").textContent = `Jaa kaikki jakamattomat (${unshared.length})`;
+  $("btn-share-new").onclick = () => run(() => share(unshared));
+  $("unreadable").hidden = unreadable === 0;
+  $("unreadable").textContent = `Vioittuneita paketteja, joita ei voi lukea: ${unreadable}.`;
+}
+
+// --- Start
+
+$("tab-new").addEventListener("click", () => show("new"));
+$("tab-packages").addEventListener("click", () => show("packages"));
+$("input-camera").addEventListener("change", (e) => addFiles(e.target));
+$("input-files").addEventListener("change", (e) => addFiles(e.target));
+$("details").addEventListener("input", () => {
+  localStorage.setItem(DETAILS_KEY, JSON.stringify(details()));
+});
+$("details").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!$("btn-save").disabled) run(save);
+});
+
+restoreDetails();
+run(async () => {
+  await renderReceipts(await invoke("draft_receipts"));
+  await loadPackages();
+});

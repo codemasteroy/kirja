@@ -1,0 +1,7 @@
+/node_modules/
+/gen/schemas/
+/share/ios/.build/
+/share/.tauri/
+/share/permissions/
+/test-results/
+/playwright-report/
