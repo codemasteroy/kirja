@@ -2074,7 +2074,7 @@ fn run_cli(cli: Cli) -> Result<()> {
         }
 
         Commands::Check { file, json } => {
-            let store = LedgerStore::open(&file)?;
+            let store = LedgerStore::open_read_only(&file)?;
             let report = store.verify_integrity()?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);

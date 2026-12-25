@@ -940,7 +940,7 @@ impl McpServer {
             "get_voucher" => self.tool_get_voucher(args),
             "get_report" => self.tool_get_report(args),
             "check_integrity" => {
-                let store = self.open_store()?;
+                let store = LedgerStore::open_read_only(&self.config.ledger_path)?;
                 let report = store.verify_integrity()?;
                 Ok(serde_json::to_value(report)?)
             }
