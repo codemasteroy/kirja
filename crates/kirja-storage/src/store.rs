@@ -391,6 +391,7 @@ impl LedgerStore {
         check(&conn)?;
         configure_connection(&conn)?;
         ensure_latest_schema(&conn)?;
+        require_canonical_triggers(&conn)?;
         Ok(Self { conn })
     }
 
@@ -3307,8 +3308,9 @@ impl LedgerStore {
         let mut receipts_checked = 0usize;
         {
             // Reject an explicit column shadowing SQLite's hidden rowid so `WHERE rowid = ?1`
-            // is guaranteed to address the exact scanned row.
-            let mut col_stmt = self.conn.prepare("PRAGMA table_info(receipts)")?;
+            // Use `PRAGMA table_xinfo` (not `table_info`) so generated and hidden columns are
+            // also inspected: reject any explicit column shadowing SQLite's hidden rowid.
+            let mut col_stmt = self.conn.prepare("PRAGMA table_xinfo(receipts)")?;
             let has_shadow_rowid = col_stmt
                 .query_map([], |r| r.get::<_, String>(1))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -3328,9 +3330,9 @@ impl LedgerStore {
                 let mut stmt = self.conn.prepare(
                     "SELECT rowid, id, filename, sha256_hex, byte_size, length(content) FROM receipts",
                 )?;
-                let mut content_stmt = self
-                    .conn
-                    .prepare("SELECT content FROM receipts WHERE rowid = ?1")?;
+                let mut content_stmt = self.conn.prepare(
+                    "SELECT content FROM receipts WHERE rowid = ?1 AND length(content) <= ?2 LIMIT 2",
+                )?;
                 let mut seen_receipt_ids: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 let rows = stmt.query_map([], |r| {
@@ -3364,7 +3366,9 @@ impl LedgerStore {
                         continue;
                     }
                     let mut matches = content_stmt
-                        .query_map([rowid], |r| r.get::<_, Vec<u8>>(0))?
+                        .query_map(params![rowid, MAX_RECEIPT_BYTES as i64], |r| {
+                            r.get::<_, Vec<u8>>(0)
+                        })?
                         .collect::<Result<Vec<_>, _>>()?;
                     if matches.len() != 1 {
                         issues.push(IntegrityIssue {
@@ -5021,6 +5025,41 @@ fn reject_untrusted_schema_objects(conn: &Connection) -> Result<(), StorageError
             return Err(StorageError::CorruptedData(format!(
                 "unexpected or modified SQLite trigger '{name}' in .kirja database"
             )));
+        }
+    }
+    Ok(())
+}
+
+/// Ensures every statutory immutability and finalized-invoice guard trigger for the latest schema
+/// is installed with canonical SQL before returning a writable `LedgerStore`.
+/// Diagnostic callers can still open damaged ledgers via `LedgerStore::open_read_only`.
+fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
+    let mut stmt =
+        conn.prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger'")?;
+    let present: HashMap<String, String> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+
+    for &(name, expected_sql) in REQUIRED_TRIGGER_DEFS
+        .iter()
+        .chain(INVOICE_V4_TRIGGER_DEFS.iter())
+        .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
+        .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
+    {
+        match present.get(name) {
+            None => {
+                return Err(StorageError::CorruptedData(format!(
+                    "required immutability trigger '{name}' is missing; inspect the ledger in read-only mode (`kirja check`)"
+                )));
+            }
+            Some(actual_sql)
+                if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql) =>
+            {
+                return Err(StorageError::CorruptedData(format!(
+                    "required immutability trigger '{name}' has been modified; inspect the ledger in read-only mode (`kirja check`)"
+                )));
+            }
+            Some(_) => {}
         }
     }
     Ok(())

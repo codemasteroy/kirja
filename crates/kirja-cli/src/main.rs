@@ -2959,6 +2959,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let mode = InvoiceBookingMode::parse(&booking).ok_or_else(|| {
                     anyhow!("invalid --booking '{booking}'; use stage, commit, or none")
                 })?;
+                if let Some(ref out_path) = output {
+                    validate_export_destination(&file, out_path)?;
+                }
                 let mut store = LedgerStore::open(&file)?;
                 let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
                 if let Some(out_path) = output {
@@ -3329,21 +3332,13 @@ fn is_same_as_ledger(ledger_path: &Path, candidate: &Path) -> bool {
     false
 }
 
-fn write_export_file(
-    ledger_path: &Path,
-    output: &Path,
-    bytes: &[u8],
-    restricted: bool,
-) -> Result<()> {
-    let _ = restricted;
+fn validate_export_destination(ledger_path: &Path, output: &Path) -> Result<()> {
     if is_same_as_ledger(ledger_path, output) {
         bail!(
             "refusing to overwrite the active .kirja ledger file '{}'",
             output.display()
         );
     }
-    #[cfg(unix)]
-    let mut existing_mode: Option<u32> = None;
     if let Ok(meta) = std::fs::symlink_metadata(output) {
         if meta.file_type().is_symlink() {
             bail!(
@@ -3354,6 +3349,21 @@ fn write_export_file(
         if meta.is_dir() {
             bail!("export path '{}' is a directory", output.display());
         }
+    }
+    Ok(())
+}
+
+fn write_export_file(
+    ledger_path: &Path,
+    output: &Path,
+    bytes: &[u8],
+    restricted: bool,
+) -> Result<()> {
+    let _ = restricted;
+    validate_export_destination(ledger_path, output)?;
+    #[cfg(unix)]
+    let mut existing_mode: Option<u32> = None;
+    if let Ok(meta) = std::fs::symlink_metadata(output) {
         #[cfg(unix)]
         if meta.file_type().is_file() {
             use std::os::unix::fs::PermissionsExt;

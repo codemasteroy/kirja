@@ -284,7 +284,9 @@ impl Store {
         })
     }
 
-    /// Copy packages to `dir` under names a person recognizes, to be handed to other apps.
+    /// Copy packages to `dir` under per-package full-UUID subdirectories so the user-visible
+    /// filename stays human-readable (`kuitti-YYYY-MM-DD-xxxxxxxx.kuitti`) while deletion cleans
+    /// up by exact full UUID without prefix collisions.
     pub fn export_packages(&self, ids: &[Uuid], dir: &Path) -> Result<Vec<PathBuf>> {
         if ids.is_empty() {
             return Err("Valitse ensin paketti.".to_string());
@@ -300,7 +302,9 @@ impl Store {
                 let bytes = fs::read(&pkg_path).map_err(io_error)?;
                 let date = Capture::decode(&bytes).map_err(message)?.entry_date();
                 let short_id = &id.simple().to_string()[..8];
-                let path = dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
+                let pkg_dir = dir.join(id.to_string());
+                fs::create_dir_all(&pkg_dir).map_err(io_error)?;
+                let path = pkg_dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
                 write_atomically(&path, &bytes)?;
                 Ok(path)
             })
@@ -338,28 +342,19 @@ impl Store {
     }
 }
 
-/// Delete any exported share copy belonging to a deleted package `id` (handling both
-/// per-attempt subdirectories under `dir` and legacy top-level files).
+/// Delete exported share copies belonging to the exact full package `id`
+/// (`share/{attempt_uuid}/{full_uuid}/kuitti-*.kuitti`), pruning empty directories.
 pub fn remove_exported_package(dir: &Path, id: Uuid) {
-    let suffix = format!("-{}.{FILE_EXTENSION}", &id.simple().to_string()[..8]);
-    let matches_pkg = |path: &Path| {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name.starts_with("kuitti-") && name.ends_with(&suffix))
-    };
+    let full_id = id.to_string();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            for child in fs::read_dir(&path).into_iter().flatten().flatten() {
-                let child_path = child.path();
-                if matches_pkg(&child_path) {
-                    let _ = fs::remove_file(child_path);
-                }
+            let pkg_dir = path.join(&full_id);
+            if pkg_dir.is_dir() {
+                let _ = fs::remove_dir_all(&pkg_dir);
+                // Prune the attempt directory once empty; non-empty dirs fail harmlessly.
+                let _ = fs::remove_dir(&path);
             }
-            // Prune the attempt directory once empty; non-empty dirs fail harmlessly.
-            let _ = fs::remove_dir(&path);
-        } else if matches_pkg(&path) {
-            let _ = fs::remove_file(path);
         }
     }
 }
@@ -374,22 +369,31 @@ pub fn remove_old_exports(dir: &Path) {
             .map(|t| t.elapsed().unwrap_or_default())
             .is_ok_and(|age| age > max_age)
     };
+    fn prune_dir(dir: &Path, is_old: &impl Fn(&Path) -> bool) -> bool {
+        let dir_is_old = is_old(dir);
+        let mut removed_any = false;
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if prune_dir(&path, is_old) {
+                    removed_any = true;
+                }
+            } else if is_old(&path) && fs::remove_file(&path).is_ok() {
+                removed_any = true;
+            }
+        }
+        if dir_is_old || removed_any {
+            fs::remove_dir(dir).is_ok()
+        } else {
+            false
+        }
+    }
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            let dir_is_old = is_old(&path);
-            let mut removed_any = false;
-            for child in fs::read_dir(&path).into_iter().flatten().flatten() {
-                let child_path = child.path();
-                if is_old(&child_path) && fs::remove_file(child_path).is_ok() {
-                    removed_any = true;
-                }
-            }
-            if dir_is_old || removed_any {
-                let _ = fs::remove_dir(&path);
-            }
+            let _ = prune_dir(&path, &is_old);
         } else if is_old(&path) {
-            let _ = fs::remove_file(path);
+            let _ = fs::remove_file(&path);
         }
     }
 }

@@ -2505,10 +2505,12 @@ mod tests {
         assert!(err.contains("needs posting lines"), "{err}");
         commit(&memo.id).unwrap();
 
-        // The integrity check notices when the guard is gone.
+        // Writable open refuses a ledger whose guard trigger was removed, while read-only
+        // diagnostic open still inspects it and reports the missing trigger.
         conn.execute_batch("DROP TRIGGER trg_staged_vouchers_capture_needs_lines")
             .unwrap();
-        let report = LedgerStore::open(&path)
+        assert!(LedgerStore::open(&path).is_err());
+        let report = LedgerStore::open_read_only(&path)
             .unwrap()
             .verify_integrity()
             .unwrap();
@@ -2755,13 +2757,15 @@ mod tests {
         assert!(store.verify_integrity().unwrap().ok);
         drop(store);
 
-        // Dropping an invoice immutability trigger is caught by verify_integrity.
+        // Dropping the v11 finalized-invoice trigger causes writable open to refuse the ledger,
+        // while read-only open still diagnoses it via verify_integrity.
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TRIGGER trg_invoices_issued_no_mutate;")
+        conn.execute_batch("DROP TRIGGER trg_invoices_issued_no_downgrade;")
             .unwrap();
         drop(conn);
 
-        let report = LedgerStore::open(&path)
+        assert!(LedgerStore::open(&path).is_err());
+        let report = LedgerStore::open_read_only(&path)
             .unwrap()
             .verify_integrity()
             .unwrap();
@@ -2999,6 +3003,42 @@ mod tests {
         assert!(
             report.issues.iter().any(|i| i.check == "receipt_schema"),
             "expected shadowed rowid schema issue, got {:?}",
+            report.issues
+        );
+        drop(ro);
+
+        // Also reject a generated virtual `rowid` column (omitted by PRAGMA table_info, caught
+        // by PRAGMA table_xinfo).
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE receipts;
+             CREATE TABLE receipts (
+                 rowid INTEGER GENERATED ALWAYS AS (1) VIRTUAL,
+                 id TEXT NOT NULL,
+                 filename TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 sha256_hex TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL,
+                 content BLOB NOT NULL,
+                 uploaded_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receipts (id, filename, mime_type, sha256_hex, byte_size, content, uploaded_at)
+             VALUES ('g-1', 'a.pdf', 'application/pdf', ?1, ?2, ?3, '2026-02-01T00:00:00Z')",
+            rusqlite::params![good_hash, good_pdf.len() as i64, good_pdf.as_slice()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let ro = LedgerStore::open_read_only(&path).unwrap();
+        let report = ro.verify_integrity().unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.issues.iter().any(|i| i.check == "receipt_schema"),
+            "expected generated shadowed rowid schema issue, got {:?}",
             report.issues
         );
         drop(ro);
