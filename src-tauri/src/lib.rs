@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -54,24 +54,27 @@ pub struct AppState {
     pub approved_read_paths: Mutex<HashSet<PathBuf>>,
     /// Paths explicitly selected by the user via native save-file dialogs (`pick_save_file`).
     pub approved_write_paths: Mutex<HashSet<PathBuf>>,
-    /// Ledger the operating system asked the app to open (double-click / "Open with"),
-    /// waiting for the UI to collect it with `take_pending_open_path`.
-    pub pending_open_path: Mutex<Option<PathBuf>>,
-    /// Receipt packages (`.kuitti`) the operating system asked the app to open,
-    /// waiting for the UI to collect them with `take_pending_open_captures`.
-    pub pending_open_captures: Mutex<Vec<PathBuf>>,
+    /// File-open requests handed over by the operating system (double-click / "Open with" / CLI),
+    /// waiting for the UI to collect them with `take_pending_open_request`. Each request keeps any
+    /// `.kuitti` receipt packages paired with the `.kirja` ledger named alongside them.
+    pub pending_open_requests: Mutex<VecDeque<OsOpenRequest>>,
     /// Where `check_for_update` reads the latest version. Tests point it at a local server.
     pub update_url: String,
 }
 
-/// Tells the UI that `pending_open_path` or `pending_open_captures` was updated while the app
-/// was already running.
+/// Tells the UI that `pending_open_requests` was updated while the app was already running.
 const OPEN_REQUESTED_EVENT: &str = "kirja-open-requested";
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct OsOpenRequest {
-    ledger: Option<PathBuf>,
-    captures: Vec<PathBuf>,
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OsOpenRequest {
+    pub ledger: Option<PathBuf>,
+    pub captures: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingOpenRequest {
+    pub ledger: Option<String>,
+    pub captures: Vec<String>,
 }
 
 /// Partition paths handed over by the operating system into the first `.kirja` ledger and any
@@ -145,26 +148,31 @@ fn queue_os_open<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item =
         return false;
     }
     let state = app.state::<AppState>();
-    if let Some(path) = req.ledger {
-        approve_read_path(&state, &path);
-        if let Ok(mut guard) = state.pending_open_path.lock() {
-            *guard = Some(path);
-        }
+    if let Some(ref path) = req.ledger {
+        approve_read_path(&state, path);
     }
-    if !req.captures.is_empty() {
-        for path in &req.captures {
-            approve_read_path(&state, path);
-        }
-        if let Ok(mut guard) = state.pending_open_captures.lock() {
-            for path in req.captures {
-                if !guard.contains(&path) {
-                    guard.push(path);
+    for path in &req.captures {
+        approve_read_path(&state, path);
+    }
+    if let Ok(mut guard) = state.pending_open_requests.lock() {
+        // Consecutive capture-only opens merge into one batch; requests naming a ledger stay
+        // distinct so their captures never attach to a different ledger.
+        if req.ledger.is_none() {
+            if let Some(back) = guard.back_mut().filter(|r| r.ledger.is_none()) {
+                for path in req.captures {
+                    if !back.captures.contains(&path) {
+                        back.captures.push(path);
+                    }
                 }
+            } else {
+                guard.push_back(req);
             }
+        } else {
+            guard.push_back(req);
         }
     }
     focus_main_window(app);
-    // Lost if the UI has not loaded yet; it also checks the queues once on startup.
+    // Lost if the UI has not loaded yet; it also checks the queue once on startup.
     let _ = app.emit(OPEN_REQUESTED_EVENT, ());
     true
 }
@@ -892,24 +900,19 @@ fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapsho
     Ok(snap)
 }
 
-/// Path of the ledger the operating system asked to open, if any. Each request is returned once.
+/// Next file-open request from the operating system, if any. Each request is returned once,
+/// keeping any `.kuitti` receipt packages paired with the `.kirja` ledger named alongside them.
 #[tauri::command]
-fn take_pending_open_path(state: State<'_, AppState>) -> Option<String> {
-    let path = state.pending_open_path.lock().ok()?.take()?;
-    Some(path.display().to_string())
-}
-
-/// Paths of `.kuitti` receipt packages the operating system asked to open, if any.
-/// Each queued batch is returned once.
-#[tauri::command]
-fn take_pending_open_captures(state: State<'_, AppState>) -> Vec<String> {
-    let Ok(mut guard) = state.pending_open_captures.lock() else {
-        return Vec::new();
-    };
-    std::mem::take(&mut *guard)
-        .into_iter()
-        .map(|p| p.display().to_string())
-        .collect()
+fn take_pending_open_request(state: State<'_, AppState>) -> Option<PendingOpenRequest> {
+    let req = state.pending_open_requests.lock().ok()?.pop_front()?;
+    Some(PendingOpenRequest {
+        ledger: req.ledger.map(|p| p.display().to_string()),
+        captures: req
+            .captures
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+    })
 }
 
 #[tauri::command]
@@ -3196,8 +3199,7 @@ impl Default for AppState {
             active_fy_id: Mutex::new(None),
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
-            pending_open_path: Mutex::new(None),
-            pending_open_captures: Mutex::new(Vec::new()),
+            pending_open_requests: Mutex::new(VecDeque::new()),
             update_url: update_check::UPDATE_URL.to_string(),
         }
     }
@@ -3218,8 +3220,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         set_window_theme,
         create_ledger,
         open_ledger,
-        take_pending_open_path,
-        take_pending_open_captures,
+        take_pending_open_request,
         get_ledger_snapshot,
         select_fiscal_year,
         start_new_fiscal_year,

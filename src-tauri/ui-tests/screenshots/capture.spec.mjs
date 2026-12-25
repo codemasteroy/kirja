@@ -43,12 +43,12 @@ function installBridge({ ledger, update }) {
   };
   let pending = [ledger];
   const local = {
-    take_pending_open_path: async () => {
+    take_pending_open_request: async () => {
       const p = pending.shift() ?? null;
-      if (p) await call("__approve", { path: p, write: false });
-      return p;
+      if (!p) return null;
+      await call("__approve", { path: p, write: false });
+      return { ledger: p, captures: [] };
     },
-    take_pending_open_captures: async () => [],
     pick_open_file: () => pick(false),
     pick_directory: () => pick(false),
     pick_save_file: () => pick(true),

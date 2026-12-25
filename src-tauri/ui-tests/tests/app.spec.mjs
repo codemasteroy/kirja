@@ -119,36 +119,37 @@ test.describe("new fiscal year", () => {
   });
 });
 
+const tlkPlan = {
+  title: "Demo",
+  start_date: "2026-01-01",
+  end_date: "2026-12-31",
+  sort_order: "chronological",
+  separate_opening_series: false,
+  accounts_count: 2,
+  accounts: [],
+  warnings: [],
+  ready_count: 1,
+  needs_attention_count: 0,
+  items: [
+    {
+      row_id: 1,
+      original_number: 1,
+      reference: "TLK-1",
+      series_code: "MU",
+      entry_date: "2026-03-03",
+      description: "Osto",
+      action: "commit",
+      status: "ready",
+      issue: null,
+      lines: [
+        { account_code: "4000", side: "debit", amount: "10.00", description: null },
+        { account_code: "1910", side: "credit", amount: "10.00", description: null },
+      ],
+    },
+  ],
+};
+
 test.describe("repeated Tappio import", () => {
-  const tlkPlan = {
-    title: "Demo",
-    start_date: "2026-01-01",
-    end_date: "2026-12-31",
-    sort_order: "chronological",
-    separate_opening_series: false,
-    accounts_count: 2,
-    accounts: [],
-    warnings: [],
-    ready_count: 1,
-    needs_attention_count: 0,
-    items: [
-      {
-        row_id: 1,
-        original_number: 1,
-        reference: "TLK-1",
-        series_code: "MU",
-        entry_date: "2026-03-03",
-        description: "Osto",
-        action: "commit",
-        status: "ready",
-        issue: null,
-        lines: [
-          { account_code: "4000", side: "debit", amount: "10.00", description: null },
-          { account_code: "1910", side: "credit", amount: "10.00", description: null },
-        ],
-      },
-    ],
-  };
   const importOnce = async ({ page, snapshot }) => {
     await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
     await page.keyboard.press("F6");
@@ -319,6 +320,36 @@ test.describe("receipt packages", () => {
     expect(await app.calls("import_captures")).toHaveLength(0);
   });
 
+  test.describe("when the ledger switches while the file picker is open", () => {
+    test.use({
+      backend: {
+        pickedFiles: ["/demo/a.kuitti"],
+        captureImport: { imported: 1, already_imported: 0, other_fiscal_years: [], failures: [] },
+      },
+    });
+    test("sends the original ledger path so the backend rejects the import", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.evaluate(() => {
+        const other = structuredClone(window.__kirjaTest.snapshot);
+        other.file_path = "/demo/toinen.kirja";
+        other.organization.name = "Toinen Oy";
+        window.__kirjaTest.snapshotsByPath = { [other.file_path]: other };
+        window.__kirjaTest.onPickOpenFiles = async () => {
+          window.__kirjaTest.pendingRequests.push({ ledger: other.file_path, captures: [] });
+          window.__kirjaTest.emit("kirja-open-requested");
+          await new Promise((r) => setTimeout(r, 30));
+        };
+      });
+      await page.keyboard.press("F8");
+      await page.locator("#btn-import-captures").click();
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui kesken tuonnin");
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+  });
+
   test.describe("opened from the file manager while a ledger is open", () => {
     test.use({
       backend: {
@@ -334,7 +365,10 @@ test.describe("receipt packages", () => {
       const { page } = app;
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
       await page.evaluate(() => {
-        window.__kirjaTest.pendingCaptures.push("/demo/os-1.kuitti", "/demo/os-2.kuitti");
+        window.__kirjaTest.pendingRequests.push({
+          ledger: null,
+          captures: ["/demo/os-1.kuitti", "/demo/os-2.kuitti"],
+        });
         window.__kirjaTest.emit("kirja-open-requested");
       });
       await expect(page.locator("#view-drafts")).toHaveClass(/active/);
@@ -342,6 +376,81 @@ test.describe("receipt packages", () => {
       const [{ args }] = await app.calls("import_captures");
       expect(args.paths).toEqual(["/demo/os-1.kuitti", "/demo/os-2.kuitti"]);
       expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+
+    test("keeps paired ledger and package requests separate across overlapping opens", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.evaluate(() => {
+        const snapA = structuredClone(window.__kirjaTest.snapshot);
+        const snapB = structuredClone(window.__kirjaTest.snapshot);
+        snapB.file_path = "/demo/toinen.kirja";
+        snapB.organization.name = "Toinen Oy";
+        window.__kirjaTest.snapshotsByPath = {
+          [snapA.file_path]: snapA,
+          [snapB.file_path]: snapB,
+        };
+        window.__kirjaTest.pendingRequests.push(
+          { ledger: snapA.file_path, captures: ["/demo/a.kuitti"] },
+          { ledger: snapB.file_path, captures: ["/demo/b.kuitti"] },
+        );
+        window.__kirjaTest.emit("kirja-open-requested");
+      });
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+      await expect.poll(async () => (await app.calls("import_captures")).length).toBe(2);
+      const imports = await app.calls("import_captures");
+      expect(imports[0].args).toEqual({
+        ledgerPath: app.snapshot.file_path,
+        paths: ["/demo/a.kuitti"],
+      });
+      expect(imports[1].args).toEqual({
+        ledgerPath: "/demo/toinen.kirja",
+        paths: ["/demo/b.kuitti"],
+      });
+    });
+
+    test("does not open another ledger's draft list if the active ledger changes after import", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.evaluate(() => {
+        const other = structuredClone(window.__kirjaTest.snapshot);
+        other.file_path = "/demo/toinen.kirja";
+        other.organization.name = "Toinen Oy";
+        window.__kirjaTest.afterImportCaptures = () => {
+          window.__kirjaTest.snapshot = other;
+        };
+        window.__kirjaTest.pendingRequests.push({
+          ledger: null,
+          captures: ["/demo/os-1.kuitti"],
+        });
+        window.__kirjaTest.emit("kirja-open-requested");
+      });
+      await expect(page.locator("#toast")).toContainText("Kohdekirjanpito:");
+      await expect(page.locator("#view-drafts")).not.toHaveClass(/active/);
+    });
+  });
+
+  test.describe("when a paired ledger switch is declined", () => {
+    test.use({
+      backend: {
+        confirm: false,
+        captureImport: { imported: 1, already_imported: 0, other_fiscal_years: [], failures: [] },
+      },
+    });
+    test("does not import the paired receipt package into the previously open ledger", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      // Create unsaved input so switchLedger asks for confirmation and gets declined.
+      await page.locator("#v-desc").fill("Keskeneräinen tosite");
+      await page.evaluate(() => {
+        window.__kirjaTest.pendingRequests.push({
+          ledger: "/demo/toinen.kirja",
+          captures: ["/demo/b.kuitti"],
+        });
+        window.__kirjaTest.emit("kirja-open-requested");
+      });
+      await expect(page.locator("#toast")).toContainText("ei tuotu");
+      expect(await app.calls("import_captures")).toHaveLength(0);
     });
   });
 
@@ -351,6 +460,7 @@ test.describe("receipt packages", () => {
         openLedger: false,
         pendingCaptures: ["/demo/lounas.kuitti"],
         pickedFile: "/demo/testi.kirja",
+        tlkPlan,
         captureImport: {
           imported: 1,
           already_imported: 0,
@@ -370,6 +480,22 @@ test.describe("receipt packages", () => {
       await expect(banner).toBeHidden();
       await expect(page.locator("#view-drafts")).toHaveClass(/active/);
       await expect(page.locator("#toast")).toContainText("Tuotiin 1 kuittipakettia luonnoksiksi.");
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.paths).toEqual(["/demo/lounas.kuitti"]);
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+
+    test("flushes queued packages after a Tappio import activates a ledger", async ({ app }) => {
+      const { page } = app;
+      const banner = page.locator("#pending-captures-banner");
+      await expect(banner).toBeVisible();
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/vanha.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      await page.locator("#btn-tlk-review-commit").click();
+      await expect(banner).toBeHidden();
+      await expect(page.locator("#view-drafts")).toHaveClass(/active/);
       const [{ args }] = await app.calls("import_captures");
       expect(args.paths).toEqual(["/demo/lounas.kuitti"]);
       expect(args.ledgerPath).toBe(app.snapshot.file_path);

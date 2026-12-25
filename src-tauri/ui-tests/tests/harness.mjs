@@ -25,11 +25,20 @@ const MIME = {
 /** Runs in the page before app.js. `snapshot` is the fixture, `opts` per-test overrides. */
 function installFakeTauri({ snapshot, opts }) {
   Object.assign(snapshot, opts.snapshot);
+  const initialRequests = [];
+  if (opts.openLedger !== false) {
+    initialRequests.push({ ledger: snapshot.file_path, captures: [] });
+  }
+  if (opts.pendingCaptures?.length) {
+    initialRequests.push({ ledger: null, captures: [...opts.pendingCaptures] });
+  }
+  if (opts.pendingRequests?.length) {
+    initialRequests.push(...clone(opts.pendingRequests));
+  }
   const state = {
     snapshot,
     calls: [],
-    pendingOpen: opts.openLedger === false ? [] : [snapshot.file_path],
-    pendingCaptures: [...(opts.pendingCaptures ?? [])],
+    pendingRequests: initialRequests,
     listeners: new Map(),
     emit: (event, payload) => {
       for (const fn of state.listeners.get(event) ?? []) fn({ event, payload });
@@ -37,11 +46,15 @@ function installFakeTauri({ snapshot, opts }) {
     confirm: opts.confirm ?? true,
     nextNumber: Math.max(0, ...snapshot.vouchers.map((v) => v.voucher_number)) + 1,
   };
-  const clone = (v) => JSON.parse(JSON.stringify(v));
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
   const handlers = {
-    take_pending_open_path: () => state.pendingOpen.shift() ?? null,
-    take_pending_open_captures: () => state.pendingCaptures.splice(0),
-    open_ledger: () => clone(state.snapshot),
+    take_pending_open_request: () => state.pendingRequests.shift() ?? null,
+    open_ledger: ({ path }) => {
+      if (path && state.snapshotsByPath?.[path]) {
+        state.snapshot = clone(state.snapshotsByPath[path]);
+      }
+      return clone(state.snapshot);
+    },
     get_ledger_snapshot: () => {
       if (state.failRefresh) throw state.failRefresh;
       return clone(state.snapshot);
@@ -107,8 +120,17 @@ function installFakeTauri({ snapshot, opts }) {
     },
     open_download_page: () => null,
     pick_open_file: () => clone(opts.pickedFile ?? null),
-    pick_open_files: () => clone(opts.pickedFiles ?? []),
-    import_captures: () => clone(opts.captureImport),
+    pick_open_files: async () => {
+      if (state.onPickOpenFiles) await state.onPickOpenFiles();
+      return clone(opts.pickedFiles ?? []);
+    },
+    import_captures: ({ ledgerPath }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui kesken tuonnin. Kuittipaketteja ei tuotu, yritä uudelleen.";
+      }
+      if (state.afterImportCaptures) state.afterImportCaptures();
+      return clone(opts.captureImport);
+    },
     // "pending" leaves the question open.
     ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
