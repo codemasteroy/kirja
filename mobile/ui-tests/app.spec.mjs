@@ -24,6 +24,7 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
     // Unlike the rest, the details survive a reload, as they do on the phone's disk.
     const noDetails = { date: "", amount: "", description: "", note: "" };
     const commands = {
+      app_version: () => "0.15.1",
       draft_receipts: list,
       draft_details() {
         if (window.detailsError) throw window.detailsError;
@@ -455,4 +456,22 @@ test("the page fits a narrow phone", async ({ page }) => {
   expect(await overflow()).toBeLessThanOrEqual(0);
   await page.getByRole("button", { name: /^Paketit/ }).click();
   expect(await overflow()).toBeLessThanOrEqual(0);
+});
+
+test("the tab bar stays pinned to the bottom on short and scrolled views", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const tabBottomGap = () => page.evaluate(() => {
+    const rect = document.querySelector(".tabs").getBoundingClientRect();
+    return Math.abs(window.innerHeight - rect.bottom);
+  });
+  expect(await tabBottomGap()).toBeLessThanOrEqual(1);
+
+  await expect(page.locator("#view-new .version")).toHaveText("v0.15.1");
+
+  await page.evaluate(() => { document.querySelector("main").scrollTop = 200; });
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  expect(await page.evaluate(() => document.querySelector("main").scrollTop)).toBe(0);
+  expect(await tabBottomGap()).toBeLessThanOrEqual(1);
+  await expect(page.locator("#view-packages .version")).toHaveText("v0.15.1");
 });

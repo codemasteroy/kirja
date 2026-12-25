@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-25
+
+### Fixed
+- **iOS Bottom Tab Bar Layout Gap:** Fixed a bottom white gap below the tab bar in Kirja Kuitti on iOS by switching the mobile layout to a full-height flex column shell (`<main>` scroll container with `.tabs` pinned at the bottom) and disabling UIKit's automatic `WKWebView.scrollView` content inset adjustment synchronously before initial layout, plus resetting `contentOffset` when the keyboard hides.
+
+### Added
+- **App Version in Kirja Kuitti UI:** Added the `app_version` command and displayed `v<version>` in the top-right header of each view.
+
 ## [0.15.0] - 2026-12-25
 
 ### Added
