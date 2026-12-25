@@ -409,6 +409,33 @@ test.describe("receipt packages", () => {
       expect(imports[1].args.paths).toEqual(["/demo/1.kuitti"]);
     });
 
+    test("clears reconciled packages from the retry banner after a file-picker import", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.evaluate(() => {
+        const t = window.__kirjaTest;
+        t.captureErrors = { "/demo/1.kuitti": "rikki", "/demo/2.kuitti": "rikki" };
+        t.pendingRequests.push({ ledger: null, captures: ["/demo/1.kuitti", "/demo/2.kuitti"] });
+        t.emit("kirja-open-requested");
+      });
+      const banner = page.locator("#pending-captures-banner");
+      await expect(banner).toContainText("2 kuittipakettia on tuomatta");
+
+      // Importing 1.kuitti through the file picker removes it while keeping 2.kuitti in the banner.
+      await page.evaluate(() => {
+        const t = window.__kirjaTest;
+        t.captureErrors = {};
+        t.onPickOpenFiles = () => {};
+        const origInvoke = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = (cmd, args) =>
+          cmd === "pick_open_files" ? Promise.resolve(["/demo/1.kuitti"]) : origInvoke(cmd, args);
+      });
+      await page.keyboard.press("F8");
+      await page.locator("#btn-import-captures").click();
+      await expect(banner).toContainText("2.kuitti");
+      await expect(banner).not.toContainText("2 kuittipakettia");
+    });
+
     test("shows a failure and a later success in the same toast", async ({ app }) => {
       const { page } = app;
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
@@ -488,6 +515,10 @@ test.describe("receipt packages", () => {
         ledgerPath: "/demo/toinen.kirja",
         paths: ["/demo/b.kuitti"],
       });
+      // Combined toast names the earlier ledger because another ledger is now on screen.
+      await expect(page.locator("#toast")).toContainText(
+        `Kohdekirjanpito: ${app.snapshot.file_path.split("/").pop()}.`,
+      );
     });
 
     test("does not open another ledger's draft list if the active ledger changes after import", async ({ app }) => {
@@ -616,6 +647,41 @@ test.describe("receipt packages", () => {
       await page.locator("#btn-quick-open").click();
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
       expect(await app.calls("import_captures")).toHaveLength(0);
+    });
+  });
+
+  test.describe("when a paired ledger fails to open before any ledger is active", () => {
+    test.use({
+      backend: {
+        openLedger: false,
+        failOpenPaths: { "/demo/rikki.kirja": "Tiedosto on vioittunut" },
+        pendingRequests: [
+          { ledger: "/demo/rikki.kirja", captures: ["/demo/a.kuitti"] },
+          { ledger: "/demo/toinen.kirja", captures: [] },
+        ],
+        captureImport: {
+          imported: 1,
+          already_imported: 0,
+          other_fiscal_years: [],
+          failures: [],
+        },
+      },
+    });
+    test("does not automatically import paired packages into the next opened ledger", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      expect(await app.calls("import_captures")).toHaveLength(0);
+      const banner = page.locator("#pending-captures-banner");
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText("a.kuitti");
+
+      // Explicit retarget imports it only when the user clicks the banner button.
+      await page.locator("#btn-pending-captures-open").click();
+      await expect(banner).toBeHidden();
+      await expect.poll(async () => (await app.calls("import_captures")).length).toBe(1);
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.paths).toEqual(["/demo/a.kuitti"]);
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
     });
   });
 });

@@ -58,6 +58,9 @@ function installFakeTauri({ snapshot, opts }) {
     take_pending_open_request: () => state.pendingRequests.shift() ?? null,
     open_ledger: ({ path }) => {
       if (state.failOpen) throw state.failOpen;
+      if (path && (state.failOpenPaths?.[path] || opts.failOpenPaths?.[path])) {
+        throw state.failOpenPaths?.[path] || opts.failOpenPaths?.[path];
+      }
       state.active = true;
       if (path && state.snapshotsByPath?.[path]) {
         state.snapshot = clone(state.snapshotsByPath[path]);

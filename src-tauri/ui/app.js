@@ -2377,7 +2377,18 @@ async function importCapturePaths(
     if (keepFailed) keepUnimportedCaptures(paths);
     throw err;
   }
-  if (keepFailed) keepUnimportedCaptures(res.failures.map((f) => f.path));
+  const failedPaths = new Set(res.failures.map((f) => f.path).filter(Boolean));
+  const failedNames = new Set(
+    res.failures.filter((f) => !f.path && f.filename).map((f) => f.filename)
+  );
+  const succeededPaths = new Set(
+    paths.filter((p) => !failedPaths.has(p) && !failedNames.has(fileBasename(p)))
+  );
+  if (succeededPaths.size && unimportedCapturePaths.length) {
+    unimportedCapturePaths = unimportedCapturePaths.filter((p) => !succeededPaths.has(p));
+    updatePendingCapturesBanner();
+  }
+  if (keepFailed && failedPaths.size) keepUnimportedCaptures([...failedPaths]);
   const parts = [];
   if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
   if (res.other_fiscal_years.length) {
@@ -2411,7 +2422,7 @@ async function importCapturePaths(
   if (switchedAway && parts.length) {
     parts.push(`(Kohdekirjanpito: ${fileBasename(targetLedger)}.)`);
   }
-  notify(parts.join(" "), res.failures.length > 0 || refreshFailed);
+  notify(parts.join(" "), res.failures.length > 0 || refreshFailed, targetLedger);
 }
 
 $("btn-import-captures").addEventListener("click", async () => {
@@ -2940,25 +2951,39 @@ function updatePendingCapturesBanner() {
   const banner = $("pending-captures-banner");
   const text = $("pending-captures-text");
   if (!banner || !text) return;
-  const paths = snapshot ? unimportedCapturePaths : pendingCapturePaths;
-  if (!paths.length) {
-    banner.classList.add("hidden");
-    return;
-  }
-  const n = paths.length;
   if (snapshot) {
+    const paths = unimportedCapturePaths;
+    if (!paths.length) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const n = paths.length;
     text.textContent =
       n === 1
         ? `Kuittipakettia '${fileBasename(paths[0])}' ei ole tuotu.`
         : `${n} kuittipakettia on tuomatta.`;
     $("btn-pending-captures-open").textContent = `Tuo kirjanpitoon '${fileBasename(snapshot.file_path)}'`;
-  } else {
+    banner.classList.remove("hidden");
+    return;
+  }
+  const paths = [...new Set([...pendingCapturePaths, ...unimportedCapturePaths])];
+  if (!paths.length) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const n = paths.length;
+  if (pendingCapturePaths.length && !unimportedCapturePaths.length) {
     text.textContent =
       n === 1
         ? `Kuittipaketti '${fileBasename(paths[0])}' odottaa tuontia. Avaa kirjanpito tuodaksesi sen luonnokseksi.`
         : `${n} kuittipakettia odottaa tuontia. Avaa kirjanpito tuodaksesi ne luonnoksiksi.`;
-    $("btn-pending-captures-open").textContent = "Avaa .kirja…";
+  } else {
+    text.textContent =
+      n === 1
+        ? `Kuittipakettia '${fileBasename(paths[0])}' ei ole tuotu. Avaa kirjanpito ja valitse tuonti.`
+        : `${n} kuittipakettia on tuomatta. Avaa kirjanpito ja valitse tuonti.`;
   }
+  $("btn-pending-captures-open").textContent = "Avaa .kirja…";
   banner.classList.remove("hidden");
 }
 
@@ -3002,11 +3027,8 @@ async function openRequestedLedger({ ledger, captures }, notify) {
   if (opened) {
     pendingCapturePaths = [...new Set([...pendingCapturePaths, ...captures])];
     await flushPendingCaptures(ledger, { notify });
-  } else if (snapshot) {
-    keepUnimportedCaptures(captures);
   } else {
-    pendingCapturePaths = [...new Set([...pendingCapturePaths, ...captures])];
-    updatePendingCapturesBanner();
+    keepUnimportedCaptures(captures);
   }
 }
 
@@ -3047,7 +3069,8 @@ async function openRequestedFiles() {
   osOpenInFlight = true;
   // One toast for everything: a later success must not replace an earlier failure
   const notices = [];
-  const notify = (message, isError = false) => notices.push({ message, isError });
+  const notify = (message, isError = false, ledgerPath = null) =>
+    notices.push({ message, isError, ledgerPath });
   try {
     do {
       osOpenRerun = false;
@@ -3071,7 +3094,17 @@ async function openRequestedFiles() {
   } finally {
     osOpenInFlight = false;
     if (notices.length) {
-      showToast(notices.map((n) => n.message).join(" "), notices.some((n) => n.isError));
+      const activeLedger = snapshot && snapshot.file_path;
+      const text = notices
+        .map((n) =>
+          n.ledgerPath &&
+          n.ledgerPath !== activeLedger &&
+          !n.message.includes(fileBasename(n.ledgerPath))
+            ? `${n.message} (Kohdekirjanpito: ${fileBasename(n.ledgerPath)}.)`
+            : n.message
+        )
+        .join(" ");
+      showToast(text, notices.some((n) => n.isError));
     }
   }
 }
