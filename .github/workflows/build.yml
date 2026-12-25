@@ -784,19 +784,10 @@ jobs:
           set -euo pipefail
           export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           npm run tauri -- android build --aab --target aarch64 armv7 --ci
-          # The app must have no network permissions. Checked in the bundle itself, where the
-          # manifest is a protocol buffer with its strings as plain text.
+          # Verify the release bundle asks for no network permissions and keeps ML Kit's
+          # reflective ComponentRegistrar constructors after R8 optimization.
           bundle=gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab
-          manifest="$RUNNER_TEMP/bundle-manifest.pb"
-          unzip -p "$bundle" base/manifest/AndroidManifest.xml > "$manifest"
-          if ! grep -aq 'work\.kirjanpito\.kuitti' "$manifest"; then
-            echo "::error::Could not read the manifest in the app bundle."
-            exit 1
-          fi
-          if grep -aoE 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_LOCAL_NETWORK)' "$manifest"; then
-            echo "::error::The app bundle asks for the network permissions above."
-            exit 1
-          fi
+          python3 ../scripts/check-android-bundle.py "$bundle"
           mkdir -p "$RUNNER_TEMP/unsigned"
           cp "$bundle" "$RUNNER_TEMP/unsigned/unsigned.aab"
 

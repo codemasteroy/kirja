@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-25
+
+### Fixed
+- **Android Release OCR (R8 Full Mode):** Kept the no-arg constructors and `getComponents()` methods of ML Kit's `ComponentRegistrar` implementations (`CommonComponentRegistrar`, `VisionCommonRegistrar`, `TextRegistrar`) in `mobile/share/android/consumer-rules.pro`. Previously, AGP 9 R8 full mode stripped their `<init>()` constructors from release builds, causing ML Kit text recognition to fail silently on Android devices (such as Pixel 10). Updated Android CI and release bundle verification (`scripts/check-android-bundle.py`) to build an R8-minified release bundle and assert all manifest registrars retain `<init>()` and `getComponents()` alongside zero network permissions.
+
 ## [0.15.1] - 2026-12-25
 
 ### Fixed
