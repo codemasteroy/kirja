@@ -41,6 +41,11 @@ fn a_receipt_goes_from_the_page_to_a_package() {
         .build()
         .unwrap();
 
+    assert_eq!(
+        call(&window, "app_version", json!({})).unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+
     let content = STANDARD.encode(b"\xFF\xD8\xFF\xE0 photo");
     let args = json!({ "filename": "kuitti.jpg", "content": content });
     let receipts = call(&window, "add_draft_receipt", args).unwrap();
@@ -93,6 +98,11 @@ fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy()
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
+
+    assert_eq!(
+        call(&window, "app_version", json!({})).unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
 
     // Base64 payload exceeding MAX_RECEIPT_BASE64_BYTES is rejected before decoding.
     let huge_b64 = "A".repeat(MAX_RECEIPT_BASE64_BYTES + 4);

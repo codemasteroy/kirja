@@ -63,6 +63,7 @@ function show(view) {
     if (name === view) $(`tab-${name}`).setAttribute("aria-current", "page");
     else $(`tab-${name}`).removeAttribute("aria-current");
   }
+  document.querySelector("main").scrollTop = 0;
   window.scrollTo(0, 0);
 }
 
@@ -397,3 +398,10 @@ $("details").addEventListener("submit", (e) => {
 });
 
 run(loadAll);
+invoke("app_version")
+  .then((version) => {
+    if (!version) return;
+    $("app-version").textContent = `Kirja Kuitti v${version}`;
+    $("app-version").hidden = false;
+  })
+  .catch(() => {});

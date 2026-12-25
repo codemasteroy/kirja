@@ -50,6 +50,11 @@ impl Drop for ShareInFlightGuard<'_> {
 // `async` keeps the commands off the main thread, which draws the UI.
 
 #[tauri::command(async)]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[tauri::command(async)]
 fn draft_receipts(state: State<AppState>) -> Result<Vec<DraftReceipt>, String> {
     state.store().draft_receipts()
 }
@@ -238,6 +243,7 @@ fn remove_camera_files<R: Runtime>(app: &AppHandle<R>) {
 
 fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
+        app_version,
         draft_receipts,
         draft_details,
         save_draft_details,

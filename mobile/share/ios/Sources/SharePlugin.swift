@@ -2,6 +2,7 @@ import Foundation
 import SwiftRs
 import Tauri
 import UIKit
+import WebKit
 
 struct ShareArgs: Decodable {
   let paths: [String]
@@ -28,6 +29,41 @@ struct SuggestDescriptionResult: Encodable {
 }
 
 class SharePlugin: Plugin {
+  private var keyboardObserver: NSObjectProtocol?
+
+  override public func load(webview: WKWebView) {
+    // CSS handles all safe-area insets via `viewport-fit=cover` and `env(safe-area-inset-*)`.
+    // Disabling UIKit's automatic scroll-view insets synchronously before initial layout keeps
+    // `window.innerHeight` equal to the full WebView height instead of subtracting safe areas.
+    let configure = { [weak self, weak webview] in
+      guard let self, let webview else { return }
+      webview.scrollView.contentInsetAdjustmentBehavior = .never
+      webview.setNeedsLayout()
+      webview.layoutIfNeeded()
+      if let existing = self.keyboardObserver {
+        NotificationCenter.default.removeObserver(existing)
+      }
+      self.keyboardObserver = NotificationCenter.default.addObserver(
+        forName: UIResponder.keyboardDidHideNotification,
+        object: nil,
+        queue: .main
+      ) { [weak webview] _ in
+        webview?.scrollView.setContentOffset(.zero, animated: false)
+      }
+    }
+    if Thread.isMainThread {
+      configure()
+    } else {
+      DispatchQueue.main.async(execute: configure)
+    }
+  }
+
+  deinit {
+    if let observer = keyboardObserver {
+      NotificationCenter.default.removeObserver(observer)
+    }
+  }
+
   private static func isInside(_ url: URL, directory: URL) -> Bool {
     let target = url.standardizedFileURL.resolvingSymlinksInPath().path
     let root = directory.standardizedFileURL.resolvingSymlinksInPath().path
