@@ -31,14 +31,17 @@ import Foundation
       Jos kauppa tai ostos on epäselvä, palauta nil.
       """
     let session = LanguageModelSession(model: model, instructions: instructions)
-    let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 60)
+    // Use `sampling:` (introduced in iOS 26 SDK) so both Xcode 26 and Xcode 27 build cleanly.
+    let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 60)
     do {
       let response = try await session.respond(
         to: "Kuitin teksti:\n\(receiptText)",
         generating: ReceiptDescriptionSuggestion.self,
         options: options
       )
-      guard let raw = response.content.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+      guard
+        let raw = response.content.description?.trimmingCharacters(
+          in: CharacterSet.whitespacesAndNewlines),
         !raw.isEmpty
       else {
         return nil
@@ -84,7 +87,7 @@ func firstResult(
 /// using Apple's on-device FoundationModels framework when available. Returns `nil` on older
 /// iOS versions or when Apple Intelligence is unavailable.
 func kirjaSuggestDescription(from receiptText: String) async -> String? {
-  guard !receiptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+  guard !receiptText.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty else {
     return nil
   }
   #if canImport(FoundationModels)
