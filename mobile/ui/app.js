@@ -401,7 +401,9 @@ run(loadAll);
 invoke("app_version")
   .then((version) => {
     if (!version) return;
-    $("app-version").textContent = `Kirja Kuitti v${version}`;
-    $("app-version").hidden = false;
+    for (const node of document.querySelectorAll(".version")) {
+      node.textContent = `v${version}`;
+      node.hidden = false;
+    }
   })
   .catch(() => {});

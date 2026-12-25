@@ -9,7 +9,10 @@
 <body>
   <main>
     <section id="view-new" aria-labelledby="title-new">
-      <h1 id="title-new">Uusi kuitti</h1>
+      <header class="view-head">
+        <h1 id="title-new">Uusi kuitti</h1>
+        <span class="version" hidden></span>
+      </header>
 
       <ul id="receipts" class="receipts" aria-label="Lisätyt kuitit"></ul>
       <p id="receipts-empty" class="empty">Kuvaa kuitti tai valitse tiedosto. Saman ostoksen sivut ja liitteet tulevat samaan pakettiin.</p>
@@ -45,13 +48,15 @@
     </section>
 
     <section id="view-packages" aria-labelledby="title-packages" hidden>
-      <h1 id="title-packages">Paketit</h1>
+      <header class="view-head">
+        <h1 id="title-packages">Paketit</h1>
+        <span class="version" hidden></span>
+      </header>
       <p id="unreadable" class="warning" hidden></p>
       <button type="button" id="btn-share-new" class="btn btn-primary btn-wide" hidden></button>
       <ul id="packages" class="packages"></ul>
       <p id="packages-empty" class="empty">Ei paketteja. Tallennettu kuittipaketti tulee tänne odottamaan jakamista.</p>
       <p class="hint">Jaa paketti tietokoneelle esimerkiksi AirDropilla, sähköpostilla tai pilvikansion kautta. Tuo se kirjaan näkymässä Luonnokset (F8), Tuo kuittipaketteja…</p>
-      <p id="app-version" class="version" hidden></p>
     </section>
   </main>
 

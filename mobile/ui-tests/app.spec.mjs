@@ -467,9 +467,11 @@ test("the tab bar stays pinned to the bottom on short and scrolled views", async
   });
   expect(await tabBottomGap()).toBeLessThanOrEqual(1);
 
+  await expect(page.locator("#view-new .version")).toHaveText("v0.15.1");
+
   await page.evaluate(() => { document.querySelector("main").scrollTop = 200; });
   await page.getByRole("button", { name: /^Paketit/ }).click();
   expect(await page.evaluate(() => document.querySelector("main").scrollTop)).toBe(0);
   expect(await tabBottomGap()).toBeLessThanOrEqual(1);
-  await expect(page.locator("#app-version")).toHaveText("Kirja Kuitti v0.15.1");
+  await expect(page.locator("#view-packages .version")).toHaveText("v0.15.1");
 });
