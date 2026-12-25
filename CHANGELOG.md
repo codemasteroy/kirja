@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
+### Added
+- **On-Device Receipt Reading on Android:** Kirja Kuitti on Android now recognizes text from photographed receipts locally with bundled offline ML Kit Latin OCR (`com.google.mlkit:text-recognition`), suggesting the purchase date and total amount through the same deterministic Rust parser used on iPhone. Transitive telemetry transport services and `ACCESS_NETWORK_STATE` / `INTERNET` / `ACCESS_LOCAL_NETWORK` permissions are stripped from the Android release build, and CI verifies the merged release manifest keeps zero network permissions (#107).
+- **On-Device AI Receipt Description (*Selite*) Suggestions:** After reading receipt text on the phone, Kirja Kuitti can now suggest a short, repeatable Finnish bookkeeping description (`Selite`) using OS-native on-device AI with zero bundled weights and zero network access — Apple `FoundationModels` (`SystemLanguageModel.default`, weak-linked for iOS 26+) on iPhone and Android AICore / Gemini Nano (`com.google.mlkit:genai-prompt`, only when already available on-device) on Android. Suggestions only fill an empty field, are sanitized and bounded to 200 single-line characters in Rust, withdraw if the photo is removed, and fall back gracefully when unavailable while keeping date and amount parsing strictly deterministic (#108).
+
 ## [0.14.5] - 2026-12-25
 
 ### Fixed

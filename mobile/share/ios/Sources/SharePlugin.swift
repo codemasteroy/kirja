@@ -11,12 +11,20 @@ struct ReadTextArgs: Decodable {
   let path: String
 }
 
+struct SuggestDescriptionArgs: Decodable {
+  let text: String
+}
+
 struct ProtectDataDirArgs: Decodable {
   let path: String
 }
 
 struct ReadTextResult: Encodable {
   let pieces: [TextPiece]
+}
+
+struct SuggestDescriptionResult: Encodable {
+  let description: String?
 }
 
 class SharePlugin: Plugin {
@@ -94,6 +102,15 @@ class SharePlugin: Plugin {
       } catch {
         invoke.reject(error.localizedDescription)
       }
+    }
+  }
+
+  @objc public func suggestDescription(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SuggestDescriptionArgs.self)
+    let bounded = String(args.text.prefix(4000))
+    Task.detached(priority: .userInitiated) {
+      let description = await kirjaSuggestDescription(from: bounded)
+      invoke.resolve(SuggestDescriptionResult(description: description))
     }
   }
 

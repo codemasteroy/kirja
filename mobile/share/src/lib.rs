@@ -40,8 +40,8 @@ pub struct TextPiece {
 }
 
 /// Read the text in a photo, on the phone itself. Blocks, so never call it on the main thread.
-/// Only for iOS so far; elsewhere nothing is found.
-#[cfg(target_os = "ios")]
+/// On desktop builds nothing is found.
+#[cfg(mobile)]
 pub fn read_text<R: Runtime>(
     app: &AppHandle<R>,
     path: &std::path::Path,
@@ -61,12 +61,43 @@ pub fn read_text<R: Runtime>(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(mobile))]
 pub fn read_text<R: Runtime>(
     _app: &AppHandle<R>,
     _path: &std::path::Path,
 ) -> Result<Vec<TextPiece>, String> {
     Ok(Vec::new())
+}
+
+/// Suggest a short Finnish bookkeeping description (*selite*) from recognized receipt text using
+/// the phone's OS-native on-device model. Returns `Ok(None)` when unavailable or uncertain.
+/// Blocks, so never call it on the main thread.
+#[cfg(mobile)]
+pub fn suggest_description<R: Runtime>(
+    app: &AppHandle<R>,
+    text: &str,
+) -> Result<Option<String>, String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        text: &'a str,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        description: Option<String>,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("suggestDescription", Args { text })
+        .map(|r| r.description)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(mobile))]
+pub fn suggest_description<R: Runtime>(
+    _app: &AppHandle<R>,
+    _text: &str,
+) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 /// Exclude the app's private data directory from iCloud Backup and mark it with

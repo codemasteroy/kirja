@@ -24,4 +24,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation(project(":tauri-android"))
+    // Bundled Latin OCR model: runs 100% offline with no Play Services model download.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    // OS-native Gemini Nano via Android AICore: zero bundled model weights, offline-only.
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
 }
