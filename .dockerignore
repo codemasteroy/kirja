@@ -1,0 +1,16 @@
+.git
+target
+**/node_modules
+*.kirja
+*.kirja-*
+*.kuitti
+mobile/store
+mobile/gen
+dist
+dist-*
+fuzz/corpus
+fuzz/artifacts
+src-tauri/ui-tests/playwright-report
+src-tauri/ui-tests/test-results
+mobile/playwright-report
+mobile/test-results

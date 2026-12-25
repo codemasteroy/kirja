@@ -34,6 +34,9 @@ use kirja_storage::{
 };
 use rust_decimal::Decimal;
 
+/// Maximum size accepted when reading local import files (TLK, CAMT.053, CSV) in the CLI (25 MiB).
+const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "kirja",
@@ -1061,8 +1064,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             stage_invalid,
             force,
         } => {
-            let bytes = std::fs::read(&input)
-                .with_context(|| format!("failed to read TLK file '{}'", input.display()))?;
+            let bytes = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "TLK file")?;
             let tlk = parse_tlk_bytes(&bytes)?;
             // A ledger configured for one series never splits opening balances into `TP`.
             // (`--create` ledgers are single-series by default.)
@@ -1283,8 +1285,10 @@ fn run_cli(cli: Cli) -> Result<()> {
             rules,
             commit,
         } => {
-            let xml = std::fs::read_to_string(&input)
-                .with_context(|| format!("failed to read CAMT.053 file '{}'", input.display()))?;
+            let raw = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CAMT.053 file")?;
+            let xml = String::from_utf8(raw).with_context(|| {
+                format!("CAMT.053 file '{}' is not valid UTF-8", input.display())
+            })?;
             let stmt = parse_camt053(&xml)?;
             let mut store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
@@ -1418,8 +1422,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                         d.entry_date,
                         d.description,
                         format_fi_eur(sum),
-                        d.lines[0].account_code,
-                        d.lines[1].account_code,
+                        d.lines
+                            .first()
+                            .map(|l| l.account_code.as_str())
+                            .unwrap_or("-"),
+                        d.lines
+                            .get(1)
+                            .map(|l| l.account_code.as_str())
+                            .unwrap_or("-"),
                         match_tag
                     );
                 }
@@ -1457,8 +1467,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 rules,
                 commit,
             } = *args;
-            let bytes = std::fs::read(&input)
-                .with_context(|| format!("failed to read CSV file '{}'", input.display()))?;
+            let bytes = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CSV file")?;
             let delim_override = delimiter.as_deref().map(parse_delimiter_spec).transpose()?;
             let has_header = !no_header;
             let info = inspect_csv_bytes(&bytes, delim_override, has_header)?;
@@ -1754,11 +1763,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     "Tosite", "Pvm", "ID", "Selite", "Summa €"
                 );
                 for v in vouchers {
+                    let short_id: String = v.id.chars().take(12).collect();
                     println!(
                         "{:<10} {:<10} {:<14} {:<38} {:>12}",
                         v.display_number(),
                         v.entry_date,
-                        &v.id[..v.id.len().min(12)],
+                        short_id,
                         v.description,
                         format_fi_eur(v.total_debit())
                     );
@@ -1768,7 +1778,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             VoucherCommands::Pdf { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
                 let pdf = generate_voucher_pdf(&store, &id)?;
-                std::fs::write(&output, &pdf)?;
+                write_export_file(&file, &output, &pdf, false)?;
                 println!(
                     "Wrote single-voucher PDF ({} bytes) for {} to '{}'",
                     pdf.len(),
@@ -1938,9 +1948,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             ReceiptCommands::Export { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
                 let receipt = store.get_receipt(&id)?;
-                std::fs::write(&output, &receipt.content).with_context(|| {
-                    format!("failed to write receipt to '{}'", output.display())
-                })?;
+                write_export_file(&file, &output, &receipt.content, true)?;
                 println!(
                     "Exported receipt '{}' ({}, {} bytes, sha256:{}) to {}",
                     receipt.meta.filename,
@@ -2097,7 +2105,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         anyhow!("--output <FILE.pdf> is required when --format pdf is used")
                     })?;
                     let pdf_bytes = generate_report_pdf(&store, &fy_id, kind, start, end)?;
-                    std::fs::write(&out_path, &pdf_bytes)?;
+                    write_export_file(&file, &out_path, &pdf_bytes, false)?;
                     println!(
                         "Wrote {} PDF ({} bytes) to '{}'",
                         kind.fi_title(),
@@ -2108,7 +2116,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 ReportFormat::Text => {
                     let txt = generate_report_text(&store, &fy_id, kind, start, end)?;
                     if let Some(out_path) = output {
-                        std::fs::write(&out_path, &txt)?;
+                        write_export_file(&file, &out_path, txt.as_bytes(), false)?;
                         println!(
                             "Wrote {} report to '{}'",
                             kind.fi_title(),
@@ -2121,7 +2129,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 ReportFormat::Json => {
                     let js = generate_report_json(&store, &fy_id, kind, start, end)?;
                     if let Some(out_path) = output {
-                        std::fs::write(&out_path, &js)?;
+                        write_export_file(&file, &out_path, js.as_bytes(), false)?;
                         println!("Wrote {} JSON to '{}'", kind.fi_title(), out_path.display());
                     } else {
                         println!("{js}");
@@ -2133,7 +2141,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                     let csv = generate_vouchers_csv(&store, &fy_id, start, end)?;
                     if let Some(out_path) = output {
-                        std::fs::write(&out_path, &csv)?;
+                        write_export_file(&file, &out_path, csv.as_bytes(), false)?;
                         println!("Wrote {} CSV to '{}'", kind.fi_title(), out_path.display());
                     } else {
                         print!("{csv}");
@@ -2146,7 +2154,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
             let (zip_bytes, summary) = generate_audit_package_zip(&store, &fy_id)?;
-            std::fs::write(&output, &zip_bytes)?;
+            write_export_file(&file, &output, &zip_bytes, true)?;
             println!(
                 "Wrote audit package '{}' ({} bytes: {} reports, {} vouchers, {} receipts, integrity={}) to '{}'",
                 summary.fiscal_year_name,
@@ -2185,6 +2193,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     parsed_lines.push(parse_line_spec(raw, &vat_map)?);
                 }
 
+                let mut prepared_receipts = Vec::with_capacity(receipts.len());
+                for rpath in &receipts {
+                    prepared_receipts.push(read_receipt_for_cli(rpath)?);
+                }
+
                 let series = match series {
                     Some(s) => s,
                     None => store.default_series("MU")?,
@@ -2201,15 +2214,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     lines: parsed_lines,
                 })?;
 
-                for rpath in &receipts {
-                    let filename = rpath
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or_else(|| anyhow!("invalid receipt filename '{}'", rpath.display()))?;
-                    let mime = ReceiptMimeType::from_filename(filename)?;
-                    let bytes = std::fs::read(rpath)
-                        .with_context(|| format!("failed to read receipt '{}'", rpath.display()))?;
-                    let meta = store.attach_staged_receipt(&draft.id, filename, mime, &bytes)?;
+                for (filename, mime, bytes) in prepared_receipts {
+                    let meta = store.attach_staged_receipt(&draft.id, &filename, mime, &bytes)?;
                     println!(
                         "  Attached staged receipt '{}' (SHA-256: {})",
                         meta.filename, meta.sha256_hex
@@ -2816,9 +2822,22 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let payment_terms_days = terms
                     .or_else(|| loaded_contact.as_ref().and_then(|c| c.payment_terms_days))
                     .unwrap_or(org.default_payment_terms_days);
+                if !(0..=365).contains(&payment_terms_days) {
+                    bail!(
+                        "payment terms must be between 0 and 365 days (got {payment_terms_days})"
+                    );
+                }
                 let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
-                let due_date =
-                    due.unwrap_or_else(|| issue_date + Duration::days(payment_terms_days));
+                let due_date = match due {
+                    Some(d) => d,
+                    None => Duration::try_days(payment_terms_days)
+                        .and_then(|d| issue_date.checked_add_signed(d))
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "payment terms ({payment_terms_days} days) out of range for date {issue_date}"
+                            )
+                        })?,
+                };
                 let parsed_ref_format = ReferenceFormat::parse(&ref_format).ok_or_else(|| {
                     anyhow!("invalid --ref-format '{ref_format}'; use finnish or rf")
                 })?;
@@ -2911,7 +2930,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let mut store = LedgerStore::open(&file)?;
                 let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
                 if let Some(out_path) = output {
-                    std::fs::write(&out_path, &pdf_bytes)?;
+                    write_export_file(&file, &out_path, &pdf_bytes, false)?;
                     println!(
                         "Wrote invoice PDF ({} bytes) -> {}",
                         pdf_bytes.len(),
@@ -2937,7 +2956,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             InvoiceCommands::Pdf { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
                 let pdf = generate_invoice_pdf(&store, &id)?;
-                std::fs::write(&output, &pdf)?;
+                write_export_file(&file, &output, &pdf, false)?;
                 println!(
                     "Wrote offline invoice PDF ({} bytes) -> {}",
                     pdf.len(),
@@ -2948,7 +2967,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             InvoiceCommands::Finvoice { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
                 let xml = generate_invoice_finvoice_xml(&store, &id)?;
-                std::fs::write(&output, xml.as_bytes())?;
+                write_export_file(&file, &output, xml.as_bytes(), false)?;
                 println!(
                     "Wrote offline Finvoice 3.0 XML ({} bytes) -> {}",
                     xml.len(),
@@ -3218,6 +3237,156 @@ fn parse_invoice_line_arg(
     })
 }
 
+fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
+    // Check before opening so named pipes/FIFOs do not block indefinitely.
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat {label} '{}'", path.display()))?;
+    if !meta.is_file() {
+        bail!("{label} '{}' is not a regular file", path.display());
+    }
+    if meta.len() > max_bytes as u64 {
+        bail!(
+            "{label} '{}' exceeds maximum allowed size ({} bytes > {} bytes)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        );
+    }
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open {label} '{}'", path.display()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes as u64) as usize);
+    file.take((max_bytes as u64) + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read {label} '{}'", path.display()))?;
+    if bytes.len() > max_bytes {
+        bail!(
+            "{label} '{}' exceeded maximum allowed size ({max_bytes} bytes) while reading",
+            path.display()
+        );
+    }
+    Ok(bytes)
+}
+
+fn is_same_as_ledger(ledger_path: &Path, candidate: &Path) -> bool {
+    let Ok(canon_ledger) = std::fs::canonicalize(ledger_path) else {
+        return false;
+    };
+    let resolved_candidate = std::fs::canonicalize(candidate).ok().or_else(|| {
+        let parent = candidate.parent()?;
+        let parent_dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let canon_parent = std::fs::canonicalize(parent_dir).ok()?;
+        Some(canon_parent.join(candidate.file_name()?))
+    });
+    let Some(cand) = resolved_candidate else {
+        return false;
+    };
+    if cand == canon_ledger {
+        return true;
+    }
+    let base = canon_ledger.to_string_lossy();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if cand == Path::new(&format!("{base}{suffix}")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn write_export_file(
+    ledger_path: &Path,
+    output: &Path,
+    bytes: &[u8],
+    restricted: bool,
+) -> Result<()> {
+    let _ = restricted;
+    if is_same_as_ledger(ledger_path, output) {
+        bail!(
+            "refusing to overwrite the active .kirja ledger file '{}'",
+            output.display()
+        );
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(output) {
+        if meta.file_type().is_symlink() {
+            bail!(
+                "refusing to write export through symbolic link '{}'",
+                output.display()
+            );
+        }
+        if meta.is_dir() {
+            bail!("export path '{}' is a directory", output.display());
+        }
+    }
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for attempt in 0u32..32 {
+        let candidate = parent.join(format!(".kirja-export-{pid}-{nanos}-{attempt}.tmp"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if restricted {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "failed to create temporary export file in '{}'",
+                        parent.display()
+                    )
+                });
+            }
+        }
+    }
+    let (tmp_path, mut tmp_file) = match (tmp_path, tmp_file) {
+        (Some(p), Some(f)) => (p, f),
+        _ => bail!(
+            "failed to allocate temporary export file in '{}'",
+            parent.display()
+        ),
+    };
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        tmp_file.write_all(bytes)?;
+        tmp_file.sync_all()?;
+        drop(tmp_file);
+        if let Ok(meta) = std::fs::symlink_metadata(output) {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "destination became a symbolic link",
+                ));
+            }
+        }
+        std::fs::rename(&tmp_path, output)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e).with_context(|| format!("failed to write '{}'", output.display()));
+    }
+    Ok(())
+}
+
 fn read_capture_for_cli(path: &Path) -> Result<Capture> {
     // Checked before opening: opening a named pipe would block.
     if !std::fs::metadata(path)
@@ -3241,21 +3410,7 @@ fn read_receipt_for_cli(path: &Path) -> Result<(String, ReceiptMimeType, Vec<u8>
         .ok_or_else(|| anyhow!("invalid receipt filename '{}'", path.display()))?
         .to_string();
     let mime = ReceiptMimeType::from_filename(&filename)?;
-    let meta = std::fs::metadata(path)
-        .with_context(|| format!("failed to stat receipt '{}'", path.display()))?;
-    if !meta.is_file() {
-        bail!("receipt path '{}' is not a regular file", path.display());
-    }
-    if meta.len() > kirja_core::MAX_RECEIPT_BYTES as u64 {
-        bail!(
-            "receipt '{}' is too large ({} bytes; max {} bytes)",
-            path.display(),
-            meta.len(),
-            kirja_core::MAX_RECEIPT_BYTES
-        );
-    }
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read receipt '{}'", path.display()))?;
+    let bytes = read_bounded_file(path, kirja_core::MAX_RECEIPT_BYTES, "receipt")?;
     mime.validate_content(&filename, &bytes)?;
     Ok((filename, mime, bytes))
 }

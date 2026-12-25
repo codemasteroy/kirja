@@ -404,3 +404,76 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
     );
     assert_ok(&run(&["check", f]));
 }
+
+#[test]
+fn cli_security_hardening_regression_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+
+    // 1. Huge payment terms fail cleanly without panicking in chrono.
+    let out = run(&[
+        "invoice",
+        "create",
+        f,
+        "--buyer",
+        "Asiakas Oy",
+        "--date",
+        "2026-04-01",
+        "--terms",
+        "999999999999",
+        "--line",
+        "Konsultointi:1:kpl:100.00:25.5:3000",
+    ]);
+    assert_clean_failure(&out, &["payment terms"]);
+
+    // 2. export-audit refuses to overwrite the active ledger itself.
+    let overwrite_self = run(&["export-audit", f, "--output", f]);
+    assert_clean_failure(&overwrite_self, &["refusing to overwrite"]);
+
+    // 3. export-audit refuses symlink targets and sets 0600 permissions on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let target = dir.path().join("target.zip");
+        let link = dir.path().join("link.zip");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let sym_out = run(&["export-audit", f, "--output", link.to_str().unwrap()]);
+        assert_clean_failure(&sym_out, &["symbolic link"]);
+
+        let zip = dir.path().join("audit.zip");
+        assert_ok(&run(&[
+            "export-audit",
+            f,
+            "--output",
+            zip.to_str().unwrap(),
+        ]));
+        let mode = std::fs::metadata(&zip).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 on audit zip, got {:o}", mode);
+    }
+
+    // 4. draft add with missing/unreadable receipt fails BEFORE creating a staged voucher.
+    let missing_receipt = dir.path().join("does-not-exist.pdf");
+    let draft_out = run(&[
+        "draft",
+        "add",
+        f,
+        "--date",
+        "2026-02-01",
+        "--desc",
+        "Atomic receipt check",
+        "--line",
+        "4000:D:10.00",
+        "--line",
+        "1910:C:10.00",
+        "--receipt",
+        missing_receipt.to_str().unwrap(),
+    ]);
+    assert_clean_failure(&draft_out, &[]);
+    let store = kirja_storage::LedgerStore::open_read_only(&db).unwrap();
+    assert!(
+        store.list_staged_vouchers(None, None).unwrap().is_empty(),
+        "failed receipt load should not leave behind an orphaned staged voucher"
+    );
+}

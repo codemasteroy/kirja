@@ -66,10 +66,10 @@ fn csv_escape_semicolon(field: &str) -> String {
 /// Neutralize spreadsheet formula triggers (CSV/DDE injection) in untrusted text fields
 /// before semicolon CSV escaping so Excel / LibreOffice Calc treats them as literal text.
 fn csv_escape_text_field(field: &str) -> String {
-    let trimmed = field.trim_start_matches(' ');
+    let trimmed = field.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let needs_prefix = matches!(
         field.chars().next(),
-        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
     ) || matches!(trimmed.chars().next(), Some('=' | '+' | '-' | '@'));
     if needs_prefix {
         let neutralized = format!("'{field}");
@@ -291,7 +291,15 @@ pub fn generate_audit_package_zip(
     }
 
     // 5. Human-readable Finnish README.txt summary
-    let total_debit: Decimal = vouchers.iter().map(|v| v.total_debit()).sum();
+    let mut total_debit = Decimal::ZERO;
+    for v in &vouchers {
+        let v_debit = v
+            .checked_total_debit()
+            .ok_or(ReportError::ArithmeticOverflow)?;
+        total_debit = total_debit
+            .checked_add(v_debit)
+            .ok_or(ReportError::ArithmeticOverflow)?;
+    }
     let mut readme = String::new();
     let _ = writeln!(readme, "TILINTARKASTUSPAKETTI — {}", org.name);
     if let Some(ref bid) = org.business_id {
@@ -495,11 +503,31 @@ fn crc32_ieee(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::crc32_ieee;
+    use super::{crc32_ieee, csv_escape_text_field};
 
     #[test]
     fn computes_standard_ieee_crc32() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_ieee(b""), 0x0000_0000);
+    }
+
+    #[test]
+    fn csv_escape_neutralizes_whitespace_and_newline_prefixed_formulas() {
+        for dangerous in [
+            "=1+1",
+            "\n=1+1",
+            "\r\n+cmd|' /C calc'!A0",
+            " \t-2+3",
+            "\u{00A0}@SUM(A1:A2)",
+            "\x01=HYPERLINK(\"http://example.invalid\")",
+        ] {
+            let escaped = csv_escape_text_field(dangerous);
+            assert!(
+                escaped.starts_with('\'') || escaped.starts_with("\"'"),
+                "failed to neutralize formula {dangerous:?} -> {escaped:?}"
+            );
+        }
+        assert_eq!(csv_escape_text_field("Helsinki"), "Helsinki");
+        assert_eq!(csv_escape_text_field("100.00"), "100.00");
     }
 }

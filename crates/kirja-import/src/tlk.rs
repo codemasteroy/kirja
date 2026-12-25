@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
@@ -858,6 +860,9 @@ fn parse_fiscal_year_node(
     let mut accounts = Vec::new();
     let mut heading_counter = 1u32;
 
+    let mut seen_codes: HashSet<String> = HashSet::new();
+    let mut visited_account_nodes: usize = 0;
+
     if accounts_raw.first().and_then(Sexp::as_str) == Some("account-map") {
         // Real Tappio format: (account-map (account -1 "Vastaavaa" (...)) (account -1 "Vastattavaa" (...)) (account -1 "TULOS" (...)))
         for branch in &accounts_raw[1..] {
@@ -867,14 +872,31 @@ fn parse_fiscal_year_node(
                 TreeContext::default(),
                 &mut heading_counter,
                 &mut accounts,
+                &mut seen_codes,
+                &mut visited_account_nodes,
                 0,
             )?;
         }
     } else {
         // Flat / legacy simplified format: ((title 0 "...") (asset "1910" "Pankkitili") ...)
         for node in accounts_raw {
+            visited_account_nodes += 1;
+            if visited_account_nodes > MAX_TLK_ACCOUNTS * 4 {
+                return Err(ImportError::TlkStructure(format!(
+                    "chart of accounts exceeds the maximum of {} account nodes",
+                    MAX_TLK_ACCOUNTS * 4
+                )));
+            }
             if let Some(acc) = parse_flat_account_node(node, &mut heading_counter)? {
-                accounts.push(acc);
+                if !seen_codes.contains(&acc.code) {
+                    if accounts.len() >= MAX_TLK_ACCOUNTS {
+                        return Err(ImportError::TlkStructure(format!(
+                            "chart of accounts exceeds the maximum of {MAX_TLK_ACCOUNTS} accounts"
+                        )));
+                    }
+                    seen_codes.insert(acc.code.clone());
+                    accounts.push(acc);
+                }
             }
         }
     }
@@ -1094,17 +1116,27 @@ impl TreeContext {
 }
 
 /// Recursively parse authentic Tappio `(account <int> "<name>" (<children...>) [(vat ...)])` nodes.
+#[allow(clippy::too_many_arguments)]
 fn parse_tappio_account_tree(
     node: &Sexp,
     parent_code: Option<&str>,
     ctx: TreeContext,
     heading_counter: &mut u32,
     out: &mut Vec<TlkAccount>,
+    seen_codes: &mut HashSet<String>,
+    visited_nodes: &mut usize,
     depth: usize,
 ) -> Result<(), ImportError> {
     if depth >= MAX_ACCOUNT_TREE_DEPTH {
         return Err(ImportError::TlkStructure(format!(
             "maximum account tree nesting depth ({MAX_ACCOUNT_TREE_DEPTH}) exceeded"
+        )));
+    }
+    *visited_nodes += 1;
+    if *visited_nodes > MAX_TLK_ACCOUNTS * 4 {
+        return Err(ImportError::TlkStructure(format!(
+            "chart of accounts exceeds the maximum of {} account nodes",
+            MAX_TLK_ACCOUNTS * 4
         )));
     }
     let Some(list) = node.as_list() else {
@@ -1162,14 +1194,14 @@ fn parse_tappio_account_tree(
         }
     }
 
-    // Avoid duplicate codes if a `.tlk` file defines the same number twice
-    if !out.iter().any(|a| a.code == code) {
-        // Bounds the linear duplicate scan above (and the per-account upserts on import).
+    // Avoid duplicate codes if a `.tlk` file defines the same number twice (O(1) via HashSet)
+    if !seen_codes.contains(&code) {
         if out.len() >= MAX_TLK_ACCOUNTS {
             return Err(ImportError::TlkStructure(format!(
                 "chart of accounts exceeds the maximum of {MAX_TLK_ACCOUNTS} accounts"
             )));
         }
+        seen_codes.insert(code.clone());
         out.push(TlkAccount {
             code: code.clone(),
             name,
@@ -1189,6 +1221,8 @@ fn parse_tappio_account_tree(
             refined_ctx,
             heading_counter,
             out,
+            seen_codes,
+            visited_nodes,
             depth + 1,
         )?;
     }

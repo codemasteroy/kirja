@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use chrono::NaiveDate;
 use kirja_core::{
-    match_reference_to_open_invoice, normalize_eur, Invoice, InvoicePaymentMatch, MatchConfidence,
-    VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
+    canonical_reference_keys, match_reference_to_open_invoice, normalize_eur, Invoice,
+    InvoicePaymentMatch, MatchConfidence, VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -232,6 +232,12 @@ impl CamtStatement {
     ) -> Vec<CamtReconciledDraft> {
         let mut out = Vec::new();
         let mut consumed_invoices: HashSet<String> = HashSet::new();
+        let mut invoices_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, inv) in open_invoices.iter().enumerate() {
+            for key in canonical_reference_keys(&inv.reference_number) {
+                invoices_by_key.entry(key).or_default().push(idx);
+            }
+        }
 
         for entry in &self.entries {
             if entry.skip_reason().is_some() {
@@ -257,10 +263,20 @@ impl CamtStatement {
 
             if entry.direction == CamtDirection::Crdt {
                 if let Some(ref ref_no) = entry.reference_number {
-                    let remaining: Vec<Invoice> = open_invoices
-                        .iter()
-                        .filter(|inv| !consumed_invoices.contains(&inv.id))
-                        .cloned()
+                    let mut candidate_indices: Vec<usize> = Vec::new();
+                    for key in canonical_reference_keys(ref_no) {
+                        if let Some(indices) = invoices_by_key.get(&key) {
+                            candidate_indices.extend_from_slice(indices);
+                        }
+                    }
+                    candidate_indices.sort_unstable();
+                    candidate_indices.dedup();
+                    let remaining: Vec<Invoice> = candidate_indices
+                        .into_iter()
+                        .filter_map(|i| {
+                            let inv = &open_invoices[i];
+                            (!consumed_invoices.contains(&inv.id)).then(|| inv.clone())
+                        })
                         .collect();
                     if let Some(m) = match_reference_to_open_invoice(ref_no, amount, &remaining) {
                         if m.confidence == MatchConfidence::Exact {
@@ -437,25 +453,31 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 text_buf.push_str(&chunk);
             }
             Ok(Event::GeneralRef(e)) => {
-                if let Some(ch) = e
+                let resolved = if let Some(ch) = e
                     .resolve_char_ref()
                     .map_err(|err| ImportError::CamtXml(err.to_string()))?
                 {
-                    text_buf.push(ch);
+                    ch
                 } else {
                     match e.xml_content(xml_version).as_ref() {
-                        "amp" => text_buf.push('&'),
-                        "lt" => text_buf.push('<'),
-                        "gt" => text_buf.push('>'),
-                        "quot" => text_buf.push('"'),
-                        "apos" => text_buf.push('\''),
+                        "amp" => '&',
+                        "lt" => '<',
+                        "gt" => '>',
+                        "quot" => '"',
+                        "apos" => '\'',
                         other => {
                             return Err(ImportError::CamtXml(format!(
                                 "unknown XML entity reference: &{other};"
                             )));
                         }
                     }
+                };
+                if text_buf.len().saturating_add(resolved.len_utf8()) > MAX_TEXT_BUF_BYTES {
+                    return Err(ImportError::CamtXml(
+                        "XML text node exceeds maximum allowed length".into(),
+                    ));
                 }
+                text_buf.push(resolved);
             }
             Ok(Event::End(e)) => {
                 let text = text_buf.trim().to_string();

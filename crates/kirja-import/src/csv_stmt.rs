@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    format_fi_eur, match_reference_to_open_invoice, normalize_eur, split_gross_to_net_and_vat,
-    Invoice, MatchConfidence, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    canonical_reference_keys, format_fi_eur, match_reference_to_open_invoice, normalize_eur,
+    split_gross_to_net_and_vat, Invoice, MatchConfidence, VatCode, VatDirection, VoucherDraft,
+    VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -307,6 +308,13 @@ pub fn annotate_csv_events_with_open_invoices(
     events: &mut [CsvStagingEvent],
     open_invoices: &[Invoice],
 ) -> usize {
+    let mut invoices_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, inv) in open_invoices.iter().enumerate() {
+        for key in canonical_reference_keys(&inv.reference_number) {
+            invoices_by_key.entry(key).or_default().push(idx);
+        }
+    }
+
     let mut consumed: HashSet<String> = HashSet::new();
     let mut exact_matches = 0usize;
 
@@ -317,11 +325,27 @@ pub fn annotate_csv_events_with_open_invoices(
         let Some(ref ref_no) = ev.reference else {
             continue;
         };
-        let remaining: Vec<Invoice> = open_invoices
-            .iter()
-            .filter(|inv| !consumed.contains(&inv.id))
-            .cloned()
+        let mut candidate_indices: Vec<usize> = Vec::new();
+        for key in canonical_reference_keys(ref_no) {
+            if let Some(indices) = invoices_by_key.get(&key) {
+                candidate_indices.extend_from_slice(indices);
+            }
+        }
+        if candidate_indices.is_empty() {
+            continue;
+        }
+        candidate_indices.sort_unstable();
+        candidate_indices.dedup();
+        let remaining: Vec<Invoice> = candidate_indices
+            .into_iter()
+            .filter_map(|i| {
+                let inv = &open_invoices[i];
+                (!consumed.contains(&inv.id)).then(|| inv.clone())
+            })
             .collect();
+        if remaining.is_empty() {
+            continue;
+        }
 
         let Some(m) = match_reference_to_open_invoice(ref_no, ev.gross_amount, &remaining) else {
             continue;
@@ -1118,11 +1142,14 @@ fn count_unquoted_occurrences(line: &str, delim: char) -> usize {
 const MAX_CSV_COLUMNS: usize = 1024;
 /// Upper bound on rows in one CSV statement file.
 const MAX_CSV_ROWS: usize = 500_000;
+/// Upper bound on total cells across an entire CSV statement file to prevent heap amplification.
+const MAX_CSV_CELLS: usize = 2_000_000;
 
 /// Parse RFC 4180 CSV text into rows of string cells.
 pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, ImportError> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
+    let mut total_cells: usize = 0;
     let mut field = String::new();
     let mut in_quotes = false;
     let mut field_started = false;
@@ -1149,6 +1176,12 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
                     "CSV row has more than {MAX_CSV_COLUMNS} columns"
                 )));
             }
+            total_cells += 1;
+            if total_cells > MAX_CSV_CELLS {
+                return Err(ImportError::Csv(format!(
+                    "CSV file has more than {MAX_CSV_CELLS} cells"
+                )));
+            }
             current_row.push(std::mem::take(&mut field));
             field_started = false;
         } else if ch == '\r' || ch == '\n' {
@@ -1156,6 +1189,12 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
                 chars.next();
             }
             if field_started || !current_row.is_empty() {
+                total_cells += 1;
+                if total_cells > MAX_CSV_CELLS {
+                    return Err(ImportError::Csv(format!(
+                        "CSV file has more than {MAX_CSV_CELLS} cells"
+                    )));
+                }
                 current_row.push(std::mem::take(&mut field));
                 if current_row.iter().any(|c| !c.trim().is_empty()) {
                     if rows.len() >= MAX_CSV_ROWS {
@@ -1184,8 +1223,19 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
     }
 
     if field_started || !current_row.is_empty() {
+        total_cells += 1;
+        if total_cells > MAX_CSV_CELLS {
+            return Err(ImportError::Csv(format!(
+                "CSV file has more than {MAX_CSV_CELLS} cells"
+            )));
+        }
         current_row.push(field);
         if current_row.iter().any(|c| !c.trim().is_empty()) {
+            if rows.len() >= MAX_CSV_ROWS {
+                return Err(ImportError::Csv(format!(
+                    "CSV file has more than {MAX_CSV_ROWS} rows"
+                )));
+            }
             rows.push(current_row);
         }
     }

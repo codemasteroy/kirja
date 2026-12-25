@@ -34,7 +34,7 @@ fn call(
 fn a_receipt_goes_from_the_page_to_a_package() {
     let dir = tempfile::tempdir().unwrap();
     let app = builder(mock_builder())
-        .manage(AppState(Mutex::new(Store::open(dir.path()).unwrap())))
+        .manage(AppState::new(Store::open(dir.path()).unwrap()))
         .build(mock_context(noop_assets()))
         .unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -78,6 +78,73 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     // An id is a UUID, never a path.
     assert!(call(&window, "delete_package", json!({ "id": "../x" })).is_err());
     call(&window, "delete_package", json!({ "id": id })).unwrap();
+}
+
+#[test]
+fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = builder(mock_builder())
+        .manage(AppState::new(Store::open(dir.path()).unwrap()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+
+    // Base64 payload exceeding MAX_RECEIPT_BASE64_BYTES is rejected before decoding.
+    let huge_b64 = "A".repeat(MAX_RECEIPT_BASE64_BYTES + 4);
+    assert!(call(
+        &window,
+        "add_draft_receipt",
+        json!({ "filename": "huge.pdf", "content": huge_b64 })
+    )
+    .is_err());
+
+    // Draft details exceeding 16 KiB are rejected.
+    let huge_details = json!({
+        "date": "",
+        "amount": "",
+        "description": "",
+        "note": "x".repeat(20_000)
+    });
+    assert!(call(
+        &window,
+        "save_draft_details",
+        json!({ "details": huge_details })
+    )
+    .is_err());
+
+    // Deleting a package also removes any stale exported copy in the share cache dir.
+    let content = STANDARD.encode(b"\xFF\xD8\xFF\xE0 photo");
+    call(
+        &window,
+        "add_draft_receipt",
+        json!({ "filename": "kuitti.jpg", "content": content }),
+    )
+    .unwrap();
+    let details = json!({ "date": "", "amount": "5,00", "description": "Testi", "note": "" });
+    let id = call(
+        &window,
+        "save_package",
+        json!({ "details": details, "utcOffsetMinutes": 120 }),
+    )
+    .unwrap();
+    let id_str = id.as_str().unwrap();
+
+    let share_dir = app.path().app_cache_dir().unwrap().join("share");
+    let uuid = Uuid::parse_str(id_str).unwrap();
+    let exported = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .export_packages(&[uuid], &share_dir)
+        .unwrap();
+    assert_eq!(exported.len(), 1);
+    assert!(exported[0].exists());
+
+    call(&window, "delete_package", json!({ "id": id_str })).unwrap();
+    assert!(!exported[0].exists());
 }
 
 /// A misspelled command or argument fails only when the user taps the button.

@@ -8,20 +8,42 @@ mod store;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, FixedOffset, Utc};
+use kirja_core::MAX_RECEIPT_BYTES;
 use reading::Reading;
 use store::{Details, DraftReceipt, Packages, Store};
 use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
-struct AppState(Mutex<Store>);
+const MAX_RECEIPT_BASE64_BYTES: usize = MAX_RECEIPT_BYTES.div_ceil(3) * 4 + 4;
+
+struct AppState {
+    store: Mutex<Store>,
+    sharing: AtomicBool,
+}
 
 impl AppState {
+    fn new(store: Store) -> Self {
+        Self {
+            store: Mutex::new(store),
+            sharing: AtomicBool::new(false),
+        }
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct ShareInFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for ShareInFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -45,16 +67,22 @@ fn save_draft_details(state: State<AppState>, details: Details) -> Result<(), St
 /// `content` is Base64: Android passes command arguments as JSON, where raw bytes would become
 /// an array of numbers.
 #[tauri::command(async)]
-fn add_draft_receipt(
+fn add_draft_receipt<R: Runtime>(
+    app: AppHandle<R>,
     state: State<AppState>,
     filename: String,
     content: String,
 ) -> Result<Vec<DraftReceipt>, String> {
+    if content.len() > MAX_RECEIPT_BASE64_BYTES {
+        return Err("Tiedosto on liian suuri (enintään 25 Mt).".to_string());
+    }
     let content = STANDARD
         .decode(content)
         .map_err(|_| "Tiedoston lukeminen ei onnistunut.".to_string())?;
     let store = state.store();
     store.add_draft_receipt(&filename, content)?;
+    // Remove the unstripped Android camera original immediately once the stripped receipt is saved.
+    remove_camera_files(&app);
     store.draft_receipts()
 }
 
@@ -123,18 +151,51 @@ fn share_packages<R: Runtime>(
     state: State<AppState>,
     ids: Vec<Uuid>,
 ) -> Result<bool, String> {
-    let files = state.store().export_packages(&ids, &share_dir(&app)?)?;
-    let completed = tauri_plugin_kirja_share::share_files(&app, &files)
-        .map_err(|e| format!("Jakaminen ei onnistunut: {e}"))?;
-    if completed {
-        state.store().mark_shared(&ids)?;
+    if state
+        .sharing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Jakaminen on jo käynnissä.".to_string());
     }
-    Ok(completed)
+    let _guard = ShareInFlightGuard(&state.sharing);
+
+    let dir = share_dir(&app)?;
+    store::remove_old_exports(&dir);
+    let files = state.store().export_packages(&ids, &dir)?;
+    let result = tauri_plugin_kirja_share::share_files(&app, &files)
+        .map_err(|e| format!("Jakaminen ei onnistunut: {e}"));
+    match result {
+        Ok(true) => {
+            state.store().mark_shared(&ids)?;
+            Ok(true)
+        }
+        Ok(false) => {
+            for file in &files {
+                let _ = fs::remove_file(file);
+            }
+            Ok(false)
+        }
+        Err(e) => {
+            for file in &files {
+                let _ = fs::remove_file(file);
+            }
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command(async)]
-fn delete_package(state: State<AppState>, id: Uuid) -> Result<(), String> {
-    state.store().delete_package(id)
+fn delete_package<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: Uuid,
+) -> Result<(), String> {
+    state.store().delete_package(id)?;
+    if let Ok(dir) = share_dir(&app) {
+        store::remove_exported_package(&dir, id);
+    }
+    Ok(())
 }
 
 fn share_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
@@ -180,8 +241,10 @@ pub fn run() {
     builder(tauri::Builder::default())
         .plugin(tauri_plugin_kirja_share::init())
         .setup(|app| {
-            let store = Store::open(&app.path().app_data_dir()?)?;
-            app.manage(AppState(Mutex::new(store)));
+            let data_dir = app.path().app_data_dir()?;
+            let store = Store::open(&data_dir)?;
+            let _ = tauri_plugin_kirja_share::protect_data_dir(app.handle(), &data_dir);
+            app.manage(AppState::new(store));
             remove_camera_files(app.handle());
             if let Ok(dir) = share_dir(app.handle()) {
                 store::remove_old_exports(&dir);

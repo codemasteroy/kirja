@@ -192,6 +192,9 @@ async function addFiles(input) {
     for (const file of files) {
       // By content: a photo named .pdf must not skip the redraw and keep its location.
       const isPdf = (await file.slice(0, 5).text()) === "%PDF-";
+      if (isPdf && file.size > 25 * 1024 * 1024) {
+        throw new Error("Tiedosto on liian suuri (enintään 25 Mt).");
+      }
       const content = await toBase64(isPdf ? file : await preparePhoto(file));
       const filename = isPdf ? file.name : "kuitti.jpg";
       const receipts = await invoke("add_draft_receipt", { filename, content });

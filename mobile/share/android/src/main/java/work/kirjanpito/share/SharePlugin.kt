@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.result.ActivityResult
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
@@ -32,20 +33,43 @@ class ShareArgs {
 @TauriPlugin
 class SharePlugin(private val activity: Activity) : Plugin(activity) {
     private var chosen = false
+    private var activeReceiver: BroadcastReceiver? = null
 
-    /** The share sheet's result never says whether anything was shared, only this does. */
-    private val onChosen = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            chosen = true
+    private fun unregisterActiveReceiver() {
+        val receiver = activeReceiver ?: return
+        activeReceiver = null
+        try {
+            activity.unregisterReceiver(receiver)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered.
         }
+    }
+
+    override fun onDestroy(activity: AppCompatActivity) {
+        unregisterActiveReceiver()
+        super.onDestroy(activity)
     }
 
     @Command
     fun share(invoke: Invoke) {
         val args = invoke.parseArgs(ShareArgs::class.java)
-        val uris = ArrayList<Uri>(args.paths.map {
-            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(it))
-        })
+        if (args.paths.isEmpty()) {
+            invoke.reject("no files to share")
+            return
+        }
+
+        val shareRoot = File(activity.cacheDir, "share").canonicalFile
+        val shareRootPrefix = shareRoot.path.trimEnd(File.separatorChar) + File.separator
+        val uris = ArrayList<Uri>(args.paths.size)
+        for (rawPath in args.paths) {
+            val file = File(rawPath).canonicalFile
+            if (!file.path.startsWith(shareRootPrefix) || !file.isFile || !file.name.endsWith(".kuitti")) {
+                invoke.reject("invalid share path")
+                return
+            }
+            uris.add(FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file))
+        }
+
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         } else {
@@ -69,16 +93,26 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         )
 
         activity.runOnUiThread {
+            if (activeReceiver != null) {
+                invoke.reject("share sheet already open")
+                return@runOnUiThread
+            }
             chosen = false
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    chosen = true
+                }
+            }
+            activeReceiver = receiver
             ContextCompat.registerReceiver(
-                activity, onChosen, IntentFilter(chosenAction), ContextCompat.RECEIVER_NOT_EXPORTED
+                activity, receiver, IntentFilter(chosenAction), ContextCompat.RECEIVER_NOT_EXPORTED
             )
             try {
                 startActivityForResult(
                     invoke, Intent.createChooser(send, null, callback.intentSender), "shareClosed"
                 )
             } catch (e: Exception) {
-                activity.unregisterReceiver(onChosen)
+                unregisterActiveReceiver()
                 invoke.reject(e.message)
             }
         }
@@ -88,11 +122,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     fun shareClosed(invoke: Invoke, result: ActivityResult) {
         // The broadcast can arrive just after the result.
         Handler(Looper.getMainLooper()).postDelayed({
-            try {
-                activity.unregisterReceiver(onChosen)
-            } catch (_: IllegalArgumentException) {
-                // Already unregistered.
-            }
+            unregisterActiveReceiver()
             invoke.resolve(JSObject().apply { put("completed", chosen) })
         }, 500)
     }

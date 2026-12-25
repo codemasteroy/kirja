@@ -20,8 +20,10 @@ use std::time::Duration;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use kirja_capture::{
     Capture, CaptureError, CapturedReceipt, FILE_EXTENSION, MAX_DESCRIPTION_CHARS, MAX_NOTE_CHARS,
-    MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
+    MAX_PACKAGE_BYTES, MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
 };
+
+const MAX_DRAFT_DETAILS_BYTES: usize = 16 * 1024;
 use kirja_core::{format_fi_eur, parse_eur, DomainError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -149,6 +151,9 @@ impl Store {
     pub fn save_draft_details(&self, details: &Details) -> Result<()> {
         self.clear_saved_draft()?;
         let json = serde_json::to_vec(details).map_err(|e| e.to_string())?;
+        if json.len() > MAX_DRAFT_DETAILS_BYTES {
+            return Err("Kuittitiedot ovat liian pitkät.".to_string());
+        }
         write_atomically(&self.draft.join("details.json"), &json)
     }
 
@@ -249,6 +254,12 @@ impl Store {
             if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION) {
                 continue;
             }
+            let size_ok = fs::metadata(&path)
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_PACKAGE_BYTES as u64);
+            if !size_ok {
+                unreadable += 1;
+                continue;
+            }
             let capture = fs::read(&path)
                 .ok()
                 .and_then(|bytes| Capture::decode(&bytes).ok());
@@ -281,7 +292,12 @@ impl Store {
         fs::create_dir_all(dir).map_err(io_error)?;
         ids.iter()
             .map(|id| {
-                let bytes = fs::read(self.package_path(*id)).map_err(io_error)?;
+                let pkg_path = self.package_path(*id);
+                let meta = fs::metadata(&pkg_path).map_err(io_error)?;
+                if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES as u64 {
+                    return Err(message(CaptureError::TooLarge));
+                }
+                let bytes = fs::read(&pkg_path).map_err(io_error)?;
                 let date = Capture::decode(&bytes).map_err(message)?.entry_date();
                 let short_id = &id.simple().to_string()[..8];
                 let path = dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
@@ -319,6 +335,21 @@ impl Store {
 
     fn shared_marker(&self, id: Uuid) -> PathBuf {
         self.packages.join(format!("{id}.shared"))
+    }
+}
+
+/// Delete any exported share copy belonging to a deleted package `id`.
+pub fn remove_exported_package(dir: &Path, id: Uuid) {
+    let suffix = format!("-{}.{FILE_EXTENSION}", &id.simple().to_string()[..8]);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("kuitti-") && name.ends_with(&suffix))
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

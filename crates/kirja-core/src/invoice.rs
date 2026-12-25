@@ -6,7 +6,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, round_eur, DomainError, VatCode, VoucherDraft, VoucherLineDraft,
+    compute_vat_from_net, normalize_eur, round_eur, DomainError, VatCode, VoucherDraft,
+    VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -443,8 +444,7 @@ pub fn detect_finnish_bank_name(iban: Option<&str>, bic: Option<&str>) -> Option
             .filter(|c| !c.is_whitespace())
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        if cleaned.len() >= 6 {
-            let prefix6 = &cleaned[..6];
+        if let Some(prefix6) = cleaned.get(..6) {
             let by_bic = match prefix6 {
                 "HELSFI" => Some("Aktia Bank"),
                 "NDEAFI" => Some("Nordea"),
@@ -477,55 +477,56 @@ pub fn detect_finnish_bank_name(iban: Option<&str>, bic: Option<&str>) -> Option
             .filter(|c| !c.is_whitespace())
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        if cleaned.len() >= 7 && cleaned.starts_with("FI") {
-            let bban = &cleaned[4..];
-            if bban.starts_with("405") || bban.starts_with("497") {
-                return Some("Aktia Bank");
-            }
-            if bban.starts_with("713") {
-                return Some("Citibank");
-            }
-            if bban.starts_with("715") {
-                return Some("Säästöpankki");
-            }
-            if bban.starts_with("799") {
-                return Some("Holvi");
-            }
-            if bban.starts_with("47") {
-                return Some("POP Pankki");
-            }
-            if bban.starts_with("31") {
-                return Some("Handelsbanken");
-            }
-            if bban.starts_with("33") {
-                return Some("SEB");
-            }
-            if bban.starts_with("34") {
-                return Some("Danske Bank");
-            }
-            if bban.starts_with("36") || bban.starts_with("39") {
-                return Some("S-Pankki");
-            }
-            if bban.starts_with("37") {
-                return Some("DNB Bank");
-            }
-            if bban.starts_with("38") {
-                return Some("Swedbank");
-            }
-            if bban.starts_with('1') || bban.starts_with('2') {
-                return Some("Nordea");
-            }
-            if bban.starts_with('4') {
-                return Some("Säästöpankki");
-            }
-            if bban.starts_with('5') {
-                return Some("OP");
-            }
-            if bban.starts_with('6') {
-                return Some("Ålandsbanken");
-            }
-            if bban.starts_with('8') {
-                return Some("Danske Bank");
+        if cleaned.starts_with("FI") {
+            if let Some(bban) = cleaned.get(4..).filter(|b| b.len() >= 3) {
+                if bban.starts_with("405") || bban.starts_with("497") {
+                    return Some("Aktia Bank");
+                }
+                if bban.starts_with("713") {
+                    return Some("Citibank");
+                }
+                if bban.starts_with("715") {
+                    return Some("Säästöpankki");
+                }
+                if bban.starts_with("799") {
+                    return Some("Holvi");
+                }
+                if bban.starts_with("47") {
+                    return Some("POP Pankki");
+                }
+                if bban.starts_with("31") {
+                    return Some("Handelsbanken");
+                }
+                if bban.starts_with("33") {
+                    return Some("SEB");
+                }
+                if bban.starts_with("34") {
+                    return Some("Danske Bank");
+                }
+                if bban.starts_with("36") || bban.starts_with("39") {
+                    return Some("S-Pankki");
+                }
+                if bban.starts_with("37") {
+                    return Some("DNB Bank");
+                }
+                if bban.starts_with("38") {
+                    return Some("Swedbank");
+                }
+                if bban.starts_with('1') || bban.starts_with('2') {
+                    return Some("Nordea");
+                }
+                if bban.starts_with('4') {
+                    return Some("Säästöpankki");
+                }
+                if bban.starts_with('5') {
+                    return Some("OP");
+                }
+                if bban.starts_with('6') {
+                    return Some("Ålandsbanken");
+                }
+                if bban.starts_with('8') {
+                    return Some("Danske Bank");
+                }
             }
         }
     }
@@ -688,12 +689,7 @@ pub fn build_epc_sepa_qr_payload(
     reference: Option<&str>,
     unstructured_remittance: Option<&str>,
 ) -> Result<String, DomainError> {
-    let name: String = beneficiary_name
-        .trim()
-        .replace(['\r', '\n'], " ")
-        .chars()
-        .take(70)
-        .collect();
+    let name = sanitize_epc_text(beneficiary_name, 70);
     if name.is_empty() {
         return Err(DomainError::InvalidInvoice(
             "EPC SEPA QR requires a non-empty beneficiary name".into(),
@@ -709,8 +705,8 @@ pub fn build_epc_sepa_qr_payload(
         .map(|c| c.to_ascii_uppercase())
         .collect();
     if !bic_clean.is_empty()
-        && !(bic_clean.len() == 8 || bic_clean.len() == 11)
-        && !bic_clean.bytes().all(|b| b.is_ascii_alphanumeric())
+        && (!(bic_clean.len() == 8 || bic_clean.len() == 11)
+            || !bic_clean.bytes().all(|b| b.is_ascii_alphanumeric()))
     {
         return Err(DomainError::InvalidInvoice(format!(
             "invalid BIC '{bic_clean}' for EPC SEPA QR"
@@ -749,11 +745,7 @@ pub fn build_epc_sepa_qr_payload(
                 structured_ref = rf;
             }
         } else {
-            unstructured = raw_ref
-                .replace(['\r', '\n'], " ")
-                .chars()
-                .take(140)
-                .collect();
+            unstructured = sanitize_epc_text(raw_ref, 140);
         }
     }
     if structured_ref.is_empty() && unstructured.is_empty() {
@@ -761,7 +753,7 @@ pub fn build_epc_sepa_qr_payload(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            unstructured = msg.replace(['\r', '\n'], " ").chars().take(140).collect();
+            unstructured = sanitize_epc_text(msg, 140);
         }
     }
 
@@ -838,15 +830,49 @@ pub struct Code128Barcode {
     pub bars: Vec<BarcodeBar>,
 }
 
+/// Maximum digit length accepted by [`encode_code128c`] (Finnish virtual barcodes are 54 digits).
+const MAX_CODE128C_DIGITS: usize = 128;
+
+fn sanitize_epc_text(raw: &str, max_chars: usize) -> String {
+    raw.trim()
+        .chars()
+        .filter_map(|c| match c {
+            '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            c if c.is_control() => None,
+            other => Some(other),
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn xml_escape_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 impl Code128Barcode {
     /// Render a crisp, scalable vector SVG (100% pure black bars on white background) suitable for
     /// desktop preview or embedding.
     pub fn to_svg(&self, height_px: u32) -> String {
         let mut svg = String::with_capacity(self.bars.len() * 44 + 200);
+        let safe_data = xml_escape_attr(&self.data);
         let _ = write!(
             svg,
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" preserveAspectRatio="none" role="img" aria-label="Virtuaaliviivakoodi {}">"##,
-            self.total_modules, height_px, self.data
+            self.total_modules, height_px, safe_data
         );
         let _ = write!(
             svg,
@@ -869,23 +895,28 @@ impl Code128Barcode {
 /// using ISO/IEC 15417 **Code 128 Set C** with 10-module quiet zones on both sides.
 pub fn encode_code128c(digits: &str) -> Result<Code128Barcode, DomainError> {
     let bytes = digits.as_bytes();
-    if bytes.is_empty() || (bytes.len() & 1) != 0 || !bytes.iter().all(u8::is_ascii_digit) {
-        return Err(DomainError::InvalidBarcodeData(
-            "Code 128C requires a non-empty even-length string of ASCII digits".into(),
-        ));
+    if bytes.is_empty()
+        || bytes.len() > MAX_CODE128C_DIGITS
+        || (bytes.len() & 1) != 0
+        || !bytes.iter().all(u8::is_ascii_digit)
+    {
+        return Err(DomainError::InvalidBarcodeData(format!(
+            "Code 128C requires a non-empty even-length string of at most {MAX_CODE128C_DIGITS} ASCII digits"
+        )));
     }
 
     let pair_count = bytes.len() / 2;
     let mut symbols: Vec<usize> = Vec::with_capacity(pair_count + 2);
     symbols.push(CODE128_START_C as usize);
 
-    let mut weighted_sum: u32 = CODE128_START_C;
+    let mut weighted_sum: u32 = CODE128_START_C % 103;
     for idx in 0..pair_count {
         let val = u32::from(bytes[idx * 2] - b'0') * 10 + u32::from(bytes[idx * 2 + 1] - b'0');
         symbols.push(val as usize);
-        weighted_sum += ((idx as u32) + 1) * val;
+        let weight = (((idx as u32) + 1) % 103) * (val % 103);
+        weighted_sum = (weighted_sum + weight) % 103;
     }
-    let check_symbol = (weighted_sum % 103) as usize;
+    let check_symbol = weighted_sum as usize;
     symbols.push(check_symbol);
 
     let quiet_zone = 10u32;
@@ -1048,12 +1079,13 @@ impl InvoiceLineInput {
             .quantity
             .checked_mul(self.unit_price_net)
             .ok_or(DomainError::ArithmeticOverflow)?;
-        let line_net = round_eur(raw_net);
-        let line_vat = compute_vat_from_net(line_net, self.vat_rate);
+        let line_net = normalize_eur(round_eur(raw_net))?;
+        let line_vat = normalize_eur(compute_vat_from_net(line_net, self.vat_rate))?;
         let line_gross = line_net
             .checked_add(line_vat)
             .ok_or(DomainError::ArithmeticOverflow)?;
-        Ok((line_net, line_vat, round_eur(line_gross)))
+        let line_gross = normalize_eur(round_eur(line_gross))?;
+        Ok((line_net, line_vat, line_gross))
     }
 }
 
@@ -1186,9 +1218,9 @@ impl Invoice {
                 by_rate
                     .entry(rate)
                     .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
-            entry.0 += line.line_net;
-            entry.1 += line.line_vat;
-            entry.2 += line.line_gross;
+            entry.0 = entry.0.saturating_add(line.line_net);
+            entry.1 = entry.1.saturating_add(line.line_vat);
+            entry.2 = entry.2.saturating_add(line.line_gross);
         }
         by_rate
             .into_iter()
@@ -1266,7 +1298,10 @@ impl Invoice {
                     .and_then(|code| vat_codes.get(code))
                     .and_then(|v| v.vat_account_code.clone())
                     .unwrap_or_else(|| default_vat_payable_account.to_string());
-                *vat_by_account.entry(vat_acc).or_insert(Decimal::ZERO) += item.line_vat;
+                let vat_sum = vat_by_account.entry(vat_acc).or_insert(Decimal::ZERO);
+                *vat_sum = vat_sum
+                    .checked_add(item.line_vat)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
             }
         }
 
@@ -1282,6 +1317,12 @@ impl Invoice {
                 };
                 lines.push(vat_line);
             }
+        }
+
+        if lines.len() < 2 {
+            return Err(DomainError::InvalidInvoice(
+                "invoice has no positive lines to book".into(),
+            ));
         }
 
         Ok(VoucherDraft {
@@ -1455,13 +1496,17 @@ pub fn canonical_reference_keys(raw: &str) -> Vec<String> {
 
     if cleaned.starts_with("RF") && cleaned.len() >= 5 {
         push_unique(cleaned.clone());
-        let body = &cleaned[4..];
-        if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
-            let trimmed = body.trim_start_matches('0');
-            if trimmed.len() >= 4 {
-                push_unique(trimmed.to_string());
-            } else if body.len() >= 4 {
-                push_unique(body.to_string());
+        if let (Some(check), Some(body)) = (cleaned.get(2..4), cleaned.get(4..)) {
+            if check.bytes().all(|b| b.is_ascii_digit())
+                && !body.is_empty()
+                && body.bytes().all(|b| b.is_ascii_digit())
+            {
+                let trimmed = body.trim_start_matches('0');
+                if trimmed.len() >= 4 {
+                    push_unique(trimmed.to_string());
+                } else if body.len() >= 4 {
+                    push_unique(body.to_string());
+                }
             }
         }
     } else if cleaned.bytes().all(|b| b.is_ascii_digit()) {
@@ -1543,7 +1588,7 @@ pub fn match_reference_to_open_invoice(
             continue;
         }
         let inv_eur = round_eur(inv.total_gross);
-        let diff = round_eur(pay_eur - inv_eur);
+        let diff = round_eur(pay_eur.saturating_sub(inv_eur));
         let confidence = if diff.is_zero() {
             MatchConfidence::Exact
         } else {
@@ -1654,26 +1699,26 @@ pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> Re
             InvoiceStatus::Draft => draft_count += 1,
             InvoiceStatus::Paid => {
                 paid_count += 1;
-                total_paid_gross += inv.total_gross;
+                total_paid_gross = total_paid_gross.saturating_add(inv.total_gross);
             }
             InvoiceStatus::Credited => credited_count += 1,
             InvoiceStatus::Issued => {
                 open_count += 1;
-                total_open_gross += inv.total_gross;
+                total_open_gross = total_open_gross.saturating_add(inv.total_gross);
                 let days_overdue = (as_of - inv.due_date).num_days().max(0);
                 let is_overdue = days_overdue > 0;
                 if is_overdue {
                     overdue_count += 1;
-                    total_overdue_gross += inv.total_gross;
+                    total_overdue_gross = total_overdue_gross.saturating_add(inv.total_gross);
                     if days_overdue <= 30 {
-                        overdue_1_30 += inv.total_gross;
+                        overdue_1_30 = overdue_1_30.saturating_add(inv.total_gross);
                     } else if days_overdue <= 60 {
-                        overdue_31_60 += inv.total_gross;
+                        overdue_31_60 = overdue_31_60.saturating_add(inv.total_gross);
                     } else {
-                        overdue_61_plus += inv.total_gross;
+                        overdue_61_plus = overdue_61_plus.saturating_add(inv.total_gross);
                     }
                 } else {
-                    not_due += inv.total_gross;
+                    not_due = not_due.saturating_add(inv.total_gross);
                 }
                 open_items.push(OpenReceivableItem {
                     invoice_id: inv.id.clone(),
@@ -2246,5 +2291,173 @@ mod tests {
         assert_eq!(InvoiceLanguage::parse("English"), Some(InvoiceLanguage::En));
         assert_eq!(InvoiceLanguage::parse("svenska"), Some(InvoiceLanguage::Sv));
         assert_eq!(InvoiceLanguage::parse("de"), None);
+    }
+
+    #[test]
+    fn handles_non_ascii_bank_detection_and_reference_keys_without_panicking() {
+        assert_eq!(
+            detect_finnish_bank_name(Some("FI21äöå"), Some("ÄÖÅFIHH")),
+            None
+        );
+        assert_eq!(detect_finnish_bank_name(Some("FI2ä"), None), None);
+        assert!(
+            canonical_reference_keys("RF1ä").is_empty()
+                || canonical_reference_keys("RF1ä").len() == 1
+        );
+        assert!(!canonical_reference_keys("RFä1234").is_empty());
+        assert!(!canonical_reference_keys("RF18ä").is_empty());
+    }
+
+    #[test]
+    fn epc_qr_rejects_bad_bic_length_and_sanitizes_control_and_unicode_line_separators() {
+        // 9-char BIC is neither 8 nor 11 and must be rejected.
+        assert!(build_epc_sepa_qr_payload(
+            "Koodipaja Oy",
+            "FI2112345600000785",
+            Some("NDEAFIHHX"),
+            dec("10.00"),
+            Some("1234561"),
+            None,
+        )
+        .is_err());
+        assert!(build_epc_sepa_qr_payload(
+            "Koodipaja Oy",
+            "FI2112345600000785",
+            Some("NDEAFIH"),
+            dec("10.00"),
+            Some("1234561"),
+            None,
+        )
+        .is_err());
+
+        // Control chars and Unicode line separators (NEL/LS/PS) cannot forge extra QR lines.
+        let payload = build_epc_sepa_qr_payload(
+            "Koodipaja\u{0085}Oy\u{2028}EVIL\u{2029}\x07",
+            "FI2112345600000785",
+            Some("NDEAFIHH"),
+            dec("10.00"),
+            None,
+            Some("Maksu\u{2028}rivi2\r\nEUR0.01"),
+        )
+        .expect("sanitized EPC QR");
+        let lines: Vec<&str> = payload.split('\n').collect();
+        assert_eq!(lines.len(), 11);
+        assert!(!lines[5].contains('\u{0085}'));
+        assert!(!lines[5].contains('\u{2028}'));
+        assert!(!lines[5].contains('\u{2029}'));
+        assert!(!lines[5].contains('\x07'));
+        assert!(!lines[10].contains('\u{2028}'));
+    }
+
+    #[test]
+    fn code128c_rejects_excessive_digit_lengths_and_escapes_svg_attributes() {
+        let too_long = "12".repeat(65); // 130 digits > MAX_CODE128C_DIGITS (128)
+        assert!(encode_code128c(&too_long).is_err());
+
+        let valid = encode_code128c("123456").unwrap();
+        let svg = valid.to_svg(40);
+        assert!(svg.contains("aria-label=\"Virtuaaliviivakoodi 123456\""));
+        assert!(svg.starts_with("<svg "));
+
+        let tampered = Code128Barcode {
+            data: "12\"><script>&".into(),
+            ..valid
+        };
+        let escaped_svg = tampered.to_svg(40);
+        assert!(escaped_svg
+            .contains("aria-label=\"Virtuaaliviivakoodi 12&quot;&gt;&lt;script&gt;&amp;\""));
+        assert!(!escaped_svg.contains("<script>"));
+    }
+
+    #[test]
+    fn invoice_line_and_summary_enforce_eur_bounds_without_overflow_panics() {
+        let huge_line = InvoiceLineInput {
+            description: "Huge".into(),
+            quantity: dec("1000000000"),
+            unit: "kpl".into(),
+            unit_price_net: dec("1000000"),
+            vat_code: Some("ALV255".into()),
+            vat_rate: dec("25.5"),
+            account_code: "3000".into(),
+        };
+        assert!(huge_line.compute_amounts().is_err());
+
+        let today = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let extreme_inv = Invoice {
+            id: "inv-extreme".into(),
+            fiscal_year_id: "fy-1".into(),
+            invoice_number: 1,
+            status: InvoiceStatus::Issued,
+            kind: InvoiceKind::Invoice,
+            language: InvoiceLanguage::Fi,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Test".into(),
+            buyer_business_id: None,
+            buyer_address: None,
+            buyer_postal_code: None,
+            buyer_city: None,
+            buyer_country: None,
+            buyer_email: None,
+            issue_date: today,
+            due_date: today,
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: "10016".into(),
+            virtual_barcode: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            voucher_id: None,
+            staged_voucher_id: None,
+            receipt_id: None,
+            payment_voucher_id: None,
+            subtotal_net: Decimal::MAX,
+            total_vat: Decimal::ZERO,
+            total_gross: Decimal::MAX,
+            issued_at: None,
+            paid_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            lines: vec![
+                InvoiceLine {
+                    id: "l1".into(),
+                    line_no: 1,
+                    description: "A".into(),
+                    quantity: Decimal::ONE,
+                    unit: "kpl".into(),
+                    unit_price_net: Decimal::MAX,
+                    vat_code: Some("ALV255".into()),
+                    vat_rate: dec("25.5"),
+                    account_code: "3000".into(),
+                    line_net: Decimal::MAX,
+                    line_vat: Decimal::MAX,
+                    line_gross: Decimal::MAX,
+                },
+                InvoiceLine {
+                    id: "l2".into(),
+                    line_no: 2,
+                    description: "B".into(),
+                    quantity: Decimal::ONE,
+                    unit: "kpl".into(),
+                    unit_price_net: Decimal::MAX,
+                    vat_code: Some("ALV255".into()),
+                    vat_rate: dec("25.5"),
+                    account_code: "3000".into(),
+                    line_net: Decimal::MAX,
+                    line_vat: Decimal::MAX,
+                    line_gross: Decimal::MAX,
+                },
+            ],
+        };
+        let _ = extreme_inv.vat_breakdown();
+        let _ = compute_receivables_summary(&[extreme_inv.clone(), extreme_inv.clone()], today);
+        assert!(matches!(
+            extreme_inv.build_sales_voucher_draft(&HashMap::new(), "2939", "MY"),
+            Err(DomainError::ArithmeticOverflow)
+        ));
     }
 }

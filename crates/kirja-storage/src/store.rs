@@ -13,7 +13,7 @@ use kirja_core::{
     OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
     ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
     StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
-    harden_connection, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF, KIRJA_APPLICATION_ID,
-    REQUIRED_TRIGGER_DEFS,
+    harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
+    INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::StorageError;
 
@@ -384,6 +384,10 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        // Reject untrusted views or rogue/modified triggers before any write or migration runs:
+        // SQLITE_DBCONFIG_TRUSTED_SCHEMA=OFF stops non-innocuous functions, not ordinary DML
+        // triggers embedded in a hostile `.kirja` file.
+        reject_untrusted_schema_objects(&conn)?;
         check(&conn)?;
         configure_connection(&conn)?;
         ensure_latest_schema(&conn)?;
@@ -1489,10 +1493,14 @@ impl LedgerStore {
                     let bal = net_c_minus_d
                         .entry(l.account_code.clone())
                         .or_insert(Decimal::ZERO);
-                    match l.side {
-                        Side::Credit => *bal += l.amount,
-                        Side::Debit => *bal -= l.amount,
-                    }
+                    *bal = match l.side {
+                        Side::Credit => bal
+                            .checked_add(l.amount)
+                            .ok_or(DomainError::ArithmeticOverflow)?,
+                        Side::Debit => bal
+                            .checked_sub(l.amount)
+                            .ok_or(DomainError::ArithmeticOverflow)?,
+                    };
                 }
             }
 
@@ -1502,7 +1510,9 @@ impl LedgerStore {
                     continue;
                 };
                 if acc.account_type.is_income_statement() {
-                    prior_net_profit += *c_minus_d;
+                    prior_net_profit = prior_net_profit
+                        .checked_add(*c_minus_d)
+                        .ok_or(DomainError::ArithmeticOverflow)?;
                 } else if acc.account_type.is_balance_sheet() && !c_minus_d.is_zero() {
                     if c_minus_d.is_sign_negative() {
                         // Debit balance (Debit > Credit)
@@ -2159,10 +2169,10 @@ impl LedgerStore {
 
     /// Load a receipt and verify its SHA-256 digest before returning its bytes.
     pub fn get_receipt(&self, receipt_id: &str) -> Result<Receipt, StorageError> {
-        let row = self
+        let meta_row = self
             .conn
             .query_row(
-                "SELECT id, filename, mime_type, sha256_hex, byte_size, content, uploaded_at
+                "SELECT id, filename, mime_type, sha256_hex, byte_size, length(content), uploaded_at
                  FROM receipts WHERE id = ?1",
                 [receipt_id],
                 |r| {
@@ -2172,17 +2182,30 @@ impl LedgerStore {
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, i64>(4)?,
-                        r.get::<_, Vec<u8>>(5)?,
+                        r.get::<_, i64>(5)?,
                         r.get::<_, String>(6)?,
                     ))
                 },
             )
             .optional()?;
 
-        let Some((id, filename, mime_type, sha256_hex, byte_size, content, uploaded_s)) = row
+        let Some((id, filename, mime_type, sha256_hex, byte_size, actual_len, uploaded_s)) =
+            meta_row
         else {
             return Err(StorageError::NotFound(format!("receipt '{receipt_id}'")));
         };
+
+        if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
+            return Err(StorageError::CorruptedData(format!(
+                "receipt '{id}' content exceeds maximum allowed size ({actual_len} bytes > {MAX_RECEIPT_BYTES} bytes)"
+            )));
+        }
+
+        let content: Vec<u8> =
+            self.conn
+                .query_row("SELECT content FROM receipts WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })?;
 
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
@@ -2757,10 +2780,10 @@ impl LedgerStore {
         &self,
         staged_receipt_id: &str,
     ) -> Result<StagedReceipt, StorageError> {
-        let row = self
+        let meta_row = self
             .conn
             .query_row(
-                "SELECT id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at
+                "SELECT id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, length(content), attached_at
                  FROM staged_voucher_receipts WHERE id = ?1",
                 [staged_receipt_id],
                 |r| {
@@ -2771,7 +2794,7 @@ impl LedgerStore {
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, i64>(5)?,
-                        r.get::<_, Vec<u8>>(6)?,
+                        r.get::<_, i64>(6)?,
                         r.get::<_, String>(7)?,
                     ))
                 },
@@ -2785,14 +2808,26 @@ impl LedgerStore {
             mime_type,
             sha256_hex,
             byte_size,
-            content,
+            actual_len,
             attached_s,
-        )) = row
+        )) = meta_row
         else {
             return Err(StorageError::NotFound(format!(
                 "staged receipt '{staged_receipt_id}'"
             )));
         };
+
+        if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
+            return Err(StorageError::CorruptedData(format!(
+                "staged receipt '{id}' content exceeds maximum allowed size ({actual_len} bytes > {MAX_RECEIPT_BYTES} bytes)"
+            )));
+        }
+
+        let content: Vec<u8> = self.conn.query_row(
+            "SELECT content FROM staged_voucher_receipts WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )?;
 
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
@@ -2990,12 +3025,35 @@ impl LedgerStore {
             }
         }
 
-        // 3b. The receipt package guard, in ledgers new enough to have it
+        // 3b. Finalized-invoice immutability triggers (schema >= 4 and >= 11) and capture guard (>= 10)
         let schema_version: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
             [],
             |r| r.get(0),
         )?;
+        if schema_version >= 4 {
+            for &(req_name, expected_sql) in INVOICE_V4_TRIGGER_DEFS {
+                match existing_triggers.get(req_name) {
+                    Some(actual_sql) => {
+                        if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql)
+                        {
+                            issues.push(IntegrityIssue {
+                                check: "invoice_triggers".into(),
+                                message: format!(
+                                    "SQLite trigger '{req_name}' definition has been modified from the canonical invoice immutability rule"
+                                ),
+                            });
+                        }
+                    }
+                    None => {
+                        issues.push(IntegrityIssue {
+                            check: "invoice_triggers".into(),
+                            message: format!("missing required SQLite trigger '{req_name}'"),
+                        });
+                    }
+                }
+            }
+        }
         let (guard, guard_sql) = CAPTURE_GUARD_TRIGGER_DEF;
         if schema_version >= 10
             && existing_triggers
@@ -3006,6 +3064,57 @@ impl LedgerStore {
                 check: "draft_triggers".into(),
                 message: format!("SQLite trigger '{guard}' is missing or has been modified"),
             });
+        }
+        let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
+        if schema_version >= 11
+            && existing_triggers
+                .get(inv_v11_guard)
+                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(inv_v11_sql))
+        {
+            issues.push(IntegrityIssue {
+                check: "invoice_triggers".into(),
+                message: format!(
+                    "SQLite trigger '{inv_v11_guard}' is missing or has been modified"
+                ),
+            });
+        }
+
+        // 3c. Reject unexpected/rogue triggers or views embedded in an untrusted `.kirja` file
+        let mut unexpected_triggers: Vec<&String> = existing_triggers
+            .iter()
+            .filter(|(name, sql)| {
+                !REQUIRED_TRIGGER_DEFS
+                    .iter()
+                    .any(|&(n, _)| n == name.as_str())
+                    && !INVOICE_V4_TRIGGER_DEFS
+                        .iter()
+                        .any(|&(n, _)| n == name.as_str())
+                    && name.as_str() != guard
+                    && name.as_str() != inv_v11_guard
+                    && !is_canonical_trigger(name, sql)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        unexpected_triggers.sort();
+        for name in unexpected_triggers {
+            issues.push(IntegrityIssue {
+                check: "unexpected_schema_objects".into(),
+                message: format!("unexpected SQLite trigger '{name}' present in database"),
+            });
+        }
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name ASC")?;
+            let views: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for view_name in views {
+                issues.push(IntegrityIssue {
+                    check: "unexpected_schema_objects".into(),
+                    message: format!("unexpected SQLite view '{view_name}' present in database"),
+                });
+            }
         }
 
         // 4. Fiscal years, double-entry zero-sum, gapless monotonic voucher numbering
@@ -3194,24 +3303,37 @@ impl LedgerStore {
             }
         }
 
-        // 5. Receipt vault SHA-256 verification
+        // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
         {
-            let mut stmt = self
+            let mut stmt = self.conn.prepare(
+                "SELECT id, filename, sha256_hex, byte_size, length(content) FROM receipts",
+            )?;
+            let mut content_stmt = self
                 .conn
-                .prepare("SELECT id, filename, sha256_hex, byte_size, content FROM receipts")?;
+                .prepare("SELECT content FROM receipts WHERE id = ?1")?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
-                    r.get::<_, Vec<u8>>(4)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })?;
             for row in rows {
-                let (id, filename, recorded_hash, recorded_size, content) = row?;
+                let (id, filename, recorded_hash, recorded_size, actual_len) = row?;
                 receipts_checked += 1;
+                if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
+                    issues.push(IntegrityIssue {
+                        check: "receipt_size".into(),
+                        message: format!(
+                            "receipt '{filename}' ({id}) exceeds maximum allowed size ({actual_len} bytes > {MAX_RECEIPT_BYTES} bytes)"
+                        ),
+                    });
+                    continue;
+                }
+                let content: Vec<u8> = content_stmt.query_row([&id], |r| r.get(0))?;
                 if content.len() as i64 != recorded_size {
                     issues.push(IntegrityIssue {
                         check: "receipt_size".into(),
@@ -3744,9 +3866,9 @@ impl LedgerStore {
             });
         }
 
-        subtotal_net = round_eur(subtotal_net);
-        total_vat = round_eur(total_vat);
-        total_gross = round_eur(total_gross);
+        subtotal_net = normalize_eur(round_eur(subtotal_net))?;
+        total_vat = normalize_eur(round_eur(total_vat))?;
+        total_gross = normalize_eur(round_eur(total_gross))?;
 
         // Validate or auto-generate reference number
         let reference_number = match clean_opt(input.reference_number.as_deref()) {
@@ -4830,6 +4952,34 @@ fn store_and_attach_receipt_in_tx(
     )?;
 
     Ok(meta)
+}
+
+fn reject_untrusted_schema_objects(conn: &Connection) -> Result<(), StorageError> {
+    let mut view_stmt =
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name ASC")?;
+    let views: Vec<String> = view_stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(view_name) = views.first() {
+        return Err(StorageError::CorruptedData(format!(
+            "unexpected SQLite view '{view_name}' in .kirja database"
+        )));
+    }
+
+    let mut trg_stmt = conn.prepare(
+        "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger' ORDER BY name ASC",
+    )?;
+    let triggers: Vec<(String, String)> = trg_stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (name, sql) in triggers {
+        if !is_canonical_trigger(&name, &sql) {
+            return Err(StorageError::CorruptedData(format!(
+                "unexpected or modified SQLite trigger '{name}' in .kirja database"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The id of the fiscal year a ledger was created with.

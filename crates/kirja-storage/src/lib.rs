@@ -2596,8 +2596,9 @@ mod tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "DROP TRIGGER trg_staged_vouchers_capture_needs_lines;
+             DROP TRIGGER trg_invoices_issued_no_downgrade;
              DROP TABLE capture_imports;
-             DELETE FROM schema_migrations WHERE version = 10;",
+             DELETE FROM schema_migrations WHERE version >= 10;",
         )
         .unwrap();
         drop(conn);
@@ -2618,5 +2619,253 @@ mod tests {
         let mut store = LedgerStore::open(&path).unwrap();
         imported(store.import_capture(&capture(1, "2026-03-01")).unwrap());
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn finalized_invoice_cannot_be_downgraded_or_mutated_and_v11_upgrade_is_verified() {
+        use kirja_core::{
+            ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLineInput,
+            ReferenceFormat,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inv_imm.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: Some("1234567-8".into()),
+                domicile: Some("Helsinki".into()),
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+
+        let contact = store
+            .create_contact(&ContactInput {
+                name: "Asiakas Oy".into(),
+                business_id: None,
+                street_address: None,
+                postal_code: None,
+                city: None,
+                country: None,
+                email: None,
+                phone: None,
+                reference_note: None,
+                payment_terms_days: Some(14),
+                einvoice_address: None,
+                einvoice_operator: None,
+            })
+            .unwrap();
+
+        let issue = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let due = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
+        let draft = store
+            .create_invoice(&InvoiceInput {
+                fiscal_year_id: fy_id,
+                invoice_number: None,
+                kind: InvoiceKind::Invoice,
+                language: kirja_core::InvoiceLanguage::Fi,
+                credits_invoice_id: None,
+                contact_id: Some(contact.id.clone()),
+                buyer_name: contact.name.clone(),
+                buyer_business_id: None,
+                buyer_address: None,
+                buyer_postal_code: None,
+                buyer_city: None,
+                buyer_country: None,
+                buyer_email: None,
+                issue_date: issue,
+                due_date: due,
+                delivery_date: None,
+                payment_terms_days: 14,
+                late_interest_pct: None,
+                our_reference: None,
+                your_reference: None,
+                reference_format: ReferenceFormat::Finnish,
+                reference_number: None,
+                receivable_account_code: "1701".into(),
+                notes: None,
+                lines: vec![InvoiceLineInput {
+                    description: "Konsultointi".into(),
+                    quantity: dec("1"),
+                    unit: "kpl".into(),
+                    unit_price_net: dec("100.00"),
+                    vat_code: Some("ALV255".into()),
+                    vat_rate: dec("25.5"),
+                    account_code: "3000".into(),
+                }],
+            })
+            .unwrap();
+
+        let finalized = store
+            .finalize_invoice(&draft.id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap();
+        let inv_id = finalized.invoice.id.clone();
+        drop(store);
+
+        // Raw SQL attempts to downgrade status or mutate immutable columns must ABORT.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for sql in [
+            "UPDATE invoices SET status = 'draft' WHERE id = ?1",
+            "UPDATE invoices SET total_gross = '1.00' WHERE id = ?1",
+            "UPDATE invoices SET buyer_name = 'Tampered' WHERE id = ?1",
+            "UPDATE invoices SET reference_number = '99999' WHERE id = ?1",
+            "UPDATE invoices SET issue_date = '2026-01-01' WHERE id = ?1",
+            "UPDATE invoices SET voucher_id = 'forged' WHERE id = ?1",
+        ] {
+            assert!(
+                conn.execute(sql, [&inv_id]).is_err(),
+                "expected trigger abort for: {sql}"
+            );
+        }
+        drop(conn);
+
+        // Legitimate operations still work: contact deletion (ON DELETE SET NULL) and marking paid.
+        let mut store = LedgerStore::open(&path).unwrap();
+        store.delete_contact(&contact.id).unwrap();
+        store
+            .record_invoice_payment(&inv_id, due, Some("1910"), true)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        drop(store);
+
+        // A paid invoice cannot be reverted to 'issued' or 'draft'.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert!(conn
+            .execute(
+                "UPDATE invoices SET status = 'issued' WHERE id = ?1",
+                [&inv_id]
+            )
+            .is_err());
+
+        // Simulate a v10 ledger upgraded to v11: migration installs the trigger cleanly.
+        conn.execute_batch(
+            "DROP TRIGGER trg_invoices_issued_no_downgrade;
+             DELETE FROM schema_migrations WHERE version >= 11;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        drop(store);
+
+        // Dropping an invoice immutability trigger is caught by verify_integrity.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TRIGGER trg_invoices_issued_no_mutate;")
+            .unwrap();
+        drop(conn);
+
+        let report = LedgerStore::open(&path)
+            .unwrap()
+            .verify_integrity()
+            .unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.issues.iter().any(|i| i.check == "invoice_triggers"),
+            "expected invoice_triggers issue, got {:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn rejects_rogue_triggers_and_views_on_open_and_reports_in_read_only_integrity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rogue.kirja");
+        drop(
+            LedgerStore::create(
+                &path,
+                InitLedgerParams {
+                    org_name: "Esimerkki Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap(),
+        );
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER trg_evil AFTER INSERT ON staged_vouchers BEGIN SELECT 1; END;
+             CREATE VIEW v_evil AS SELECT 1 AS x;",
+        )
+        .unwrap();
+        drop(conn);
+
+        // Normal read-write open refuses to run migrations or queries against rogue schema objects.
+        assert!(LedgerStore::open(&path).is_err());
+
+        // Forensic read-only inspection still opens and reports both rogue objects.
+        let ro = LedgerStore::open_read_only(&path).unwrap();
+        let report = ro.verify_integrity().unwrap();
+        assert!(!report.ok);
+        let schema_issues: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.check == "unexpected_schema_objects")
+            .collect();
+        assert_eq!(schema_issues.len(), 2, "{:?}", report.issues);
+    }
+
+    #[test]
+    fn rejects_oversized_staged_receipt_blob_before_reading_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge_blob.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+        let draft = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: fy_id,
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                description: "Blob test".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                source: Some("manual".into()),
+                notes: None,
+                lines: vec![
+                    VoucherLineDraft::debit("4000", dec("10.00")),
+                    VoucherLineDraft::credit("1910", dec("10.00")),
+                ],
+            })
+            .unwrap();
+        drop(store);
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO staged_voucher_receipts (id, staged_voucher_id, filename, mime_type, sha256_hex, byte_size, content, attached_at)
+             VALUES ('sr-huge', ?1, 'huge.pdf', 'application/pdf', '0000', ?2, zeroblob(?2), '2026-02-01T00:00:00Z')",
+            rusqlite::params![draft.id, (kirja_core::MAX_RECEIPT_BYTES + 1) as i64],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = LedgerStore::open(&path).unwrap();
+        let err = store.get_staged_receipt("sr-huge").unwrap_err();
+        assert!(
+            err.to_string().contains("maximum allowed size"),
+            "unexpected error: {err}"
+        );
     }
 }

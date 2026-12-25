@@ -69,6 +69,34 @@ pub fn read_text<R: Runtime>(
     Ok(Vec::new())
 }
 
+/// Exclude the app's private data directory from iCloud Backup and mark it with
+/// `NSFileProtectionCompleteUnlessOpen` on iOS. No-op on other platforms.
+#[cfg(target_os = "ios")]
+pub fn protect_data_dir<R: Runtime>(
+    app: &AppHandle<R>,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        path: &'a std::path::Path,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {}
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("protectDataDir", Args { path: dir })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn protect_data_dir<R: Runtime>(
+    _app: &AppHandle<R>,
+    _dir: &std::path::Path,
+) -> Result<(), String> {
+    Ok(())
+}
+
 /// Show the share sheet for `files` and wait until it closes. `false` if the user cancelled.
 /// Blocks, so never call it on the main thread. On Android the files must be under the
 /// cache directory, the only place the app's `FileProvider` serves.

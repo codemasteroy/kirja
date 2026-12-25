@@ -168,7 +168,9 @@ fn clean_filename(raw: &str) -> String {
         .chars()
         .map(|c| if is_unsafe_filename_char(c) { '_' } else { c })
         .collect();
-    let name = replaced.trim().trim_start_matches('.').trim_start();
+    let name = replaced
+        .trim()
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace());
     // Shorten the stem and keep the extension. Leaves room to add one.
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && e.len() <= 5 => (s, Some(e)),
@@ -1040,6 +1042,9 @@ mod tests {
             ("lasku.pdf", "lasku.pdf.jpg"),
             ("", "kuitti.jpg"),
             (" .jpg", "jpg.jpg"),
+            (". .jpg", "jpg.jpg"),
+            ("...   .pdf", "pdf.jpg"),
+            (" . . ", "kuitti.jpg"),
             ("a\u{202E}gpj.exe", "a_gpj.exe.jpg"),
         ] {
             let r = CapturedReceipt::new(raw, JPEG.to_vec()).unwrap();

@@ -943,4 +943,41 @@ mod tests {
             Err(ImportError::TlkSyntax { .. })
         ));
     }
+
+    #[test]
+    fn csv_enforces_total_cell_limit() {
+        // 2,005 rows x 1,001 columns = 2,007,005 cells > MAX_CSV_CELLS (2,000,000),
+        // while staying under MAX_CSV_COLUMNS (1,024) and MAX_CSV_ROWS (500,000).
+        let row = format!("{}\n", ";".repeat(1_000));
+        let csv = row.repeat(2_005);
+        assert!(matches!(
+            parse_csv_records(&csv, ';'),
+            Err(ImportError::Csv(_))
+        ));
+    }
+
+    #[test]
+    fn camt_enforces_text_buffer_limit_on_general_entity_refs() {
+        // Each `&#128512;` resolves to 4 UTF-8 bytes; 263,000 of them exceed MAX_TEXT_BUF_BYTES (1 MiB).
+        let refs = "&#128512;".repeat(263_000);
+        let xml = format!(
+            r#"<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Ntry><Amt Ccy="EUR">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-01-01</Dt></BookgDt><NtryDtls><TxDtls><RmtInf><Ustrd>{refs}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt></Document>"#
+        );
+        assert!(matches!(parse_camt053(&xml), Err(ImportError::CamtXml(_))));
+    }
+
+    #[test]
+    fn tlk_enforces_flat_account_limit() {
+        let mut flat = String::from(
+            r#"(identity "Tappio" version "versio 0.22" finances (fiscal-year "X" (date 2026 1 1) (date 2026 12 31) ("#,
+        );
+        for i in 0..20_005 {
+            flat.push_str(&format!("(asset \"{i}\" \"Tili {i}\") "));
+        }
+        flat.push_str(") ()))");
+        assert!(matches!(
+            parse_tlk_str(&flat),
+            Err(ImportError::TlkStructure(_))
+        ));
+    }
 }

@@ -688,7 +688,52 @@ pub const CAPTURE_GUARD_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_staged_vouchers_capture_needs_lines BEFORE UPDATE OF status ON staged_vouchers WHEN NEW.status = 'committed' AND EXISTS (SELECT 1 FROM capture_imports WHERE staged_voucher_id = OLD.id) AND NOT EXISTS (SELECT 1 FROM voucher_lines WHERE voucher_id = NEW.committed_voucher_id) BEGIN SELECT RAISE(ABORT, 'A draft created from a phone receipt needs posting lines before approval'); END",
 );
 
-pub const LATEST_SCHEMA_VERSION: i64 = 10;
+/// Canonical definitions for the finalized-invoice immutability triggers introduced in schema v4.
+pub const INVOICE_V4_TRIGGER_DEFS: &[(&str, &str)] = &[
+    (
+        "trg_invoices_issued_no_delete",
+        "CREATE TRIGGER trg_invoices_issued_no_delete BEFORE DELETE ON invoices WHEN OLD.status != 'draft' BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be deleted; create a credit note instead'); END",
+    ),
+    (
+        "trg_invoices_issued_no_mutate",
+        "CREATE TRIGGER trg_invoices_issued_no_mutate BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND (OLD.invoice_number != NEW.invoice_number OR OLD.kind != NEW.kind OR OLD.buyer_name != NEW.buyer_name OR OLD.issue_date != NEW.issue_date OR OLD.due_date != NEW.due_date OR OLD.reference_number != NEW.reference_number OR OLD.subtotal_net != NEW.subtotal_net OR OLD.total_vat != NEW.total_vat OR OLD.total_gross != NEW.total_gross) BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
+    ),
+    (
+        "trg_invoice_lines_issued_no_insert",
+        "CREATE TRIGGER trg_invoice_lines_issued_no_insert BEFORE INSERT ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoices WHERE id = NEW.invoice_id AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Lines cannot be added to a finalized invoice'); END",
+    ),
+    (
+        "trg_invoice_lines_issued_no_update",
+        "CREATE TRIGGER trg_invoice_lines_issued_no_update BEFORE UPDATE ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoices WHERE id = OLD.invoice_id AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Lines of a finalized invoice are immutable'); END",
+    ),
+    (
+        "trg_invoice_lines_issued_no_delete",
+        "CREATE TRIGGER trg_invoice_lines_issued_no_delete BEFORE DELETE ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoices WHERE id = OLD.invoice_id AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Lines of a finalized invoice cannot be deleted'); END",
+    ),
+];
+
+/// Part of schema version 11: forbids downgrading a finalized invoice's status back to `'draft'`
+/// (which would bypass the v4 immutability triggers) or mutating additional immutable invoice
+/// fields (`fiscal_year_id`, buyer identity/address, accounting links once set).
+pub const INVOICE_V11_TRIGGER_DEF: (&str, &str) = (
+    "trg_invoices_issued_no_downgrade",
+    "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_no_downgrade BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND (NEW.status = 'draft' OR (OLD.status = 'paid' AND NEW.status NOT IN ('paid', 'credited')) OR (OLD.status = 'credited' AND NEW.status != 'credited') OR OLD.id != NEW.id OR OLD.fiscal_year_id != NEW.fiscal_year_id OR OLD.language != NEW.language OR OLD.buyer_business_id IS NOT NEW.buyer_business_id OR OLD.buyer_address IS NOT NEW.buyer_address OR OLD.buyer_postal_code IS NOT NEW.buyer_postal_code OR OLD.buyer_city IS NOT NEW.buyer_city OR OLD.buyer_country IS NOT NEW.buyer_country OR OLD.buyer_email IS NOT NEW.buyer_email OR OLD.delivery_date IS NOT NEW.delivery_date OR OLD.late_interest_pct IS NOT NEW.late_interest_pct OR OLD.our_reference IS NOT NEW.our_reference OR OLD.your_reference IS NOT NEW.your_reference OR OLD.virtual_barcode IS NOT NEW.virtual_barcode OR OLD.notes IS NOT NEW.notes OR OLD.credits_invoice_id IS NOT NEW.credits_invoice_id OR OLD.receivable_account_code != NEW.receivable_account_code OR OLD.reference_format != NEW.reference_format OR OLD.payment_terms_days != NEW.payment_terms_days OR OLD.created_at != NEW.created_at OR (NEW.contact_id IS NOT NULL AND OLD.contact_id IS NOT NEW.contact_id) OR (NEW.staged_voucher_id IS NOT NULL AND OLD.staged_voucher_id IS NOT NEW.staged_voucher_id) OR (OLD.voucher_id IS NOT NULL AND NEW.voucher_id IS NOT OLD.voucher_id) OR (OLD.receipt_id IS NOT NULL AND NEW.receipt_id IS NOT OLD.receipt_id) OR (OLD.payment_voucher_id IS NOT NULL AND NEW.payment_voucher_id IS NOT OLD.payment_voucher_id) OR (OLD.issued_at IS NOT NULL AND NEW.issued_at IS NOT OLD.issued_at) OR (OLD.paid_at IS NOT NULL AND NEW.paid_at IS NOT OLD.paid_at)) BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be downgraded or altered (Kirjanpitolaki)'); END",
+);
+
+/// Returns whether `(name, sql)` matches one of `kirja`'s canonical schema triggers.
+pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
+    let norm = normalize_trigger_sql(sql);
+    REQUIRED_TRIGGER_DEFS
+        .iter()
+        .chain(INVOICE_V4_TRIGGER_DEFS.iter())
+        .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
+        .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
+        .any(|&(expected_name, expected_sql)| {
+            expected_name == name && norm == normalize_trigger_sql(expected_sql)
+        })
+}
+
+pub const LATEST_SCHEMA_VERSION: i64 = 11;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -910,6 +955,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     // OR IGNORE: the desktop app and an MCP server can upgrade the same ledger at once.
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+
+    // Schema version 11: close finalized-invoice status-downgrade and unguarded-field gaps.
+    conn.execute_batch(INVOICE_V11_TRIGGER_DEF.1)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (11, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
 
