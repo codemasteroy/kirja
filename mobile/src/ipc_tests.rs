@@ -133,18 +133,29 @@ fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy()
 
     let share_dir = app.path().app_cache_dir().unwrap().join("share");
     let uuid = Uuid::parse_str(id_str).unwrap();
+    let first_attempt = share_dir.join(Uuid::new_v4().to_string());
     let exported = app
         .state::<AppState>()
         .store
         .lock()
         .unwrap()
-        .export_packages(&[uuid], &share_dir)
+        .export_packages(&[uuid], &first_attempt)
         .unwrap();
     assert_eq!(exported.len(), 1);
     assert!(exported[0].exists());
 
+    // A failed re-share (on desktop mock runtime, share_files returns Err) cleans up only its
+    // own attempt directory and leaves the earlier export intact.
+    assert!(call(&window, "share_packages", json!({ "ids": [id_str] })).is_err());
+    assert!(
+        exported[0].exists(),
+        "failed re-share must not delete an earlier share attempt's export"
+    );
+
+    // Deleting the package cleans up all attempt exports and prunes the now-empty attempt dir.
     call(&window, "delete_package", json!({ "id": id_str })).unwrap();
     assert!(!exported[0].exists());
+    assert!(!first_attempt.exists());
 }
 
 /// A misspelled command or argument fails only when the user taps the button.

@@ -3307,23 +3307,34 @@ impl LedgerStore {
         let mut receipts_checked = 0usize;
         {
             let mut stmt = self.conn.prepare(
-                "SELECT id, filename, sha256_hex, byte_size, length(content) FROM receipts",
+                "SELECT rowid, id, filename, sha256_hex, byte_size, length(content) FROM receipts",
             )?;
             let mut content_stmt = self
                 .conn
-                .prepare("SELECT content FROM receipts WHERE id = ?1")?;
+                .prepare("SELECT content FROM receipts WHERE rowid = ?1")?;
+            let mut seen_receipt_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let rows = stmt.query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
                 ))
             })?;
             for row in rows {
-                let (id, filename, recorded_hash, recorded_size, actual_len) = row?;
+                let (rowid, id, filename, recorded_hash, recorded_size, actual_len) = row?;
                 receipts_checked += 1;
+                if !seen_receipt_ids.insert(id.clone()) {
+                    issues.push(IntegrityIssue {
+                        check: "receipt_duplicate_id".into(),
+                        message: format!(
+                            "duplicate receipt id '{id}' encountered while verifying receipts"
+                        ),
+                    });
+                }
                 if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
                     issues.push(IntegrityIssue {
                         check: "receipt_size".into(),
@@ -3333,7 +3344,7 @@ impl LedgerStore {
                     });
                     continue;
                 }
-                let content: Vec<u8> = content_stmt.query_row([&id], |r| r.get(0))?;
+                let content: Vec<u8> = content_stmt.query_row([rowid], |r| r.get(0))?;
                 if content.len() as i64 != recorded_size {
                     issues.push(IntegrityIssue {
                         check: "receipt_size".into(),
@@ -3741,9 +3752,9 @@ impl LedgerStore {
                 vat_code,
                 vat_rate: parse_dec_col(&vat_rate_s, "vat_rate")?,
                 account_code,
-                line_net: parse_dec_col(&net_s, "line_net")?,
-                line_vat: parse_dec_col(&vat_s, "line_vat")?,
-                line_gross: parse_dec_col(&gross_s, "line_gross")?,
+                line_net: parse_eur_col(&net_s, "line_net")?,
+                line_vat: parse_eur_col(&vat_s, "line_vat")?,
+                line_gross: parse_eur_col(&gross_s, "line_gross")?,
             });
         }
         Ok(lines)
@@ -4400,7 +4411,7 @@ impl LedgerStore {
         as_of: NaiveDate,
     ) -> Result<ReceivablesSummary, StorageError> {
         let invoices = self.list_invoices(fiscal_year_id, None)?;
-        Ok(compute_receivables_summary(&invoices, as_of))
+        Ok(compute_receivables_summary(&invoices, as_of)?)
     }
 
     /// List all open (`Issued`, non-credit-note) sales invoices across the ledger (or one fiscal year)
@@ -4613,6 +4624,16 @@ fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
     })
 }
 
+fn parse_eur_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
+    let val = parse_dec_col(raw, label)?;
+    if val.abs() > kirja_core::MAX_EUR_AMOUNT {
+        return Err(StorageError::CorruptedData(format!(
+            "out-of-range monetary amount in {label} '{raw}'"
+        )));
+    }
+    Ok(val)
+}
+
 fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, StorageError>> {
     let id: String = row.get(0)?;
     let name: String = row.get(1)?;
@@ -4737,9 +4758,9 @@ fn map_invoice_header_row(
             staged_voucher_id,
             receipt_id,
             payment_voucher_id,
-            subtotal_net: parse_dec_col(&subtotal_s, "subtotal_net")?,
-            total_vat: parse_dec_col(&vat_s, "total_vat")?,
-            total_gross: parse_dec_col(&gross_s, "total_gross")?,
+            subtotal_net: parse_eur_col(&subtotal_s, "subtotal_net")?,
+            total_vat: parse_eur_col(&vat_s, "total_vat")?,
+            total_gross: parse_eur_col(&gross_s, "total_gross")?,
             issued_at: issued_at_s.as_deref().map(parse_dt).transpose()?,
             paid_at: paid_at_s.as_deref().map(parse_date).transpose()?,
             created_at: parse_dt(&created_s)?,

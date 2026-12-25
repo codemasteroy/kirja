@@ -162,7 +162,16 @@ fn share_packages<R: Runtime>(
 
     let dir = share_dir(&app)?;
     store::remove_old_exports(&dir);
-    let files = state.store().export_packages(&ids, &dir)?;
+    // Isolate each share attempt in its own subdirectory so cancelling or failing a re-share
+    // never removes the backing file of an earlier successful share (e.g. a queued mail attachment).
+    let attempt_dir = dir.join(Uuid::new_v4().to_string());
+    let files = match state.store().export_packages(&ids, &attempt_dir) {
+        Ok(files) => files,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&attempt_dir);
+            return Err(e);
+        }
+    };
     let result = tauri_plugin_kirja_share::share_files(&app, &files)
         .map_err(|e| format!("Jakaminen ei onnistunut: {e}"));
     match result {
@@ -171,15 +180,11 @@ fn share_packages<R: Runtime>(
             Ok(true)
         }
         Ok(false) => {
-            for file in &files {
-                let _ = fs::remove_file(file);
-            }
+            let _ = fs::remove_dir_all(&attempt_dir);
             Ok(false)
         }
         Err(e) => {
-            for file in &files {
-                let _ = fs::remove_file(file);
-            }
+            let _ = fs::remove_dir_all(&attempt_dir);
             Err(e)
         }
     }
@@ -243,7 +248,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = Store::open(&data_dir)?;
-            let _ = tauri_plugin_kirja_share::protect_data_dir(app.handle(), &data_dir);
+            tauri_plugin_kirja_share::protect_data_dir(app.handle(), &data_dir)?;
             app.manage(AppState::new(store));
             remove_camera_files(app.handle());
             if let Ok(dir) = share_dir(app.handle()) {

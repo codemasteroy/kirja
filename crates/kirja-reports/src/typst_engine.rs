@@ -951,7 +951,7 @@ fn format_quarter_mm(modules: u32) -> String {
 pub fn build_invoice_typst_source(
     org: &kirja_core::Organization,
     invoice: &kirja_core::Invoice,
-) -> String {
+) -> Result<String, ReportError> {
     use kirja_core::{
         build_epc_sepa_qr_payload, build_virtual_barcode, derive_fi_vat_id, encode_code128c,
         encode_qr_matrix, format_iban, resolve_bank_name, InvoiceKind, InvoiceLanguage,
@@ -1233,7 +1233,9 @@ pub fn build_invoice_typst_source(
         notes_parts.push(format!("#text(size: 8pt, fill: luma(80))[{}]", esc(footer)));
     }
 
-    let breakdown = invoice.vat_breakdown();
+    let breakdown = invoice
+        .vat_breakdown()
+        .map_err(|_| ReportError::ArithmeticOverflow)?;
     let total_label = if is_credit {
         l.total_credit
     } else {
@@ -1559,7 +1561,7 @@ pub fn build_invoice_typst_source(
         );
     }
 
-    doc
+    Ok(doc)
 }
 
 /// Render a Finnish/English/Swedish sales invoice (*Lasku* / *Invoice* / *Faktura*) or credit note
@@ -1570,5 +1572,5 @@ pub fn render_invoice_pdf(
     org: &kirja_core::Organization,
     invoice: &kirja_core::Invoice,
 ) -> Result<Vec<u8>, ReportError> {
-    compile_typst_to_pdf(build_invoice_typst_source(org, invoice))
+    compile_typst_to_pdf(build_invoice_typst_source(org, invoice)?)
 }

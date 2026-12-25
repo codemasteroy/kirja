@@ -739,7 +739,8 @@ fn build_snapshot(
     let invoices = store
         .list_invoices(active_fiscal_year_id.as_deref(), None)
         .map_err(|e| e.to_string())?;
-    let receivables = kirja_core::compute_receivables_summary(&invoices, Utc::now().date_naive());
+    let receivables = kirja_core::compute_receivables_summary(&invoices, Utc::now().date_naive())
+        .map_err(|e| e.to_string())?;
     let next_invoice_number = store.next_invoice_number().unwrap_or(1001);
     let default_receivable_account = store.default_receivable_account().ok();
     let default_sales_account = store.default_sales_account().ok();

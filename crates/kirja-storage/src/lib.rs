@@ -2868,4 +2868,139 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn verify_integrity_checks_every_receipt_row_even_with_duplicate_ids_and_rejects_huge_invoice_totals(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dup_receipts.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
+        let v = store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                description: "Receipt test".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("4000", dec("10.00")),
+                    VoucherLineDraft::credit("1910", dec("10.00")),
+                ],
+            })
+            .unwrap();
+        drop(store);
+
+        // Simulate an external tampered SQLite file where `receipts` lacks a PRIMARY KEY
+        // and referencing tables omit the FK to `receipts`, containing two rows with the same id:
+        // first valid, second corrupted.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let good_pdf = b"%PDF-1.4\n%%EOF\n";
+        let bad_pdf = b"%PDF-1.4\nTAMPERED\n";
+        let good_hash = crate::compute_sha256_hex(good_pdf);
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE invoice_lines;
+             DROP TABLE invoices;
+             DROP TABLE voucher_receipts;
+             DROP TABLE receipts;
+             CREATE TABLE receipts (
+                 id TEXT NOT NULL,
+                 filename TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 sha256_hex TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL,
+                 content BLOB NOT NULL,
+                 uploaded_at TEXT NOT NULL
+             );
+             CREATE TABLE voucher_receipts (
+                 voucher_id TEXT NOT NULL REFERENCES vouchers(id),
+                 receipt_id TEXT NOT NULL,
+                 attached_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receipts VALUES ('dup-1', 'a.pdf', 'application/pdf', ?1, ?2, ?3, '2026-02-01T00:00:00Z')",
+            rusqlite::params![good_hash, good_pdf.len() as i64, good_pdf.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receipts VALUES ('dup-1', 'b.pdf', 'application/pdf', ?1, ?2, ?3, '2026-02-01T00:00:00Z')",
+            rusqlite::params![good_hash, bad_pdf.len() as i64, bad_pdf.as_slice()],
+        )
+        .unwrap();
+        let _ = v;
+        drop(conn);
+
+        let ro = LedgerStore::open_read_only(&path).unwrap();
+        let report = ro.verify_integrity().unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.issues.iter().any(|i| i.check == "receipt_sha256"),
+            "expected SHA-256 mismatch on second duplicate row, got {:?}",
+            report.issues
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.check == "receipt_duplicate_id"),
+            "expected duplicate receipt id issue, got {:?}",
+            report.issues
+        );
+        drop(ro);
+
+        // Tampered invoice row storing Decimal::MAX is rejected on load instead of silently capped.
+        let path2 = dir.path().join("huge_inv.kirja");
+        let store2 = LedgerStore::create(
+            &path2,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy2 = store2.list_fiscal_years().unwrap()[0].id.clone();
+        drop(store2);
+
+        let conn = rusqlite::Connection::open(&path2).unwrap();
+        conn.execute(
+            "INSERT INTO invoices (
+                id, fiscal_year_id, invoice_number, status, kind, buyer_name,
+                issue_date, due_date, payment_terms_days, reference_format, reference_number,
+                receivable_account_code, subtotal_net, total_vat, total_gross, created_at, updated_at, language
+             ) VALUES (
+                'inv-max', ?1, 9999, 'issued', 'invoice', 'Tampered',
+                '2026-02-01', '2026-02-15', 14, 'finnish', '99997',
+                '1701', ?2, '0.00', ?2, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'fi'
+             )",
+            rusqlite::params![fy2, Decimal::MAX.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let ro = LedgerStore::open_read_only(&path2).unwrap();
+        assert!(ro
+            .receivables_summary(Some(&fy2), NaiveDate::from_ymd_opt(2026, 3, 1).unwrap())
+            .is_err());
+    }
 }

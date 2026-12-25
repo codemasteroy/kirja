@@ -36,6 +36,10 @@ use rust_decimal::Decimal;
 
 /// Maximum size accepted when reading local import files (TLK, CAMT.053, CSV) in the CLI (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// Maximum number of receipts attached in a single `kirja draft add` command (matches MCP).
+const MAX_RECEIPTS_PER_COMMAND: usize = 20;
+/// Maximum combined receipt bytes buffered in a single `kirja draft add` command (50 MiB, matches MCP).
+const MAX_TOTAL_RECEIPT_BYTES_PER_COMMAND: usize = 50 * 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -1705,9 +1709,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                     parsed_lines.push(parse_line_spec(raw, &vat_codes)?);
                 }
 
+                if receipts.len() > MAX_RECEIPTS_PER_COMMAND {
+                    bail!(
+                        "too many receipts ({}); maximum allowed per command is {MAX_RECEIPTS_PER_COMMAND}",
+                        receipts.len()
+                    );
+                }
+                let mut total_receipt_bytes = 0usize;
                 let mut prepared_receipts = Vec::with_capacity(receipts.len());
                 for rpath in &receipts {
-                    prepared_receipts.push(read_receipt_for_cli(rpath)?);
+                    let item = read_receipt_for_cli(rpath)?;
+                    total_receipt_bytes = total_receipt_bytes.saturating_add(item.2.len());
+                    if total_receipt_bytes > MAX_TOTAL_RECEIPT_BYTES_PER_COMMAND {
+                        bail!(
+                            "receipts exceed the combined size limit ({MAX_TOTAL_RECEIPT_BYTES_PER_COMMAND} bytes)"
+                        );
+                    }
+                    prepared_receipts.push(item);
                 }
 
                 let series = match series {
@@ -2193,9 +2211,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                     parsed_lines.push(parse_line_spec(raw, &vat_map)?);
                 }
 
+                if receipts.len() > MAX_RECEIPTS_PER_COMMAND {
+                    bail!(
+                        "too many receipts ({}); maximum allowed per command is {MAX_RECEIPTS_PER_COMMAND}",
+                        receipts.len()
+                    );
+                }
+                let mut total_receipt_bytes = 0usize;
                 let mut prepared_receipts = Vec::with_capacity(receipts.len());
                 for rpath in &receipts {
-                    prepared_receipts.push(read_receipt_for_cli(rpath)?);
+                    let item = read_receipt_for_cli(rpath)?;
+                    total_receipt_bytes = total_receipt_bytes.saturating_add(item.2.len());
+                    if total_receipt_bytes > MAX_TOTAL_RECEIPT_BYTES_PER_COMMAND {
+                        bail!(
+                            "receipts exceed the combined size limit ({MAX_TOTAL_RECEIPT_BYTES_PER_COMMAND} bytes)"
+                        );
+                    }
+                    prepared_receipts.push(item);
                 }
 
                 let series = match series {
@@ -3287,9 +3319,10 @@ fn is_same_as_ledger(ledger_path: &Path, candidate: &Path) -> bool {
     if cand == canon_ledger {
         return true;
     }
-    let base = canon_ledger.to_string_lossy();
     for suffix in ["-wal", "-shm", "-journal"] {
-        if cand == Path::new(&format!("{base}{suffix}")) {
+        let mut sidecar = canon_ledger.clone().into_os_string();
+        sidecar.push(suffix);
+        if cand == Path::new(&sidecar) {
             return true;
         }
     }
@@ -3309,6 +3342,8 @@ fn write_export_file(
             output.display()
         );
     }
+    #[cfg(unix)]
+    let mut existing_mode: Option<u32> = None;
     if let Ok(meta) = std::fs::symlink_metadata(output) {
         if meta.file_type().is_symlink() {
             bail!(
@@ -3318,6 +3353,11 @@ fn write_export_file(
         }
         if meta.is_dir() {
             bail!("export path '{}' is a directory", output.display());
+        }
+        #[cfg(unix)]
+        if meta.file_type().is_file() {
+            use std::os::unix::fs::PermissionsExt;
+            existing_mode = Some(meta.permissions().mode() & 0o777);
         }
     }
     let parent = output
@@ -3336,7 +3376,7 @@ fn write_export_file(
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        if restricted {
+        if restricted || existing_mode.is_some() {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
@@ -3366,6 +3406,15 @@ fn write_export_file(
     };
     let write_res = (|| -> std::io::Result<()> {
         use std::io::Write;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if restricted {
+                tmp_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            } else if let Some(mode) = existing_mode {
+                tmp_file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+        }
         tmp_file.write_all(bytes)?;
         tmp_file.sync_all()?;
         drop(tmp_file);

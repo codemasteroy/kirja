@@ -451,6 +451,25 @@ fn cli_security_hardening_regression_checks() {
         ]));
         let mode = std::fs::metadata(&zip).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "expected 0600 on audit zip, got {:o}", mode);
+
+        // Refreshing a non-restricted export over an existing 0600 file preserves 0600.
+        let pdf = dir.path().join("tase.pdf");
+        std::fs::write(&pdf, b"placeholder").unwrap();
+        std::fs::set_permissions(&pdf, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_ok(&run(&[
+            "report",
+            f,
+            "--type",
+            "tase",
+            "--output",
+            pdf.to_str().unwrap(),
+        ]));
+        let refreshed_mode = std::fs::metadata(&pdf).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            refreshed_mode, 0o600,
+            "expected preserved 0600 on refreshed export, got {:o}",
+            refreshed_mode
+        );
     }
 
     // 4. draft add with missing/unreadable receipt fails BEFORE creating a staged voucher.

@@ -338,16 +338,27 @@ impl Store {
     }
 }
 
-/// Delete any exported share copy belonging to a deleted package `id`.
+/// Delete any exported share copy belonging to a deleted package `id` (handling both
+/// per-attempt subdirectories under `dir` and legacy top-level files).
 pub fn remove_exported_package(dir: &Path, id: Uuid) {
     let suffix = format!("-{}.{FILE_EXTENSION}", &id.simple().to_string()[..8]);
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path
-            .file_name()
+    let matches_pkg = |path: &Path| {
+        path.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|name| name.starts_with("kuitti-") && name.ends_with(&suffix))
-        {
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            for child in fs::read_dir(&path).into_iter().flatten().flatten() {
+                let child_path = child.path();
+                if matches_pkg(&child_path) {
+                    let _ = fs::remove_file(child_path);
+                }
+            }
+            // Prune the attempt directory once empty; non-empty dirs fail harmlessly.
+            let _ = fs::remove_dir(&path);
+        } else if matches_pkg(&path) {
             let _ = fs::remove_file(path);
         }
     }
@@ -356,13 +367,29 @@ pub fn remove_exported_package(dir: &Path, id: Uuid) {
 /// Delete the copies made for shares more than a day ago. Newer ones may still be in use: a
 /// mail app can read the file only when the message is sent.
 pub fn remove_old_exports(dir: &Path) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let age = entry
-            .metadata()
+    let max_age = Duration::from_secs(24 * 60 * 60);
+    let is_old = |path: &Path| {
+        fs::metadata(path)
             .and_then(|m| m.modified())
-            .map(|t| t.elapsed().unwrap_or_default());
-        if age.is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60)) {
-            let _ = fs::remove_file(entry.path());
+            .map(|t| t.elapsed().unwrap_or_default())
+            .is_ok_and(|age| age > max_age)
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let dir_is_old = is_old(&path);
+            let mut removed_any = false;
+            for child in fs::read_dir(&path).into_iter().flatten().flatten() {
+                let child_path = child.path();
+                if is_old(&child_path) && fs::remove_file(child_path).is_ok() {
+                    removed_any = true;
+                }
+            }
+            if dir_is_old || removed_any {
+                let _ = fs::remove_dir(&path);
+            }
+        } else if is_old(&path) {
+            let _ = fs::remove_file(path);
         }
     }
 }

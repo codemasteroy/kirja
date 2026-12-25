@@ -579,12 +579,12 @@ mod tests {
         assert!(pdf_v5.len() > 3000);
 
         let org = store.organization().unwrap();
-        let src_fi = build_invoice_typst_source(&org, &inv_fi);
+        let src_fi = build_invoice_typst_source(&org, &inv_fi).unwrap();
         assert!(src_fi.contains("TILISIIRTO"));
         assert!(src_fi.contains("Nordea"));
         assert!(src_fi.contains("EPC SEPA QR"));
 
-        let src_en = build_invoice_typst_source(&org, &inv_rf);
+        let src_en = build_invoice_typst_source(&org, &inv_rf).unwrap();
         assert!(src_en.contains("CREDIT TRANSFER"));
         assert!(src_en.contains("Recipient's"));
         assert!(src_en.contains("Ref. No"));
@@ -628,7 +628,7 @@ mod tests {
                 }],
             })
             .unwrap();
-        let src_sv = build_invoice_typst_source(&org, &inv_sv);
+        let src_sv = build_invoice_typst_source(&org, &inv_sv).unwrap();
         assert!(src_sv.contains("FAKTURA"));
         assert!(src_sv.contains("GIRERING"));
         assert!(src_sv.contains("Förfallodag"));

@@ -1210,7 +1210,7 @@ impl Invoice {
     }
 
     /// Group invoice line amounts by VAT rate for Finnish statutory *ALV-erittely*.
-    pub fn vat_breakdown(&self) -> Vec<InvoiceVatBreakdown> {
+    pub fn vat_breakdown(&self) -> Result<Vec<InvoiceVatBreakdown>, DomainError> {
         let mut by_rate: BTreeMap<Decimal, (Decimal, Decimal, Decimal)> = BTreeMap::new();
         for line in &self.lines {
             let rate = line.vat_rate.normalize();
@@ -1218,11 +1218,20 @@ impl Invoice {
                 by_rate
                     .entry(rate)
                     .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
-            entry.0 = entry.0.saturating_add(line.line_net);
-            entry.1 = entry.1.saturating_add(line.line_vat);
-            entry.2 = entry.2.saturating_add(line.line_gross);
+            entry.0 = entry
+                .0
+                .checked_add(line.line_net)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            entry.1 = entry
+                .1
+                .checked_add(line.line_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            entry.2 = entry
+                .2
+                .checked_add(line.line_gross)
+                .ok_or(DomainError::ArithmeticOverflow)?;
         }
-        by_rate
+        Ok(by_rate
             .into_iter()
             .map(
                 |(vat_rate, (net_amount, vat_amount, gross_amount))| InvoiceVatBreakdown {
@@ -1232,7 +1241,7 @@ impl Invoice {
                     gross_amount: round_eur(gross_amount),
                 },
             )
-            .collect()
+            .collect())
     }
 
     /// Build a balanced double-entry `MY` sales voucher (or reversing credit-note voucher) from this invoice.
@@ -1674,7 +1683,10 @@ fn canon_eur(amount: Decimal) -> Decimal {
 }
 
 /// Compute exact `Decimal` open receivables & aging (*Myyntireskontra*) from a list of invoices.
-pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> ReceivablesSummary {
+pub fn compute_receivables_summary(
+    invoices: &[Invoice],
+    as_of: NaiveDate,
+) -> Result<ReceivablesSummary, DomainError> {
     let mut draft_count = 0usize;
     let mut open_count = 0usize;
     let mut overdue_count = 0usize;
@@ -1699,26 +1711,40 @@ pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> Re
             InvoiceStatus::Draft => draft_count += 1,
             InvoiceStatus::Paid => {
                 paid_count += 1;
-                total_paid_gross = total_paid_gross.saturating_add(inv.total_gross);
+                total_paid_gross = total_paid_gross
+                    .checked_add(inv.total_gross)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
             }
             InvoiceStatus::Credited => credited_count += 1,
             InvoiceStatus::Issued => {
                 open_count += 1;
-                total_open_gross = total_open_gross.saturating_add(inv.total_gross);
+                total_open_gross = total_open_gross
+                    .checked_add(inv.total_gross)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
                 let days_overdue = (as_of - inv.due_date).num_days().max(0);
                 let is_overdue = days_overdue > 0;
                 if is_overdue {
                     overdue_count += 1;
-                    total_overdue_gross = total_overdue_gross.saturating_add(inv.total_gross);
+                    total_overdue_gross = total_overdue_gross
+                        .checked_add(inv.total_gross)
+                        .ok_or(DomainError::ArithmeticOverflow)?;
                     if days_overdue <= 30 {
-                        overdue_1_30 = overdue_1_30.saturating_add(inv.total_gross);
+                        overdue_1_30 = overdue_1_30
+                            .checked_add(inv.total_gross)
+                            .ok_or(DomainError::ArithmeticOverflow)?;
                     } else if days_overdue <= 60 {
-                        overdue_31_60 = overdue_31_60.saturating_add(inv.total_gross);
+                        overdue_31_60 = overdue_31_60
+                            .checked_add(inv.total_gross)
+                            .ok_or(DomainError::ArithmeticOverflow)?;
                     } else {
-                        overdue_61_plus = overdue_61_plus.saturating_add(inv.total_gross);
+                        overdue_61_plus = overdue_61_plus
+                            .checked_add(inv.total_gross)
+                            .ok_or(DomainError::ArithmeticOverflow)?;
                     }
                 } else {
-                    not_due = not_due.saturating_add(inv.total_gross);
+                    not_due = not_due
+                        .checked_add(inv.total_gross)
+                        .ok_or(DomainError::ArithmeticOverflow)?;
                 }
                 open_items.push(OpenReceivableItem {
                     invoice_id: inv.id.clone(),
@@ -1740,7 +1766,7 @@ pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> Re
     // Oldest due date first (most urgent overdue receivables at the top)
     open_items.sort_by_key(|item| (item.due_date, item.invoice_number));
 
-    ReceivablesSummary {
+    Ok(ReceivablesSummary {
         as_of,
         draft_count,
         open_count,
@@ -1757,7 +1783,7 @@ pub fn compute_receivables_summary(invoices: &[Invoice], as_of: NaiveDate) -> Re
             overdue_61_plus: canon_eur(overdue_61_plus),
         },
         open_items,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2147,7 +2173,7 @@ mod tests {
             inv_paid,
         ];
         let as_of = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
-        let summary = compute_receivables_summary(&all, as_of);
+        let summary = compute_receivables_summary(&all, as_of).unwrap();
 
         assert_eq!(summary.open_count, 3);
         assert_eq!(summary.overdue_count, 2);
@@ -2453,11 +2479,24 @@ mod tests {
                 },
             ],
         };
-        let _ = extreme_inv.vat_breakdown();
-        let _ = compute_receivables_summary(&[extreme_inv.clone(), extreme_inv.clone()], today);
+        assert!(matches!(
+            extreme_inv.vat_breakdown(),
+            Err(DomainError::ArithmeticOverflow)
+        ));
+        assert!(matches!(
+            compute_receivables_summary(&[extreme_inv.clone(), extreme_inv.clone()], today),
+            Err(DomainError::ArithmeticOverflow)
+        ));
         assert!(matches!(
             extreme_inv.build_sales_voucher_draft(&HashMap::new(), "2939", "MY"),
             Err(DomainError::ArithmeticOverflow)
         ));
+
+        // Valid per-invoice amounts whose aggregate exceeds MAX_EUR_AMOUNT still sum accurately.
+        let mut large_valid = extreme_inv;
+        large_valid.subtotal_net = dec("900000000000.00");
+        large_valid.total_gross = dec("900000000000.00");
+        let sum = compute_receivables_summary(&[large_valid.clone(), large_valid], today).unwrap();
+        assert_eq!(sum.total_open_gross, dec("1800000000000.00"));
     }
 }

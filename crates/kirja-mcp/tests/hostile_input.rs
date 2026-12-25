@@ -384,3 +384,108 @@ fn inline_receipts_are_checked_for_type_size_and_name() {
     }
     assert!(!fx.dir.path().join("evil.pdf").exists());
 }
+
+#[test]
+fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::Staging);
+
+    let invoice_count = |s: &mut kirja_mcp::McpServer| -> usize {
+        let r = call(s, "list_invoices", json!({}));
+        r["structuredContent"]["invoices"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    let draft_count = |s: &mut kirja_mcp::McpServer| -> usize {
+        let r = call(s, "list_staged_vouchers", json!({}));
+        r["structuredContent"]["staged_vouchers"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+
+    let invoices_before = invoice_count(&mut server);
+    for bad_terms in [i64::MAX, -1, 366] {
+        let r = call(
+            &mut server,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-04-01",
+                "payment_terms_days": bad_terms,
+                "lines": [{
+                    "description": "Palvelu",
+                    "quantity": "1",
+                    "unit_price_net": "100.00",
+                    "vat_rate": "25.5",
+                    "account_code": "3000"
+                }]
+            }),
+        );
+        assert_eq!(r["isError"], true, "terms={bad_terms}: {}", text(&r));
+    }
+    assert_eq!(invoice_count(&mut server), invoices_before);
+
+    // Mixed receipt_paths + inline receipts exceeding the 50 MiB aggregate cap and > 20 count cap.
+    let mut allowed_server = fx.server(Mode::DirectCommit);
+    let drafts_before = draft_count(&mut allowed_server);
+
+    // 20 MiB valid PDF on disk + two 16 MiB inline valid PDFs = 52 MiB > 50 MiB aggregate limit.
+    let mut disk_pdf = b"%PDF-1.4\n".to_vec();
+    disk_pdf.resize(20 * 1024 * 1024, b' ');
+    let disk_path = fx.allowed.join("big.pdf");
+    std::fs::write(&disk_path, &disk_pdf).unwrap();
+
+    let mut inline_pdf = b"%PDF-1.4\n".to_vec();
+    inline_pdf.resize(16 * 1024 * 1024, b' ');
+    let inline_b64 = B64.encode(&inline_pdf);
+
+    let r = call(
+        &mut allowed_server,
+        "create_staged_voucher",
+        json!({
+            "entry_date": "2026-03-01",
+            "description": "Mixed aggregate limit",
+            "lines": [
+                { "account_code": "4000", "side": "debit", "amount": "10.00" },
+                { "account_code": "1910", "side": "credit", "amount": "10.00" }
+            ],
+            "receipt_paths": [disk_path.display().to_string()],
+            "receipts": [
+                { "filename": "a.pdf", "content_base64": inline_b64 },
+                { "filename": "b.pdf", "content_base64": inline_b64 }
+            ]
+        }),
+    );
+    assert_eq!(r["isError"], true, "mixed 52 MiB accepted: {}", text(&r));
+
+    // > 20 receipts mixed across paths and inline must also be rejected.
+    let small_b64 = B64.encode(b"%PDF-1.4\n%%EOF\n");
+    let inline_many: Vec<Value> = (0..11)
+        .map(|i| json!({ "filename": format!("r{i}.pdf"), "content_base64": small_b64 }))
+        .collect();
+    let path_many: Vec<String> = (0..10).map(|_| disk_path.display().to_string()).collect();
+    let r = call(
+        &mut allowed_server,
+        "create_staged_voucher",
+        json!({
+            "entry_date": "2026-03-01",
+            "description": "Mixed count limit",
+            "lines": [
+                { "account_code": "4000", "side": "debit", "amount": "10.00" },
+                { "account_code": "1910", "side": "credit", "amount": "10.00" }
+            ],
+            "receipt_paths": path_many,
+            "receipts": inline_many
+        }),
+    );
+    assert_eq!(
+        r["isError"],
+        true,
+        "21 mixed receipts accepted: {}",
+        text(&r)
+    );
+    assert_eq!(draft_count(&mut allowed_server), drafts_before);
+    assert_integrity(&mut allowed_server);
+}

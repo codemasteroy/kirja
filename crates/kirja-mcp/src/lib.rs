@@ -1993,7 +1993,7 @@ impl McpServer {
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
             "epc_qr_payload": epc_qr_payload,
-            "vat_breakdown": inv.vat_breakdown(),
+            "vat_breakdown": inv.vat_breakdown()?,
             "invoice": inv,
         }))
     }
