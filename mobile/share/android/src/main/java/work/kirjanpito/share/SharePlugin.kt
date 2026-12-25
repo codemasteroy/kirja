@@ -20,20 +20,40 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 @InvokeArg
 class ShareArgs {
     lateinit var paths: Array<String>
 }
 
+@InvokeArg
+class ReadTextArgs {
+    lateinit var path: String
+}
+
+@InvokeArg
+class SuggestDescriptionArgs {
+    lateinit var text: String
+}
+
 @TauriPlugin
 class SharePlugin(private val activity: Activity) : Plugin(activity) {
     private var chosen = false
     private var activeReceiver: BroadcastReceiver? = null
+
+    private companion object {
+        // Lives as long as the process: Tauri keeps this plugin when Android recreates the
+        // activity, for example after a font size change.
+        val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    }
 
     private fun unregisterActiveReceiver() {
         val receiver = activeReceiver ?: return
@@ -48,6 +68,47 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     override fun onDestroy(activity: AppCompatActivity) {
         unregisterActiveReceiver()
         super.onDestroy(activity)
+    }
+
+    @Command
+    fun readText(invoke: Invoke) {
+        val args = invoke.parseArgs(ReadTextArgs::class.java)
+        val file = try {
+            val draftRoot = File(activity.dataDir, "draft").canonicalFile
+            val draftRootPrefix = draftRoot.path.trimEnd(File.separatorChar) + File.separator
+            val candidate = File(args.path).canonicalFile
+            if (!candidate.path.startsWith(draftRootPrefix) || !candidate.isFile) {
+                invoke.reject("invalid draft receipt path")
+                return
+            }
+            candidate
+        } catch (_: Exception) {
+            invoke.reject("invalid draft receipt path")
+            return
+        }
+        val context = activity.applicationContext
+        backgroundExecutor.execute {
+            try {
+                val array = JSArray()
+                for (piece in TextReader.readText(context, file)) {
+                    array.put(piece.toJSObject())
+                }
+                invoke.resolve(JSObject().apply { put("pieces", array) })
+            } catch (e: Throwable) {
+                // Errors too, such as running out of memory: a failed reading must not close the app.
+                invoke.reject(e.message ?: "text recognition failed")
+            }
+        }
+    }
+
+    @Command
+    fun suggestDescription(invoke: Invoke) {
+        val args = invoke.parseArgs(SuggestDescriptionArgs::class.java)
+        val boundedText = args.text.take(4000)
+        backgroundExecutor.execute {
+            val description = DescriptionSuggester.suggest(boundedText)
+            invoke.resolve(JSObject().apply { put("description", description ?: JSONObject.NULL) })
+        }
     }
 
     @Command

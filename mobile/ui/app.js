@@ -72,6 +72,7 @@ const thumbnails = new Map();
 
 /** Field name → the value read from a photo and the receipt it came from. */
 const suggestions = new Map();
+const SUGGESTABLE = ["date", "amount", "description"];
 
 function utcOffsetMinutes() {
   return -new Date().getTimezoneOffset();
@@ -82,27 +83,55 @@ function showSuggestions() {
   for (const [name, { value }] of suggestions) {
     if ($("details").elements.namedItem(name).value !== value) suggestions.delete(name);
   }
-  for (const name of ["date", "amount"]) {
+  for (const name of SUGGESTABLE) {
     $("details").elements.namedItem(name).classList.toggle("suggested", suggestions.has(name));
   }
   $("suggested").hidden = suggestions.size === 0;
 }
 
-/** Fill empty fields from a photo. The photo is already stored, so a failure loses nothing. */
+/**
+ * Photos still to be read. Reading is slow, so it runs behind the other actions, one photo at a
+ * time. A removed or saved photo leaves this set, and whatever is still read from it is dropped.
+ */
+const unread = new Set();
+let reading = Promise.resolve();
+
+const isEmpty = (name) => $("details").elements.namedItem(name).value === "";
+
+function readInBackground(ids) {
+  for (const id of ids) {
+    unread.add(id);
+    reading = reading
+      .then(() => suggestDetails(id))
+      .catch(() => {}) // The photo is already stored, so a failure loses nothing.
+      .finally(() => unread.delete(id));
+  }
+}
+
+/** Fill empty fields from a photo: first the date and total, then the slower description. */
 async function suggestDetails(id) {
-  const empty = (name) => $("details").elements.namedItem(name).value === "";
-  if ($("details-fields").disabled || !["date", "amount"].some(empty)) return;
-  const reading = await invoke("read_draft_receipt", { id, utcOffsetMinutes: utcOffsetMinutes() })
-    .catch(() => ({}));
-  for (const [name, value] of Object.entries(reading)) {
-    // Checked again: the user may have typed something meanwhile.
-    if (!value || !empty(name)) continue;
+  if (!unread.has(id) || !SUGGESTABLE.some(isEmpty)) return;
+  const { date, amount, text } = await invoke("read_draft_receipt", {
+    id, utcOffsetMinutes: utcOffsetMinutes(),
+  });
+  fillEmpty(id, { date, amount });
+  if (!text || !unread.has(id) || !isEmpty("description")) return;
+  fillEmpty(id, { description: await invoke("suggest_description", { text }) });
+}
+
+function fillEmpty(id, values) {
+  // Checked after each wait: the photo may be gone and the user may have typed something.
+  if (!unread.has(id) || $("details-fields").disabled) return;
+  let filled = false;
+  for (const [name, value] of Object.entries(values)) {
+    if (!value || !isEmpty(name)) continue;
     $("details").elements.namedItem(name).value = value;
     suggestions.set(name, { id, value });
+    filled = true;
   }
-  if (suggestions.size === 0) return;
+  if (!filled) return;
   showSuggestions();
-  await storeDetails();
+  storeDetailsInBackground();
 }
 
 /** What was read from a removed photo must not stay for the next one. */
@@ -139,7 +168,9 @@ async function renderReceipts(receipts) {
       if (running || $("confirm").open) return;
       if (!(await confirmDelete(`Poistetaanko ${label.toLowerCase()}?`))) return;
       await run(async () => {
-        await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
+        const left = await invoke("remove_draft_receipt", { id: r.id });
+        unread.delete(r.id);
+        await renderReceipts(left);
         await withdrawSuggestions(r.id);
       }, { wait: true }); // A photo may have started processing behind the dialog.
     });
@@ -191,6 +222,7 @@ function toBase64(blob) {
 async function addFiles(input) {
   const files = [...input.files];
   input.value = ""; // So that the same file can be chosen again.
+  const photos = [];
   // Never drop a receipt because the previous one is still being handled.
   await run(async () => {
     for (const file of files) {
@@ -202,10 +234,12 @@ async function addFiles(input) {
       const content = await toBase64(isPdf ? file : await preparePhoto(file));
       const filename = isPdf ? file.name : "kuitti.jpg";
       const receipts = await invoke("add_draft_receipt", { filename, content });
+      if (!isPdf) photos.push(receipts.at(-1).id);
       await renderReceipts(receipts);
-      if (!isPdf) await suggestDetails(receipts.at(-1).id);
     }
   }, { wait: true });
+  // Only when every file is on the disk: Android may close the app at any time.
+  readInBackground(photos);
 }
 
 function details() {
@@ -259,6 +293,8 @@ async function save() {
   }
   document.activeElement?.blur();
   try {
+    // What is still being read must not end up in the next purchase.
+    unread.clear();
     await invoke("save_package", {
       details: values,
       utcOffsetMinutes: utcOffsetMinutes(),

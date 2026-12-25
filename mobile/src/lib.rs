@@ -103,7 +103,7 @@ fn remove_draft_receipt<R: Runtime>(
     store.draft_receipts()
 }
 
-/// Suggest the total and the date of a photographed receipt.
+/// Suggest the total and date of a photographed receipt.
 #[tauri::command(async)]
 fn read_draft_receipt<R: Runtime>(
     app: AppHandle<R>,
@@ -115,6 +115,17 @@ fn read_draft_receipt<R: Runtime>(
     let path = state.store().draft_file(id)?;
     let pieces = tauri_plugin_kirja_share::read_text(&app, &path)?;
     Ok(reading::read(&pieces, today))
+}
+
+/// Suggest a description from the text of a receipt. Separate from reading the photo, because the
+/// phone's model can take several seconds and many phones have none.
+#[tauri::command(async)]
+fn suggest_description<R: Runtime>(
+    app: AppHandle<R>,
+    text: String,
+) -> Result<Option<String>, String> {
+    let raw = tauri_plugin_kirja_share::suggest_description(&app, &text)?;
+    Ok(raw.as_deref().and_then(reading::sanitize_description))
 }
 
 /// The page gives the UTC offset, since it knows the phone's time zone on every platform.
@@ -234,6 +245,7 @@ fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         draft_receipt_content,
         remove_draft_receipt,
         read_draft_receipt,
+        suggest_description,
         save_package,
         packages,
         share_packages,

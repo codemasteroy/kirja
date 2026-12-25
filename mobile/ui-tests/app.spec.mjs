@@ -36,7 +36,8 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
         return list();
       },
       draft_receipt_content: ({ id }) => state.receipts.find((r) => r.id === id).content,
-      read_draft_receipt: () => window.reading || { date: null, amount: null },
+      read_draft_receipt: () => ({ date: null, amount: null, text: "Kuitti", ...window.reading }),
+      suggest_description: () => window.reading?.description ?? null,
       remove_draft_receipt({ id }) {
         state.receipts = state.receipts.filter((r) => r.id !== id);
         return list();
@@ -203,16 +204,25 @@ test("details that cannot be read are never replaced and hide nothing else", asy
   await expect(page.locator("#packages li")).toHaveCount(2);
 });
 
-test("the total and date of a photo are suggested, not forced", async ({ page }) => {
+test("the total, date and description of a photo are suggested, not forced", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => { window.reading = { date: "2026-12-20", amount: "13,50" }; });
+  await page.evaluate(() => {
+    window.reading = {
+      date: "2026-12-20",
+      amount: "13,50",
+      description: "K-Market — kahvit",
+    };
+  });
   const amount = page.getByLabel("Summa, €");
   const date = page.getByLabel("Kuitin päivä");
+  const description = page.getByLabel("Selite");
   const hint = page.getByText("Luettu kuitista.");
   await amount.fill("9,00");
   await page.locator("#input-camera").setInputFiles(photo);
   await expect(date).toHaveValue("2026-12-20");
   await expect(amount).toHaveValue("9,00");
+  await expect(description).toHaveValue("K-Market — kahvit");
+  await expect(description).toHaveClass(/suggested/);
   await expect(hint).toBeVisible();
 
   // Removing the photo takes back only what was read from it.
@@ -220,19 +230,111 @@ test("the total and date of a photo are suggested, not forced", async ({ page })
   await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
   await expect(date).toHaveValue("");
   await expect(amount).toHaveValue("9,00");
+  await expect(description).toHaveValue("");
+  await expect(description).not.toHaveClass(/suggested/);
   await expect(hint).toBeHidden();
 
   await amount.fill("");
+  await description.fill("Oma selite");
   await page.locator("#input-camera").setInputFiles(photo);
   await expect(amount).toHaveValue("13,50");
   await expect(amount).toHaveClass(/suggested/);
+  await expect(description).toHaveValue("Oma selite");
+  await expect(description).not.toHaveClass(/suggested/);
   await amount.fill("13,55");
   await expect(amount).not.toHaveClass(/suggested/);
   await page.getByRole("button", { name: "Tallenna paketti" }).click();
   await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
   const [{ details }] = await calls(page, "save_package");
-  expect(details).toMatchObject({ date: "2026-12-20", amount: "13,55" });
+  expect(details).toMatchObject({ date: "2026-12-20", amount: "13,55", description: "Oma selite" });
   await expect(hint).toBeHidden();
+});
+
+test("an edited description suggestion becomes the user's own", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    window.reading = { date: null, amount: null, description: "Clas Ohlson" };
+  });
+  const description = page.getByLabel("Selite");
+  const hint = page.getByText("Luettu kuitista.");
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(description).toHaveValue("Clas Ohlson");
+  await expect(description).toHaveClass(/suggested/);
+  await expect(hint).toBeVisible();
+
+  await description.fill("Clas Ohlson — toimistotarvikkeet");
+  await expect(description).not.toHaveClass(/suggested/);
+  await expect(hint).toBeHidden();
+
+  // Removing the photo must not clear the user-edited description.
+  await page.getByRole("button", { name: "Poista kuitti 1" }).click();
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(description).toHaveValue("Clas Ohlson — toimistotarvikkeet");
+});
+
+test("every photo is stored before the first one is read", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.backend.hold = { read_draft_receipt: new Promise(() => {}) }; });
+  await page.locator("#input-files").setInputFiles([photo, photo, photo]);
+  await expect.poll(() => calls(page, "read_draft_receipt")).toHaveLength(1);
+  await expect(page.locator("#receipts li")).toHaveCount(3);
+  const names = await page.evaluate(() => window.backend.calls.map((c) => c.name));
+  expect(names.lastIndexOf("add_draft_receipt")).toBeLessThan(names.indexOf("read_draft_receipt"));
+});
+
+/** Add a photo whose total is read at once and whose description waits for `release`. */
+async function addSlowlyDescribed(page) {
+  await page.evaluate(() => {
+    window.reading = { amount: "13,50", description: "Neste" };
+    window.backend.hold = { suggest_description: new Promise((r) => { window.release = r; }) };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.getByLabel("Summa, €")).toHaveValue("13,50");
+  await expect.poll(() => calls(page, "suggest_description")).toEqual([{ text: "Kuitti" }]);
+}
+
+/** Let the description come and everything after it run. */
+const release = (page) => page.evaluate(async () => {
+  window.release();
+  await new Promise((r) => { setTimeout(r, 100); });
+});
+
+test("a slow description holds back neither the total nor saving", async ({ page }) => {
+  await open(page);
+  await addSlowlyDescribed(page);
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
+  await release(page);
+  // It must not land in the next purchase.
+  await page.getByRole("button", { name: "Uusi kuitti" }).click();
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+});
+
+test("a late description is dropped if its photo was removed or one was typed", async ({ page }) => {
+  await open(page);
+  await addSlowlyDescribed(page);
+  await page.getByLabel("Selite").fill("Oma");
+  await release(page);
+  await expect(page.getByLabel("Selite")).toHaveValue("Oma");
+
+  await page.getByLabel("Selite").fill("");
+  await page.getByLabel("Summa, €").fill("");
+  await page.evaluate(() => { window.backend.calls.length = 0; });
+  await addSlowlyDescribed(page);
+  await page.getByRole("button", { name: "Poista kuitti 2" }).click();
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await release(page);
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+});
+
+test("no description is asked for when the user has typed one", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.reading = { amount: "13,50", description: "Neste" }; });
+  await page.getByLabel("Selite").fill("Oma");
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.getByLabel("Summa, €")).toHaveValue("13,50");
+  expect(await calls(page, "suggest_description")).toEqual([]);
 });
 
 test("a photo that cannot be read is kept", async ({ page }) => {

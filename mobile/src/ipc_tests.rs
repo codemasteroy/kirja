@@ -54,7 +54,10 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     // This computer has no text recognition, so there is nothing to suggest.
     let args = json!({ "id": id, "utcOffsetMinutes": 120 });
     let reading = call(&window, "read_draft_receipt", args).unwrap();
-    assert_eq!(reading, json!({ "date": null, "amount": null }));
+    assert_eq!(reading, json!({ "date": null, "amount": null, "text": "" }));
+    let args = json!({ "text": "K-Market" });
+    let description = call(&window, "suggest_description", args).unwrap();
+    assert_eq!(description, Value::Null);
 
     let details = json!({ "date": "", "amount": "12,5", "description": "Kahvi", "note": "" });
     let args = json!({ "details": details });

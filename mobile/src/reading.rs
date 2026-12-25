@@ -4,16 +4,22 @@
 //! empty field is better than a wrong amount.
 
 use chrono::{Days, NaiveDate};
+use kirja_capture::MAX_DESCRIPTION_CHARS;
 use kirja_core::{format_fi_eur, parse_eur};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use tauri_plugin_kirja_share::TextPiece;
+
+/// Maximum characters of reconstructed receipt text sent to the phone's on-device model.
+const MAX_MODEL_INPUT_CHARS: usize = 2_000;
 
 /// Written the way the page's fields take them.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Reading {
     pub date: Option<String>,
     pub amount: Option<String>,
+    /// The receipt as plain text, from which a description can be suggested.
+    pub text: String,
 }
 
 /// Compared with text in lower case and without the dots of ä and ö, which are often misread.
@@ -57,7 +63,165 @@ pub fn read(pieces: &[TextPiece], today: NaiveDate) -> Reading {
     Reading {
         date: date(&rows, today).map(|d| d.to_string()),
         amount: amount.map(format_fi_eur),
+        text: receipt_text(pieces),
     }
+}
+
+/// Reconstruct unique receipt rows top-to-bottom as plain text for the phone's on-device model,
+/// capped so small local context windows stay fast and bounded.
+fn receipt_text(pieces: &[TextPiece]) -> String {
+    let lines = positioned_lines(pieces);
+    let mut used = vec![false; lines.len()];
+    let mut out = String::new();
+    let mut char_count = 0usize;
+
+    for i in 0..lines.len() {
+        if used[i] {
+            continue;
+        }
+        let mut row = Vec::new();
+        for j in i..lines.len() {
+            if !used[j] && lines[i].is_level_with(&lines[j]) {
+                used[j] = true;
+                row.push(&lines[j]);
+            }
+        }
+        row.sort_by_key(|l| l.x);
+        let row_text = row
+            .into_iter()
+            .map(|l| l.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if row_text.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            if char_count + 1 >= MAX_MODEL_INPUT_CHARS {
+                break;
+            }
+            out.push('\n');
+            char_count += 1;
+        }
+        let remaining = MAX_MODEL_INPUT_CHARS.saturating_sub(char_count);
+        if remaining == 0 {
+            break;
+        }
+        for ch in row_text.chars().take(remaining) {
+            out.push(ch);
+            char_count += 1;
+        }
+        if char_count >= MAX_MODEL_INPUT_CHARS {
+            break;
+        }
+    }
+    out
+}
+
+/// Normalize a free-text description suggested by an on-device model: single line, no control or
+/// bidirectional override characters, no uncertain sentinel replies, and at most
+/// `MAX_DESCRIPTION_CHARS` (200) characters per `docs/CAPTURE_FORMAT.md`.
+pub fn sanitize_description(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+                    | '\u{FEFF}'
+            )
+        })
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = collapsed.as_str();
+
+    // Strip wrapping quotes/backticks and common label prefixes the model may echo.
+    loop {
+        let before = text;
+        text = strip_wrapping_quotes(text).trim();
+        for prefix in ["selite:", "kuvaus:", "description:", "ehdotus:"] {
+            if let Some(rest) = strip_ascii_prefix_ignore_case(text, prefix) {
+                text = rest.trim();
+                break;
+            }
+        }
+        if text == before {
+            break;
+        }
+    }
+
+    if is_uncertain_sentinel(text) {
+        return None;
+    }
+
+    let truncated: String = text.chars().take(MAX_DESCRIPTION_CHARS).collect();
+    let final_text = truncated
+        .trim()
+        .trim_end_matches(['—', '–', '-', ':'])
+        .trim();
+    if final_text.is_empty()
+        || !final_text.chars().any(char::is_alphanumeric)
+        || is_uncertain_sentinel(final_text)
+    {
+        return None;
+    }
+    Some(final_text.to_string())
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    let prefix_bytes = prefix.as_bytes();
+    if bytes.len() >= prefix_bytes.len()
+        && bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+    {
+        Some(&s[prefix_bytes.len()..])
+    } else {
+        None
+    }
+}
+
+fn strip_wrapping_quotes(s: &str) -> &str {
+    for (open, close) in [
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+        ('«', '»'),
+        ('\u{201C}', '\u{201D}'),
+    ] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
+            return inner;
+        }
+    }
+    s
+}
+
+fn is_uncertain_sentinel(s: &str) -> bool {
+    matches!(
+        s.trim_end_matches('.').to_lowercase().as_str(),
+        "" | "none"
+            | "null"
+            | "nil"
+            | "n/a"
+            | "unknown"
+            | "uncertain"
+            | "empty"
+            | "ei tiedossa"
+            | "tuntematon"
+            | "epävarma"
+            | "ei saatavilla"
+            | "tyhjä"
+    )
 }
 
 /// A piece of text as a line, with the slope of the receipt at that place.
@@ -88,10 +252,7 @@ impl Line<'_> {
     }
 }
 
-/// For each piece, the text of the whole row of the receipt it is on, from top to bottom. A
-/// label is often far from its amount and found separately. A photo taken at an angle makes
-/// the rows slope, and differently at the top and at the bottom.
-fn rows(pieces: &[TextPiece]) -> Vec<String> {
+fn positioned_lines(pieces: &[TextPiece]) -> Vec<Line<'_>> {
     let mut lines: Vec<Line> = pieces
         .iter()
         .map(|p| {
@@ -121,6 +282,14 @@ fn rows(pieces: &[TextPiece]) -> Vec<String> {
         let nearest = slopes.iter().min_by_key(|(y, _, _)| (y - line.y).abs());
         (line.dx, line.dy) = nearest.map_or((1, 0), |(_, dx, dy)| (*dx, *dy));
     }
+    lines
+}
+
+/// For each piece, the text of the whole row of the receipt it is on, from top to bottom. A
+/// label is often far from its amount and found separately. A photo taken at an angle makes
+/// the rows slope, and differently at the top and at the bottom.
+fn rows(pieces: &[TextPiece]) -> Vec<String> {
+    let lines = positioned_lines(pieces);
 
     lines
         .iter()
@@ -382,5 +551,78 @@ mod tests {
             piece("ä,00 ,12 1,2", i32::MAX, i32::MIN, i32::MIN, i32::MAX),
         ];
         read(&odd, NaiveDate::MAX);
+    }
+
+    #[test]
+    fn receipt_text_deduplicates_tilted_rows_and_caps_length() {
+        let tilted = |text, x: i32, row: i32, end: i32| {
+            piece(text, x, row * 45 + x / 10, end, row * 45 + end / 10)
+        };
+        let pieces = [
+            tilted("K-Market Esimerkki", 0, 0, 1000),
+            tilted("Kahvi", 0, 1, 150),
+            tilted("3,50", 900, 1, 1000),
+            tilted("YHTEENSÄ", 0, 2, 200),
+            tilted("13,50", 900, 2, 1000),
+        ];
+        assert_eq!(
+            receipt_text(&pieces),
+            "K-Market Esimerkki\nKahvi 3,50\nYHTEENSÄ 13,50"
+        );
+        assert_eq!(receipt_text(&[]), "");
+
+        // Multibyte UTF-8 rows are capped safely on character boundaries.
+        let long_row = "Ääkköset € ".repeat(300);
+        let capped = receipt_text(&[piece(&long_row, 0, 0, 1000, 0)]);
+        assert_eq!(capped.chars().count(), MAX_MODEL_INPUT_CHARS);
+    }
+
+    #[test]
+    fn sanitize_description_normalizes_and_bounds_model_output() {
+        assert_eq!(
+            sanitize_description("  K-Market — kahvit \n\t ja pulla  ").as_deref(),
+            Some("K-Market — kahvit ja pulla")
+        );
+        assert_eq!(
+            sanitize_description("Selite: \"Clas Ohlson — toimistotarvikkeet\"").as_deref(),
+            Some("Clas Ohlson — toimistotarvikkeet")
+        );
+        assert_eq!(
+            sanitize_description("Neste\u{202E}\u{200F}\x07 — polttoaine\u{2028}95E10").as_deref(),
+            Some("Neste — polttoaine 95E10")
+        );
+
+        // Uncertain / empty / punctuation-only replies become None.
+        for bad in [
+            "",
+            "   \n\t ",
+            "null",
+            "None",
+            "N/A",
+            "Ei tiedossa.",
+            "Tuntematon",
+            "—",
+            "\"\"",
+            "Selite: ",
+            "???",
+        ] {
+            assert_eq!(sanitize_description(bad), None, "{bad}");
+        }
+
+        // Enforces the 200-char .kuitti limit safely with multibyte UTF-8.
+        let long = "Ä".repeat(250);
+        let sanitized = sanitize_description(&long).unwrap();
+        assert_eq!(sanitized.chars().count(), MAX_DESCRIPTION_CHARS);
+
+        // Multibyte characters whose lowercase form is ASCII must never panic on prefix checks.
+        assert_eq!(
+            sanitize_description("\u{212A}uvaus: äö").as_deref(),
+            Some("\u{212A}uvaus: äö")
+        );
+
+        // Trailing separator left by truncation is cleaned up.
+        let with_dash = format!("{} — loppu", "A".repeat(MAX_DESCRIPTION_CHARS - 2));
+        let sanitized = sanitize_description(&with_dash).unwrap();
+        assert_eq!(sanitized, "A".repeat(MAX_DESCRIPTION_CHARS - 2));
     }
 }
