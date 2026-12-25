@@ -1069,6 +1069,7 @@ function applySnapshot(data, opts = {}) {
   }
   const quickOpenBtn = $("btn-quick-open");
   if (quickOpenBtn) quickOpenBtn.classList.add("hidden");
+  updatePendingCapturesBanner();
 
   // Populate fiscal year selector in top bar
   const fySelect = $("fy-select");
@@ -2361,10 +2362,22 @@ $("btn-refresh-drafts").addEventListener("click", async () => {
     showToast(String(err), true);
   }
 });
-async function importCapturePaths(paths, { ledgerPath = null, switchToDrafts = false } = {}) {
+// `notify` receives the result message, so that a caller can combine several into one toast.
+// With `keepFailed`, packages that were not imported stay in the banner for another try.
+async function importCapturePaths(
+  paths,
+  { ledgerPath = null, switchToDrafts = false, keepFailed = false, notify = showToast } = {}
+) {
   const targetLedger = ledgerPath || (snapshot && snapshot.file_path);
   if (!targetLedger || !paths.length) return;
-  const res = await invoke("import_captures", { ledgerPath: targetLedger, paths });
+  let res;
+  try {
+    res = await invoke("import_captures", { ledgerPath: targetLedger, paths });
+  } catch (err) {
+    if (keepFailed) keepUnimportedCaptures(paths);
+    throw err;
+  }
+  if (keepFailed) keepUnimportedCaptures(res.failures.map((f) => f.path));
   const parts = [];
   if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
   if (res.other_fiscal_years.length) {
@@ -2398,7 +2411,7 @@ async function importCapturePaths(paths, { ledgerPath = null, switchToDrafts = f
   if (switchedAway && parts.length) {
     parts.push(`(Kohdekirjanpito: ${fileBasename(targetLedger)}.)`);
   }
-  showToast(parts.join(" "), res.failures.length > 0 || refreshFailed);
+  notify(parts.join(" "), res.failures.length > 0 || refreshFailed);
 }
 
 $("btn-import-captures").addEventListener("click", async () => {
@@ -2882,11 +2895,11 @@ function resetLedgerInput() {
   $("v-ref").value = "";
 }
 
-async function switchLedger(path, { flushCaptures = true } = {}) {
+async function switchLedger(path, { flushCaptures = true, notify = showToast } = {}) {
   // Already open: keep whatever the user is typing
   if (snapshot && snapshot.file_path === path) {
     if (flushCaptures && pendingCapturePaths.length) {
-      await flushPendingCaptures(path);
+      await flushPendingCaptures(path, { notify });
     }
     return true;
   }
@@ -2903,47 +2916,124 @@ async function switchLedger(path, { flushCaptures = true } = {}) {
   resetLedgerInput();
   applySnapshot(snap);
   if (flushCaptures && pendingCapturePaths.length) {
-    await flushPendingCaptures(snap.file_path);
+    await flushPendingCaptures(snap.file_path, { notify });
   } else if (flushCaptures) {
-    showToast(`Avattiin '${fileBasename(path)}'.`);
+    notify(`Avattiin '${fileBasename(path)}'.`);
   }
   return true;
 }
 
-// Receipt packages opened from the OS before any ledger was open
+// Receipt packages opened from the OS before any ledger was open. The next ledger gets them.
 let pendingCapturePaths = [];
+// Receipt packages that were not imported into the open ledger. Only the user can try again,
+// because the next ledger opened is not necessarily the right one.
+let unimportedCapturePaths = [];
+
+function keepUnimportedCaptures(paths) {
+  for (const p of paths) {
+    if (!unimportedCapturePaths.includes(p)) unimportedCapturePaths.push(p);
+  }
+  updatePendingCapturesBanner();
+}
 
 function updatePendingCapturesBanner() {
   const banner = $("pending-captures-banner");
   const text = $("pending-captures-text");
   if (!banner || !text) return;
-  if (!pendingCapturePaths.length || snapshot) {
+  const paths = snapshot ? unimportedCapturePaths : pendingCapturePaths;
+  if (!paths.length) {
     banner.classList.add("hidden");
     return;
   }
-  const n = pendingCapturePaths.length;
-  text.textContent =
-    n === 1
-      ? `Kuittipaketti '${fileBasename(pendingCapturePaths[0])}' odottaa tuontia. Avaa kirjanpito tuodaksesi sen luonnokseksi.`
-      : `${n} kuittipakettia odottaa tuontia. Avaa kirjanpito tuodaksesi ne luonnoksiksi.`;
+  const n = paths.length;
+  if (snapshot) {
+    text.textContent =
+      n === 1
+        ? `Kuittipakettia '${fileBasename(paths[0])}' ei ole tuotu.`
+        : `${n} kuittipakettia on tuomatta.`;
+    $("btn-pending-captures-open").textContent = `Tuo kirjanpitoon '${fileBasename(snapshot.file_path)}'`;
+  } else {
+    text.textContent =
+      n === 1
+        ? `Kuittipaketti '${fileBasename(paths[0])}' odottaa tuontia. Avaa kirjanpito tuodaksesi sen luonnokseksi.`
+        : `${n} kuittipakettia odottaa tuontia. Avaa kirjanpito tuodaksesi ne luonnoksiksi.`;
+    $("btn-pending-captures-open").textContent = "Avaa .kirja…";
+  }
   banner.classList.remove("hidden");
 }
 
-async function flushPendingCaptures(ledgerPath = null) {
-  const targetLedger = ledgerPath || (snapshot && snapshot.file_path);
-  if (!targetLedger || !pendingCapturePaths.length) {
-    updatePendingCapturesBanner();
-    return;
-  }
+async function flushPendingCaptures(ledgerPath, { switchToDrafts = true, notify = showToast } = {}) {
   const paths = pendingCapturePaths;
   pendingCapturePaths = [];
   updatePendingCapturesBanner();
   try {
-    await importCapturePaths(paths, { ledgerPath: targetLedger, switchToDrafts: true });
+    await importCapturePaths(paths, { ledgerPath, switchToDrafts, keepFailed: true, notify });
   } catch (err) {
-    showToast(String(err), true);
+    notify(String(err), true);
   }
 }
+
+async function takeOpenRequests() {
+  const requests = [];
+  let req;
+  while ((req = await invoke("take_pending_open_request"))) {
+    requests.push({ ledger: req.ledger, captures: Array.isArray(req.captures) ? req.captures : [] });
+  }
+  return requests;
+}
+
+// A ledger, and the receipt packages opened in the same request, which belong to that ledger
+async function openRequestedLedger({ ledger, captures }, notify) {
+  let opened = false;
+  try {
+    opened = await switchLedger(ledger, { flushCaptures: captures.length === 0, notify });
+    if (!opened && captures.length) {
+      notify(
+        captures.length === 1
+          ? `Kirjanpidon '${fileBasename(ledger)}' avaus peruttiin — kuittipakettia '${fileBasename(captures[0])}' ei tuotu.`
+          : `Kirjanpidon '${fileBasename(ledger)}' avaus peruttiin — ${captures.length} kuittipakettia ei tuotu.`,
+        true
+      );
+    }
+  } catch (err) {
+    notify(`${err}${captures.length ? " Kuittipaketteja ei tuotu." : ""}`, true);
+  }
+  if (!captures.length) return;
+  if (opened) {
+    pendingCapturePaths = [...new Set([...pendingCapturePaths, ...captures])];
+    await flushPendingCaptures(ledger, { notify });
+  } else if (snapshot) {
+    keepUnimportedCaptures(captures);
+  } else {
+    pendingCapturePaths = [...new Set([...pendingCapturePaths, ...captures])];
+    updatePendingCapturesBanner();
+  }
+}
+
+// Receipt packages opened without a ledger. Windows starts one process per selected file, so
+// they may have been selected together with a ledger other than the open one: ask first.
+async function importRequestedCaptures(captures, notify) {
+  const ledgerPath = snapshot.file_path;
+  const what =
+    captures.length === 1
+      ? `kuittipaketti '${fileBasename(captures[0])}'`
+      : `${captures.length} kuittipakettia`;
+  try {
+    const ok = await invoke("ask_confirm", {
+      title: "Tuo kuittipaketteja",
+      message: `Tuodaanko ${what} luonnoksiksi kirjanpitoon '${fileBasename(ledgerPath)}'?`,
+      confirmLabel: "Tuo",
+    });
+    if (!ok) return keepUnimportedCaptures(captures);
+    await importCapturePaths(captures, { ledgerPath, switchToDrafts: true, keepFailed: true, notify });
+  } catch (err) {
+    keepUnimportedCaptures(captures);
+    notify(String(err), true);
+  }
+}
+
+// Files selected together can arrive as separate requests within this time
+const OS_OPEN_SETTLE_MS = 400;
 
 // Ledgers and receipt packages double-clicked in the file manager, or opened with "Open with"
 let osOpenInFlight = false;
@@ -2955,70 +3045,34 @@ async function openRequestedFiles() {
     return;
   }
   osOpenInFlight = true;
+  // One toast for everything: a later success must not replace an earlier failure
+  const notices = [];
+  const notify = (message, isError = false) => notices.push({ message, isError });
   try {
     do {
       osOpenRerun = false;
-      let req;
-      while ((req = await invoke("take_pending_open_request"))) {
-        const captures = Array.isArray(req.captures) ? req.captures : [];
-        if (req.ledger) {
-          let opened = false;
-          let failed = false;
-          try {
-            opened = await switchLedger(req.ledger, { flushCaptures: captures.length === 0 });
-          } catch (err) {
-            failed = true;
-            const suffix = captures.length ? " Kuittipaketteja ei tuotu." : "";
-            showToast(`${err}${suffix}`, true);
-          }
-          if (!opened) {
-            if (!failed && captures.length) {
-              showToast(
-                captures.length === 1
-                  ? `Kirjanpidon '${fileBasename(req.ledger)}' avaus peruttiin — kuittipakettia '${fileBasename(captures[0])}' ei tuotu.`
-                  : `Kirjanpidon '${fileBasename(req.ledger)}' avaus peruttiin — ${captures.length} kuittipakettia ei tuotu.`,
-                true
-              );
-            }
-            continue;
-          }
-          if (captures.length) {
-            const batch = [...pendingCapturePaths];
-            pendingCapturePaths = [];
-            updatePendingCapturesBanner();
-            for (const p of captures) {
-              if (!batch.includes(p)) batch.push(p);
-            }
-            try {
-              await importCapturePaths(batch, {
-                ledgerPath: req.ledger,
-                switchToDrafts: true,
-              });
-            } catch (err) {
-              showToast(String(err), true);
-            }
-          }
-        } else if (captures.length) {
-          if (snapshot) {
-            try {
-              await importCapturePaths(captures, {
-                ledgerPath: snapshot.file_path,
-                switchToDrafts: true,
-              });
-            } catch (err) {
-              showToast(String(err), true);
-            }
-          } else {
-            for (const p of captures) {
-              if (!pendingCapturePaths.includes(p)) pendingCapturePaths.push(p);
-            }
-            updatePendingCapturesBanner();
-          }
-        }
+      const requests = await takeOpenRequests();
+      if (requests.some((r) => !r.ledger)) {
+        await new Promise((resolve) => setTimeout(resolve, OS_OPEN_SETTLE_MS));
+        requests.push(...(await takeOpenRequests()));
       }
+      const loose = [...new Set(requests.filter((r) => !r.ledger).flatMap((r) => r.captures))];
+      // With no ledger open, they wait for the first one, which may be in these same requests
+      const waiting = !snapshot;
+      if (waiting && loose.length) {
+        pendingCapturePaths = [...new Set([...pendingCapturePaths, ...loose])];
+        updatePendingCapturesBanner();
+      }
+      for (const req of requests.filter((r) => r.ledger)) {
+        await openRequestedLedger(req, notify);
+      }
+      if (!waiting && loose.length) await importRequestedCaptures(loose, notify);
     } while (osOpenRerun);
   } finally {
     osOpenInFlight = false;
+    if (notices.length) {
+      showToast(notices.map((n) => n.message).join(" "), notices.some((n) => n.isError));
+    }
   }
 }
 
@@ -3029,9 +3083,24 @@ async function initOsFileOpen() {
   await openRequestedFiles();
 }
 
-$("btn-pending-captures-open")?.addEventListener("click", openLedgerDialog);
+$("btn-pending-captures-open")?.addEventListener("click", async () => {
+  if (!snapshot) return openLedgerDialog();
+  const paths = unimportedCapturePaths;
+  unimportedCapturePaths = [];
+  updatePendingCapturesBanner();
+  try {
+    await importCapturePaths(paths, {
+      ledgerPath: snapshot.file_path,
+      switchToDrafts: true,
+      keepFailed: true,
+    });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 $("btn-pending-captures-dismiss")?.addEventListener("click", () => {
   pendingCapturePaths = [];
+  unimportedCapturePaths = [];
   updatePendingCapturesBanner();
 });
 
@@ -4073,10 +4142,15 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     const parts = [`${res.vouchers_committed} kirjattu`];
     if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
     if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
+    const done = `Tappio-tuonti valmis: ${parts.join(", ")}.`;
     if (pendingCapturePaths.length) {
-      await flushPendingCaptures(snap.file_path);
+      // Stay on this view, which shows the report of what was skipped
+      await flushPendingCaptures(snap.file_path, {
+        switchToDrafts: false,
+        notify: (message, isError) => showToast(`${done} ${message}`, isError),
+      });
     } else {
-      showToast(`Tappio-tuonti valmis: ${parts.join(", ")}.`);
+      showToast(done);
     }
   } catch (err) {
     showToast(String(err), true);

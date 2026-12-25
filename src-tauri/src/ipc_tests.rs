@@ -707,6 +707,8 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     let res = h.ok("import_captures", body.clone());
     assert_eq!(res["imported"], 1, "{res}");
     assert_eq!(res["failures"][0]["filename"], "b.kuitti");
+    // The UI tries again with the same path.
+    assert_eq!(res["failures"][0]["path"], json!(wrong_year));
     assert!(res["failures"][0]["error"]
         .as_str()
         .unwrap()

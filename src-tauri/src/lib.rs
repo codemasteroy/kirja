@@ -1315,6 +1315,8 @@ fn attach_staged_receipt_file(
 
 #[derive(Debug, Serialize)]
 pub struct CaptureImportFailure {
+    /// The path as the UI sent it, so that it can offer to try again.
+    pub path: String,
     pub filename: String,
     pub error: String,
 }
@@ -1377,6 +1379,7 @@ fn import_captures(
             }
             Ok(CaptureImportOutcome::AlreadyImported { .. }) => summary.already_imported += 1,
             Err(error) => summary.failures.push(CaptureImportFailure {
+                path: path.clone(),
                 filename: Path::new(path)
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -3274,18 +3277,21 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        // Hand files opened on Windows/Linux while kirja is already running to this instance.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let cwd_path = PathBuf::from(&cwd);
-            let paths = argv
-                .into_iter()
-                .skip(1)
-                .map(|arg| arg_to_path_in(arg.into(), Some(&cwd_path)));
-            if !queue_os_open(app, paths) {
-                focus_main_window(app);
-            }
-        }))
+    let builder = tauri::Builder::default();
+    // Hand files opened on Windows/Linux while kirja is already running to this instance.
+    // Never on macOS, see Cargo.toml.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        let cwd_path = PathBuf::from(&cwd);
+        let paths = argv
+            .into_iter()
+            .skip(1)
+            .map(|arg| arg_to_path_in(arg.into(), Some(&cwd_path)));
+        if !queue_os_open(app, paths) {
+            focus_main_window(app);
+        }
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(command_handler())

@@ -141,7 +141,7 @@ async function renderReceipts(receipts) {
       await run(async () => {
         await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
         await withdrawSuggestions(r.id);
-      });
+      }, { wait: true }); // A photo may have started processing behind the dialog.
     });
     items.push(el("li", {}, preview, remove));
   }
@@ -315,7 +315,7 @@ async function loadPackages() {
       await run(async () => {
         await invoke("delete_package", { id: p.id });
         await loadPackages();
-      });
+      }, { wait: true });
     });
     return el("li", {}, head, meta, el("div", { className: "add" }, shareButton, deleteButton));
   }));

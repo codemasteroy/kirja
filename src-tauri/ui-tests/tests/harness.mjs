@@ -37,6 +37,8 @@ function installFakeTauri({ snapshot, opts }) {
   }
   const state = {
     snapshot,
+    // Like the backend, commands on the active ledger fail until one is open.
+    active: false,
     calls: [],
     pendingRequests: initialRequests,
     listeners: new Map(),
@@ -47,42 +49,52 @@ function installFakeTauri({ snapshot, opts }) {
     nextNumber: Math.max(0, ...snapshot.vouchers.map((v) => v.voucher_number)) + 1,
   };
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
+  const requireActive = () => {
+    if (!state.active) {
+      throw "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.";
+    }
+  };
   const handlers = {
     take_pending_open_request: () => state.pendingRequests.shift() ?? null,
     open_ledger: ({ path }) => {
+      if (state.failOpen) throw state.failOpen;
+      state.active = true;
       if (path && state.snapshotsByPath?.[path]) {
         state.snapshot = clone(state.snapshotsByPath[path]);
       }
       return clone(state.snapshot);
     },
     get_ledger_snapshot: () => {
+      requireActive();
       if (state.failRefresh) throw state.failRefresh;
       return clone(state.snapshot);
     },
     select_fiscal_year: () => clone(state.snapshot),
     preview_tlk_file: () => clone(opts.tlkPlan),
     // Like the backend: a repeated import must send back the `repeat` it was asked to confirm.
-    commit_tlk_review: ({ req }) =>
-      req.repeat_approval
-        ? {
-            repeat: null,
-            summary: {
-              target_path: state.snapshot.file_path,
-              title: "Demo",
-              vouchers_committed: req.items.length,
-              vouchers_staged: 0,
-              documents_skipped: 0,
-            },
-          }
-        : {
-            summary: null,
-            repeat: {
-              target_path: state.snapshot.file_path,
-              tlk_sha256: "ab12",
-              ledger_state: "cd34",
-              earlier_imports: 3,
-            },
-          },
+    // A target file becomes the active ledger; without one, a ledger must be open.
+    commit_tlk_review: ({ req }) => {
+      if (!req.target_kirja_path) requireActive();
+      const target_path = req.target_kirja_path ?? state.snapshot.file_path;
+      if (!req.repeat_approval) {
+        return {
+          summary: null,
+          repeat: { target_path, tlk_sha256: "ab12", ledger_state: "cd34", earlier_imports: 3 },
+        };
+      }
+      state.snapshot.file_path = target_path;
+      state.active = true;
+      return {
+        repeat: null,
+        summary: {
+          target_path,
+          title: "Demo",
+          vouchers_committed: req.items.length,
+          vouchers_staged: 0,
+          documents_skipped: opts.tlkSkipped ?? 0,
+        },
+      };
+    },
     start_new_fiscal_year: ({ req }) => {
       // Like the backend: only a result other than zero needs an account.
       if (opts.previousResult && req.carry_forward_from_fy_id && !req.retained_earnings_account) {
@@ -124,11 +136,24 @@ function installFakeTauri({ snapshot, opts }) {
       if (state.onPickOpenFiles) await state.onPickOpenFiles();
       return clone(opts.pickedFiles ?? []);
     },
-    import_captures: ({ ledgerPath }) => {
+    // `state.captureErrors` maps a path to the error its import gives.
+    import_captures: ({ ledgerPath, paths }) => {
+      requireActive();
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui kesken tuonnin. Kuittipaketteja ei tuotu, yritä uudelleen.";
       }
       if (state.afterImportCaptures) state.afterImportCaptures();
+      if (state.captureErrors) {
+        const failures = paths
+          .filter((p) => state.captureErrors[p])
+          .map((p) => ({ path: p, filename: p.split("/").pop(), error: state.captureErrors[p] }));
+        return {
+          imported: paths.length - failures.length,
+          already_imported: 0,
+          other_fiscal_years: [],
+          failures,
+        };
+      }
       return clone(opts.captureImport);
     },
     // "pending" leaves the question open.

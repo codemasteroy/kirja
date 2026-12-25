@@ -273,6 +273,23 @@ test("a receipt is removed only after confirming", async ({ page }) => {
   await expect(page.locator("#receipts li")).toHaveCount(0);
 });
 
+test("a confirmed delete waits for a photo that started processing meanwhile", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-camera").setInputFiles(photo);
+  await page.getByRole("button", { name: "Poista kuitti 1" }).click();
+  await page.evaluate(() => {
+    window.backend.hold = { add_draft_receipt: new Promise((r) => { window.release = r; }) };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect.poll(() => calls(page, "add_draft_receipt")).toHaveLength(2);
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm")).toBeHidden();
+  expect(await calls(page, "remove_draft_receipt")).toHaveLength(0);
+  await page.evaluate(() => window.release());
+  await expect.poll(() => calls(page, "remove_draft_receipt")).toEqual([{ id: 1 }]);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+});
+
 test("sharing all sends only the packages not shared yet", async ({ page }) => {
   await open(page, { packages: [pkg("a"), pkg("b", { shared: true }), pkg("c")] });
   await page.getByRole("button", { name: /^Paketit/ }).click();

@@ -23,12 +23,16 @@ kirja-reports.workspace = true
 kirja-mcp.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
-tauri-plugin-single-instance.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
 ureq.workspace = true
+
+# Not on macOS: its backend trusts any listener on a fixed path in /tmp, so another local user
+# could keep kirja from starting. macOS hands opened files to the running app by itself.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
