@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.5] - 2026-12-25
+
+### Fixed
+- **Opening `.kuitti` Receipt Packages from the File Manager:** Double-clicking `.kuitti` files, choosing **Open with → kirja**, or passing `.kuitti` paths on the command line now imports them as drafts in `Luonnokset (F8)` when a ledger is open, or queues them with a prompt to open a ledger when none is open yet. On Windows and Linux, opening files while `kirja` is already running hands them to the running window instead of spawning a second instance (#103).
+- **Document Icon for `.kuitti` Files:** Added a kirja receipt document icon (`icons/kuitti/`) and registered `.kuitti` (`work.kirjanpito.receipt-package`, `application/x-kirja-kuitti`) across macOS, Windows (NSIS and MSI), and Linux (`.deb`) installers (#104).
+- **About Dialog Update Checker Layout:** Aligned the update status text vertically with the **Tarkista nyt** button, removed the duplicate top border under the header, and framed the update checker section with clearer spacing before **Julkaisutiedot** (#105).
+- **Mobile Delete Confirmation Dialog Contrast & Focus:** Confirmation prompts in Kirja Kuitti now open before entering the busy state so **Peruuta** and **Poista** render at full opacity, focus the dialog instead of triggering an unprompted focus ring on **Peruuta**, and add a darker backdrop and elevation shadow in dark mode (#106).
+
 ## [0.14.4] - 2026-12-25
 
 ### Fixed

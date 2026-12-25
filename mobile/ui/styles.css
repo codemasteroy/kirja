@@ -30,6 +30,9 @@
   --warn: #9a3412;
   --warn-bg: #fffaeb;
   --money-rule: #dd9f98;
+  --dialog-border: #cfdae4;
+  --dialog-backdrop: rgba(16, 36, 58, 0.48);
+  --dialog-shadow: 0 12px 32px rgba(16, 36, 58, 0.22);
   --radius: 5px;
   --tabs: 56px;
 }
@@ -50,6 +53,9 @@
     --warn: #fbbf24;
     --warn-bg: rgba(245, 158, 11, 0.14);
     --money-rule: #7d4a47;
+    --dialog-border: #3a4b63;
+    --dialog-backdrop: rgba(0, 0, 0, 0.68);
+    --dialog-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
   }
 }
 
@@ -209,10 +215,12 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 dialog {
   width: min(400px, calc(100vw - 40px));
   padding: 20px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--dialog-border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
+  box-shadow: var(--dialog-shadow);
 }
-dialog::backdrop { background: rgba(16, 36, 58, 0.48); }
+dialog:focus { outline: none; }
+dialog::backdrop { background: var(--dialog-backdrop); }
 dialog p { margin: 0 0 20px; }

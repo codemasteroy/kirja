@@ -5,7 +5,7 @@ These add to the root [AGENTS.md](../AGENTS.md).
 ## Backend (`src/lib.rs`)
 
 - Keep commands thin. Parsing, validation, VAT math and storage belong in the library crates.
-- A command that reads or writes a file MUST check the path with `require_approved_read_path` or `require_approved_write_path`. A path is approved only through the native file dialog or the OS opening a `.kirja` file.
+- A command that reads or writes a file MUST check the path with `require_approved_read_path` or `require_approved_write_path`. A path is approved only through the native file dialog or the OS opening a `.kirja` or `.kuitti` file.
 - A new command needs a test in `src/ipc_tests.rs`. That file also checks that every `invoke` in `ui/app.js` names a registered command with all its required arguments.
 
 ## Frontend (`ui/`)

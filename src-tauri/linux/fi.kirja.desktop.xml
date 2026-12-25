@@ -7,4 +7,13 @@
     <sub-class-of type="application/vnd.sqlite3"/>
     <glob pattern="*.kirja"/>
   </mime-type>
+  <mime-type type="application/x-kirja-kuitti">
+    <comment>kirja receipt package</comment>
+    <comment xml:lang="fi">Kirjan kuittipaketti</comment>
+    <icon name="application-x-kirja-kuitti"/>
+    <magic priority="50">
+      <match value="KIRJACAP" type="string" offset="0"/>
+    </magic>
+    <glob pattern="*.kuitti"/>
+  </mime-type>
 </mime-info>

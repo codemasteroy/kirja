@@ -29,12 +29,18 @@ function installFakeTauri({ snapshot, opts }) {
     snapshot,
     calls: [],
     pendingOpen: opts.openLedger === false ? [] : [snapshot.file_path],
+    pendingCaptures: [...(opts.pendingCaptures ?? [])],
+    listeners: new Map(),
+    emit: (event, payload) => {
+      for (const fn of state.listeners.get(event) ?? []) fn({ event, payload });
+    },
     confirm: opts.confirm ?? true,
     nextNumber: Math.max(0, ...snapshot.vouchers.map((v) => v.voucher_number)) + 1,
   };
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const handlers = {
     take_pending_open_path: () => state.pendingOpen.shift() ?? null,
+    take_pending_open_captures: () => state.pendingCaptures.splice(0),
     open_ledger: () => clone(state.snapshot),
     get_ledger_snapshot: () => {
       if (state.failRefresh) throw state.failRefresh;
@@ -100,6 +106,7 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    pick_open_file: () => clone(opts.pickedFile ?? null),
     pick_open_files: () => clone(opts.pickedFiles ?? []),
     import_captures: () => clone(opts.captureImport),
     // "pending" leaves the question open.
@@ -149,7 +156,18 @@ function installFakeTauri({ snapshot, opts }) {
       },
       convertFileSrc: (p, protocol) => `${protocol}://localhost/${p}`,
     },
-    event: { listen: async () => () => {} },
+    event: {
+      listen: async (event, handler) => {
+        if (!state.listeners.has(event)) state.listeners.set(event, []);
+        state.listeners.get(event).push(handler);
+        return () => {
+          const list = state.listeners.get(event);
+          if (!list) return;
+          const idx = list.indexOf(handler);
+          if (idx >= 0) list.splice(idx, 1);
+        };
+      },
+    },
   };
 }
 

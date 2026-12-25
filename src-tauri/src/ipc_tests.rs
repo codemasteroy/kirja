@@ -10,7 +10,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_K
 use tauri::webview::InvokeRequest;
 use tauri::{Manager, WebviewWindow};
 
-use super::{approve_read_path, approve_write_path, command_handler, AppState};
+use super::{approve_read_path, approve_write_path, command_handler, queue_os_open, AppState};
 
 const APP_JS: &str = include_str!("../ui/app.js");
 
@@ -961,10 +961,83 @@ fn commands_without_an_open_ledger_fail_cleanly() {
         assert!(!e.is_empty(), "{cmd}: empty error");
     }
     assert!(h.ok("take_pending_open_path", json!({})).is_null());
+    assert_eq!(h.ok("take_pending_open_captures", json!({})), json!([]));
     assert_eq!(
         h.ok("get_app_info", json!({}))["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn os_opened_captures_are_queued_approved_and_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("os-open.kirja");
+    let h = Harness::new();
+    h.create_ledger(&ledger);
+
+    let capture = kirja_capture::Capture {
+        id: uuid::Uuid::new_v4(),
+        captured_at: "2026-03-01T10:00:00+02:00".parse().unwrap(),
+        date: Some(chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()),
+        amount: Some(rust_decimal::Decimal::new(1500, 2)),
+        description: Some("Lounas".into()),
+        note: None,
+        receipts: vec![
+            kirja_capture::CapturedReceipt::new("kuitti.pdf", b"%PDF-1.4".to_vec()).unwrap(),
+        ],
+    };
+    let kuitti1 = dir.path().join("a.kuitti");
+    let kuitti2 = dir.path().join("b.kuitti");
+    std::fs::write(&kuitti1, capture.encode().unwrap()).unwrap();
+    let mut capture2 = capture;
+    capture2.id = uuid::Uuid::new_v4();
+    std::fs::write(&kuitti2, capture2.encode().unwrap()).unwrap();
+    let ignored = dir.path().join("muu.txt");
+    std::fs::write(&ignored, b"ignore").unwrap();
+
+    assert!(queue_os_open(
+        h._app.handle(),
+        [
+            ignored,
+            kuitti1.clone(),
+            ledger.clone(),
+            kuitti1.clone(),
+            kuitti2.clone()
+        ]
+    ));
+
+    let expected_ledger = kirja_mcp::canonical_plain_path(&ledger)
+        .display()
+        .to_string();
+    let expected_captures = vec![
+        kirja_mcp::canonical_plain_path(&kuitti1)
+            .display()
+            .to_string(),
+        kirja_mcp::canonical_plain_path(&kuitti2)
+            .display()
+            .to_string(),
+    ];
+
+    assert_eq!(
+        h.ok("take_pending_open_path", json!({})),
+        json!(expected_ledger)
+    );
+    assert!(h.ok("take_pending_open_path", json!({})).is_null());
+
+    assert_eq!(
+        h.ok("take_pending_open_captures", json!({})),
+        json!(expected_captures)
+    );
+    assert_eq!(h.ok("take_pending_open_captures", json!({})), json!([]));
+
+    // Both OS-opened .kuitti paths were approved for reading and import cleanly.
+    let active = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let res = h.ok(
+        "import_captures",
+        json!({ "ledgerPath": active, "paths": expected_captures }),
+    );
+    assert_eq!(res["imported"], 2, "{res}");
+    assert_eq!(res["failures"], json!([]));
 }
 
 #[test]

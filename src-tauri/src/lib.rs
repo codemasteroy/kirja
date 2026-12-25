@@ -57,35 +57,61 @@ pub struct AppState {
     /// Ledger the operating system asked the app to open (double-click / "Open with"),
     /// waiting for the UI to collect it with `take_pending_open_path`.
     pub pending_open_path: Mutex<Option<PathBuf>>,
+    /// Receipt packages (`.kuitti`) the operating system asked the app to open,
+    /// waiting for the UI to collect them with `take_pending_open_captures`.
+    pub pending_open_captures: Mutex<Vec<PathBuf>>,
     /// Where `check_for_update` reads the latest version. Tests point it at a local server.
     pub update_url: String,
 }
 
-/// Tells the UI that `pending_open_path` was set while the app was already running.
+/// Tells the UI that `pending_open_path` or `pending_open_captures` was updated while the app
+/// was already running.
 const OPEN_REQUESTED_EVENT: &str = "kirja-open-requested";
 
-/// First existing `.kirja` file among paths handed over by the operating system.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OsOpenRequest {
+    ledger: Option<PathBuf>,
+    captures: Vec<PathBuf>,
+}
+
+/// Partition paths handed over by the operating system into the first `.kirja` ledger and any
+/// `.kuitti` receipt packages.
 ///
-/// Anything else is ignored: opening a path as a ledger switches SQLite to WAL mode, which must
-/// not happen to an unrelated database.
-fn first_ledger_path(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    paths
-        .into_iter()
+/// Anything else is ignored: opening an arbitrary path as a ledger switches SQLite to WAL mode,
+/// and unrelated files must not be approved for reading.
+fn collect_os_open_paths(paths: impl IntoIterator<Item = PathBuf>) -> OsOpenRequest {
+    let mut req = OsOpenRequest::default();
+    for path in paths {
         // Resolve links first, so that the extension checked is that of the real file.
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .map(|p| kirja_mcp::plain_path(&p))
-        .find(|p| {
-            // The UI gets the path as text, so a name that is not valid Unicode could not be
-            // matched against the approved path again.
-            p.to_str().is_some()
-                && p.is_file()
-                && p.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kirja"))
-        })
+        let Ok(canon) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        let p = kirja_mcp::plain_path(&canon);
+        // The UI gets paths as text, so a name that is not valid Unicode could not be
+        // matched against the approved paths again.
+        if p.to_str().is_none() || !p.is_file() {
+            continue;
+        }
+        let Some(ext) = p.extension() else {
+            continue;
+        };
+        if ext.eq_ignore_ascii_case("kirja") {
+            if req.ledger.is_none() {
+                req.ledger = Some(p);
+            }
+        } else if ext.eq_ignore_ascii_case("kuitti") && !req.captures.contains(&p) {
+            req.captures.push(p);
+        }
+    }
+    req
 }
 
 /// A command-line argument as a path. Some Linux file managers pass `file://` URIs, not paths.
 fn arg_to_path(arg: std::ffi::OsString) -> PathBuf {
+    arg_to_path_in(arg, None)
+}
+
+fn arg_to_path_in(arg: std::ffi::OsString, base_dir: Option<&Path>) -> PathBuf {
     if let Some(url) = arg
         .to_str()
         .filter(|a| a.starts_with("file:"))
@@ -94,26 +120,53 @@ fn arg_to_path(arg: std::ffi::OsString) -> PathBuf {
     {
         return url;
     }
-    PathBuf::from(arg)
+    let path = PathBuf::from(arg);
+    if let Some(base) = base_dir.filter(|b| !b.as_os_str().is_empty()) {
+        if path.is_relative() {
+            return base.join(path);
+        }
+    }
+    path
 }
 
-/// Queue a ledger chosen by the user in the operating system's file manager. That choice is as
-/// explicit as the native file dialog, so the path is approved for reading.
-fn queue_os_open(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
-    let Some(path) = first_ledger_path(paths) else {
-        return;
-    };
-    let state = app.state::<AppState>();
-    approve_read_path(&state, &path);
-    if let Ok(mut guard) = state.pending_open_path.lock() {
-        *guard = Some(path);
-    }
+fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    // Lost if the UI has not loaded yet; it also checks the queue once on startup.
+}
+
+/// Queue a ledger and/or receipt packages chosen by the user in the operating system's file
+/// manager. That choice is as explicit as the native file dialog, so the paths are approved for
+/// reading. Returns `true` when at least one supported file was queued.
+fn queue_os_open<R: Runtime>(app: &AppHandle<R>, paths: impl IntoIterator<Item = PathBuf>) -> bool {
+    let req = collect_os_open_paths(paths);
+    if req.ledger.is_none() && req.captures.is_empty() {
+        return false;
+    }
+    let state = app.state::<AppState>();
+    if let Some(path) = req.ledger {
+        approve_read_path(&state, &path);
+        if let Ok(mut guard) = state.pending_open_path.lock() {
+            *guard = Some(path);
+        }
+    }
+    if !req.captures.is_empty() {
+        for path in &req.captures {
+            approve_read_path(&state, path);
+        }
+        if let Ok(mut guard) = state.pending_open_captures.lock() {
+            for path in req.captures {
+                if !guard.contains(&path) {
+                    guard.push(path);
+                }
+            }
+        }
+    }
+    focus_main_window(app);
+    // Lost if the UI has not loaded yet; it also checks the queues once on startup.
     let _ = app.emit(OPEN_REQUESTED_EVENT, ());
+    true
 }
 
 fn normalize_dialog_path(path: &Path) -> PathBuf {
@@ -844,6 +897,19 @@ fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapsho
 fn take_pending_open_path(state: State<'_, AppState>) -> Option<String> {
     let path = state.pending_open_path.lock().ok()?.take()?;
     Some(path.display().to_string())
+}
+
+/// Paths of `.kuitti` receipt packages the operating system asked to open, if any.
+/// Each queued batch is returned once.
+#[tauri::command]
+fn take_pending_open_captures(state: State<'_, AppState>) -> Vec<String> {
+    let Ok(mut guard) = state.pending_open_captures.lock() else {
+        return Vec::new();
+    };
+    std::mem::take(&mut *guard)
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect()
 }
 
 #[tauri::command]
@@ -3131,6 +3197,7 @@ impl Default for AppState {
             approved_read_paths: Mutex::new(HashSet::new()),
             approved_write_paths: Mutex::new(HashSet::new()),
             pending_open_path: Mutex::new(None),
+            pending_open_captures: Mutex::new(Vec::new()),
             update_url: update_check::UPDATE_URL.to_string(),
         }
     }
@@ -3152,6 +3219,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         create_ledger,
         open_ledger,
         take_pending_open_path,
+        take_pending_open_captures,
         get_ledger_snapshot,
         select_fiscal_year,
         start_new_fiscal_year,
@@ -3206,6 +3274,17 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
 
 pub fn run() {
     tauri::Builder::default()
+        // Hand files opened on Windows/Linux while kirja is already running to this instance.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let cwd_path = PathBuf::from(&cwd);
+            let paths = argv
+                .into_iter()
+                .skip(1)
+                .map(|arg| arg_to_path_in(arg.into(), Some(&cwd_path)));
+            if !queue_os_open(app, paths) {
+                focus_main_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(command_handler())
@@ -3266,10 +3345,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        arg_to_path, build_account_ledger, build_receipt_protocol_response,
-        commit_staged_vouchers_in_store, compute_account_summaries, first_ledger_path,
+        arg_to_path, arg_to_path_in, build_account_ledger, build_receipt_protocol_response,
+        collect_os_open_paths, commit_staged_vouchers_in_store, compute_account_summaries,
         import_camt_into_store, parse_receipt_protocol_path, reverse_voucher_in_store,
-        sanitize_disposition_filename, ReceiptProtocolTarget,
+        sanitize_disposition_filename, OsOpenRequest, ReceiptProtocolTarget,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -3379,54 +3458,92 @@ mod tests {
     }
 
     #[test]
-    fn os_open_accepts_only_existing_ledger_files() {
+    fn os_open_accepts_only_existing_ledger_and_capture_files() {
         let dir = tempdir().unwrap();
         let ledger = dir.path().join("Yritys Ä 2026.KIRJA");
+        let ledger2 = dir.path().join("toinen.kirja");
+        let capture1 = dir.path().join("kuitti-1.kuitti");
+        let capture2 = dir.path().join("Kuitti 2.KUITTI");
         let other_db = dir.path().join("muu.sqlite");
         let folder = dir.path().join("kansio.kirja");
+        let kuitti_folder = dir.path().join("kansio.kuitti");
         std::fs::write(&ledger, b"x").unwrap();
+        std::fs::write(&ledger2, b"x").unwrap();
+        std::fs::write(&capture1, b"x").unwrap();
+        std::fs::write(&capture2, b"x").unwrap();
         std::fs::write(&other_db, b"x").unwrap();
         std::fs::create_dir(&folder).unwrap();
-        let missing = dir.path().join("puuttuu.kirja");
+        std::fs::create_dir(&kuitti_folder).unwrap();
+        let missing_ledger = dir.path().join("puuttuu.kirja");
+        let missing_capture = dir.path().join("puuttuu.kuitti");
 
         assert_eq!(
-            first_ledger_path([
+            collect_os_open_paths([
                 "--flag".into(),
                 other_db.clone(),
                 folder.clone(),
-                missing.clone(),
+                kuitti_folder.clone(),
+                missing_ledger.clone(),
+                missing_capture.clone(),
+                capture1.clone(),
                 ledger.clone(),
+                ledger2.clone(),
+                capture1.clone(),
+                capture2.clone(),
             ]),
-            Some(kirja_mcp::canonical_plain_path(&ledger))
+            OsOpenRequest {
+                ledger: Some(kirja_mcp::canonical_plain_path(&ledger)),
+                captures: vec![
+                    kirja_mcp::canonical_plain_path(&capture1),
+                    kirja_mcp::canonical_plain_path(&capture2),
+                ],
+            }
         );
         assert_eq!(
-            first_ledger_path(["mcp".into(), other_db, folder, missing]),
-            None
+            collect_os_open_paths([
+                "mcp".into(),
+                other_db,
+                folder,
+                kuitti_folder,
+                missing_ledger,
+                missing_capture,
+            ]),
+            OsOpenRequest::default()
         );
 
         #[cfg(unix)]
         {
-            let link = dir.path().join("linkki.kirja");
-            std::os::unix::fs::symlink(dir.path().join("muu.sqlite"), &link).unwrap();
-            assert_eq!(first_ledger_path([link]), None);
+            let link_ledger = dir.path().join("linkki.kirja");
+            let link_capture = dir.path().join("linkki.kuitti");
+            std::os::unix::fs::symlink(dir.path().join("muu.sqlite"), &link_ledger).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("muu.sqlite"), &link_capture).unwrap();
+            assert_eq!(
+                collect_os_open_paths([link_ledger, link_capture]),
+                OsOpenRequest::default()
+            );
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn os_open_arguments_may_be_file_uris() {
+    fn os_open_arguments_may_be_file_uris_or_relative_to_cwd() {
         let dir = tempdir().unwrap();
         let ledger = dir.path().join("Yritys Ä.kirja");
         std::fs::write(&ledger, b"x").unwrap();
         let uri = tauri::Url::from_file_path(&ledger).unwrap().to_string();
         assert!(uri.contains("%20"));
 
-        assert_eq!(arg_to_path(uri.into()), ledger);
+        assert_eq!(arg_to_path(uri.clone().into()), ledger);
         assert_eq!(arg_to_path(ledger.clone().into_os_string()), ledger);
         assert_eq!(
             arg_to_path("--flag".into()),
             std::path::PathBuf::from("--flag")
         );
+        assert_eq!(
+            arg_to_path_in("Yritys Ä.kirja".into(), Some(dir.path())),
+            ledger
+        );
+        assert_eq!(arg_to_path_in(uri.into(), Some(dir.path())), ledger);
     }
 
     #[test]

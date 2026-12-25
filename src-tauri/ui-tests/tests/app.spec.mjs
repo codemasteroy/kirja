@@ -318,6 +318,74 @@ test.describe("receipt packages", () => {
     await expect.poll(async () => (await app.calls("pick_open_files")).length).toBe(1);
     expect(await app.calls("import_captures")).toHaveLength(0);
   });
+
+  test.describe("opened from the file manager while a ledger is open", () => {
+    test.use({
+      backend: {
+        captureImport: {
+          imported: 2,
+          already_imported: 0,
+          other_fiscal_years: [],
+          failures: [],
+        },
+      },
+    });
+    test("imports them and switches to Luonnokset (F8)", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.evaluate(() => {
+        window.__kirjaTest.pendingCaptures.push("/demo/os-1.kuitti", "/demo/os-2.kuitti");
+        window.__kirjaTest.emit("kirja-open-requested");
+      });
+      await expect(page.locator("#view-drafts")).toHaveClass(/active/);
+      await expect(page.locator("#toast")).toContainText("Tuotiin 2 kuittipakettia luonnoksiksi.");
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.paths).toEqual(["/demo/os-1.kuitti", "/demo/os-2.kuitti"]);
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+  });
+
+  test.describe("opened from the file manager before any ledger is open", () => {
+    test.use({
+      backend: {
+        openLedger: false,
+        pendingCaptures: ["/demo/lounas.kuitti"],
+        pickedFile: "/demo/testi.kirja",
+        captureImport: {
+          imported: 1,
+          already_imported: 0,
+          other_fiscal_years: [],
+          failures: [],
+        },
+      },
+    });
+    test("queues the package until a ledger is opened", async ({ app }) => {
+      const { page } = app;
+      const banner = page.locator("#pending-captures-banner");
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText("lounas.kuitti");
+      expect(await app.calls("import_captures")).toHaveLength(0);
+
+      await page.locator("#btn-pending-captures-open").click();
+      await expect(banner).toBeHidden();
+      await expect(page.locator("#view-drafts")).toHaveClass(/active/);
+      await expect(page.locator("#toast")).toContainText("Tuotiin 1 kuittipakettia luonnoksiksi.");
+      const [{ args }] = await app.calls("import_captures");
+      expect(args.paths).toEqual(["/demo/lounas.kuitti"]);
+      expect(args.ledgerPath).toBe(app.snapshot.file_path);
+    });
+
+    test("can be dismissed without importing", async ({ app }) => {
+      const { page } = app;
+      const banner = page.locator("#pending-captures-banner");
+      await expect(banner).toBeVisible();
+      await page.locator("#btn-pending-captures-dismiss").click();
+      await expect(banner).toBeHidden();
+      await page.locator("#btn-quick-open").click();
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      expect(await app.calls("import_captures")).toHaveLength(0);
+    });
+  });
 });
 
 test.describe("ledger text is shown as text, never as markup", () => {
@@ -511,5 +579,19 @@ test.describe("update notice", () => {
     await page.locator("#btn-update-check-now").click();
     await expect(page.locator("#update-check-status")).toHaveText("Käytössäsi on uusin versio (0.0.0-test).");
     await expect(page.locator("#update-banner")).toBeHidden();
+    const layout = await page.evaluate(() => {
+      const btn = document.getElementById("btn-update-check-now").getBoundingClientRect();
+      const status = document.getElementById("update-check-status");
+      const statusRect = status.getBoundingClientRect();
+      const metaCard = document.querySelector(".about-meta-card");
+      return {
+        marginBottom: getComputedStyle(status).marginBottom,
+        midDiff: Math.abs((btn.top + btn.bottom) / 2 - (statusRect.top + statusRect.bottom) / 2),
+        metaBorderTop: getComputedStyle(metaCard).borderTopWidth,
+      };
+    });
+    expect(layout.marginBottom).toBe("0px");
+    expect(layout.midDiff).toBeLessThanOrEqual(2);
+    expect(layout.metaBorderTop).toBe("0px");
   });
 });

@@ -17,7 +17,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.14.4"
+version = "0.14.5"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
@@ -68,6 +68,7 @@ anyhow = "1.0"
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 tauri-plugin = { version = "2", features = ["build"] }
 # Update notice: TLS and trusted roots come from the operating system (native-tls), so no
 # certificate bundle ships with the app.

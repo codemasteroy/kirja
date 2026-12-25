@@ -48,6 +48,7 @@ function installBridge({ ledger, update }) {
       if (p) await call("__approve", { path: p, write: false });
       return p;
     },
+    take_pending_open_captures: async () => [],
     pick_open_file: () => pick(false),
     pick_directory: () => pick(false),
     pick_save_file: () => pick(true),

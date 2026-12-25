@@ -299,11 +299,32 @@ test("closing the share sheet leaves the package unshared", async ({ page }) => 
 });
 
 test("deleting an unshared package warns that the receipts are lost", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   await open(page, { packages: [pkg("a", { description: "<img src=x>" })] });
   await page.getByRole("button", { name: /^Paketit/ }).click();
   await expect(page.locator("#packages .head")).toContainText("<img src=x>");
   await page.locator("#packages").getByRole("button", { name: "Poista" }).click();
   await expect(page.locator("#confirm-text")).toContainText("katoavat pysyvästi");
+
+  // Buttons stay full opacity (body is not busy), no button shows a focus ring on open,
+  // and the dialog is visually elevated in dark mode.
+  const dialogState = await page.evaluate(() => {
+    const dialog = document.getElementById("confirm");
+    const buttons = [...dialog.querySelectorAll(".btn")];
+    return {
+      bodyBusy: document.body.classList.contains("busy"),
+      activeId: document.activeElement?.id ?? "",
+      opacities: buttons.map((b) => getComputedStyle(b).opacity),
+      anyButtonFocusVisible: buttons.some((b) => b.matches(":focus-visible")),
+      boxShadow: getComputedStyle(dialog).boxShadow,
+    };
+  });
+  expect(dialogState.bodyBusy).toBe(false);
+  expect(dialogState.activeId).toBe("confirm");
+  expect(dialogState.opacities).toEqual(["1", "1"]);
+  expect(dialogState.anyButtonFocusVisible).toBe(false);
+  expect(dialogState.boxShadow).not.toBe("none");
+
   await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
   await expect(page.locator("#packages li")).toHaveCount(0);
 });
