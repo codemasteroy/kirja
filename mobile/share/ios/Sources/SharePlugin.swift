@@ -60,8 +60,8 @@ class SharePlugin: Plugin {
       try fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: target.path)
       if let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: nil) {
         for case var item as URL in enumerator {
-          try? item.setResourceValues(values)
-          try? fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: item.path)
+          try item.setResourceValues(values)
+          try fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: item.path)
         }
       }
       invoke.resolve([:])

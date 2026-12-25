@@ -2964,7 +2964,47 @@ mod tests {
         );
         drop(ro);
 
-        // Tampered invoice row storing Decimal::MAX is rejected on load instead of silently capped.
+        // Also reject a tampered `receipts` table with an explicit shadowing `rowid` column.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE receipts;
+             CREATE TABLE receipts (
+                 rowid INTEGER NOT NULL,
+                 id TEXT NOT NULL,
+                 filename TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 sha256_hex TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL,
+                 content BLOB NOT NULL,
+                 uploaded_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receipts VALUES (1, 'r-1', 'a.pdf', 'application/pdf', ?1, ?2, ?3, '2026-02-01T00:00:00Z')",
+            rusqlite::params![good_hash, good_pdf.len() as i64, good_pdf.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receipts VALUES (1, 'r-2', 'b.pdf', 'application/pdf', ?1, ?2, ?3, '2026-02-01T00:00:00Z')",
+            rusqlite::params![good_hash, bad_pdf.len() as i64, bad_pdf.as_slice()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let ro = LedgerStore::open_read_only(&path).unwrap();
+        let report = ro.verify_integrity().unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.issues.iter().any(|i| i.check == "receipt_schema"),
+            "expected shadowed rowid schema issue, got {:?}",
+            report.issues
+        );
+        drop(ro);
+
+        // Existing representable invoice totals (even > MAX_EUR_AMOUNT from prior versions) still
+        // load cleanly, while overflowing sums return ArithmeticOverflow instead of silently capping.
         let path2 = dir.path().join("huge_inv.kirja");
         let store2 = LedgerStore::create(
             &path2,
@@ -2983,24 +3023,30 @@ mod tests {
         drop(store2);
 
         let conn = rusqlite::Connection::open(&path2).unwrap();
-        conn.execute(
-            "INSERT INTO invoices (
-                id, fiscal_year_id, invoice_number, status, kind, buyer_name,
-                issue_date, due_date, payment_terms_days, reference_format, reference_number,
-                receivable_account_code, subtotal_net, total_vat, total_gross, created_at, updated_at, language
-             ) VALUES (
-                'inv-max', ?1, 9999, 'issued', 'invoice', 'Tampered',
-                '2026-02-01', '2026-02-15', 14, 'finnish', '99997',
-                '1701', ?2, '0.00', ?2, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'fi'
-             )",
-            rusqlite::params![fy2, Decimal::MAX.to_string()],
-        )
-        .unwrap();
+        for (id, num, ref_no) in [("inv-max-1", 9998, "99984"), ("inv-max-2", 9999, "99997")] {
+            conn.execute(
+                "INSERT INTO invoices (
+                    id, fiscal_year_id, invoice_number, status, kind, buyer_name,
+                    issue_date, due_date, payment_terms_days, reference_format, reference_number,
+                    receivable_account_code, subtotal_net, total_vat, total_gross, created_at, updated_at, language
+                 ) VALUES (
+                    ?1, ?2, ?3, 'issued', 'invoice', 'Tampered',
+                    '2026-02-01', '2026-02-15', 14, 'finnish', ?4,
+                    '1701', ?5, '0.00', ?5, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'fi'
+                 )",
+                rusqlite::params![id, fy2, num, ref_no, Decimal::MAX.to_string()],
+            )
+            .unwrap();
+        }
         drop(conn);
 
         let ro = LedgerStore::open_read_only(&path2).unwrap();
-        assert!(ro
-            .receivables_summary(Some(&fy2), NaiveDate::from_ymd_opt(2026, 3, 1).unwrap())
-            .is_err());
+        assert_eq!(ro.list_invoices(Some(&fy2), None).unwrap().len(), 2);
+        assert!(matches!(
+            ro.receivables_summary(Some(&fy2), NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()),
+            Err(StorageError::Domain(
+                kirja_core::DomainError::ArithmeticOverflow
+            ))
+        ));
     }
 }

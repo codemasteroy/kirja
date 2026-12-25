@@ -460,12 +460,16 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
     );
     assert_eq!(r["isError"], true, "mixed 52 MiB accepted: {}", text(&r));
 
-    // > 20 receipts mixed across paths and inline must also be rejected.
-    let small_b64 = B64.encode(b"%PDF-1.4\n%%EOF\n");
+    // > 20 receipts mixed across paths and inline must also be rejected by the count guard
+    // (using a small disk receipt so total bytes stay well below the 50 MiB aggregate cap).
+    let small_pdf = b"%PDF-1.4\n%%EOF\n";
+    let small_path = fx.allowed.join("small.pdf");
+    std::fs::write(&small_path, small_pdf).unwrap();
+    let small_b64 = B64.encode(small_pdf);
     let inline_many: Vec<Value> = (0..11)
         .map(|i| json!({ "filename": format!("r{i}.pdf"), "content_base64": small_b64 }))
         .collect();
-    let path_many: Vec<String> = (0..10).map(|_| disk_path.display().to_string()).collect();
+    let path_many: Vec<String> = (0..10).map(|_| small_path.display().to_string()).collect();
     let r = call(
         &mut allowed_server,
         "create_staged_voucher",
@@ -484,6 +488,11 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
         r["isError"],
         true,
         "21 mixed receipts accepted: {}",
+        text(&r)
+    );
+    assert!(
+        text(&r).contains("too many receipts"),
+        "expected combined count rejection, got: {}",
         text(&r)
     );
     assert_eq!(draft_count(&mut allowed_server), drafts_before);
