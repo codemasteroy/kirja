@@ -273,6 +273,23 @@ test("a receipt is removed only after confirming", async ({ page }) => {
   await expect(page.locator("#receipts li")).toHaveCount(0);
 });
 
+test("a confirmed delete waits for a photo that started processing meanwhile", async ({ page }) => {
+  await open(page);
+  await page.locator("#input-camera").setInputFiles(photo);
+  await page.getByRole("button", { name: "Poista kuitti 1" }).click();
+  await page.evaluate(() => {
+    window.backend.hold = { add_draft_receipt: new Promise((r) => { window.release = r; }) };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect.poll(() => calls(page, "add_draft_receipt")).toHaveLength(2);
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm")).toBeHidden();
+  expect(await calls(page, "remove_draft_receipt")).toHaveLength(0);
+  await page.evaluate(() => window.release());
+  await expect.poll(() => calls(page, "remove_draft_receipt")).toEqual([{ id: 1 }]);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+});
+
 test("sharing all sends only the packages not shared yet", async ({ page }) => {
   await open(page, { packages: [pkg("a"), pkg("b", { shared: true }), pkg("c")] });
   await page.getByRole("button", { name: /^Paketit/ }).click();
@@ -299,11 +316,32 @@ test("closing the share sheet leaves the package unshared", async ({ page }) => 
 });
 
 test("deleting an unshared package warns that the receipts are lost", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   await open(page, { packages: [pkg("a", { description: "<img src=x>" })] });
   await page.getByRole("button", { name: /^Paketit/ }).click();
   await expect(page.locator("#packages .head")).toContainText("<img src=x>");
   await page.locator("#packages").getByRole("button", { name: "Poista" }).click();
   await expect(page.locator("#confirm-text")).toContainText("katoavat pysyvästi");
+
+  // Buttons stay full opacity (body is not busy), no button shows a focus ring on open,
+  // and the dialog is visually elevated in dark mode.
+  const dialogState = await page.evaluate(() => {
+    const dialog = document.getElementById("confirm");
+    const buttons = [...dialog.querySelectorAll(".btn")];
+    return {
+      bodyBusy: document.body.classList.contains("busy"),
+      activeId: document.activeElement?.id ?? "",
+      opacities: buttons.map((b) => getComputedStyle(b).opacity),
+      anyButtonFocusVisible: buttons.some((b) => b.matches(":focus-visible")),
+      boxShadow: getComputedStyle(dialog).boxShadow,
+    };
+  });
+  expect(dialogState.bodyBusy).toBe(false);
+  expect(dialogState.activeId).toBe("confirm");
+  expect(dialogState.opacities).toEqual(["1", "1"]);
+  expect(dialogState.anyButtonFocusVisible).toBe(false);
+  expect(dialogState.boxShadow).not.toBe("none");
+
   await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
   await expect(page.locator("#packages li")).toHaveCount(0);
 });

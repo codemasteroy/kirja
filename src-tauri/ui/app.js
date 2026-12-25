@@ -1069,6 +1069,7 @@ function applySnapshot(data, opts = {}) {
   }
   const quickOpenBtn = $("btn-quick-open");
   if (quickOpenBtn) quickOpenBtn.classList.add("hidden");
+  updatePendingCapturesBanner();
 
   // Populate fiscal year selector in top bar
   const fySelect = $("fy-select");
@@ -2361,8 +2362,73 @@ $("btn-refresh-drafts").addEventListener("click", async () => {
     showToast(String(err), true);
   }
 });
+// `notify` receives the result message, so that a caller can combine several into one toast.
+// With `keepFailed`, packages that were not imported stay in the banner for another try.
+async function importCapturePaths(
+  paths,
+  { ledgerPath = null, switchToDrafts = false, keepFailed = false, notify = showToast } = {}
+) {
+  const targetLedger = ledgerPath || (snapshot && snapshot.file_path);
+  if (!targetLedger || !paths.length) return;
+  let res;
+  try {
+    res = await invoke("import_captures", { ledgerPath: targetLedger, paths });
+  } catch (err) {
+    if (keepFailed) keepUnimportedCaptures(paths);
+    throw err;
+  }
+  const failedPaths = new Set(res.failures.map((f) => f.path).filter(Boolean));
+  const failedNames = new Set(
+    res.failures.filter((f) => !f.path && f.filename).map((f) => f.filename)
+  );
+  const succeededPaths = new Set(
+    paths.filter((p) => !failedPaths.has(p) && !failedNames.has(fileBasename(p)))
+  );
+  if (succeededPaths.size && unimportedCapturePaths.length) {
+    unimportedCapturePaths = unimportedCapturePaths.filter((p) => !succeededPaths.has(p));
+    updatePendingCapturesBanner();
+  }
+  if (keepFailed && failedPaths.size) keepUnimportedCaptures([...failedPaths]);
+  const parts = [];
+  if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
+  if (res.other_fiscal_years.length) {
+    parts.push(`Luonnoksia meni myös toiselle tilikaudelle: ${res.other_fiscal_years.join(", ")}.`);
+  }
+  if (res.already_imported) parts.push(`${res.already_imported} oli jo tuotu aiemmin.`);
+  if (res.failures.length) {
+    const first = res.failures[0];
+    const more = res.failures.length > 1 ? ` (ja ${res.failures.length - 1} muuta)` : "";
+    parts.push(`Tuonti epäonnistui: ${first.filename}: ${first.error}${more}`);
+  }
+  // The import is done, so its result is shown even if the view cannot be refreshed.
+  // Only refresh and navigate to F8 when the imported ledger is still active, so a concurrent
+  // ledger switch cannot display this import result beside another ledger's drafts.
+  let refreshFailed = false;
+  let switchedAway = false;
+  try {
+    const fresh = await invoke("get_ledger_snapshot");
+    if (fresh.file_path === targetLedger) {
+      applySnapshot(fresh, { preserveEntryForm: true });
+      if (switchToDrafts && snapshot && snapshot.file_path === targetLedger) {
+        switchView("drafts");
+      }
+    } else {
+      switchedAway = true;
+    }
+  } catch (err) {
+    refreshFailed = true;
+    parts.push(`Näkymän päivitys epäonnistui: ${err}`);
+  }
+  if (switchedAway && parts.length) {
+    parts.push(`(Kohdekirjanpito: ${fileBasename(targetLedger)}.)`);
+  }
+  notify(parts.join(" "), res.failures.length > 0 || refreshFailed, targetLedger);
+}
+
 $("btn-import-captures").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  // Capture the destination before opening the file dialog so a ledger switch while the picker
+  // is open causes the backend to reject the import rather than write to the new ledger.
   const ledgerPath = snapshot.file_path;
   try {
     const paths = await invoke("pick_open_files", {
@@ -2371,27 +2437,7 @@ $("btn-import-captures").addEventListener("click", async () => {
       extensions: ["kuitti"],
     });
     if (!paths.length) return;
-    const res = await invoke("import_captures", { ledgerPath, paths });
-    const parts = [];
-    if (res.imported) parts.push(`Tuotiin ${res.imported} kuittipakettia luonnoksiksi.`);
-    if (res.other_fiscal_years.length) {
-      parts.push(`Luonnoksia meni myös toiselle tilikaudelle: ${res.other_fiscal_years.join(", ")}.`);
-    }
-    if (res.already_imported) parts.push(`${res.already_imported} oli jo tuotu aiemmin.`);
-    if (res.failures.length) {
-      const first = res.failures[0];
-      const more = res.failures.length > 1 ? ` (ja ${res.failures.length - 1} muuta)` : "";
-      parts.push(`Tuonti epäonnistui: ${first.filename}: ${first.error}${more}`);
-    }
-    // The import is done, so its result is shown even if the view cannot be refreshed.
-    let refreshFailed = false;
-    try {
-      applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
-    } catch (err) {
-      refreshFailed = true;
-      parts.push(`Näkymän päivitys epäonnistui: ${err}`);
-    }
-    showToast(parts.join(" "), res.failures.length > 0 || refreshFailed);
+    await importCapturePaths(paths, { ledgerPath });
   } catch (err) {
     showToast(String(err), true);
   }
@@ -2802,7 +2848,11 @@ $("new-ledger-form").addEventListener("submit", async (e) => {
     $("new-ledger-dialog").close();
     resetLedgerInput();
     applySnapshot(snap);
-    showToast(`Kirjanpitotiedosto '${req.path}' luotu.`);
+    if (pendingCapturePaths.length) {
+      await flushPendingCaptures(snap.file_path);
+    } else {
+      showToast(`Kirjanpitotiedosto '${req.path}' luotu.`);
+    }
   } catch (err) {
     showToast(String(err), true);
   }
@@ -2856,57 +2906,236 @@ function resetLedgerInput() {
   $("v-ref").value = "";
 }
 
-async function switchLedger(path) {
+async function switchLedger(path, { flushCaptures = true, notify = showToast } = {}) {
   // Already open: keep whatever the user is typing
-  if (snapshot && snapshot.file_path === path) return;
+  if (snapshot && snapshot.file_path === path) {
+    if (flushCaptures && pendingCapturePaths.length) {
+      await flushPendingCaptures(path, { notify });
+    }
+    return true;
+  }
   if (hasUnsavedInput()) {
     const ok = await invoke("ask_confirm", {
       title: "Avaa kirjanpito",
       message: `Avataanko '${fileBasename(path)}'? Tallentamattomat syötöt menetetään.`,
       confirmLabel: "Avaa",
     });
-    if (!ok) return;
+    if (!ok) return false;
   }
   const snap = await invoke("open_ledger", { path });
   document.querySelectorAll("dialog[open]").forEach((d) => d.close());
   resetLedgerInput();
   applySnapshot(snap);
-  showToast(`Avattiin '${fileBasename(path)}'.`);
+  if (flushCaptures && pendingCapturePaths.length) {
+    await flushPendingCaptures(snap.file_path, { notify });
+  } else if (flushCaptures) {
+    notify(`Avattiin '${fileBasename(path)}'.`);
+  }
+  return true;
 }
 
-// Ledgers double-clicked in the file manager, or opened with "Open with"
+// Receipt packages opened from the OS before any ledger was open. The next ledger gets them.
+let pendingCapturePaths = [];
+// Receipt packages that were not imported into the open ledger. Only the user can try again,
+// because the next ledger opened is not necessarily the right one.
+let unimportedCapturePaths = [];
+
+function keepUnimportedCaptures(paths) {
+  for (const p of paths) {
+    if (!unimportedCapturePaths.includes(p)) unimportedCapturePaths.push(p);
+  }
+  updatePendingCapturesBanner();
+}
+
+function updatePendingCapturesBanner() {
+  const banner = $("pending-captures-banner");
+  const text = $("pending-captures-text");
+  if (!banner || !text) return;
+  if (snapshot) {
+    const paths = unimportedCapturePaths;
+    if (!paths.length) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const n = paths.length;
+    text.textContent =
+      n === 1
+        ? `Kuittipakettia '${fileBasename(paths[0])}' ei ole tuotu.`
+        : `${n} kuittipakettia on tuomatta.`;
+    $("btn-pending-captures-open").textContent = `Tuo kirjanpitoon '${fileBasename(snapshot.file_path)}'`;
+    banner.classList.remove("hidden");
+    return;
+  }
+  const paths = [...new Set([...pendingCapturePaths, ...unimportedCapturePaths])];
+  if (!paths.length) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const n = paths.length;
+  if (pendingCapturePaths.length && !unimportedCapturePaths.length) {
+    text.textContent =
+      n === 1
+        ? `Kuittipaketti '${fileBasename(paths[0])}' odottaa tuontia. Avaa kirjanpito tuodaksesi sen luonnokseksi.`
+        : `${n} kuittipakettia odottaa tuontia. Avaa kirjanpito tuodaksesi ne luonnoksiksi.`;
+  } else {
+    text.textContent =
+      n === 1
+        ? `Kuittipakettia '${fileBasename(paths[0])}' ei ole tuotu. Avaa kirjanpito ja valitse tuonti.`
+        : `${n} kuittipakettia on tuomatta. Avaa kirjanpito ja valitse tuonti.`;
+  }
+  $("btn-pending-captures-open").textContent = "Avaa .kirja…";
+  banner.classList.remove("hidden");
+}
+
+async function flushPendingCaptures(ledgerPath, { switchToDrafts = true, notify = showToast } = {}) {
+  const paths = pendingCapturePaths;
+  pendingCapturePaths = [];
+  updatePendingCapturesBanner();
+  try {
+    await importCapturePaths(paths, { ledgerPath, switchToDrafts, keepFailed: true, notify });
+  } catch (err) {
+    notify(String(err), true);
+  }
+}
+
+async function takeOpenRequests() {
+  const requests = [];
+  let req;
+  while ((req = await invoke("take_pending_open_request"))) {
+    requests.push({ ledger: req.ledger, captures: Array.isArray(req.captures) ? req.captures : [] });
+  }
+  return requests;
+}
+
+// A ledger, and the receipt packages opened in the same request, which belong to that ledger
+async function openRequestedLedger({ ledger, captures }, notify) {
+  let opened = false;
+  try {
+    opened = await switchLedger(ledger, { flushCaptures: captures.length === 0, notify });
+    if (!opened && captures.length) {
+      notify(
+        captures.length === 1
+          ? `Kirjanpidon '${fileBasename(ledger)}' avaus peruttiin — kuittipakettia '${fileBasename(captures[0])}' ei tuotu.`
+          : `Kirjanpidon '${fileBasename(ledger)}' avaus peruttiin — ${captures.length} kuittipakettia ei tuotu.`,
+        true
+      );
+    }
+  } catch (err) {
+    notify(`${err}${captures.length ? " Kuittipaketteja ei tuotu." : ""}`, true);
+  }
+  if (!captures.length) return;
+  if (opened) {
+    pendingCapturePaths = [...new Set([...pendingCapturePaths, ...captures])];
+    await flushPendingCaptures(ledger, { notify });
+  } else {
+    keepUnimportedCaptures(captures);
+  }
+}
+
+// Receipt packages opened without a ledger. Windows starts one process per selected file, so
+// they may have been selected together with a ledger other than the open one: ask first.
+async function importRequestedCaptures(captures, notify) {
+  const ledgerPath = snapshot.file_path;
+  const what =
+    captures.length === 1
+      ? `kuittipaketti '${fileBasename(captures[0])}'`
+      : `${captures.length} kuittipakettia`;
+  try {
+    const ok = await invoke("ask_confirm", {
+      title: "Tuo kuittipaketteja",
+      message: `Tuodaanko ${what} luonnoksiksi kirjanpitoon '${fileBasename(ledgerPath)}'?`,
+      confirmLabel: "Tuo",
+    });
+    if (!ok) return keepUnimportedCaptures(captures);
+    await importCapturePaths(captures, { ledgerPath, switchToDrafts: true, keepFailed: true, notify });
+  } catch (err) {
+    keepUnimportedCaptures(captures);
+    notify(String(err), true);
+  }
+}
+
+// Files selected together can arrive as separate requests within this time
+const OS_OPEN_SETTLE_MS = 400;
+
+// Ledgers and receipt packages double-clicked in the file manager, or opened with "Open with"
 let osOpenInFlight = false;
 let osOpenRerun = false;
-async function openRequestedLedgers() {
+async function openRequestedFiles() {
   if (osOpenInFlight) {
     // A request that arrives while the queue is being emptied must not be lost
     osOpenRerun = true;
     return;
   }
   osOpenInFlight = true;
+  // One toast for everything: a later success must not replace an earlier failure
+  const notices = [];
+  const notify = (message, isError = false, ledgerPath = null) =>
+    notices.push({ message, isError, ledgerPath });
   try {
     do {
       osOpenRerun = false;
-      let path;
-      while ((path = await invoke("take_pending_open_path"))) {
-        try {
-          await switchLedger(path);
-        } catch (err) {
-          showToast(String(err), true);
-        }
+      const requests = await takeOpenRequests();
+      if (requests.some((r) => !r.ledger)) {
+        await new Promise((resolve) => setTimeout(resolve, OS_OPEN_SETTLE_MS));
+        requests.push(...(await takeOpenRequests()));
       }
+      const loose = [...new Set(requests.filter((r) => !r.ledger).flatMap((r) => r.captures))];
+      // With no ledger open, they wait for the first one, which may be in these same requests
+      const waiting = !snapshot;
+      if (waiting && loose.length) {
+        pendingCapturePaths = [...new Set([...pendingCapturePaths, ...loose])];
+        updatePendingCapturesBanner();
+      }
+      for (const req of requests.filter((r) => r.ledger)) {
+        await openRequestedLedger(req, notify);
+      }
+      if (!waiting && loose.length) await importRequestedCaptures(loose, notify);
     } while (osOpenRerun);
   } finally {
     osOpenInFlight = false;
+    if (notices.length) {
+      const activeLedger = snapshot && snapshot.file_path;
+      const text = notices
+        .map((n) =>
+          n.ledgerPath &&
+          n.ledgerPath !== activeLedger &&
+          !n.message.includes(fileBasename(n.ledgerPath))
+            ? `${n.message} (Kohdekirjanpito: ${fileBasename(n.ledgerPath)}.)`
+            : n.message
+        )
+        .join(" ");
+      showToast(text, notices.some((n) => n.isError));
+    }
   }
 }
 
 async function initOsFileOpen() {
   if (!window.__TAURI__ || !window.__TAURI__.event) return;
   // Listen first, so that no request falls between the startup check and the listener
-  await window.__TAURI__.event.listen("kirja-open-requested", openRequestedLedgers);
-  await openRequestedLedgers();
+  await window.__TAURI__.event.listen("kirja-open-requested", openRequestedFiles);
+  await openRequestedFiles();
 }
+
+$("btn-pending-captures-open")?.addEventListener("click", async () => {
+  if (!snapshot) return openLedgerDialog();
+  const paths = unimportedCapturePaths;
+  unimportedCapturePaths = [];
+  updatePendingCapturesBanner();
+  try {
+    await importCapturePaths(paths, {
+      ledgerPath: snapshot.file_path,
+      switchToDrafts: true,
+      keepFailed: true,
+    });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+$("btn-pending-captures-dismiss")?.addEventListener("click", () => {
+  pendingCapturePaths = [];
+  unimportedCapturePaths = [];
+  updatePendingCapturesBanner();
+});
 
 $("btn-open-ledger").addEventListener("click", openLedgerDialog);
 if ($("btn-quick-open")) {
@@ -3941,11 +4170,21 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     $("tlk-review-section").classList.add("hidden");
     $("import-output").classList.add("hidden");
     renderTlkImportReport(res);
-    applySnapshot(await invoke("get_ledger_snapshot"));
+    const snap = await invoke("get_ledger_snapshot");
+    applySnapshot(snap);
     const parts = [`${res.vouchers_committed} kirjattu`];
     if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
     if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
-    showToast(`Tappio-tuonti valmis: ${parts.join(", ")}.`);
+    const done = `Tappio-tuonti valmis: ${parts.join(", ")}.`;
+    if (pendingCapturePaths.length) {
+      // Stay on this view, which shows the report of what was skipped
+      await flushPendingCaptures(snap.file_path, {
+        switchToDrafts: false,
+        notify: (message, isError) => showToast(`${done} ${message}`, isError),
+      });
+    } else {
+      showToast(done);
+    }
   } catch (err) {
     showToast(String(err), true);
   } finally {

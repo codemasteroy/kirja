@@ -20,6 +20,20 @@
       <key>LSItemContentTypes</key>
       <array><string>fi.kirja.ledger</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>kuitti</string></array>
+      <key>CFBundleTypeIconFile</key>
+      <string>kuitti.icns</string>
+      <key>CFBundleTypeName</key>
+      <string>Kirja-kuittipaketti</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array><string>work.kirjanpito.receipt-package</string></array>
+    </dict>
   </array>
   <key>UTExportedTypeDeclarations</key>
   <array>
@@ -38,6 +52,23 @@
         <array><string>kirja</string></array>
         <key>public.mime-type</key>
         <string>application/x-kirja</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>work.kirjanpito.receipt-package</string>
+      <key>UTTypeDescription</key>
+      <string>Kirjan kuittipaketti</string>
+      <key>UTTypeIconFile</key>
+      <string>kuitti.icns</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>kuitti</string></array>
+        <key>public.mime-type</key>
+        <string>application/x-kirja-kuitti</string>
       </dict>
     </dict>
   </array>

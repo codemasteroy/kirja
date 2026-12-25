@@ -49,6 +49,7 @@ function confirmDelete(text) {
   $("confirm-text").textContent = text;
   dialog.returnValue = "cancel";
   dialog.showModal();
+  dialog.focus({ preventScroll: true });
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
   });
@@ -134,11 +135,14 @@ async function renderReceipts(receipts) {
       preview = el("img", { alt: label, src: thumbnails.get(r.id) });
     }
     const remove = el("button", { type: "button", textContent: "Poista", ariaLabel: `Poista ${label.toLowerCase()}` });
-    remove.addEventListener("click", () => run(async () => {
+    remove.addEventListener("click", async () => {
+      if (running || $("confirm").open) return;
       if (!(await confirmDelete(`Poistetaanko ${label.toLowerCase()}?`))) return;
-      await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
-      await withdrawSuggestions(r.id);
-    }));
+      await run(async () => {
+        await renderReceipts(await invoke("remove_draft_receipt", { id: r.id }));
+        await withdrawSuggestions(r.id);
+      }, { wait: true }); // A photo may have started processing behind the dialog.
+    });
     items.push(el("li", {}, preview, remove));
   }
   $("receipts").replaceChildren(...items);
@@ -302,14 +306,17 @@ async function loadPackages() {
     const shareButton = el("button", { type: "button", className: "btn" }, p.shared ? "Jaa uudelleen" : "Jaa");
     shareButton.addEventListener("click", () => run(() => share([p.id])));
     const deleteButton = el("button", { type: "button", className: "btn" }, "Poista");
-    deleteButton.addEventListener("click", () => run(async () => {
+    deleteButton.addEventListener("click", async () => {
+      if (running || $("confirm").open) return;
       const text = p.shared
         ? "Poistetaanko paketti puhelimesta? Varmista ensin, että se on tuotu kirjaan."
         : "Pakettia ei ole jaettu. Jos poistat sen, kuitit katoavat pysyvästi. Poistetaanko?";
       if (!(await confirmDelete(text))) return;
-      await invoke("delete_package", { id: p.id });
-      await loadPackages();
-    }));
+      await run(async () => {
+        await invoke("delete_package", { id: p.id });
+        await loadPackages();
+      }, { wait: true });
+    });
     return el("li", {}, head, meta, el("div", { className: "add" }, shareButton, deleteButton));
   }));
 

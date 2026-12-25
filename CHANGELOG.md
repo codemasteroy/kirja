@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.5] - 2026-12-25
+
+### Fixed
+- **Opening `.kuitti` Receipt Packages from the File Manager:** Double-clicking `.kuitti` files, choosing **Open with → kirja**, or passing `.kuitti` paths on the command line now offers to import them as drafts in `Luonnokset (F8)` of the open ledger, named in the question, or queues them with a prompt to open a ledger when none is open yet. Packages that were not imported stay in a banner for another try, and files opened together report their results in one message. On Windows and Linux, opening files while `kirja` is already running hands them to the running window instead of spawning a second instance (#103).
+- **Document Icon for `.kuitti` Files:** Added a kirja receipt document icon (`icons/kuitti/`) and registered `.kuitti` (`work.kirjanpito.receipt-package`, `application/x-kirja-kuitti`) across macOS, Windows (NSIS and MSI), and Linux (`.deb`) installers (#104).
+- **About Dialog Update Checker Layout:** Aligned the update status text vertically with the **Tarkista nyt** button, removed the duplicate top border under the header, and framed the update checker section with clearer spacing before **Julkaisutiedot** (#105).
+- **Mobile Delete Confirmation Dialog Contrast & Focus:** Confirmation prompts in Kirja Kuitti now open before entering the busy state so **Peruuta** and **Poista** render at full opacity, focus the dialog instead of triggering an unprompted focus ring on **Peruuta**, and add a darker backdrop and elevation shadow in dark mode. A confirmed delete also waits for a photo still being processed instead of being dropped (#106).
+
 ## [0.14.4] - 2026-12-25
 
 ### Fixed

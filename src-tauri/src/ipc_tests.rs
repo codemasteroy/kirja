@@ -10,7 +10,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_K
 use tauri::webview::InvokeRequest;
 use tauri::{Manager, WebviewWindow};
 
-use super::{approve_read_path, approve_write_path, command_handler, AppState};
+use super::{approve_read_path, approve_write_path, command_handler, queue_os_open, AppState};
 
 const APP_JS: &str = include_str!("../ui/app.js");
 
@@ -707,6 +707,8 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     let res = h.ok("import_captures", body.clone());
     assert_eq!(res["imported"], 1, "{res}");
     assert_eq!(res["failures"][0]["filename"], "b.kuitti");
+    // The UI tries again with the same path.
+    assert_eq!(res["failures"][0]["path"], json!(wrong_year));
     assert!(res["failures"][0]["error"]
         .as_str()
         .unwrap()
@@ -960,11 +962,99 @@ fn commands_without_an_open_ledger_fail_cleanly() {
         let e = h.err(cmd, body);
         assert!(!e.is_empty(), "{cmd}: empty error");
     }
-    assert!(h.ok("take_pending_open_path", json!({})).is_null());
+    assert!(h.ok("take_pending_open_request", json!({})).is_null());
     assert_eq!(
         h.ok("get_app_info", json!({}))["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn os_opened_captures_are_queued_approved_and_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger_a = dir.path().join("os-open-a.kirja");
+    let ledger_b = dir.path().join("os-open-b.kirja");
+    let h = Harness::new();
+    h.create_ledger(&ledger_a);
+    std::fs::write(&ledger_b, b"placeholder").unwrap();
+
+    let make_capture = |name: &str| {
+        let capture = kirja_capture::Capture {
+            id: uuid::Uuid::new_v4(),
+            captured_at: "2026-03-01T10:00:00+02:00".parse().unwrap(),
+            date: Some(chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()),
+            amount: Some(rust_decimal::Decimal::new(1500, 2)),
+            description: Some("Lounas".into()),
+            note: None,
+            receipts: vec![
+                kirja_capture::CapturedReceipt::new("kuitti.pdf", b"%PDF-1.4".to_vec()).unwrap(),
+            ],
+        };
+        let p = dir.path().join(name);
+        std::fs::write(&p, capture.encode().unwrap()).unwrap();
+        p
+    };
+    let kuitti_a = make_capture("a.kuitti");
+    let kuitti_b = make_capture("b.kuitti");
+    let kuitti_c = make_capture("c.kuitti");
+    let kuitti_d = make_capture("d.kuitti");
+    let ignored = dir.path().join("muu.txt");
+    std::fs::write(&ignored, b"ignore").unwrap();
+
+    // Two overlapping requests with distinct ledgers stay strictly paired in FIFO order.
+    assert!(queue_os_open(
+        h._app.handle(),
+        [
+            ignored,
+            kuitti_a.clone(),
+            ledger_a.clone(),
+            kuitti_a.clone()
+        ]
+    ));
+    assert!(queue_os_open(
+        h._app.handle(),
+        [ledger_b.clone(), kuitti_b.clone()]
+    ));
+    // Consecutive capture-only requests merge cleanly into one batch.
+    assert!(queue_os_open(h._app.handle(), [kuitti_c.clone()]));
+    assert!(queue_os_open(
+        h._app.handle(),
+        [kuitti_c.clone(), kuitti_d.clone()]
+    ));
+
+    let canon = |p: &Path| kirja_mcp::canonical_plain_path(p).display().to_string();
+
+    assert_eq!(
+        h.ok("take_pending_open_request", json!({})),
+        json!({
+            "ledger": canon(&ledger_a),
+            "captures": [canon(&kuitti_a)],
+        })
+    );
+    assert_eq!(
+        h.ok("take_pending_open_request", json!({})),
+        json!({
+            "ledger": canon(&ledger_b),
+            "captures": [canon(&kuitti_b)],
+        })
+    );
+    assert_eq!(
+        h.ok("take_pending_open_request", json!({})),
+        json!({
+            "ledger": Value::Null,
+            "captures": [canon(&kuitti_c), canon(&kuitti_d)],
+        })
+    );
+    assert!(h.ok("take_pending_open_request", json!({})).is_null());
+
+    // All OS-opened .kuitti paths were approved for reading and import cleanly.
+    let active = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let res = h.ok(
+        "import_captures",
+        json!({ "ledgerPath": active, "paths": [canon(&kuitti_a), canon(&kuitti_c)] }),
+    );
+    assert_eq!(res["imported"], 2, "{res}");
+    assert_eq!(res["failures"], json!([]));
 }
 
 #[test]
