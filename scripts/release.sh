@@ -104,6 +104,11 @@ if [[ -z "$CURRENT_VERSION" ]]; then
   exit 1
 fi
 
+if [[ ! "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Error: invalid current semver '$CURRENT_VERSION' in $CARGO_TOML" >&2
+  exit 1
+fi
+
 # Read current version from src-tauri/tauri.conf.json
 TAURI_VERSION="$(awk '
   /"version"[[:space:]]*:/ {
@@ -204,8 +209,17 @@ if [[ "$DRY_RUN" == "true" ]]; then
   exit 0
 fi
 
+TMP_FILES=()
+cleanup_tmp() {
+  if (( ${#TMP_FILES[@]} > 0 )); then
+    rm -f "${TMP_FILES[@]}"
+  fi
+}
+trap cleanup_tmp EXIT
+
 # 1. Promote ## [Unreleased] -> ## [TARGET_VERSION] - YYYY-MM-DD in CHANGELOG.md
 tmp_changelog="$(mktemp)"
+TMP_FILES+=("$tmp_changelog")
 awk -v ver="$TARGET_VERSION" -v dt="$RELEASE_DATE" '
   !done && index($0, "## [Unreleased]") == 1 {
     print "## [Unreleased]"
@@ -216,10 +230,12 @@ awk -v ver="$TARGET_VERSION" -v dt="$RELEASE_DATE" '
   }
   { print }
 ' "$CHANGELOG" > "$tmp_changelog"
+chmod 0644 "$tmp_changelog"
 mv "$tmp_changelog" "$CHANGELOG"
 
 # 2. Bump [workspace.package].version in Cargo.toml
 tmp_cargo="$(mktemp)"
+TMP_FILES+=("$tmp_cargo")
 awk -v ver="$TARGET_VERSION" '
   /^\[workspace\.package\]/ { in_wp=1; print; next }
   /^\[/ { in_wp=0; print; next }
@@ -230,11 +246,13 @@ awk -v ver="$TARGET_VERSION" '
   }
   { print }
 ' "$CARGO_TOML" > "$tmp_cargo"
+chmod 0644 "$tmp_cargo"
 mv "$tmp_cargo" "$CARGO_TOML"
 
 # 3. Bump "version" in the desktop and phone app configuration
 for conf in "$TAURI_CONF" "$MOBILE_CONF"; do
 tmp_tauri="$(mktemp)"
+TMP_FILES+=("$tmp_tauri")
 awk -v ver="$TARGET_VERSION" '
   !done && /"version"[[:space:]]*:/ {
     sub(/"version"[[:space:]]*:[[:space:]]*"[^"]*"/, "\"version\": \"" ver "\"")
@@ -242,6 +260,7 @@ awk -v ver="$TARGET_VERSION" '
   }
   { print }
 ' "$conf" > "$tmp_tauri"
+chmod 0644 "$tmp_tauri"
 mv "$tmp_tauri" "$conf"
 done
 

@@ -20,20 +20,25 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  prepare-release:
-    name: Prepare Release PR
+  # Runs build scripts / cargo tests with read-only permissions; hands only the five version-bump
+  # files + release notes to `open-pr` via artifact ID.
+  prepare:
+    name: Prepare Release Files
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.promote.outputs.version }}
+      tag: ${{ steps.promote.outputs.tag }}
     steps:
       - name: Checkout main
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          # Later steps compile and run third-party build scripts (cargo test); keep the
-          # write token out of .git/config and pass it only to the push step below.
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -67,6 +72,7 @@ jobs:
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_CUSTOM: ${{ inputs.custom_version }}
         run: |
+          set -euo pipefail
           if [[ "$INPUT_BUMP" == "custom" ]]; then
             if [[ -z "$INPUT_CUSTOM" ]]; then
               echo "::error::custom_version is required when bump=custom"
@@ -93,18 +99,84 @@ jobs:
           echo "version=${new_version}" >> "$GITHUB_OUTPUT"
           echo "tag=v${new_version}" >> "$GITHUB_OUTPUT"
 
+          staging="$RUNNER_TEMP/release-pr"
+          mkdir -p "$staging/src-tauri" "$staging/mobile"
+          cp CHANGELOG.md Cargo.toml Cargo.lock "$staging/"
+          cp src-tauri/tauri.conf.json "$staging/src-tauri/tauri.conf.json"
+          cp mobile/tauri.conf.json "$staging/mobile/tauri.conf.json"
+
           awk -v header="## [${new_version}]" '
             index($0, header) == 1 { found=1; next }
             found && index($0, "## [") == 1 { exit }
             found { print }
-          ' CHANGELOG.md > release-notes-pr.md
+          ' CHANGELOG.md > "$staging/release-notes-pr.md"
+
+      - name: Upload release PR files
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-pr-files
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/release-pr/
+
+  # Fresh runner with write permissions: no Rust toolchain, no Cargo cache, no third-party build scripts.
+  open-pr:
+    name: Open Release PR
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download release PR files
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-pr
 
       - name: Create release branch and open PR
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.promote.outputs.tag }}
-          NEW_VERSION: ${{ steps.promote.outputs.version }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          NEW_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          set -euo pipefail
+          if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || "$TAG_NAME" != "v${NEW_VERSION}" ]]; then
+            echo "::error::Invalid version/tag output: version=${NEW_VERSION}, tag=${TAG_NAME}"
+            exit 1
+          fi
+
+          staging="$RUNNER_TEMP/release-pr"
+          expected="$(printf '%s\n' \
+            CHANGELOG.md \
+            Cargo.lock \
+            Cargo.toml \
+            mobile/tauri.conf.json \
+            release-notes-pr.md \
+            src-tauri/tauri.conf.json | LC_ALL=C sort)"
+          actual="$(cd "$staging" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Unexpected release PR artifact contents."
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          if [[ -n "$(cd "$staging" && find . -type l)" ]]; then
+            echo "::error::Symlinks are not allowed in release PR artifacts."
+            exit 1
+          fi
+
+          cp "$staging/CHANGELOG.md" CHANGELOG.md
+          cp "$staging/Cargo.toml" Cargo.toml
+          cp "$staging/Cargo.lock" Cargo.lock
+          cp "$staging/src-tauri/tauri.conf.json" src-tauri/tauri.conf.json
+          cp "$staging/mobile/tauri.conf.json" mobile/tauri.conf.json
+
           branch="release/${TAG_NAME}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -112,7 +184,13 @@ jobs:
           git checkout -b "$branch"
           git add CHANGELOG.md Cargo.toml src-tauri/tauri.conf.json mobile/tauri.conf.json Cargo.lock
           git commit -m "chore(release): ${TAG_NAME}"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}" --force
+
+          # Pass auth via GIT_CONFIG_* env vars so the token never appears in .git/config or process argv.
+          auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_b64}" \
+            git push origin "HEAD:refs/heads/${branch}" --force
 
           {
             echo "## Release \`${TAG_NAME}\`"
@@ -120,7 +198,7 @@ jobs:
             echo "Promotes \`[Unreleased]\` in \`CHANGELOG.md\` and bumps workspace + Tauri bundle versions to \`${NEW_VERSION}\`."
             echo ""
             echo "### Release Notes"
-            cat release-notes-pr.md
+            cat "$staging/release-notes-pr.md"
             echo ""
             echo "### Next Step After Merging"
             echo '```bash'
@@ -128,18 +206,18 @@ jobs:
             echo "git tag -a ${TAG_NAME} -m \"Release ${TAG_NAME}\""
             echo "git push origin ${TAG_NAME}"
             echo '```'
-          } > pr-body.md
+          } > "$RUNNER_TEMP/pr-body.md"
 
           if gh pr view "$branch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh pr edit "$branch" \
               --repo "$GITHUB_REPOSITORY" \
               --title "chore(release): ${TAG_NAME}" \
-              --body-file pr-body.md
+              --body-file "$RUNNER_TEMP/pr-body.md"
           else
             gh pr create \
               --repo "$GITHUB_REPOSITORY" \
               --base main \
               --head "$branch" \
               --title "chore(release): ${TAG_NAME}" \
-              --body-file pr-body.md
+              --body-file "$RUNNER_TEMP/pr-body.md"
           fi

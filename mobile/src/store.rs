@@ -20,8 +20,10 @@ use std::time::Duration;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use kirja_capture::{
     Capture, CaptureError, CapturedReceipt, FILE_EXTENSION, MAX_DESCRIPTION_CHARS, MAX_NOTE_CHARS,
-    MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
+    MAX_PACKAGE_BYTES, MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
 };
+
+const MAX_DRAFT_DETAILS_BYTES: usize = 16 * 1024;
 use kirja_core::{format_fi_eur, parse_eur, DomainError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -149,6 +151,9 @@ impl Store {
     pub fn save_draft_details(&self, details: &Details) -> Result<()> {
         self.clear_saved_draft()?;
         let json = serde_json::to_vec(details).map_err(|e| e.to_string())?;
+        if json.len() > MAX_DRAFT_DETAILS_BYTES {
+            return Err("Kuittitiedot ovat liian pitkät.".to_string());
+        }
         write_atomically(&self.draft.join("details.json"), &json)
     }
 
@@ -249,6 +254,12 @@ impl Store {
             if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION) {
                 continue;
             }
+            let size_ok = fs::metadata(&path)
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_PACKAGE_BYTES as u64);
+            if !size_ok {
+                unreadable += 1;
+                continue;
+            }
             let capture = fs::read(&path)
                 .ok()
                 .and_then(|bytes| Capture::decode(&bytes).ok());
@@ -273,7 +284,9 @@ impl Store {
         })
     }
 
-    /// Copy packages to `dir` under names a person recognizes, to be handed to other apps.
+    /// Copy packages to `dir` under per-package full-UUID subdirectories so the user-visible
+    /// filename stays human-readable (`kuitti-YYYY-MM-DD-xxxxxxxx.kuitti`) while deletion cleans
+    /// up by exact full UUID without prefix collisions.
     pub fn export_packages(&self, ids: &[Uuid], dir: &Path) -> Result<Vec<PathBuf>> {
         if ids.is_empty() {
             return Err("Valitse ensin paketti.".to_string());
@@ -281,10 +294,17 @@ impl Store {
         fs::create_dir_all(dir).map_err(io_error)?;
         ids.iter()
             .map(|id| {
-                let bytes = fs::read(self.package_path(*id)).map_err(io_error)?;
+                let pkg_path = self.package_path(*id);
+                let meta = fs::metadata(&pkg_path).map_err(io_error)?;
+                if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES as u64 {
+                    return Err(message(CaptureError::TooLarge));
+                }
+                let bytes = fs::read(&pkg_path).map_err(io_error)?;
                 let date = Capture::decode(&bytes).map_err(message)?.entry_date();
                 let short_id = &id.simple().to_string()[..8];
-                let path = dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
+                let pkg_dir = dir.join(id.to_string());
+                fs::create_dir_all(&pkg_dir).map_err(io_error)?;
+                let path = pkg_dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
                 write_atomically(&path, &bytes)?;
                 Ok(path)
             })
@@ -322,16 +342,58 @@ impl Store {
     }
 }
 
+/// Delete exported share copies belonging to the exact full package `id`
+/// (`share/{attempt_uuid}/{full_uuid}/kuitti-*.kuitti`), pruning empty directories.
+pub fn remove_exported_package(dir: &Path, id: Uuid) {
+    let full_id = id.to_string();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let pkg_dir = path.join(&full_id);
+            if pkg_dir.is_dir() {
+                let _ = fs::remove_dir_all(&pkg_dir);
+                // Prune the attempt directory once empty; non-empty dirs fail harmlessly.
+                let _ = fs::remove_dir(&path);
+            }
+        }
+    }
+}
+
 /// Delete the copies made for shares more than a day ago. Newer ones may still be in use: a
 /// mail app can read the file only when the message is sent.
 pub fn remove_old_exports(dir: &Path) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let age = entry
-            .metadata()
+    let max_age = Duration::from_secs(24 * 60 * 60);
+    let is_old = |path: &Path| {
+        fs::metadata(path)
             .and_then(|m| m.modified())
-            .map(|t| t.elapsed().unwrap_or_default());
-        if age.is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60)) {
-            let _ = fs::remove_file(entry.path());
+            .map(|t| t.elapsed().unwrap_or_default())
+            .is_ok_and(|age| age > max_age)
+    };
+    fn prune_dir(dir: &Path, is_old: &impl Fn(&Path) -> bool) -> bool {
+        let dir_is_old = is_old(dir);
+        let mut removed_any = false;
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if prune_dir(&path, is_old) {
+                    removed_any = true;
+                }
+            } else if is_old(&path) && fs::remove_file(&path).is_ok() {
+                removed_any = true;
+            }
+        }
+        if dir_is_old || removed_any {
+            fs::remove_dir(dir).is_ok()
+        } else {
+            false
+        }
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = prune_dir(&path, &is_old);
+        } else if is_old(&path) {
+            let _ = fs::remove_file(&path);
         }
     }
 }

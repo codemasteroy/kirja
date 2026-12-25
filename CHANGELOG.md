@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-25
+
+### Fixed
+- **Finalized Invoice Immutability & Schema Trust:** Added SQLite schema version 11 (`trg_invoices_issued_no_downgrade`) so finalized invoices cannot be downgraded back to draft or altered on immutable columns, while keeping legitimate payment, credit-note, and foreign-key updates working. Opening a ledger now refuses unexpected SQLite views or non-canonical triggers before migrations run, `kirja check` verifies canonical invoice triggers and reports rogue schema objects, and stored receipt BLOB sizes are checked before loading them into memory.
+- **Untrusted Input Safety & Resource Limits:** Eliminated UTF-8 slicing, indexing, and date-overflow panics across invoice utilities, CLI, and MCP (`payment_terms_days` validated to `0..=365`); enforced `MAX_EUR_AMOUNT` and checked/saturating `Decimal` arithmetic on invoice lines, totals, audit-package sums, and fiscal-year rollovers; tightened EPC SEPA QR BIC validation and Unicode line-separator stripping; bounded Code 128C input length and XML-escaped barcode SVG attributes; hardened CSV formula neutralization against leading whitespace/newlines; bounded `.tlk` account parsing, CSV total cell counts, CAMT.053 entity buffers, CLI import file sizes, and per-call MCP receipt counts/sizes; and fixed `.kuitti` filename sanitization for interleaved dots and spaces.
+- **CLI Export Safety:** File exports (`export-audit`, `receipt export`, PDF/Finvoice/CSV exports) now write atomically, refuse to overwrite the active `.kirja` ledger or follow symbolic links, and set `0600` permissions on Unix for sensitive audit/receipt exports. `kirja draft add` validates receipts before staging a draft.
+- **Phone App Privacy & Native Share Plugin Hardening:** Kirja Kuitti now excludes its iOS data directory from iCloud Backup with `completeUnlessOpen` file protection, removes Android camera originals immediately after stripping metadata, enforces pre-Base64/draft-detail/package size caps, guards concurrent shares, deletes exported `.kuitti` copies on cancelled/failed shares and package deletion, confines native Android/iOS share plugins to canonical app directories with receiver cleanup, and drops unused `core:default` WebView permissions.
+- **Release & CI Pipeline Isolation:** Split macOS builds into separate compile and signing jobs (`sign-macos` in the `release` environment with `/usr/bin/codesign`-scoped keychain ACLs), added `environment: release` to `sign-linux`, isolated `release.yml` PR creation from Cargo build steps, switched desktop Tauri CLI installs to lockfile-verified `npm ci`, cleared Azure CLI sessions around the Windows bundler, validated iOS `.xcarchive` tar entries before extraction, disabled persisted git credentials on checkouts, pinned `Dockerfile.linux` with `--locked` and `.dockerignore`, and validated semver and temporary file cleanup in `scripts/release.sh`.
+
 ## [0.14.3] - 2026-12-24
 
 ### Changed

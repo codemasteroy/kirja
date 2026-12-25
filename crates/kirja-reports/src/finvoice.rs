@@ -433,7 +433,10 @@ pub fn generate_finvoice_xml(
     );
 
     // VAT Specification breakdown grouped by rate
-    for row in invoice.vat_breakdown() {
+    let vat_rows = invoice
+        .vat_breakdown()
+        .map_err(|_| ReportError::ArithmeticOverflow)?;
+    for row in vat_rows {
         let sample_code = invoice
             .lines
             .iter()

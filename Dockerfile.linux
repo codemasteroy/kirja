@@ -1,7 +1,7 @@
 # Build Linux x86_64 release binaries (kirja CLI + kirja-desktop Tauri v2)
 # Usage:
 #   docker build --platform linux/amd64 -f Dockerfile.linux --output type=local,dest=./dist-linux .
-FROM rust:1-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libwebkit2gtk-4.1-dev \
@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY . .
 
-RUN cargo build --release -p kirja-cli -p kirja-desktop
+RUN cargo build --release --locked -p kirja-cli -p kirja-desktop
 
 FROM scratch AS export
 COPY --from=builder /src/target/release/kirja /kirja

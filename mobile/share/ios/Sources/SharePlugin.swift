@@ -1,3 +1,4 @@
+import Foundation
 import SwiftRs
 import Tauri
 import UIKit
@@ -10,16 +11,85 @@ struct ReadTextArgs: Decodable {
   let path: String
 }
 
+struct ProtectDataDirArgs: Decodable {
+  let path: String
+}
+
 struct ReadTextResult: Encodable {
   let pieces: [TextPiece]
 }
 
 class SharePlugin: Plugin {
+  private static func isInside(_ url: URL, directory: URL) -> Bool {
+    let target = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let root = directory.standardizedFileURL.resolvingSymlinksInPath().path
+    let prefix = root.hasSuffix("/") ? root : root + "/"
+    return target.hasPrefix(prefix)
+  }
+
+  private static func isRegularFile(_ url: URL) -> Bool {
+    var isDir: ObjCBool = false
+    let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+    return FileManager.default.fileExists(atPath: resolved, isDirectory: &isDir) && !isDir.boolValue
+  }
+
+  /// Exclude the app's private data directory from iCloud Backup and apply
+  /// `NSFileProtectionCompleteUnlessOpen` so receipts stay on-device and encrypted at rest.
+  @objc public func protectDataDir(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ProtectDataDirArgs.self)
+    let fm = FileManager.default
+    guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      invoke.reject("could not locate application support directory")
+      return
+    }
+    var target = URL(fileURLWithPath: args.path).standardizedFileURL.resolvingSymlinksInPath()
+    let bundleId = Bundle.main.bundleIdentifier ?? "work.kirjanpito.kuitti"
+    let bundleRoot = appSupport
+      .appendingPathComponent(bundleId, isDirectory: true)
+      .standardizedFileURL
+      .resolvingSymlinksInPath()
+    let bundleRootPrefix = bundleRoot.path.hasSuffix("/") ? bundleRoot.path : bundleRoot.path + "/"
+    guard target.path == bundleRoot.path || target.path.hasPrefix(bundleRootPrefix) else {
+      invoke.reject("invalid data directory path")
+      return
+    }
+    do {
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try target.setResourceValues(values)
+      try fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: target.path)
+      if let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: nil) {
+        for case var item as URL in enumerator {
+          try item.setResourceValues(values)
+          try fm.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: item.path)
+        }
+      }
+      invoke.resolve([:])
+    } catch {
+      invoke.reject(error.localizedDescription)
+    }
+  }
+
   @objc public func readText(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ReadTextArgs.self)
+    let fm = FileManager.default
+    guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      invoke.reject("could not locate application support directory")
+      return
+    }
+    let bundleId = Bundle.main.bundleIdentifier ?? "work.kirjanpito.kuitti"
+    let draftRoot = appSupport
+      .appendingPathComponent(bundleId, isDirectory: true)
+      .appendingPathComponent("draft", isDirectory: true)
+    let resolved = URL(fileURLWithPath: args.path).standardizedFileURL.resolvingSymlinksInPath()
+    guard Self.isInside(resolved, directory: draftRoot),
+          Self.isRegularFile(resolved) else {
+      invoke.reject("invalid draft receipt path")
+      return
+    }
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let pieces = try kirjaReadText(at: URL(fileURLWithPath: args.path))
+        let pieces = try kirjaReadText(at: resolved)
         invoke.resolve(ReadTextResult(pieces: pieces))
       } catch {
         invoke.reject(error.localizedDescription)
@@ -29,10 +99,37 @@ class SharePlugin: Plugin {
 
   @objc public func share(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ShareArgs.self)
-    let urls = args.paths.map { URL(fileURLWithPath: $0) }
+    guard !args.paths.isEmpty else {
+      invoke.reject("no files to share")
+      return
+    }
+    let fm = FileManager.default
+    guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      invoke.reject("could not locate caches directory")
+      return
+    }
+    let bundleId = Bundle.main.bundleIdentifier ?? "work.kirjanpito.kuitti"
+    let shareRoot = caches
+      .appendingPathComponent(bundleId, isDirectory: true)
+      .appendingPathComponent("share", isDirectory: true)
+    var urls: [URL] = []
+    for rawPath in args.paths {
+      let resolved = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
+      guard Self.isInside(resolved, directory: shareRoot),
+            resolved.pathExtension == "kuitti",
+            Self.isRegularFile(resolved) else {
+        invoke.reject("invalid share path")
+        return
+      }
+      urls.append(resolved)
+    }
     DispatchQueue.main.async {
       guard let controller = self.manager.viewController else {
         invoke.reject("no view to show the share sheet in")
+        return
+      }
+      guard controller.presentedViewController == nil else {
+        invoke.reject("another modal is already presented")
         return
       }
       let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)

@@ -27,6 +27,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Verify Cargo.toml, tauri.conf.json, tag, and CHANGELOG.md
         id: version
@@ -86,6 +88,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
@@ -121,11 +125,11 @@ jobs:
         run: cargo build --release --locked -p kirja-cli -p kirja-desktop
 
       - name: Install Tauri CLI bundler
-        # Exact version: keep on the same minor as the `tauri` crate in Cargo.lock (2.13.x).
-        run: npm install -g --ignore-scripts @tauri-apps/cli@2.13.1
+        # Uses mobile/package-lock.json so @tauri-apps/cli and its platform binaries are verified by SHA-512.
+        run: npm --prefix mobile ci --ignore-scripts --no-audit --no-fund
 
       - name: Build Linux .deb installer (Tauri v2)
-        run: tauri bundle --bundles deb
+        run: ./mobile/node_modules/.bin/tauri bundle --bundles deb
 
       - name: Package Linux release assets (.deb + portable CLI/desktop .tar.gz)
         run: |
@@ -151,6 +155,7 @@ jobs:
   sign-linux:
     needs: [build-linux]
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: read
     outputs:
@@ -247,6 +252,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
@@ -299,8 +306,8 @@ jobs:
 
       - name: Install Tauri CLI bundler
         shell: pwsh
-        # Exact version: keep on the same minor as the `tauri` crate in Cargo.lock (2.13.x).
-        run: npm install -g --ignore-scripts @tauri-apps/cli@2.13.1
+        # Uses mobile/package-lock.json so @tauri-apps/cli and its platform binaries are verified by SHA-512.
+        run: npm --prefix mobile ci --ignore-scripts --no-audit --no-fund
 
       - name: Download unsigned Windows binaries
         uses: actions/download-artifact@v8
@@ -378,6 +385,11 @@ jobs:
             }
           }
 
+      - name: Clear Azure session before running bundler
+        if: steps.azure_signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: az logout
+
       - name: Package Windows portable zip archive (CLI + Desktop)
         shell: pwsh
         run: |
@@ -394,7 +406,7 @@ jobs:
       - name: Build Windows NSIS & MSI installers (Tauri v2)
         shell: pwsh
         run: |
-          tauri bundle --bundles 'nsis,msi' --no-binary-patching
+          & .\mobile\node_modules\.bin\tauri.cmd bundle --bundles 'nsis,msi' --no-binary-patching
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed with exit code $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
@@ -403,6 +415,14 @@ jobs:
           if (-not $msi) { throw "MSI installer was not produced" }
           Copy-Item $nsis.FullName dist/kirja-windows-x86_64-setup.exe -Force
           Copy-Item $msi.FullName dist/kirja-windows-x86_64.msi -Force
+
+      - name: Re-authenticate to Azure for installer signing (GitHub OIDC)
+        if: steps.azure_signing.outputs.enabled == 'true'
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
 
       - name: Sign Windows NSIS & MSI installers (Azure Artifact Signing)
         if: steps.azure_signing.outputs.enabled == 'true'
@@ -436,6 +456,13 @@ jobs:
             }
           }
 
+      - name: Clear Azure session
+        if: always() && steps.azure_signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          az logout 2>$null
+          $global:LASTEXITCODE = 0
+
       - name: Upload Windows release artifacts
         id: upload
         uses: actions/upload-artifact@v7
@@ -448,6 +475,8 @@ jobs:
 
   # The macOS jobs use paid larger runners (GitHub Team plan and an Actions budget above zero):
   # the free ones are often in short supply, and a release then fails without starting.
+  # Split into build-macos and sign-macos (like Windows/Android/iOS) so dependency build.rs and
+  # proc-macros never run in a job with access to Apple signing or notarization credentials.
   build-macos:
     needs: [verify-version]
     runs-on: macos-26-xlarge
@@ -457,11 +486,44 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
         with:
           toolchain: stable
+
+      - name: Build macOS release binaries (CLI + Desktop)
+        run: cargo build --release --locked -p kirja-cli -p kirja-desktop
+
+      - name: Collect unsigned macOS binaries
+        run: |
+          mkdir -p unsigned
+          cp target/release/kirja target/release/kirja-desktop unsigned/
+
+      - name: Upload unsigned macOS binaries
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-unsigned-binaries
+          if-no-files-found: error
+          retention-days: 1
+          path: unsigned/
+
+  # Fresh runner in the `release` environment: nothing is compiled here.
+  sign-macos:
+    needs: [build-macos]
+    runs-on: macos-26-xlarge
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js (for Tauri CLI bundler)
         uses: actions/setup-node@v7
@@ -469,8 +531,17 @@ jobs:
           node-version: "22"
 
       - name: Install Tauri CLI bundler (before importing signing keys)
-        # Exact version: keep on the same minor as the `tauri` crate in Cargo.lock (2.13.x).
-        run: npm install -g --ignore-scripts @tauri-apps/cli@2.13.1
+        # Uses mobile/package-lock.json so @tauri-apps/cli and its platform binaries are verified by SHA-512.
+        run: npm --prefix mobile ci --ignore-scripts --no-audit --no-fund
+
+      - name: Download unsigned macOS binaries
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.artifact-id }}
+          path: target/release
+
+      - name: Restore executable permissions on macOS binaries
+        run: chmod +x target/release/kirja target/release/kirja-desktop
 
       - name: Check Apple Developer ID signing & notarization secrets
         id: apple_signing
@@ -514,12 +585,6 @@ jobs:
             echo "::notice::Apple Developer ID secrets not configured (APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD + APPLE_SIGNING_IDENTITY). Building unsigned macOS artifacts."
           fi
 
-      # Compile before any signing material exists on the runner: every dependency's build.rs
-      # and proc-macro runs during this step and must not be able to reach the Developer ID
-      # key or the notarization API key imported below.
-      - name: Build macOS release binaries (CLI + Desktop)
-        run: cargo build --release --locked -p kirja-cli -p kirja-desktop
-
       - name: Import Apple Developer ID certificate & notarization key
         if: steps.apple_signing.outputs.signing_enabled == 'true'
         env:
@@ -531,17 +596,19 @@ jobs:
           KEYCHAIN_PATH="$RUNNER_TEMP/kirja-signing.keychain-db"
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
           CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$CERT_PATH"' EXIT
 
           (umask 077 && printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH")
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Restrict key ACL to /usr/bin/codesign instead of granting access to all applications (-A).
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
-          rm -f "$CERT_PATH"
 
           echo "KIRJA_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
 
@@ -584,7 +651,7 @@ jobs:
             fi
           fi
 
-          tauri bundle --bundles app,dmg
+          ./mobile/node_modules/.bin/tauri bundle --bundles app,dmg
 
       - name: Sign, notarize & package macOS release assets (.dmg + CLI/desktop .tar.gz)
         env:
@@ -670,6 +737,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kirja-macos-arm64
+          if-no-files-found: error
           path: |
             dist/kirja-macos-arm64.dmg
             dist/kirja-macos-arm64.tar.gz
@@ -686,6 +754,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v5
         with:
@@ -833,6 +903,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -933,6 +1005,7 @@ jobs:
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           security import "$RUNNER_TEMP/ios.p12" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/ios.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
 
@@ -942,7 +1015,33 @@ jobs:
           mkdir -p "$profiles"
           cp "$RUNNER_TEMP/ios.mobileprovision" "$profiles/$profile_uuid.mobileprovision"
 
-          tar -xzf kirja-kuitti.xcarchive.tar.gz
+          # Validate archive entries before extracting: reject absolute paths, path traversal,
+          # entries outside kirja-mobile_iOS.xcarchive, special files, hardlinks, and escaping symlinks.
+          python3 - <<'PY'
+          import posixpath, sys, tarfile
+
+          archive = "kirja-kuitti.xcarchive.tar.gz"
+          prefix = "kirja-mobile_iOS.xcarchive"
+          with tarfile.open(archive, "r:gz") as tf:
+              for m in tf.getmembers():
+                  raw = m.name
+                  if not raw or "\x00" in raw or raw.startswith("/") or ".." in raw.split("/"):
+                      sys.exit(f"Unsafe archive member path: {raw!r}")
+                  name = raw[2:] if raw.startswith("./") else raw
+                  if name != prefix and not name.startswith(prefix + "/"):
+                      sys.exit(f"Archive member outside {prefix}: {raw!r}")
+                  if m.isdev() or m.isfifo() or m.islnk():
+                      sys.exit(f"Disallowed archive member type: {raw!r}")
+                  if m.mode & 0o6000:
+                      sys.exit(f"Disallowed setuid/setgid bit on archive member: {raw!r}")
+                  if m.issym():
+                      if not m.linkname or "\x00" in m.linkname or m.linkname.startswith("/"):
+                          sys.exit(f"Unsafe symlink target in archive: {raw!r} -> {m.linkname!r}")
+                      target = posixpath.normpath(posixpath.join(posixpath.dirname(name), m.linkname))
+                      if target != prefix and not target.startswith(prefix + "/"):
+                          sys.exit(f"Escaping symlink in archive: {raw!r} -> {m.linkname!r}")
+          PY
+          tar --no-same-owner -xzf kirja-kuitti.xcarchive.tar.gz
           plutil -create xml1 options.plist
           plutil -insert method -string app-store-connect options.plist
           plutil -insert destination -string export options.plist
@@ -1010,13 +1109,15 @@ jobs:
     name: Publish GitHub Release
     # No always(): the job is skipped unless every job in `needs` succeeded.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos, sign-android, sign-ios]
+    needs: [build-linux, sign-linux, build-windows, sign-windows, build-macos, sign-macos, sign-android, sign-ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - name: Checkout repository (for CHANGELOG.md release notes)
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -1025,7 +1126,7 @@ jobs:
             ${{ needs.build-linux.outputs.artifact-id }},
             ${{ needs.sign-linux.outputs.artifact-id }},
             ${{ needs.sign-windows.outputs.artifact-id }},
-            ${{ needs.build-macos.outputs.artifact-id }}
+            ${{ needs.sign-macos.outputs.artifact-id }}
           path: release-assets
           merge-multiple: true
 
@@ -1057,6 +1158,7 @@ jobs:
           fi
 
           keyring="$(mktemp -d)"
+          trap 'gpgconf --homedir "$keyring" --kill all || true; rm -rf "$keyring"' EXIT
           gpg --homedir "$keyring" --batch --import kirja-linux-signing-key.asc
           for asset in kirja-linux-x86_64.deb kirja-linux-x86_64.tar.gz; do
             signature="$(gpg --homedir "$keyring" --batch --status-fd 1 --verify "$asset.asc" "$asset")" || signature=""

@@ -49,6 +49,10 @@ use serde_json::{json, Value};
 const MAX_RPC_LINE_BYTES: usize = 36 * 1024 * 1024;
 /// Maximum file size accepted when reading local CSV or CAMT.053 statements via MCP (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// Maximum number of receipt attachments accepted in a single MCP tool call.
+const MAX_RECEIPTS_PER_CALL: usize = 20;
+/// Maximum cumulative decoded bytes across all receipts in a single MCP tool call (50 MiB).
+const MAX_TOTAL_RECEIPT_BYTES_PER_CALL: usize = 50 * 1024 * 1024;
 
 /// Configuration for the local `kirja` MCP server.
 #[derive(Debug, Clone)]
@@ -936,7 +940,7 @@ impl McpServer {
             "get_voucher" => self.tool_get_voucher(args),
             "get_report" => self.tool_get_report(args),
             "check_integrity" => {
-                let store = self.open_store()?;
+                let store = LedgerStore::open_read_only(&self.config.ledger_path)?;
                 let report = store.verify_integrity()?;
                 Ok(serde_json::to_value(report)?)
             }
@@ -1180,21 +1184,37 @@ impl McpServer {
         args: &Value,
     ) -> Result<Vec<(String, ReceiptMimeType, Vec<u8>)>> {
         let mut prepared = Vec::new();
+        let mut total_bytes: usize = 0;
         if let Some(val) = args.get("receipt_paths") {
             let paths = val
                 .as_array()
                 .ok_or_else(|| anyhow!("'receipt_paths' must be an array of file path strings"))?;
+            if paths.len() > MAX_RECEIPTS_PER_CALL {
+                bail!(
+                    "too many receipts in 'receipt_paths' (max {MAX_RECEIPTS_PER_CALL} per call)"
+                );
+            }
             for p_val in paths {
                 let p_str = p_val
                     .as_str()
                     .ok_or_else(|| anyhow!("receipt_paths entries must be strings"))?;
-                prepared.push(self.read_allowed_receipt(p_str)?);
+                let item = self.read_allowed_receipt(p_str)?;
+                total_bytes = total_bytes.saturating_add(item.2.len());
+                if total_bytes > MAX_TOTAL_RECEIPT_BYTES_PER_CALL {
+                    bail!(
+                        "total receipt size exceeds maximum allowed per call ({MAX_TOTAL_RECEIPT_BYTES_PER_CALL} bytes)"
+                    );
+                }
+                prepared.push(item);
             }
         }
         if let Some(val) = args.get("receipts") {
             let items = val
                 .as_array()
                 .ok_or_else(|| anyhow!("'receipts' must be an array of inline receipt objects"))?;
+            if prepared.len().saturating_add(items.len()) > MAX_RECEIPTS_PER_CALL {
+                bail!("too many receipts attached in one call (max {MAX_RECEIPTS_PER_CALL})");
+            }
             for (idx, item) in items.iter().enumerate() {
                 let filename = item
                     .get("filename")
@@ -1215,7 +1235,14 @@ impl McpServer {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                prepared.push(decode_inline_receipt(filename, content_base64, mime_type)?);
+                let decoded = decode_inline_receipt(filename, content_base64, mime_type)?;
+                total_bytes = total_bytes.saturating_add(decoded.2.len());
+                if total_bytes > MAX_TOTAL_RECEIPT_BYTES_PER_CALL {
+                    bail!(
+                        "total receipt size exceeds maximum allowed per call ({MAX_TOTAL_RECEIPT_BYTES_PER_CALL} bytes)"
+                    );
+                }
+                prepared.push(decoded);
             }
         }
         Ok(prepared)
@@ -1966,7 +1993,7 @@ impl McpServer {
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
             "epc_qr_payload": epc_qr_payload,
-            "vat_breakdown": inv.vat_breakdown(),
+            "vat_breakdown": inv.vat_breakdown()?,
             "invoice": inv,
         }))
     }
@@ -1988,10 +2015,21 @@ impl McpServer {
             .and_then(Value::as_i64)
             .or_else(|| contact.as_ref().and_then(|c| c.payment_terms_days))
             .unwrap_or(org.default_payment_terms_days);
+        if !(0..=365).contains(&payment_terms_days) {
+            bail!("payment_terms_days must be between 0 and 365 (got {payment_terms_days})");
+        }
         let issue_date =
             parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Utc::now().date_naive());
-        let due_date = parse_opt_date(args, "due_date")?
-            .unwrap_or_else(|| issue_date + Duration::days(payment_terms_days));
+        let due_date = match parse_opt_date(args, "due_date")? {
+            Some(d) => d,
+            None => Duration::try_days(payment_terms_days)
+                .and_then(|d| issue_date.checked_add_signed(d))
+                .ok_or_else(|| {
+                    anyhow!(
+                        "payment_terms_days ({payment_terms_days}) is out of range for issue_date {issue_date}"
+                    )
+                })?,
+        };
         let ref_fmt = match opt_str(args, "reference_format") {
             Some(raw) => ReferenceFormat::parse(&raw)
                 .ok_or_else(|| anyhow!("invalid reference_format '{raw}'"))?,
@@ -4094,5 +4132,70 @@ mod tests {
         );
         assert_eq!(off["structuredContent"]["mode"], "multi");
         assert!(off["structuredContent"]["single_series_code"].is_null());
+    }
+
+    #[test]
+    fn create_invoice_draft_rejects_out_of_range_payment_terms_without_panicking() {
+        let (_dir, db) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: Vec::new(),
+        });
+
+        for bad_terms in [i64::MAX, -1, 366] {
+            let res = call_tool(
+                &mut server,
+                10,
+                "create_invoice_draft",
+                json!({
+                    "buyer_name": "Asiakas Oy",
+                    "issue_date": "2026-04-01",
+                    "payment_terms_days": bad_terms,
+                    "lines": [
+                        {
+                            "description": "Palvelu",
+                            "quantity": "1",
+                            "unit_price_net": "100.00",
+                            "vat_rate": "25.5",
+                            "account_code": "3000"
+                        }
+                    ]
+                }),
+            );
+            assert_eq!(res["isError"], true, "terms={bad_terms}: {res}");
+        }
+    }
+
+    #[test]
+    fn create_staged_voucher_rejects_excessive_receipt_count() {
+        let (dir, db) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: false,
+            allowed_dirs: vec![dir.path().to_path_buf()],
+        });
+
+        let paths: Vec<String> = (0..21)
+            .map(|i| dir.path().join(format!("r{i}.pdf")).display().to_string())
+            .collect();
+        let res = call_tool(
+            &mut server,
+            11,
+            "create_staged_voucher",
+            json!({
+                "entry_date": "2026-03-01",
+                "description": "Too many receipts",
+                "lines": [
+                    { "account_code": "4000", "side": "debit", "amount": "10.00" },
+                    { "account_code": "1910", "side": "credit", "amount": "10.00" }
+                ],
+                "receipt_paths": paths
+            }),
+        );
+        assert_eq!(res["isError"], true, "{res}");
+        assert!(res.to_string().contains("too many receipts"));
     }
 }
