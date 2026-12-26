@@ -87,7 +87,7 @@ mod tests {
         store
             .commit_voucher(draft(&old_fy, "2026-12-15", payroll()))
             .unwrap();
-        let fy = store
+        let opened = store
             .open_new_fiscal_year(OpenNewFiscalYearParams {
                 name: "2027".into(),
                 start_date: day("2027-01-01"),
@@ -95,9 +95,17 @@ mod tests {
                 carry_forward_from_fy_id: Some(old_fy),
                 retained_earnings_account: RetainedEarningsAccount::Automatic,
             })
-            .unwrap()
-            .fiscal_year
-            .id;
+            .unwrap();
+        let fy = opened.fiscal_year.id;
+        // Reversing the opening voucher does not pay December's taxes.
+        store
+            .reverse_voucher(
+                &opened.opening_voucher.unwrap().id,
+                day("2027-01-02"),
+                Some("MU"),
+                None,
+            )
+            .unwrap();
         store
             .commit_voucher(draft(&fy, "2027-01-15", payroll()))
             .unwrap();
@@ -130,7 +138,7 @@ mod tests {
             .commit_statement_vouchers(vec![item("2027-01-12", &december)])
             .unwrap_err();
         assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
-        assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 3);
+        assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 4);
 
         // The carried-forward balance is not a third liability.
         let Matched(january) = open(&store, "2027-02-12") else {

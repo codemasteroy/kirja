@@ -4520,13 +4520,24 @@ impl LedgerStore {
     /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
     pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
         let mut vouchers = Vec::new();
+        // The credits behind an opening balance are already in the earlier year, so the opening
+        // voucher and any reversal of it are left out.
+        let mut carried_forward: std::collections::HashSet<String> = Default::default();
         for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
-            vouchers.extend(
-                self.list_vouchers(&fy.id, None, None)?
-                    .into_iter()
-                    // The credits behind an opening balance are already in the earlier year.
-                    .filter(|v| idx == 0 || !is_carried_forward(v, fy)),
-            );
+            let mut in_year = self.list_vouchers(&fy.id, None, None)?;
+            // A correction is always committed after the voucher it corrects.
+            in_year.sort_by_key(|v| (v.committed_at, v.voucher_number));
+            for v in in_year {
+                let corrects_carried = v
+                    .corrects_voucher_id
+                    .as_ref()
+                    .is_some_and(|id| carried_forward.contains(id));
+                if corrects_carried || (idx > 0 && is_carried_forward(&v, fy)) {
+                    carried_forward.insert(v.id);
+                } else {
+                    vouchers.push(v);
+                }
+            }
         }
         Ok(PayrollPayables::new(&vouchers, &self.list_accounts()?))
     }
@@ -5455,9 +5466,11 @@ pub struct StatementVoucher {
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file.
 fn is_carried_forward(v: &Voucher, fy: &FiscalYear) -> bool {
+    // Only what `open_new_fiscal_year` and the Tappio import write: a payment the user described
+    // with similar words must still settle its liability.
     v.entry_date == fy.start_date
-        && (v.description.starts_with("Tilinavaus")
-            || v.description.to_lowercase().contains("alkusaldo")
+        && (v.description == "Tilinavaus"
+            || v.description.starts_with("Tilinavaus (")
             || v.reference.as_deref() == Some("TLK-AVAUS"))
 }
 

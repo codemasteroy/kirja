@@ -21,6 +21,9 @@ const PAYMENT_LATE_DAYS: u64 = 92;
 const MAX_COMBINED_LINES: usize = 3;
 /// Larger vouchers are only matched line by line, which keeps the search small.
 const MAX_COMBINABLE_LINES: usize = 12;
+/// Limit for the lines looked at when settling, and again when matching. A real ledger stays far
+/// below it; a hostile file gets no matches instead of freezing the app.
+const MAX_WORK: usize = 50_000_000;
 /// Salaries are paid one by one, so they are never combined with other lines.
 const NET_PAY_LABEL: &str = "Nettopalkka";
 
@@ -174,6 +177,8 @@ struct AccountCredits {
 pub struct PayrollPayables {
     /// Sorted by date.
     vouchers: Vec<CreditVoucher>,
+    /// What is left of [`MAX_WORK`].
+    work: usize,
 }
 
 fn days_after(date: NaiveDate, days: u64) -> NaiveDate {
@@ -298,7 +303,10 @@ impl PayrollPayables {
             .map(|l| l.account_code.as_str())
             .collect();
 
-        let mut payables = Self::default();
+        let mut payables = Self {
+            vouchers: Vec::new(),
+            work: MAX_WORK,
+        };
         for v in &live {
             let lines: Vec<OpenLine> = v
                 .lines
@@ -339,7 +347,8 @@ impl PayrollPayables {
             }
         }
         for v in &live {
-            if payables.settle_payment(v) {
+            let mut debits = v.lines.iter().filter(|l| l.side == Side::Debit);
+            if debits.all(|l| credits.contains_key(&l.account_code)) && payables.settle_payment(v) {
                 continue;
             }
             for l in v.lines.iter().filter(|l| l.side == Side::Debit) {
@@ -349,7 +358,21 @@ impl PayrollPayables {
             }
         }
         payables.vouchers.retain(|v| v.is_payroll);
+        if payables.work == 0 {
+            // Some payments were not taken into account, so nothing can be offered safely.
+            payables.vouchers.clear();
+        }
+        payables.work = MAX_WORK;
         payables
+    }
+
+    /// Count the work of looking at voucher `vi`. Returns `false` once the limit is reached.
+    fn spend(&mut self, vi: usize) -> bool {
+        let lines = self.vouchers[vi].lines.len();
+        // Up to 12 lines are also searched for combinations of three.
+        let combinations = lines.min(MAX_COMBINABLE_LINES).pow(3) / 6;
+        self.work = self.work.saturating_sub(1 + lines + combinations);
+        self.work > 0
     }
 
     /// Settle the lines of one payroll voucher that equal all the liability debits of a committed
@@ -363,6 +386,9 @@ impl PayrollPayables {
             .map(|l| (l.account_code.as_str(), l.amount))
             .collect();
         for vi in window {
+            if !self.spend(vi) {
+                return false;
+            }
             if self.vouchers[vi].is_payroll && self.vouchers[vi].take(&debits) {
                 return true;
             }
@@ -395,6 +421,9 @@ impl PayrollPayables {
         }
         // One debit for several lines, e.g. withheld tax + health insurance on one tax account.
         for vi in self.window(date) {
+            if !self.spend(vi) {
+                return;
+            }
             let v = &self.vouchers[vi];
             if !v.is_payroll {
                 continue;
@@ -458,6 +487,9 @@ impl PayrollPayables {
     fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
         let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
         for vi in self.window(date) {
+            if !self.spend(vi) {
+                return PayrollPaymentOutcome::NoMatch;
+            }
             for (li, l) in self.vouchers[vi].lines.iter().enumerate() {
                 if l.is_open() && l.amount == amount {
                     found.push((vi, vec![li]));
@@ -520,9 +552,13 @@ impl PayrollPayables {
     /// Settle a match made earlier. Returns `false`, changing nothing, if any of its lines is no
     /// longer open, for example because the payment was booked after the preview.
     pub fn take(&mut self, m: &PayrollPaymentMatch) -> bool {
-        let Some(voucher) = self.vouchers.iter_mut().find(|v| v.id == m.voucher_id) else {
+        let Some(vi) = self.vouchers.iter().position(|v| v.id == m.voucher_id) else {
             return false;
         };
+        if !self.spend(vi) {
+            return false;
+        }
+        let voucher = &mut self.vouchers[vi];
         let wanted: Vec<(&str, Decimal)> = m
             .lines
             .iter()
@@ -794,6 +830,26 @@ mod tests {
         ];
         assert_eq!(matched(&v, "2026-03-12", "656.10"), None);
         assert!(matched(&v, "2026-03-12", "650.00").is_some());
+    }
+
+    #[test]
+    fn hostile_ledgers_get_no_matches_instead_of_endless_work() {
+        // Every payment misses every line, so each one would search all the vouchers.
+        let mut v: Vec<Voucher> = (0..3_000).map(|n| payroll(n, "2026-01-15")).collect();
+        v.extend((3_000..6_000).map(|n| payment(n, "2026-01-15", &[("2921", "0.01")])));
+        let mut p = PayrollPayables::new(&v, &chart());
+        let payments = vec![(day("2026-01-15"), dec("0.01")); 100_000];
+        assert!(p
+            .match_payments(&payments)
+            .iter()
+            .all(|o| *o == PayrollPaymentOutcome::NoMatch));
+
+        let mut p = PayrollPayables::new(&v[..1], &chart());
+        p.work = 0;
+        assert_eq!(
+            p.match_payments(&[(day("2026-01-15"), dec("2167.80"))]),
+            [PayrollPaymentOutcome::NoMatch]
+        );
     }
 
     #[test]
