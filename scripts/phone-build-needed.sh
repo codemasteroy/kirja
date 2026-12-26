@@ -15,7 +15,7 @@ usage() {
 platform="$1"
 case "$platform" in
   # The UI tests of both phones run in the Android job.
-  ios) other=(mobile/gen/android mobile/share/android mobile/ui-tests mobile/playwright.config.mjs) ;;
+  ios) other=(mobile/gen/android mobile/share/android mobile/ui-tests mobile/playwright.config.mjs scripts/check-android-bundle.py) ;;
   android) other=(mobile/gen/apple mobile/share/ios mobile/Info.ios.plist) ;;
   *) usage ;;
 esac
@@ -27,7 +27,7 @@ head="$(git rev-parse --verify "$3^{commit}")"
 # Everything the phone app is built from, except the files that every version bump changes.
 changed="$(git diff --name-only --no-renames "$base" "$head" -- \
   mobile crates/kirja-core crates/kirja-capture .cargo \
-  .github/workflows/ci.yml scripts/phone-build-needed.sh \
+  .github/workflows/ci.yml scripts/phone-build-needed.sh scripts/check-android-bundle.py \
   ':(exclude)mobile/tauri.conf.json' \
   ':(exclude,glob)**/*.md' \
   "${other[@]/#/:(exclude)}")"
