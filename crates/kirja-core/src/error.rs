@@ -67,6 +67,13 @@ pub enum DomainError {
         end_date: NaiveDate,
     },
 
+    #[error("fiscal year {start_date}..={end_date} is longer than 18 months, the maximum in the Accounting Act (KPL 1:4); it can end on {latest_end} at the latest")]
+    FiscalYearTooLong {
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        latest_end: NaiveDate,
+    },
+
     #[error("invalid monetary amount '{0}'")]
     InvalidMoney(String),
 

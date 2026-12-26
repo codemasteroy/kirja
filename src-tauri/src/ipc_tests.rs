@@ -886,6 +886,37 @@ fn edited_opening_voucher_still_counts_as_a_tappio_import() {
 }
 
 #[test]
+fn fiscal_years_over_18_months_are_refused_in_finnish() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let long = dir.path().join("pitka.kirja");
+    h.approve_write(&long);
+    let mut req = json!({ "req": {
+        "path": long, "org_name": "Esimerkki Oy", "business_id": null, "domicile": null,
+        "template": "liikekirjuri", "fy_name": "Ensimmäinen",
+        "fy_start": "2026-07-01", "fy_end": "2028-01-01"
+    }});
+    let err = h.err("create_ledger", req.clone());
+    assert!(
+        err.contains("enintään 18 kuukautta") && err.contains("31.12.2027"),
+        "{err}"
+    );
+    assert!(!long.exists());
+    req["req"]["fy_end"] = json!("2027-12-31");
+    h.ok("create_ledger", req);
+
+    let start = |end: &str| {
+        json!({ "req": {
+            "name": "Toinen", "start_date": "2028-01-01", "end_date": end,
+            "carry_forward_from_fy_id": null, "retained_earnings_account": null
+        }})
+    };
+    let err = h.err("start_new_fiscal_year", start("2029-07-01"));
+    assert!(err.contains("viimeistään 30.6.2029"), "{err}");
+    h.ok("start_new_fiscal_year", start("2029-06-30"));
+}
+
+#[test]
 fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

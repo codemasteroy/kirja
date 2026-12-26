@@ -140,6 +140,45 @@ mod tests {
     }
 
     #[test]
+    fn fiscal_year_is_at_most_18_months() {
+        let date = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for (start, latest_end) in [
+            ("2026-07-01", "2027-12-31"),
+            ("2026-01-01", "2027-06-30"),
+            ("2026-01-15", "2027-07-14"),
+            ("2026-12-31", "2028-06-30"),
+            ("2026-01-31", "2027-07-30"),
+            // Ends in February, in a leap year and in an ordinary one.
+            ("2026-08-29", "2028-02-28"),
+            ("2026-08-30", "2028-02-29"),
+            ("2026-08-31", "2028-02-29"),
+            ("2026-09-01", "2028-02-29"),
+            ("2027-08-28", "2029-02-27"),
+            ("2027-08-29", "2029-02-28"),
+            ("2027-08-31", "2029-02-28"),
+            ("2027-09-01", "2029-02-28"),
+            // The 18th month has 30 days.
+            ("2026-05-31", "2027-11-30"),
+            ("2028-02-29", "2029-08-28"),
+        ] {
+            let (start, latest_end) = (date(start), date(latest_end));
+            assert_eq!(FiscalYear::latest_end(start), latest_end, "{start}");
+            FiscalYear::check_length(start, latest_end).unwrap();
+            assert_eq!(
+                FiscalYear::check_length(start, latest_end.succ_opt().unwrap()),
+                Err(DomainError::FiscalYearTooLong {
+                    start_date: start,
+                    end_date: latest_end.succ_opt().unwrap(),
+                    latest_end,
+                })
+            );
+        }
+        // No panic at the end of the calendar.
+        FiscalYear::check_length(NaiveDate::MAX, NaiveDate::MAX).unwrap();
+        assert!(FiscalYear::check_length(NaiveDate::MIN, NaiveDate::MAX).is_err());
+    }
+
+    #[test]
     fn rejects_out_of_range_and_non_plain_amounts_without_panicking() {
         assert_eq!(MAX_EUR_AMOUNT, dec("999999999999.99"));
         assert!(normalize_eur(MAX_EUR_AMOUNT).is_ok());

@@ -1239,6 +1239,129 @@ mod tests {
     }
 
     #[test]
+    fn new_fiscal_years_are_at_most_18_months() {
+        let date = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let too_long = |err: StorageError| {
+            assert!(
+                matches!(
+                    err,
+                    StorageError::Domain(kirja_core::DomainError::FiscalYearTooLong { .. })
+                ),
+                "{err}"
+            )
+        };
+        let init = |end: &str| InitLedgerParams {
+            org_name: "Esimerkki Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "Ensimmäinen".into(),
+            fiscal_year_start: date("2026-07-01"),
+            fiscal_year_end: date(end),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        too_long(
+            LedgerStore::create(&path, init("2028-01-01"))
+                .err()
+                .unwrap(),
+        );
+        too_long(
+            LedgerStore::create_in_memory(init("2028-01-01"))
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(files_in(dir.path()).len(), 0);
+        let mut store = LedgerStore::create(&path, init("2027-12-31")).unwrap();
+
+        let open = |end: &str| OpenNewFiscalYearParams {
+            name: "Toinen".into(),
+            start_date: date("2028-01-01"),
+            end_date: date(end),
+            carry_forward_from_fy_id: None,
+            retained_earnings_account: RetainedEarningsAccount::Automatic,
+        };
+        too_long(store.open_new_fiscal_year(open("2029-07-01")).unwrap_err());
+        too_long(
+            store
+                .create_fiscal_year("Toinen", date("2028-01-01"), date("2029-07-01"))
+                .unwrap_err(),
+        );
+        assert_eq!(store.list_fiscal_years().unwrap().len(), 1);
+        store.open_new_fiscal_year(open("2029-06-30")).unwrap();
+        store
+            .create_fiscal_year("Kolmas", date("2029-07-01"), date("2030-12-31"))
+            .unwrap();
+    }
+
+    #[test]
+    fn existing_and_imported_long_fiscal_years_still_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        // Old books, 24 months, imported into a new ledger.
+        let mut import = tappio_import(2024, "TLK-1");
+        import.end_date = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
+        let (provisional, mut store) = LedgerStore::create_provisional(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: import.name.clone(),
+                fiscal_year_start: import.start_date,
+                fiscal_year_end: import.end_date,
+            },
+        )
+        .unwrap();
+        let mut older = tappio_import(2022, "TLK-1");
+        older.end_date = NaiveDate::from_ymd_opt(2023, 12, 31).unwrap();
+        // The second one adds its year to the ledger.
+        for import in [import, older] {
+            assert!(matches!(
+                store
+                    .import_tappio_year(import, RepeatedTappioImport::Refuse)
+                    .unwrap(),
+                TappioImportOutcome::Imported { .. }
+            ));
+        }
+        provisional.publish(store).unwrap();
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        let years = store.list_fiscal_years().unwrap();
+        assert_eq!(years.len(), 2);
+        let last = years[1].clone();
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: last.id.clone(),
+                series_code: "MU".into(),
+                entry_date: last.end_date,
+                description: "Laina".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("100.00")),
+                    VoucherLineDraft::credit("2001", dec("100.00")),
+                ],
+            })
+            .unwrap();
+        store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: "2026".into(),
+                start_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                end_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                carry_forward_from_fy_id: Some(last.id.clone()),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+            .unwrap();
+        store.lock_fiscal_year(&last.id).unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        drop(store);
+        LedgerStore::open_read_only(&path).unwrap();
+    }
+
+    #[test]
     fn fiscal_years_sort_by_date_and_not_as_text() {
         let (store, _) = test_ledger();
         for year in [-1, -2, 10_000] {

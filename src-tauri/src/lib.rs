@@ -11,7 +11,7 @@ use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
-    AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
+    AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
     PeriodStatus, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup,
@@ -870,6 +870,16 @@ fn set_current_fy_id(state: &State<'_, AppState>, fy_id: Option<String>) {
     }
 }
 
+fn new_fiscal_year_error(e: StorageError) -> String {
+    match e {
+        StorageError::Domain(DomainError::FiscalYearTooLong { latest_end, .. }) => format!(
+            "Tilikausi voi olla enintään 18 kuukautta. Tällä alkupäivällä se voi päättyä viimeistään {}.",
+            latest_end.format("%-d.%-m.%Y")
+        ),
+        e => e.to_string(),
+    }
+}
+
 #[tauri::command]
 fn create_ledger(
     state: State<'_, AppState>,
@@ -890,7 +900,7 @@ fn create_ledger(
             fiscal_year_end: req.fy_end,
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(new_fiscal_year_error)?;
 
     approve_read_path(&state, &path);
     // Same form as `open_ledger`, so that the UI recognizes the ledger when it is opened again.
@@ -993,7 +1003,7 @@ fn start_new_fiscal_year(
             StorageError::RetainedEarningsRenamed(code) => {
                 format!("Tilin {code} nimi on muuttunut. Tilikautta ei avattu. Avaa ikkuna uudelleen ja tarkista Voitto/tappio -tili.")
             }
-            e => e.to_string(),
+            e => new_fiscal_year_error(e),
         })?;
 
     let new_id = opened.fiscal_year.id.clone();
