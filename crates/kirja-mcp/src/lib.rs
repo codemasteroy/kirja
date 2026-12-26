@@ -9,6 +9,7 @@
 //! - `--allow-direct-commit` explicitly opts into direct immutable commits/reversals.
 //! - Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
 
+mod args;
 mod win_path;
 
 pub use win_path::{canonical_plain_path, plain_path};
@@ -925,9 +926,25 @@ impl McpServer {
             .cloned()
             .unwrap_or_else(|| json!({}));
 
-        match self.dispatch_tool(name, &args) {
+        match self
+            .check_tool_args(name, args)
+            .and_then(|args| self.dispatch_tool(name, &args))
+        {
             Ok(payload) => Ok(tool_success(payload)),
             Err(e) => Ok(tool_error(&e.to_string())),
+        }
+    }
+
+    /// The arguments in the types that `tools/list` promises, see [`args::check_args`]. A tool that
+    /// is not listed has no schema, and `dispatch_tool` refuses it.
+    fn check_tool_args(&self, name: &str, args: Value) -> Result<Value> {
+        let tools = self.handle_tools_list();
+        let tool = tools["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == name));
+        match tool {
+            Some(tool) => args::check_args(&tool["inputSchema"], &args),
+            None => Ok(args),
         }
     }
 

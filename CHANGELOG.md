@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Invoice Actions Fit in the Window:** All actions of an invoice in *Laskutus* (`F9`) can be used at the default window size without scrolling sideways. A row shows the next step (*Viimeistele*, *Muokkaa* or *Kirjaa maksu*) and *PDF*, and its new `⋯` menu has the rest: the Finvoice file, the virtual barcode, *Luo hyvityslasku* and *Poista luonnos*. The menu also works with the keyboard, and in a narrower window the buttons stay in view.
 - **The Number on *Laskutus* Leaves Out Finished Credit Notes:** The number on the *Laskutus* (`F9`) button counts only drafts and unpaid invoices. Before, it also counted every finalized credit note.
 - **Finvoice Files in the Language of the Invoice:** The Finvoice file of an English or Swedish invoice has its invoice type, payment terms, late payment interest and country names in the same language as the PDF. Before, they were always in Finnish. Payment terms of 0 days are now *Heti*, *Immediate* or *Genast*, as in the PDF, instead of *0 pv netto*.
+- **MCP Tools No Longer Ignore Arguments of the Wrong Type:** An argument of the wrong type is an error that names the argument, in every MCP tool. Before, it was ignored and the default used, so that `payment_terms_days: "0"` gave the default payment terms and `quantity: 3` one piece. Whole numbers and booleans sent as text, such as `"0"` and `"true"`, are now used. Amounts, rates and quantities must still be text, such as `"25.5"`.
 
 ## [0.16.2] - 2026-12-26
 

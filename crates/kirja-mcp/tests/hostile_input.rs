@@ -512,3 +512,130 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
     assert_eq!(draft_count(&mut allowed_server), drafts_before);
     assert_integrity(&mut allowed_server);
 }
+
+/// Every argument that has a type in the tool's schema, as (path, schema).
+fn typed_arguments(schema: &Value, path: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for (key, prop) in schema["properties"].as_object().into_iter().flatten() {
+        let path = format!("{path}{key}");
+        found.push((path.clone(), prop.clone()));
+        if prop["type"] == "array" {
+            found.extend(typed_arguments(&prop["items"], &format!("{path}[0].")));
+        }
+    }
+    found
+}
+
+/// `lines[0].amount` = value, as arguments.
+fn arguments_with(path: &str, value: Value) -> Value {
+    match path.split_once("[0].") {
+        Some((list, rest)) => json!({ list: [arguments_with(rest, value)] }),
+        None => json!({ path: value }),
+    }
+}
+
+#[test]
+fn a_value_of_the_wrong_type_is_an_error_in_every_argument_of_every_tool() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let tools = rpc(&mut server, "tools/list", json!({}))["result"]["tools"].clone();
+    let mut checked = 0;
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        for (path, schema) in typed_arguments(&tool["inputSchema"], "") {
+            let wrong = match schema["type"].as_str().unwrap() {
+                "integer" => vec![
+                    json!("14 pv"),
+                    json!(""),
+                    json!(1.5),
+                    json!(true),
+                    json!([]),
+                ],
+                "boolean" => vec![json!("kyllä"), json!(""), json!(0), json!({})],
+                "string" => vec![json!(10), json!(25.5), json!(false), json!(["x"])],
+                "array" => vec![json!("x"), json!({}), json!(1)],
+                other => panic!("{name}: no test for the type {other}"),
+            };
+            for value in wrong {
+                let r = call(&mut server, name, arguments_with(&path, value.clone()));
+                assert_eq!(r["isError"], true, "{name} accepted {path}={value}");
+                assert!(
+                    text(&r).starts_with(&format!("'{path}' must be ")),
+                    "{name} {path}={value}: {}",
+                    text(&r)
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 300, "{checked}");
+    for args in [json!([]), json!("x")] {
+        let r = call(&mut server, "list_vouchers", args);
+        assert_eq!(
+            text(&r).split(',').next(),
+            Some("'arguments' must be an object")
+        );
+    }
+    assert_integrity(&mut server);
+}
+
+#[test]
+fn numbers_and_booleans_sent_as_text_are_used() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::Staging);
+    let r = call(
+        &mut server,
+        "create_contact",
+        json!({ "name": "Asiakas Oy", "payment_terms_days": "30" }),
+    );
+    let contact = r["structuredContent"].clone();
+    assert_eq!(contact["payment_terms_days"], 30, "{}", text(&r));
+
+    // Given terms go before those of the contact, and `null` means that none were given.
+    for (terms, expected) in [
+        (json!("0"), 0),
+        (json!(" 7 "), 7),
+        (json!(14), 14),
+        (Value::Null, 30),
+    ] {
+        let r = call(
+            &mut server,
+            "create_invoice_draft",
+            json!({
+                "contact_id": contact["id"],
+                "issue_date": "2026-04-01",
+                "payment_terms_days": terms,
+                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00" }]
+            }),
+        );
+        let invoice = &r["structuredContent"]["invoice"];
+        assert_eq!(invoice["payment_terms_days"], expected, "{}", text(&r));
+    }
+
+    let mut update = |terms: Value| {
+        let args = json!({ "contact_id": contact["id"], "payment_terms_days": terms });
+        call(&mut server, "update_contact", args)
+    };
+    let r = update(json!("0"));
+    assert_eq!(r["structuredContent"]["payment_terms_days"], 0);
+    assert_eq!(update(json!("viikko"))["isError"], true);
+    assert_eq!(update(json!("366"))["isError"], true);
+    let r = update(Value::Null);
+    assert_eq!(r["structuredContent"]["payment_terms_days"], Value::Null);
+
+    let all = call(
+        &mut server,
+        "list_accounts",
+        json!({ "include_headings": "true" }),
+    );
+    let postable = call(
+        &mut server,
+        "list_accounts",
+        json!({ "include_headings": "False" }),
+    );
+    let count = |r: &Value| r["structuredContent"]["count"].as_u64().unwrap();
+    assert!(count(&all) > count(&postable));
+
+    let r = call(&mut server, "list_vouchers", json!({ "limit": -1 }));
+    assert_eq!(text(&r), "'limit' must be at least 1 (got -1)");
+}
