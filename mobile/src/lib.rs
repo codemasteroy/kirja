@@ -101,13 +101,15 @@ fn take_photo<R: Runtime>(app: AppHandle<R>, state: State<AppState>) -> Result<b
 }
 
 /// The camera photos that have not been attached yet, including ones left behind when Android
-/// closed the app. While the camera is open, only that is told: its photo may be half written.
+/// closed the app. While the camera is open or copying a fallback result, only that is told:
+/// its photo may still be written.
 #[tauri::command(async)]
 fn pending_camera_photos<R: Runtime>(
     app: AppHandle<R>,
     state: State<AppState>,
 ) -> Result<PendingCameraPhotos, String> {
-    let capturing = state.capturing.load(Ordering::Acquire);
+    let capturing =
+        state.capturing.load(Ordering::Acquire) || tauri_plugin_kirja_share::is_camera_busy(&app);
     let ids = if capturing || !cfg!(target_os = "android") {
         Vec::new()
     } else {
@@ -201,6 +203,9 @@ fn remove_draft_receipt<R: Runtime>(
     id: u64,
 ) -> Result<Vec<DraftReceipt>, String> {
     let store = state.store();
+    if let Ok(dir) = camera_dir(&app) {
+        camera::reconcile_attached(&store, &dir);
+    }
     store.remove_draft_receipt(id)?;
     remove_camera_files(&app);
     store.draft_receipts()
@@ -248,7 +253,11 @@ fn save_package<R: Runtime>(
     utc_offset_minutes: i32,
 ) -> Result<Uuid, String> {
     let now = local_time(utc_offset_minutes)?;
-    let id = state.store().save_package(&details, now)?;
+    let store = state.store();
+    if let Ok(dir) = camera_dir(&app) {
+        camera::reconcile_attached(&store, &dir);
+    }
+    let id = store.save_package(&details, now)?;
     remove_camera_files(&app);
     Ok(id)
 }

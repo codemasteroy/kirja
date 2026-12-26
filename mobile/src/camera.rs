@@ -18,6 +18,7 @@ use crate::store::{write_atomically, Store};
 /// An empty file may belong to a camera that is still open.
 const EMPTY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const NOTE_SUFFIX: &str = ".receipt";
+const NOTE_DONE: &str = "done";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -57,13 +58,43 @@ pub fn capture_file(dir: &Path, id: &str) -> Result<PathBuf> {
 
 /// Whether the receipt was stored before the capture could be deleted.
 fn is_attached(store: &Store, dir: &Path, id: &str) -> Result<bool> {
-    let Some(receipt_id) = fs::read_to_string(note_path(dir, id))
-        .ok()
-        .and_then(|note| note.trim().parse::<u64>().ok())
-    else {
+    let Ok(note) = fs::read_to_string(note_path(dir, id)) else {
+        return Ok(false);
+    };
+    let note = note.trim();
+    if note == NOTE_DONE {
+        return Ok(true);
+    }
+    let Some(receipt_id) = note.parse::<u64>().ok() else {
         return Ok(false);
     };
     Ok(store.draft_receipts()?.iter().any(|r| r.id == receipt_id))
+}
+
+/// Remove an already-attached capture; if removal fails, durably mark its note as `done` so
+/// saving or clearing the draft later can never cause the photo to be attached again.
+fn finish_attached(dir: &Path, id: &str) {
+    if discard(dir, id).is_err() {
+        let _ = write_atomically(&note_path(dir, id), NOTE_DONE.as_bytes());
+    }
+}
+
+/// Reconcile any `.receipt` notes against the current draft before receipts leave the draft
+/// (via `save_package` or `remove_draft_receipt`), removing completed captures or marking them
+/// `done` so they are never attached a second time.
+pub fn reconcile_attached(store: &Store, dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|n| is_valid_id(n)) else {
+            continue;
+        };
+        if !note_path(dir, id).exists() {
+            continue;
+        }
+        if matches!(is_attached(store, dir, id), Ok(true)) {
+            finish_attached(dir, id);
+        }
+    }
 }
 
 /// The captures that are not yet receipts, oldest first.
@@ -78,7 +109,7 @@ pub fn pending(store: &Store, dir: &Path) -> Result<Vec<String>> {
             continue;
         }
         if is_attached(store, dir, id)? {
-            let _ = discard(dir, id);
+            finish_attached(dir, id);
             continue;
         }
         let taken = entry
@@ -99,7 +130,7 @@ pub fn attach(store: &Store, dir: &Path, id: &str, content: Vec<u8>) -> Result<O
         return Ok(None);
     }
     if is_attached(store, dir, id)? {
-        let _ = discard(dir, id);
+        finish_attached(dir, id);
         return Ok(None);
     }
     let note = note_path(dir, id);
@@ -108,8 +139,9 @@ pub fn attach(store: &Store, dir: &Path, id: &str, content: Vec<u8>) -> Result<O
     });
     match added {
         Ok(receipt_id) => {
-            // If this fails, the note keeps the photo from being attached again.
-            let _ = discard(dir, id);
+            // If deletion fails, the note is marked `done` so the photo is never attached again,
+            // even after the draft is packaged or cleared.
+            finish_attached(dir, id);
             Ok(Some(receipt_id))
         }
         Err(e) => {
@@ -265,5 +297,38 @@ mod tests {
         fs::write(dir.join(B), JPEG).unwrap();
         fs::write(note_path(&dir, B), (receipt_id + 1).to_string()).unwrap();
         assert_eq!(pending(&store, &dir).unwrap(), [B]);
+    }
+
+    #[test]
+    fn packaged_or_removed_receipt_never_reattaches_after_failed_cleanup() {
+        let (_root, store, dir) = setup();
+        fs::write(dir.join(A), JPEG).unwrap();
+        let receipt_id = attach(&store, &dir, A, JPEG.to_vec()).unwrap().unwrap();
+
+        // Simulate a capture whose deletion failed before the package was saved.
+        fs::write(dir.join(A), JPEG).unwrap();
+        fs::write(note_path(&dir, A), receipt_id.to_string()).unwrap();
+        reconcile_attached(&store, &dir);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Even if deletion failed and only the durable `done` marker survived packaging,
+        // pending/attach never store the photo again into the next draft and clean it up.
+        fs::write(dir.join(A), JPEG).unwrap();
+        fs::write(note_path(&dir, A), NOTE_DONE).unwrap();
+        let now: chrono::DateTime<chrono::FixedOffset> =
+            "2026-12-26T10:00:00+02:00".parse().unwrap();
+        store.save_package(&Default::default(), now).unwrap();
+        assert!(store.draft_receipts().unwrap().is_empty());
+
+        assert_eq!(pending(&store, &dir).unwrap(), Vec::<String>::new());
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Same when `attach` is called directly on a `done` capture.
+        fs::write(dir.join(B), JPEG).unwrap();
+        fs::write(note_path(&dir, B), NOTE_DONE).unwrap();
+        assert_eq!(attach(&store, &dir, B, JPEG.to_vec()).unwrap(), None);
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 }

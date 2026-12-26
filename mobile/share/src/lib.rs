@@ -177,6 +177,27 @@ pub fn take_photo<R: Runtime>(_app: &AppHandle<R>) -> Result<bool, String> {
     Err("native camera capture is only used on Android".to_string())
 }
 
+/// Whether the native Android camera is open or finishing a fallback result copy.
+#[cfg(target_os = "android")]
+pub fn is_camera_busy<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[derive(serde::Serialize)]
+    struct Empty {}
+    #[derive(serde::Deserialize)]
+    struct Response {
+        busy: bool,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("isCameraBusy", Empty {})
+        .map(|r| r.busy)
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn is_camera_busy<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
+}
+
 /// Decode a captured Android camera photo upright and downscaled to `<= 2600` px as Base64 JPEG.
 /// Blocks, so never call it on the main thread.
 #[cfg(target_os = "android")]

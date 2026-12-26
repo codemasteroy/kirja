@@ -585,3 +585,37 @@ test("a page loaded while the camera is open attaches the photo when it closes",
   }, capture("capture_1.jpg"));
   await expect(page.locator("#receipts li")).toHaveCount(1);
 });
+
+test("tapping the camera before native detection settles blocks the web picker", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.holdNativeCamera = new Promise((r) => { window.releaseNativeCamera = r; });
+  });
+  await page.route("http://kuitti.test/**", (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    return route.fulfill({ path: path.join(UI, name) });
+  });
+  await open(page, { nativeCamera: true, cameraCapture: capture("capture_1.jpg") });
+  // Hold native_camera on a fresh load so the click happens before detection settles.
+  await page.addInitScript(() => {
+    const orig = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (name, args) => {
+      if (name === "native_camera") await window.holdNativeCamera;
+      return orig(name, args);
+    };
+  });
+  await page.reload();
+
+  const prevented = await page.evaluate(() => {
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("input-camera").dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+  await expect(page.getByRole("status")).toContainText("Kamera on valmis hetken kuluttua");
+  expect(await calls(page, "take_photo")).toEqual([]);
+
+  await page.evaluate(() => window.releaseNativeCamera());
+  await expect.poll(async () => (await calls(page, "native_camera")).length).toBe(1);
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+});

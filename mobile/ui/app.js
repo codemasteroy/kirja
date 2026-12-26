@@ -71,6 +71,7 @@ function show(view) {
 
 const thumbnails = new Map();
 let useNativeCamera = false;
+let nativeCameraSettled = false;
 
 /** Field name → the value read from a photo and the receipt it came from. */
 const suggestions = new Map();
@@ -433,7 +434,9 @@ async function loadPackages() {
 /** Show what is stored on the phone. One part that fails doesn't keep the others from loading. */
 async function loadAll() {
   const results = await Promise.allSettled([
-    invoke("native_camera").then((v) => { useNativeCamera = Boolean(v); }),
+    invoke("native_camera")
+      .then((v) => { useNativeCamera = Boolean(v); })
+      .finally(() => { nativeCameraSettled = true; }),
     invoke("draft_receipts").then(renderReceipts),
     loadPackages(),
     restoreDetails(),
@@ -445,6 +448,11 @@ async function loadAll() {
 $("tab-new").addEventListener("click", () => show("new"));
 $("tab-packages").addEventListener("click", () => show("packages"));
 $("input-camera").addEventListener("click", (e) => {
+  if (!nativeCameraSettled) {
+    e.preventDefault();
+    toast("Kamera on valmis hetken kuluttua. Kokeile uudelleen.");
+    return;
+  }
   if (!useNativeCamera) return;
   e.preventDefault();
   takeNativePhoto();
