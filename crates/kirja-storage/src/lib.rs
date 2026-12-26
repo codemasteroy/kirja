@@ -177,6 +177,13 @@ mod tests {
                 false,
                 true,
             ),
+            // No assets at all, and the liability overpaid: the debit is not a new payment
+            (
+                "Tilikauden avaus (Demo)",
+                vec![("2921", "D", "100"), ("2250", "C", "100")],
+                false,
+                true,
+            ),
             (
                 "Tilikauden avaus (veromaksu)",
                 vec![("2921", "D", "100"), ("1910", "C", "100")],
