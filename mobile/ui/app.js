@@ -169,6 +169,7 @@ async function withdrawSuggestions(id) {
     suggestions.delete(name);
   }
   showSuggestions();
+  updateReadingStatus();
   await storeDetails();
 }
 

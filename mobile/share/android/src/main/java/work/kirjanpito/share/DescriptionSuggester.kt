@@ -56,25 +56,32 @@ internal object DescriptionSuggester {
                 if (!downloadInProgress.compareAndSet(false, true)) {
                     return null
                 }
-                val downloadFuture = futures.download(object : DownloadCallback {})
+                var downloadFuture: com.google.common.util.concurrent.ListenableFuture<Void>? = null
                 try {
+                    downloadFuture = futures.download(object : DownloadCallback {})
                     downloadFuture.get(QUICK_DOWNLOAD_WAIT_SECONDS, TimeUnit.SECONDS)
                     downloadInProgress.set(false)
                     status = futures.checkStatus().get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 } catch (_: TimeoutException) {
                     // Large model still downloading in AICore; keep the client open until it completes.
-                    keepModelOpenForDownload = true
-                    Thread {
-                        try {
-                            downloadFuture.get(BACKGROUND_DOWNLOAD_TIMEOUT_MINUTES, TimeUnit.MINUTES)
-                        } catch (_: Throwable) {
-                        } finally {
-                            downloadInProgress.set(false)
-                            runCatching { model.close() }
+                    val inFlight = downloadFuture
+                    try {
+                        Thread {
+                            try {
+                                inFlight?.get(BACKGROUND_DOWNLOAD_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+                            } catch (_: Throwable) {
+                            } finally {
+                                downloadInProgress.set(false)
+                                runCatching { model.close() }
+                            }
+                        }.apply {
+                            isDaemon = true
+                            start()
                         }
-                    }.apply {
-                        isDaemon = true
-                        start()
+                        keepModelOpenForDownload = true
+                    } catch (e: Throwable) {
+                        downloadInProgress.set(false)
+                        throw e
                     }
                     return null
                 } catch (e: Throwable) {
