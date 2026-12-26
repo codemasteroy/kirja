@@ -2129,6 +2129,24 @@ impl LedgerStore {
             .collect())
     }
 
+    /// The invoices whose status booking `draft` would change, because it fully reverses a payment
+    /// or an earlier reversal of one.
+    pub fn invoices_changed_by_draft(
+        &self,
+        draft: &StagedVoucher,
+    ) -> Result<Vec<ReversalInvoiceChange>, StorageError> {
+        let Some(corrected) = draft.corrects_voucher_id.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let original = posting_lines(&self.conn, corrected)?;
+        let lines = draft.lines.iter();
+        let lines = lines.map(|l| (l.account_code.as_str(), l.side, l.amount));
+        if !lines_reverse(lines, borrow_lines(&original)) {
+            return Ok(Vec::new());
+        }
+        self.invoices_changed_by_reversal(corrected)
+    }
+
     fn years_with_vat_periods(&self) -> Result<Vec<(FiscalYear, Vec<PeriodLock>)>, StorageError> {
         self.list_fiscal_years()?
             .into_iter()

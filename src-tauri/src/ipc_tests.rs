@@ -937,7 +937,31 @@ fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
     let paid = h.ok("record_invoice_payment_cmd", pay("313.75"));
     assert_eq!(paid["invoice"]["status"], "paid");
     let vouchers = paid["snapshot"]["vouchers"].as_array().unwrap();
-    assert!(vouchers.iter().any(|v| v["lines"][0]["amount"] == "313.75"));
+    let payment = vouchers
+        .iter()
+        .find(|v| v["lines"][0]["amount"] == "313.75")
+        .unwrap();
+
+    // A draft that reverses the payment says that the invoice opens again, a partial one does not.
+    let mut reversal = draft(&fy, "2026-02-11", "Peruutus", "313.75");
+    reversal["corrects_voucher_id"] = payment["id"].clone();
+    reversal["lines"][0]["account_code"] = json!("1701");
+    let mut partial = reversal.clone();
+    partial["lines"][0]["amount"] = json!("13.75");
+    partial["lines"][1]["amount"] = json!("13.75");
+    for (input, changes) in [
+        (
+            reversal,
+            json!([{ "invoice_number": 1001, "status": "issued" }]),
+        ),
+        (partial, json!([])),
+    ] {
+        let saved = h.ok("save_staged_voucher", json!({ "input": input }));
+        let snapshot = h.ok("get_ledger_snapshot", json!({}));
+        let mut items = snapshot["staged_vouchers"].as_array().unwrap().iter();
+        let item = items.find(|i| i["draft"]["id"] == saved["id"]).unwrap();
+        assert_eq!(item["invoice_changes"], changes, "{item}");
+    }
 }
 
 #[test]

@@ -37,8 +37,8 @@ use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
     OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
-    TappioYearImport,
+    ReversalDateSuggestion, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
+    StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -270,6 +270,8 @@ pub struct StagedVoucherSnapshotItem {
     pub validation_error: Option<String>,
     /// What the entry form starts from when a phone receipt has no lines yet.
     pub suggested_lines: Vec<SuggestedLine>,
+    /// The invoices that approving the draft opens again or makes paid again.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -870,7 +872,7 @@ fn build_snapshot(
         let suggester = LineSuggester::new(&vouchers, &accounts, &vat_codes);
         let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
             .into_iter()
-            .map(|draft| {
+            .map(|draft| -> Result<_, StorageError> {
                 let total_debit = format!("{:.2}", draft.total_debit());
                 let total_credit = format!("{:.2}", draft.total_credit());
                 let is_balanced = draft.is_balanced();
@@ -884,16 +886,18 @@ fn build_snapshot(
                             }
                             e => e.to_string(),
                         });
-                StagedVoucherSnapshotItem {
+                Ok(StagedVoucherSnapshotItem {
                     suggested_lines: suggester.suggest(&draft),
+                    invoice_changes: store.invoices_changed_by_draft(&draft)?,
                     draft,
                     total_debit,
                     total_credit,
                     is_balanced,
                     validation_error,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         (
             Some(fy.id.clone()),
             vouchers,

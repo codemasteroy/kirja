@@ -2128,6 +2128,17 @@ function showReversalInvoiceNote(invoices) {
   note.classList.toggle("hidden", !invoices.length);
 }
 
+/// The same for a draft that reverses a payment, shown before it is approved.
+function draftInvoiceNote(invoices) {
+  return (invoices || [])
+    .map(({ invoice_number: number, status }) =>
+      status === "issued"
+        ? `Luonnos peruu laskun #${number} maksun. Hyväksymisen jälkeen lasku on taas avoinna.`
+        : `Luonnos palauttaa laskun #${number} maksun. Hyväksymisen jälkeen lasku on taas maksettu.`
+    )
+    .join(" ");
+}
+
 function showReversalDateNote(message) {
   $("reverse-date-note").textContent = message;
   $("reverse-date-note").classList.toggle("hidden", !message);
@@ -2342,6 +2353,11 @@ function renderDrafts() {
       ? `<div class="draft-notes"><strong>Huomio / perustelu:</strong> ${escapeHtml(d.notes)}</div>`
       : "";
 
+    const invoiceNote = draftInvoiceNote(item.invoice_changes);
+    const invoiceNoteHtml = invoiceNote
+      ? `<div class="draft-notes draft-invoice-note">${escapeHtml(invoiceNote)}</div>`
+      : "";
+
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
           <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length})</div>
@@ -2385,6 +2401,7 @@ function renderDrafts() {
           <button type="button" class="btn btn-ghost-danger btn-sm btn-delete-draft">Poista</button>
         </div>
       </div>
+      ${invoiceNoteHtml}
       ${notesHtml}
       <table class="ledger">
         ${LEDGER_COLS_HTML}

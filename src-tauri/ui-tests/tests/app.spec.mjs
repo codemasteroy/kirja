@@ -2903,6 +2903,24 @@ test.describe("opening balances that no longer match", () => {
   });
 });
 
+test("a draft that reverses an invoice payment says what happens to the invoice", async ({ app }) => {
+  const { page } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+  await page.keyboard.press("F8");
+  const note = page.locator(".draft-invoice-note");
+  await expect(note).toHaveCount(0);
+  for (const [status, text] of [
+    ["issued", "Luonnos peruu laskun #1001 maksun. Hyväksymisen jälkeen lasku on taas avoinna."],
+    ["paid", "Luonnos palauttaa laskun #1001 maksun. Hyväksymisen jälkeen lasku on taas maksettu."],
+  ]) {
+    await page.evaluate(async (status) => {
+      window.__kirjaTest.snapshot.staged_vouchers[0].invoice_changes = [{ invoice_number: 1001, status }];
+      await refreshSnapshotIfChanged({ force: true });
+    }, status);
+    await expect(note).toHaveText(text);
+  }
+});
+
 test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ app }) => {
   const { page } = app;
   await page.evaluate(async () => {

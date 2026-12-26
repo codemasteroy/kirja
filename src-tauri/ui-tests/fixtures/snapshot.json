@@ -813,6 +813,7 @@
         "status": "pending",
         "updated_at": "2026-03-01T09:00:00Z"
       },
+      "invoice_changes": [],
       "is_balanced": true,
       "suggested_lines": [],
       "total_credit": "49.90",

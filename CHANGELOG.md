@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Changes Go to the Ledger on Screen:** If another ledger, such as a copy of the same one, is opened from the file manager at the same moment, vouchers, drafts, receipts, invoices, payments, credit notes, customers, accounts, billing details and fiscal years are no longer saved in it by mistake. The app says that the ledger changed, and nothing is saved.
 - ***Avoimet* Lists Only Unpaid Invoices:** The filter in *Laskutus* (`F9`) no longer lists finalized credit notes, which need no payment.
 - **MCP Tools Refuse Unknown Argument Names:** A misspelled argument, also inside `lines`, `receipts` and `rules`, is an error that names it and lists the right names. Before, it was dropped and the default was used without telling the caller, for example with `payment_term_days` in `create_invoice_draft`. A file path sent to a server without `--allow-dir` is refused with a message that says so. `rules` no longer accepts the undocumented name `contra_account` for `account_code`.
+- **Drafts That Reverse a Payment Say So:** A draft in *Luonnokset & MCP* (`F8`) that reverses the payment of an invoice says before it is approved that the invoice becomes open again, as *Korjaa* does. A draft that brings the payment back says that the invoice becomes paid again.
 
 ## [0.16.2] - 2026-12-26
 
