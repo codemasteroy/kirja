@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Refused Invoices Say Why:** When an invoice can't be finalized, the reason is shown in the *Viimeistele* window instead of behind it.
 - **Invoice Actions Fit in the Window:** All actions of an invoice in *Laskutus* (`F9`) can be used at the default window size without scrolling sideways. A row shows the next step (*Viimeistele*, *Muokkaa* or *Kirjaa maksu*) and *PDF*, and its new `⋯` menu has the rest: the Finvoice file, the virtual barcode, *Luo hyvityslasku* and *Poista luonnos*. The menu also works with the keyboard, and in a narrower window the buttons stay in view.
 - **The Number on *Laskutus* Leaves Out Finished Credit Notes:** The number on the *Laskutus* (`F9`) button counts only drafts and unpaid invoices. Before, it also counted every finalized credit note.
+- **Finvoice Files in the Language of the Invoice:** The Finvoice file of an English or Swedish invoice has its invoice type, payment terms, late payment interest and country names in the same language as the PDF. Before, they were always in Finnish. Payment terms of 0 days are now *Heti*, *Immediate* or *Genast*, as in the PDF, instead of *0 pv netto*.
 
 ## [0.16.2] - 2026-12-26
 

@@ -744,7 +744,7 @@ mod tests {
         let xml_rf = generate_invoice_finvoice_xml(&store, &inv_rf.id).unwrap();
         assert!(xml_rf.contains("IdentificationSchemeName=\"ISO\""));
         assert!(xml_rf
-            .contains("<InvoiceFreeText>Nordic Client AB, Stockholm, Ruotsi</InvoiceFreeText>"));
+            .contains("<InvoiceFreeText>Nordic Client AB, Stockholm, Sweden</InvoiceFreeText>"));
         assert!(!xml_rf.contains("DeliveryDetails"));
         assert!(xml_rf.contains("500,00"));
 
@@ -914,9 +914,8 @@ mod tests {
         assert!(xml.contains(
             "</BuyerOrganisationName>\n    <BuyerOrganisationTaxCode>DE123456789</BuyerOrganisationTaxCode>\n    <BuyerPostalAddressDetails>"
         ));
-        assert!(
-            xml.contains("<CountryCode>DE</CountryCode>\n      <CountryName>Saksa</CountryName>")
-        );
+        assert!(xml
+            .contains("<CountryCode>DE</CountryCode>\n      <CountryName>Tyskland</CountryName>"));
         assert!(xml.contains("<VatCode>AE</VatCode>"));
         assert!(xml.contains("<RowVatCode>AE</RowVatCode>"));
         // A German number of 8 digits is not the e-invoice address of a Finnish company.
@@ -938,6 +937,7 @@ mod tests {
 
         // No other country becomes Finland.
         input.lines.truncate(1);
+        input.language = InvoiceLanguage::Fi;
         for (country, vat_id, code, name) in [
             (Some("Itävalta"), None, Some("AT"), Some("Itävalta")),
             (Some("Atlantis & Co"), None, None, Some("Atlantis &amp; Co")),

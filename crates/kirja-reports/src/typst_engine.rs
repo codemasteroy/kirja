@@ -709,7 +709,7 @@ fn format_localized_eur(
 
 /// Localized labels for Finnish (`fi`), English (`en`), and Swedish (`sv`) invoices
 /// and the official Finance Finland (Finanssiala ry / FKL) SEPA Credit Transfer form.
-struct InvoiceLabels {
+pub(crate) struct InvoiceLabels {
     typst_lang: &'static str,
     title_invoice: &'static str,
     title_credit_note: &'static str,
@@ -766,7 +766,7 @@ struct InvoiceLabels {
 }
 
 impl InvoiceLabels {
-    fn for_lang(lang: kirja_core::InvoiceLanguage) -> Self {
+    pub(crate) fn for_lang(lang: kirja_core::InvoiceLanguage) -> Self {
         match lang {
             kirja_core::InvoiceLanguage::Fi => Self {
                 typst_lang: "fi",
@@ -932,6 +932,36 @@ impl InvoiceLabels {
             },
         }
     }
+
+    pub(crate) fn title(&self, kind: kirja_core::InvoiceKind) -> &'static str {
+        match kind {
+            kirja_core::InvoiceKind::Invoice => self.title_invoice,
+            kirja_core::InvoiceKind::CreditNote => self.title_credit_note,
+        }
+    }
+
+    pub(crate) fn payment_terms(&self, days: i64) -> String {
+        if days == 0 {
+            self.terms_immediate.to_string()
+        } else {
+            format!("{days} {}", self.terms_days_suffix)
+        }
+    }
+
+    /// Late payment interest with its label, as one text for a Finvoice file.
+    pub(crate) fn late_interest_text(&self, percent: &str) -> String {
+        format!("{} {percent}", self.late_interest.trim_end_matches(':'))
+    }
+}
+
+/// A percentage as on the invoice (`11,5 %`, in English `11.5%`).
+pub(crate) fn late_interest_percent(rate: &str, lang: kirja_core::InvoiceLanguage) -> String {
+    match lang {
+        kirja_core::InvoiceLanguage::En => format!("{}%", rate.replace(',', ".")),
+        kirja_core::InvoiceLanguage::Fi | kirja_core::InvoiceLanguage::Sv => {
+            format!("{} %", rate.replace('.', ","))
+        }
+    }
 }
 
 /// Late payment interest of an invoice without a rate, as one text for a Finvoice file.
@@ -992,11 +1022,7 @@ pub fn build_invoice_typst_source(
         }
     };
 
-    let doc_title = if is_credit {
-        l.title_credit_note
-    } else {
-        l.title_invoice
-    };
+    let doc_title = l.title(invoice.kind);
     let draft_badge = if invoice.status == InvoiceStatus::Draft {
         format!(
             " #box(fill: rgb(\"#fef3c7\"), inset: (x: 5pt, y: 2pt), radius: 2pt)[#text(size: 8pt, weight: \"bold\", fill: rgb(\"#92400e\"))[{}]]",
@@ -1089,11 +1115,7 @@ pub fn build_invoice_typst_source(
         }
     }
 
-    let payment_terms_label = if invoice.payment_terms_days == 0 {
-        l.terms_immediate.to_string()
-    } else {
-        format!("{} {}", invoice.payment_terms_days, l.terms_days_suffix)
-    };
+    let payment_terms_label = l.payment_terms(invoice.payment_terms_days);
     let formatted_ref = invoice.formatted_reference();
 
     // Compute or reuse virtual barcode for payable invoices
@@ -1177,14 +1199,9 @@ pub fn build_invoice_typst_source(
         let _ = writeln!(doc, "      [*{}*], [{}],", l.your_reference, esc(your_ref));
     }
     if let Some(late) = invoice.late_interest().filter(|_| !is_credit) {
-        let text = match (late, lang) {
-            (kirja_core::LateInterest::Statutory, _) => l.statutory_interest.to_string(),
-            (kirja_core::LateInterest::Rate(rate), InvoiceLanguage::En) => {
-                format!("{}%", rate.replace(',', "."))
-            }
-            (kirja_core::LateInterest::Rate(rate), InvoiceLanguage::Fi | InvoiceLanguage::Sv) => {
-                format!("{} %", rate.replace('.', ","))
-            }
+        let text = match late {
+            kirja_core::LateInterest::Statutory => l.statutory_interest.to_string(),
+            kirja_core::LateInterest::Rate(rate) => late_interest_percent(rate, lang),
         };
         let _ = writeln!(doc, "      [*{}*], [{}],", l.late_interest, esc(&text));
     }

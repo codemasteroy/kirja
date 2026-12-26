@@ -19,7 +19,9 @@ use kirja_core::{
 };
 use rust_decimal::Decimal;
 
-use crate::typst_engine::{reverse_charge_text, statutory_interest_text};
+use crate::typst_engine::{
+    late_interest_percent, reverse_charge_text, statutory_interest_text, InvoiceLabels,
+};
 use crate::ReportError;
 
 /// Not allowed in XML 1.0, or a control character that has no place in an invoice.
@@ -333,6 +335,11 @@ fn finvoice_unit_code(unit: &str) -> &'static str {
     }
 }
 
+/// Finland in the language of the invoice.
+fn finland(invoice: &Invoice) -> &'static str {
+    find_country("FI").map_or("Suomi", |c| c.name(invoice.language))
+}
+
 /// The ISO code and name of the buyer's country, for `CountryCode` and `CountryName`.
 ///
 /// A country that is not recognized has no code, and one that is missing is Finland only if the
@@ -345,7 +352,7 @@ fn buyer_country(invoice: &Invoice) -> (Option<&'static str>, Option<String>) {
         .filter(|s| !s.is_empty());
     match text {
         Some(text) => match find_country(text) {
-            Some(c) => (Some(c.code), Some(c.name_fi.to_string())),
+            Some(c) => (Some(c.code), Some(c.name(invoice.language).to_string())),
             None => (None, Some(text.to_string())),
         },
         None if invoice
@@ -355,7 +362,7 @@ fn buyer_country(invoice: &Invoice) -> (Option<&'static str>, Option<String>) {
         {
             (None, None)
         }
-        None => (Some("FI"), Some("Suomi".into())),
+        None => (Some("FI"), Some(finland(invoice).into())),
     }
 }
 
@@ -464,7 +471,8 @@ pub fn generate_finvoice_xml(
     };
 
     let inv_type_code = if is_credit { "INV02" } else { "INV01" };
-    let inv_type_text = if is_credit { "HYVITYSLASKU" } else { "LASKU" };
+    let labels = InvoiceLabels::for_lang(invoice.language);
+    let inv_type_text = labels.title(invoice.kind);
     let issue_ymd = invoice.issue_date.format("%Y%m%d").to_string();
     let due_ymd = invoice.due_date.format("%Y%m%d").to_string();
     let msg_timestamp = invoice
@@ -573,7 +581,7 @@ pub fn generate_finvoice_xml(
         xml_esc(&one_row(&seller_postal_code, 35, &mut extra))
     );
     let _ = writeln!(xml, "      <CountryCode>FI</CountryCode>");
-    let _ = writeln!(xml, "      <CountryName>Suomi</CountryName>");
+    let _ = writeln!(xml, "      <CountryName>{}</CountryName>", finland(invoice));
     let _ = writeln!(xml, "    </SellerPostalAddressDetails>");
     let _ = writeln!(xml, "  </SellerPartyDetails>");
 
@@ -811,8 +819,8 @@ pub fn generate_finvoice_xml(
     let _ = writeln!(xml, "    <PaymentTermsDetails>");
     let _ = writeln!(
         xml,
-        "      <PaymentTermsFreeText>{} pv netto</PaymentTermsFreeText>",
-        invoice.payment_terms_days
+        "      <PaymentTermsFreeText>{}</PaymentTermsFreeText>",
+        labels.payment_terms(invoice.payment_terms_days)
     );
     let _ = writeln!(
         xml,
@@ -822,7 +830,7 @@ pub fn generate_finvoice_xml(
         let (text, percent) = match late {
             LateInterest::Statutory => (statutory_interest_text(invoice.language).into(), None),
             LateInterest::Rate(rate) => (
-                format!("Viivästyskorko {} %", rate.replace('.', ",")),
+                labels.late_interest_text(&late_interest_percent(rate, invoice.language)),
                 // An earlier version accepted any text, so only a number is also written as one.
                 rate.replace(',', ".").parse::<Decimal>().ok(),
             ),

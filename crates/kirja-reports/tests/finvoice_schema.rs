@@ -656,6 +656,12 @@ fn late_interest_is_a_rate_or_a_reference_to_the_interest_act() {
         ),
         (InvoiceLanguage::Fi, Some("0"), "Viivästyskorko 0 %"),
         (InvoiceLanguage::Fi, Some("10.5"), "Viivästyskorko 10,5 %"),
+        (
+            InvoiceLanguage::En,
+            Some("10.5"),
+            "Late payment interest 10.5%",
+        ),
+        (InvoiceLanguage::Sv, Some("10.5"), "Dröjsmålsränta 10,5 %"),
     ];
     for (n, (language, rate, text)) in cases.into_iter().enumerate() {
         let input = InvoiceInput {
@@ -671,5 +677,54 @@ fn late_interest_is_a_rate_or_a_reference_to_the_interest_act() {
             xml.all("PaymentOverDueFinePercent").len(),
             rate.iter().len()
         );
+    }
+}
+
+#[test]
+fn texts_follow_the_language_of_the_invoice() {
+    let mut l = Ledger::new();
+    l.store.create_contact(&contact("Asiakas Oy")).unwrap();
+    let cases = [
+        (
+            InvoiceLanguage::Fi,
+            ["LASKU", "HYVITYSLASKU"],
+            ["14 pv netto", "Heti"],
+            "Suomi",
+        ),
+        (
+            InvoiceLanguage::En,
+            ["INVOICE", "CREDIT NOTE"],
+            ["14 days net", "Immediate"],
+            "Finland",
+        ),
+        (
+            InvoiceLanguage::Sv,
+            ["FAKTURA", "KREDITFAKTURA"],
+            ["14 dagar netto", "Genast"],
+            "Finland",
+        ),
+    ];
+    for (language, [invoice, credit_note], terms, country) in cases {
+        for (days, terms) in [14, 0].into_iter().zip(terms) {
+            let input = InvoiceInput {
+                language,
+                payment_terms_days: days,
+                ..l.input("Asiakas Oy", vec![line("Työ", "1", "10", "25.5")])
+            };
+            let id = l.store.create_invoice(&input).unwrap().id;
+            l.finalize(&id);
+            let xml = l.export(&format!("language-{}-{days}", language.as_str()), &id);
+            assert_eq!(xml.all("InvoiceTypeText"), [invoice]);
+            assert_eq!(xml.all("PaymentTermsFreeText"), [terms]);
+            assert_eq!(xml.all("CountryName"), [country]);
+
+            let date = input.issue_date;
+            let credit = l.store.create_credit_note_draft(&id, date, None).unwrap();
+            let xml = l.export(
+                &format!("language-credit-{}-{days}", language.as_str()),
+                &credit.id,
+            );
+            assert_eq!(xml.all("InvoiceTypeText"), [credit_note]);
+        }
     }
 }
