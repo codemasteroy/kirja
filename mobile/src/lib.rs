@@ -3,6 +3,7 @@
 //! It knows nothing about accounts or ledgers and never uses the network: packages leave the
 //! phone only through the system share sheet.
 
+mod camera;
 mod reading;
 mod store;
 
@@ -15,15 +16,30 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, FixedOffset, Utc};
 use kirja_core::MAX_RECEIPT_BYTES;
 use reading::Reading;
+use serde::Serialize;
 use store::{Details, DraftReceipt, Packages, Store};
 use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
 const MAX_RECEIPT_BASE64_BYTES: usize = MAX_RECEIPT_BYTES.div_ceil(3) * 4 + 4;
 
+#[derive(Serialize)]
+struct PendingCameraPhotos {
+    capturing: bool,
+    ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct AttachedPhoto {
+    /// `None` if the photo was already attached.
+    added: Option<u64>,
+    receipts: Vec<DraftReceipt>,
+}
+
 struct AppState {
     store: Mutex<Store>,
     sharing: AtomicBool,
+    capturing: AtomicBool,
 }
 
 impl AppState {
@@ -31,6 +47,7 @@ impl AppState {
         Self {
             store: Mutex::new(store),
             sharing: AtomicBool::new(false),
+            capturing: AtomicBool::new(false),
         }
     }
 
@@ -39,9 +56,9 @@ impl AppState {
     }
 }
 
-struct ShareInFlightGuard<'a>(&'a AtomicBool);
+struct InFlightGuard<'a>(&'a AtomicBool);
 
-impl Drop for ShareInFlightGuard<'_> {
+impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
@@ -52,6 +69,85 @@ impl Drop for ShareInFlightGuard<'_> {
 #[tauri::command(async)]
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// On Android, camera capture runs natively through the share plugin so URI grants, EXIF
+/// orientation, and Activity/process recreation on OEMs like Samsung never lose the photo.
+#[tauri::command(async)]
+fn native_camera() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// Launch the native Android camera app. Returns `true` if a photo was captured and
+/// waits to be attached, and `false` if the user cancelled.
+#[tauri::command(async)]
+fn take_photo<R: Runtime>(app: AppHandle<R>, state: State<AppState>) -> Result<bool, String> {
+    if state
+        .capturing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Kamera on jo auki.".to_string());
+    }
+    let _guard = InFlightGuard(&state.capturing);
+
+    tauri_plugin_kirja_share::take_photo(&app).map_err(|e| {
+        if e.contains("no camera app") {
+            "Kamerasovellusta ei löytynyt.".to_string()
+        } else {
+            format!("Kameran avaaminen ei onnistunut: {e}")
+        }
+    })
+}
+
+/// The camera photos that have not been attached yet, including ones left behind when Android
+/// closed the app. While the camera is open or copying a fallback result, only that is told:
+/// its photo may still be written.
+#[tauri::command(async)]
+fn pending_camera_photos<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+) -> Result<PendingCameraPhotos, String> {
+    let capturing =
+        state.capturing.load(Ordering::Acquire) || tauri_plugin_kirja_share::is_camera_busy(&app);
+    let ids = if capturing || !cfg!(target_os = "android") {
+        Vec::new()
+    } else {
+        camera::pending(&state.store(), &camera_dir(&app)?)?
+    };
+    Ok(PendingCameraPhotos { capturing, ids })
+}
+
+/// A pending photo as Base64 JPEG, for the page to redraw. A failure leaves the photo in place.
+#[tauri::command(async)]
+fn camera_photo_content<R: Runtime>(app: AppHandle<R>, id: String) -> Result<String, String> {
+    let path = camera::capture_file(&camera_dir(&app)?, &id)?;
+    tauri_plugin_kirja_share::prepare_camera_photo(&app, &path)
+        .map_err(|_| "Kuvan käsittely ei onnistunut.".to_string())
+}
+
+/// Store a redrawn camera photo as a receipt and delete the original.
+#[tauri::command(async)]
+fn attach_camera_photo<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: String,
+    content: String,
+) -> Result<AttachedPhoto, String> {
+    let content = decode_receipt(content)?;
+    let dir = camera_dir(&app)?;
+    let store = state.store();
+    let added = camera::attach(&store, &dir, &id, content)?;
+    Ok(AttachedPhoto {
+        added,
+        receipts: store.draft_receipts()?,
+    })
+}
+
+/// Delete a pending photo that could not be attached. Only when the user has confirmed it.
+#[tauri::command(async)]
+fn discard_camera_photo<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
+    camera::discard(&camera_dir(&app)?, &id)
 }
 
 #[tauri::command(async)]
@@ -69,6 +165,15 @@ fn save_draft_details(state: State<AppState>, details: Details) -> Result<(), St
     state.store().save_draft_details(&details)
 }
 
+fn decode_receipt(content: String) -> Result<Vec<u8>, String> {
+    if content.len() > MAX_RECEIPT_BASE64_BYTES {
+        return Err("Tiedosto on liian suuri (enintään 25 Mt).".to_string());
+    }
+    STANDARD
+        .decode(content)
+        .map_err(|_| "Tiedoston lukeminen ei onnistunut.".to_string())
+}
+
 /// `content` is Base64: Android passes command arguments as JSON, where raw bytes would become
 /// an array of numbers.
 #[tauri::command(async)]
@@ -78,12 +183,7 @@ fn add_draft_receipt<R: Runtime>(
     filename: String,
     content: String,
 ) -> Result<Vec<DraftReceipt>, String> {
-    if content.len() > MAX_RECEIPT_BASE64_BYTES {
-        return Err("Tiedosto on liian suuri (enintään 25 Mt).".to_string());
-    }
-    let content = STANDARD
-        .decode(content)
-        .map_err(|_| "Tiedoston lukeminen ei onnistunut.".to_string())?;
+    let content = decode_receipt(content)?;
     let store = state.store();
     store.add_draft_receipt(&filename, content)?;
     // Remove the unstripped Android camera original immediately once the stripped receipt is saved.
@@ -103,6 +203,9 @@ fn remove_draft_receipt<R: Runtime>(
     id: u64,
 ) -> Result<Vec<DraftReceipt>, String> {
     let store = state.store();
+    if let Ok(dir) = camera_dir(&app) {
+        camera::reconcile_attached(&store, &dir);
+    }
     store.remove_draft_receipt(id)?;
     remove_camera_files(&app);
     store.draft_receipts()
@@ -150,7 +253,11 @@ fn save_package<R: Runtime>(
     utc_offset_minutes: i32,
 ) -> Result<Uuid, String> {
     let now = local_time(utc_offset_minutes)?;
-    let id = state.store().save_package(&details, now)?;
+    let store = state.store();
+    if let Ok(dir) = camera_dir(&app) {
+        camera::reconcile_attached(&store, &dir);
+    }
+    let id = store.save_package(&details, now)?;
     remove_camera_files(&app);
     Ok(id)
 }
@@ -174,7 +281,7 @@ fn share_packages<R: Runtime>(
     {
         return Err("Jakaminen on jo käynnissä.".to_string());
     }
-    let _guard = ShareInFlightGuard(&state.sharing);
+    let _guard = InFlightGuard(&state.sharing);
 
     let dir = share_dir(&app)?;
     store::remove_old_exports(&dir);
@@ -224,7 +331,13 @@ fn share_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     Ok(cache.join("share"))
 }
 
-/// On Android the camera leaves each full-size photo, with its location, in the app's own
+/// `filesDir/camera` on Android, the same as in `SharePlugin.kt`.
+fn camera_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(data.join("files").join("camera"))
+}
+
+/// On Android the WebView camera leaves full-size photos, with their location, in the app's own
 /// pictures directory. The receipts are stored separately, so these can go.
 fn remove_camera_files<R: Runtime>(app: &AppHandle<R>) {
     if !cfg!(target_os = "android") {
@@ -244,6 +357,12 @@ fn remove_camera_files<R: Runtime>(app: &AppHandle<R>) {
 fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
         app_version,
+        native_camera,
+        take_photo,
+        pending_camera_photos,
+        camera_photo_content,
+        attach_camera_photo,
+        discard_camera_photo,
         draft_receipts,
         draft_details,
         save_draft_details,
@@ -267,6 +386,9 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let store = Store::open(&data_dir)?;
             tauri_plugin_kirja_share::protect_data_dir(app.handle(), &data_dir)?;
+            if let Ok(dir) = camera_dir(app.handle()) {
+                camera::tidy(&store, &dir);
+            }
             app.manage(AppState::new(store));
             remove_camera_files(app.handle());
             if let Ok(dir) = share_dir(app.handle()) {

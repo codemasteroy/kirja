@@ -45,6 +45,20 @@ fn a_receipt_goes_from_the_page_to_a_package() {
         call(&window, "app_version", json!({})).unwrap(),
         env!("CARGO_PKG_VERSION")
     );
+    assert_eq!(
+        call(&window, "native_camera", json!({})).unwrap(),
+        cfg!(target_os = "android")
+    );
+    assert_eq!(
+        call(&window, "pending_camera_photos", json!({})).unwrap(),
+        json!({ "capturing": false, "ids": [] })
+    );
+    for cmd in ["camera_photo_content", "discard_camera_photo"] {
+        assert!(call(&window, cmd, json!({ "id": "../draft/id" })).is_err());
+    }
+    let args = json!({ "id": "../draft/id", "content": "" });
+    assert!(call(&window, "attach_camera_photo", args).is_err());
+    assert!(call(&window, "take_photo", json!({})).is_err());
 
     let content = STANDARD.encode(b"\xFF\xD8\xFF\xE0 photo");
     let args = json!({ "filename": "kuitti.jpg", "content": content });
@@ -103,6 +117,20 @@ fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy()
         call(&window, "app_version", json!({})).unwrap(),
         env!("CARGO_PKG_VERSION")
     );
+    assert_eq!(
+        call(&window, "native_camera", json!({})).unwrap(),
+        cfg!(target_os = "android")
+    );
+    assert_eq!(
+        call(&window, "pending_camera_photos", json!({})).unwrap(),
+        json!({ "capturing": false, "ids": [] })
+    );
+    for cmd in ["camera_photo_content", "discard_camera_photo"] {
+        assert!(call(&window, cmd, json!({ "id": "../draft/id" })).is_err());
+    }
+    let args = json!({ "id": "../draft/id", "content": "" });
+    assert!(call(&window, "attach_camera_photo", args).is_err());
+    assert!(call(&window, "take_photo", json!({})).is_err());
 
     // Base64 payload exceeding MAX_RECEIPT_BASE64_BYTES is rejected before decoding.
     let huge_b64 = "A".repeat(MAX_RECEIPT_BASE64_BYTES + 4);
@@ -199,4 +227,23 @@ fn the_page_calls_only_registered_commands() {
 fn the_app_has_the_workspace_version() {
     let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn pending_photos_wait_while_the_camera_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = builder(mock_builder())
+        .manage(AppState::new(Store::open(dir.path()).unwrap()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    app.state::<AppState>()
+        .capturing
+        .store(true, Ordering::Release);
+    assert_eq!(
+        call(&window, "pending_camera_photos", json!({})).unwrap(),
+        json!({ "capturing": true, "ids": [] })
+    );
 }

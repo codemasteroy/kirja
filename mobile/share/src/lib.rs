@@ -152,3 +152,78 @@ pub fn share_files<R: Runtime>(app: &AppHandle<R>, files: &[PathBuf]) -> Result<
 pub fn share_files<R: Runtime>(_app: &AppHandle<R>, _files: &[PathBuf]) -> Result<bool, String> {
     Err("the share sheet exists only on phones".to_string())
 }
+
+/// Launch the Android system camera app to capture a receipt photo into the app's private
+/// `files/camera` directory.
+/// Returns `Ok(true)` if a photo was captured, `Ok(false)` if the user cancelled.
+/// Blocks, so never call it on the main thread.
+#[cfg(target_os = "android")]
+pub fn take_photo<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+    #[derive(serde::Serialize)]
+    struct Empty {}
+    #[derive(serde::Deserialize)]
+    struct Response {
+        captured: bool,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("takePhoto", Empty {})
+        .map(|r| r.captured)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_photo<R: Runtime>(_app: &AppHandle<R>) -> Result<bool, String> {
+    Err("native camera capture is only used on Android".to_string())
+}
+
+/// Whether the native Android camera is open or finishing a fallback result copy.
+#[cfg(target_os = "android")]
+pub fn is_camera_busy<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[derive(serde::Serialize)]
+    struct Empty {}
+    #[derive(serde::Deserialize)]
+    struct Response {
+        busy: bool,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("isCameraBusy", Empty {})
+        .map(|r| r.busy)
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn is_camera_busy<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
+}
+
+/// Decode a captured Android camera photo upright and downscaled to `<= 2600` px as Base64 JPEG.
+/// Blocks, so never call it on the main thread.
+#[cfg(target_os = "android")]
+pub fn prepare_camera_photo<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &std::path::Path,
+) -> Result<String, String> {
+    #[derive(serde::Serialize)]
+    struct Args<'a> {
+        path: &'a std::path::Path,
+    }
+    #[derive(serde::Deserialize)]
+    struct Response {
+        content: String,
+    }
+    tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("prepareCameraPhoto", Args { path })
+        .map(|r| r.content)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn prepare_camera_photo<R: Runtime>(
+    _app: &AppHandle<R>,
+    _path: &std::path::Path,
+) -> Result<String, String> {
+    Err("native camera capture is only used on Android".to_string())
+}

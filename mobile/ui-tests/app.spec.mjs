@@ -12,19 +12,53 @@ const photo = { name: "IMG_1.png", mimeType: "image/png", buffer: PNG };
 const pdf = { name: "lasku <b>.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 x") };
 
 /** The app in a page whose backend keeps everything in memory. */
-async function open(page, { packages = [], chooseTarget = true, saveError = null, shareError = null } = {}) {
+async function open(page, {
+  packages = [],
+  chooseTarget = true,
+  saveError = null,
+  shareError = null,
+  nativeCamera = false,
+  cameraCapture = null,
+  pendingCameraPhotos = [],
+  capturing = false,
+} = {}) {
   await page.route("http://kuitti.test/**", (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     return route.fulfill({ path: path.join(UI, name) });
   });
-  await page.addInitScript(({ packages, chooseTarget, saveError, shareError }) => {
-    const state = { receipts: [], nextId: 1, packages, calls: [] };
+  await page.addInitScript(({
+    packages, chooseTarget, saveError, shareError, nativeCamera, cameraCapture, pendingCameraPhotos, capturing,
+  }) => {
+    const state = {
+      receipts: [], nextId: 1, packages, calls: [],
+      camera: structuredClone(pendingCameraPhotos), capturing,
+    };
     window.backend = state;
     const list = () => state.receipts.map(({ content, ...r }) => r);
     // Unlike the rest, the details survive a reload, as they do on the phone's disk.
     const noDetails = { date: "", amount: "", description: "", note: "" };
     const commands = {
       app_version: () => "0.15.1",
+      native_camera: () => nativeCamera,
+      take_photo() {
+        if (!cameraCapture) return false;
+        // Every capture has its own id, also when an earlier one is still waiting.
+        const taken = state.calls.filter((c) => c.name === "take_photo").length;
+        const id = taken === 1 ? cameraCapture.id : `capture_${taken}.jpg`;
+        state.camera.push({ ...cameraCapture, id });
+        return true;
+      },
+      pending_camera_photos: () => ({
+        capturing: state.capturing, ids: state.capturing ? [] : state.camera.map((c) => c.id),
+      }),
+      camera_photo_content: ({ id }) => state.camera.find((c) => c.id === id).content,
+      attach_camera_photo({ id, content }) {
+        if (window.attachError) throw window.attachError;
+        const receipts = commands.add_draft_receipt({ filename: "kuitti.jpg", content });
+        state.camera = state.camera.filter((c) => c.id !== id);
+        return { added: receipts.at(-1).id, receipts };
+      },
+      discard_camera_photo({ id }) { state.camera = state.camera.filter((c) => c.id !== id); },
       draft_receipts: list,
       draft_details() {
         if (window.detailsError) throw window.detailsError;
@@ -70,7 +104,7 @@ async function open(page, { packages = [], chooseTarget = true, saveError = null
       await state.hold?.[name];
       return structuredClone(commands[name](args));
     } } };
-  }, { packages, chooseTarget, saveError, shareError });
+  }, { packages, chooseTarget, saveError, shareError, nativeCamera, cameraCapture, pendingCameraPhotos, capturing });
   await page.goto("/");
 }
 
@@ -474,4 +508,114 @@ test("the tab bar stays pinned to the bottom on short and scrolled views", async
   expect(await page.evaluate(() => document.querySelector("main").scrollTop)).toBe(0);
   expect(await tabBottomGap()).toBeLessThanOrEqual(1);
   await expect(page.locator("#view-packages .version")).toHaveText("v0.15.1");
+});
+
+const capture = (id, content = PNG) => ({ id, content: content.toString("base64") });
+const cameraIds = (page) => page.evaluate(() => window.backend.camera.map((c) => c.id));
+
+test("a photo from the Android camera is redrawn, attached and read", async ({ page }) => {
+  await open(page, { nativeCamera: true, cameraCapture: capture("capture_1.jpg") });
+  await page.evaluate(() => {
+    window.reading = { date: "2026-12-26", amount: "42,90", description: "S-Market" };
+  });
+
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await expect(page.getByLabel("Summa, €")).toHaveValue("42,90");
+  await expect(page.getByLabel("Kuitin päivä")).toHaveValue("2026-12-26");
+  await expect(page.getByLabel("Selite")).toHaveValue("S-Market");
+
+  const attached = await calls(page, "attach_camera_photo");
+  expect(attached).toHaveLength(1);
+  expect(Buffer.from(attached[0].content, "base64").subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+  expect(await cameraIds(page)).toEqual([]);
+});
+
+test("a cancelled Android camera attaches nothing", async ({ page }) => {
+  await open(page, { nativeCamera: true });
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect.poll(() => calls(page, "take_photo")).toHaveLength(1);
+  await expect(page.locator("#receipts li")).toHaveCount(0);
+  expect(await calls(page, "attach_camera_photo")).toEqual([]);
+});
+
+test("photos left by a closed app are attached on the next start", async ({ page }) => {
+  await open(page, {
+    nativeCamera: true,
+    pendingCameraPhotos: [capture("capture_1.jpg"), capture("capture_2.jpg")],
+  });
+  await expect(page.locator("#receipts li")).toHaveCount(2);
+  expect(await calls(page, "take_photo")).toEqual([]);
+  expect(await cameraIds(page)).toEqual([]);
+});
+
+test("a photo that cannot be stored is kept and attached with the next one", async ({ page }) => {
+  await open(page, { nativeCamera: true, cameraCapture: capture("capture_1.jpg") });
+  await page.evaluate(() => { window.attachError = "Puhelimen muisti on täynnä."; });
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect(page.locator("#confirm-text")).toContainText("Puhelimen muisti on täynnä. Kuva on tallessa");
+  await page.getByRole("button", { name: "Peruuta" }).click();
+  expect(await cameraIds(page)).toEqual(["capture_1.jpg"]);
+  expect(await calls(page, "discard_camera_photo")).toEqual([]);
+
+  await page.evaluate(() => { window.attachError = null; });
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(2);
+  expect(await cameraIds(page)).toEqual([]);
+});
+
+test("an unreadable photo is deleted only when the user confirms, and does not block others", async ({ page }) => {
+  await open(page, {
+    nativeCamera: true,
+    pendingCameraPhotos: [capture("capture_bad.jpg", Buffer.from("not-an-image")), capture("capture_2.jpg")],
+  });
+  await expect(page.locator("#confirm-text")).toContainText("Kuvaa ei voi avata");
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  expect(await cameraIds(page)).toEqual(["capture_bad.jpg"]);
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect.poll(() => cameraIds(page)).toEqual([]);
+});
+
+test("a page loaded while the camera is open attaches the photo when it closes", async ({ page }) => {
+  await open(page, { nativeCamera: true, capturing: true });
+  await expect.poll(async () => (await calls(page, "pending_camera_photos")).length).toBeGreaterThan(1);
+  await page.evaluate((photo) => {
+    window.backend.camera.push(photo);
+    window.backend.capturing = false;
+  }, capture("capture_1.jpg"));
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+});
+
+test("tapping the camera before native detection settles blocks the web picker", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.holdNativeCamera = new Promise((r) => { window.releaseNativeCamera = r; });
+  });
+  await page.route("http://kuitti.test/**", (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    return route.fulfill({ path: path.join(UI, name) });
+  });
+  await open(page, { nativeCamera: true, cameraCapture: capture("capture_1.jpg") });
+  // Hold native_camera on a fresh load so the click happens before detection settles.
+  await page.addInitScript(() => {
+    const orig = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (name, args) => {
+      if (name === "native_camera") await window.holdNativeCamera;
+      return orig(name, args);
+    };
+  });
+  await page.reload();
+
+  const prevented = await page.evaluate(() => {
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("input-camera").dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+  await expect(page.getByRole("status")).toContainText("Kamera on valmis hetken kuluttua");
+  expect(await calls(page, "take_photo")).toEqual([]);
+
+  await page.evaluate(() => window.releaseNativeCamera());
+  await expect.poll(async () => (await calls(page, "native_camera")).length).toBe(1);
+  await page.getByText("Kuvaa kuitti", { exact: true }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
 });

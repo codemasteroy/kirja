@@ -588,7 +588,7 @@ fn parse_amount(raw: &str) -> Result<Decimal, CaptureError> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 

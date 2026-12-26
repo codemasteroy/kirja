@@ -4,14 +4,21 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -23,11 +30,15 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @InvokeArg
 class ShareArgs {
@@ -44,37 +55,408 @@ class SuggestDescriptionArgs {
     lateinit var text: String
 }
 
+@InvokeArg
+class PrepareCameraPhotoArgs {
+    lateinit var path: String
+}
+
 @TauriPlugin
 class SharePlugin(private val activity: Activity) : Plugin(activity) {
+    private val appContext: Context = activity.applicationContext
     private var chosen = false
     private var activeReceiver: BroadcastReceiver? = null
 
-    private companion object {
+    companion object {
         // Lives as long as the process: Tauri keeps this plugin when Android recreates the
         // activity, for example after a font size change.
-        val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+        private val backgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+        // Separate, because reading a photo can take many seconds and the next one must not wait.
+        private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        private const val CAMERA_DIR_NAME = "camera"
+        private const val CAMERA_PREFS = "kirja_camera"
+        private const val KEY_ACTIVE_CAPTURE = "active_capture"
+        private const val CAMERA_URI_FLAGS =
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        private const val MAX_FALLBACK_BYTES = 200L * 1024L * 1024L
+
+        // Main-thread state for the dedicated camera launcher registered in MainActivity.onCreate.
+        private val cameraLaunchers: LinkedHashMap<AppCompatActivity, ActivityResultLauncher<Intent>> =
+            LinkedHashMap()
+        private var activeCameraInvoke: Invoke? = null
+        private var activeCameraFile: File? = null
+        private var activeCameraUri: Uri? = null
+        private val cameraBusy = AtomicBoolean(false)
+
+        /**
+         * Register a dedicated camera result launcher unconditionally during Activity creation so
+         * Android's ActivityResultRegistry can deliver results even after host-process death.
+         */
+        @JvmStatic
+        fun registerCameraLauncher(activity: AppCompatActivity) {
+            val appContext = activity.applicationContext
+            cameraLaunchers[activity] = activity.registerForActivityResult(
+                ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                handleCameraResult(appContext, result)
+            }
+        }
+
+        private fun cameraDir(context: Context): File =
+            File(context.filesDir, CAMERA_DIR_NAME).apply { mkdirs() }
+
+        private fun isValidCaptureFilename(name: String): Boolean {
+            if (!name.startsWith("capture_") || !name.endsWith(".jpg")) return false
+            val middle = name.removePrefix("capture_").removeSuffix(".jpg")
+            return middle.isNotEmpty() &&
+                middle.length <= 64 &&
+                middle.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == '-' }
+        }
+
+        private fun persistActiveCapture(context: Context, filename: String) {
+            // commit() synchronously so the capture identity is on disk before the camera opens.
+            val saved = context.getSharedPreferences(CAMERA_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ACTIVE_CAPTURE, filename)
+                .commit()
+            if (!saved) {
+                throw IOException("unable to persist active camera capture")
+            }
+        }
+
+        private fun takePersistedActiveCapture(context: Context): String? {
+            val prefs = context.getSharedPreferences(CAMERA_PREFS, Context.MODE_PRIVATE)
+            val saved = prefs.getString(KEY_ACTIVE_CAPTURE, null)
+            if (saved != null) {
+                prefs.edit().remove(KEY_ACTIVE_CAPTURE).apply()
+            }
+            return saved?.takeIf(::isValidCaptureFilename)
+        }
+
+        private fun clearPersistedActiveCaptureIfMatches(context: Context, filename: String) {
+            val prefs = context.getSharedPreferences(CAMERA_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(KEY_ACTIVE_CAPTURE, null) == filename) {
+                prefs.edit().remove(KEY_ACTIVE_CAPTURE).apply()
+            }
+        }
+
+        private fun revokeCaptureUri(context: Context, uri: Uri?) {
+            if (uri == null) return
+            try {
+                context.revokeUriPermission(uri, CAMERA_URI_FLAGS)
+            } catch (_: Exception) {
+                // Best-effort cleanup.
+            }
+        }
+
+        private fun clearInMemoryCamera(): Triple<Invoke?, File?, Uri?> {
+            val state = Triple(activeCameraInvoke, activeCameraFile, activeCameraUri)
+            activeCameraInvoke = null
+            activeCameraFile = null
+            activeCameraUri = null
+            return state
+        }
+
+        private fun handleCameraResult(context: Context, result: ActivityResult) {
+            val (invoke, inMemoryFile, inMemoryUri) = clearInMemoryCamera()
+            val persistedName = takePersistedActiveCapture(context)
+            val photoFile = inMemoryFile ?: persistedName?.let { File(cameraDir(context), it) }
+            val photoUri = inMemoryUri ?: photoFile?.let { file ->
+                try {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            revokeCaptureUri(context, photoUri)
+
+            if (photoFile == null) {
+                cameraBusy.set(false)
+                invoke?.resolve(JSObject().apply { put("captured", false) })
+                return
+            }
+
+            // Keep cameraBusy true until fallback copy (if any) finishes so startup recovery waits
+            // instead of skipping a file that is still being copied from result.data.
+            cameraBusy.set(true)
+            val resultCode = result.resultCode
+            val resultData = result.data
+
+            cameraExecutor.execute {
+                try {
+                    if (resultCode != Activity.RESULT_OK) {
+                        // A camera can write the photo and then crash returning RESULT_CANCELED.
+                        // Delete only an empty placeholder; keep any nonempty photo for recovery.
+                        val hasPhoto = photoFile.isFile && photoFile.length() > 0L
+                        if (!hasPhoto) {
+                            photoFile.delete()
+                        }
+                        invoke?.resolve(JSObject().apply { put("captured", hasPhoto) })
+                        return@execute
+                    }
+
+                    // Usually the camera has written to EXTRA_OUTPUT. Some OEM cameras return a
+                    // URI or a small bitmap instead.
+                    if (!photoFile.isFile || photoFile.length() == 0L) {
+                        populateFallbackPhoto(context, photoFile, resultData)
+                    }
+
+                    val captured = photoFile.isFile && photoFile.length() > 0L
+                    if (!captured) {
+                        photoFile.delete()
+                    }
+                    invoke?.resolve(JSObject().apply { put("captured", captured) })
+                } catch (e: Throwable) {
+                    if (!photoFile.isFile || photoFile.length() == 0L) {
+                        photoFile.delete()
+                    }
+                    invoke?.reject(e.message ?: "failed to read captured photo")
+                } finally {
+                    cameraBusy.set(false)
+                }
+            }
+        }
+
+        private fun populateFallbackPhoto(context: Context, target: File, data: Intent?) {
+            if (data == null) return
+            val tmp = File(target.parentFile ?: cameraDir(context), "${target.name}.tmp")
+            try {
+                val uri = data.data
+                if (uri != null) {
+                    // Only read content:// URIs from external providers, never file:// or our own
+                    // FileProvider paths.
+                    if (uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                        uri.authority == "${context.packageName}.fileprovider"
+                    ) {
+                        return
+                    }
+                    var wrote = false
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_FALLBACK_BYTES) {
+                                    throw IllegalArgumentException("camera photo too large")
+                                }
+                                output.write(buf, 0, read)
+                            }
+                            output.fd.sync()
+                            wrote = total > 0L
+                        }
+                    }
+                    if (wrote && !tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                    }
+                    return
+                }
+
+                val extras = data.extras ?: return
+                val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable("data", Bitmap::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    extras.getParcelable("data") as? Bitmap
+                }
+                if (bitmap != null) {
+                    try {
+                        FileOutputStream(tmp).use { output ->
+                            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)) {
+                                throw IllegalStateException("failed to compress fallback bitmap")
+                            }
+                            output.fd.sync()
+                        }
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            } finally {
+                tmp.delete()
+            }
+        }
     }
 
     private fun unregisterActiveReceiver() {
         val receiver = activeReceiver ?: return
         activeReceiver = null
         try {
-            activity.unregisterReceiver(receiver)
+            appContext.unregisterReceiver(receiver)
         } catch (_: IllegalArgumentException) {
             // Already unregistered.
         }
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
-        unregisterActiveReceiver()
+        cameraLaunchers.remove(activity)
+        if (activity.isFinishing) {
+            unregisterActiveReceiver()
+            // The result goes to this activity, so none will come. The process may live on, and
+            // the camera must open again in it. The photo, if any, is attached on the next start.
+            if (PluginManager.activity === activity) {
+                val (invoke, _, uri) = clearInMemoryCamera()
+                revokeCaptureUri(appContext, uri)
+                if (invoke != null) {
+                    cameraBusy.set(false)
+                    invoke.reject("app closed while the camera was open")
+                }
+            }
+        }
         super.onDestroy(activity)
+    }
+
+    private fun queryCameraActivities(intent: Intent): List<ResolveInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.packageManager.queryIntentActivities(
+                intent,
+                PackageManager.ResolveInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.packageManager.queryIntentActivities(intent, 0)
+        }
+
+    @Command
+    fun isCameraBusy(invoke: Invoke) {
+        invoke.resolve(JSObject().apply { put("busy", cameraBusy.get()) })
+    }
+
+    @Command
+    fun takePhoto(invoke: Invoke) {
+        if (!cameraBusy.compareAndSet(false, true)) {
+            invoke.reject("camera already open")
+            return
+        }
+
+        val dir = try {
+            cameraDir(appContext)
+        } catch (e: Exception) {
+            cameraBusy.set(false)
+            invoke.reject(e.message ?: "unable to create camera directory")
+            return
+        }
+
+        // Earlier captures stay: they are photos that could not be attached yet.
+        val photoFile = File(dir, "capture_${UUID.randomUUID()}.jpg")
+        try {
+            photoFile.createNewFile()
+        } catch (e: Exception) {
+            photoFile.delete()
+            cameraBusy.set(false)
+            invoke.reject(e.message ?: "unable to create temporary photo file")
+            return
+        }
+
+        val photoUri = try {
+            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", photoFile)
+        } catch (e: Exception) {
+            photoFile.delete()
+            cameraBusy.set(false)
+            invoke.reject(e.message ?: "unable to create camera URI")
+            return
+        }
+
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+            addFlags(CAMERA_URI_FLAGS)
+            // Explicit ClipData ensures URI grants propagate reliably on Samsung and other OEMs.
+            clipData = ClipData.newRawUri("", photoUri)
+        }
+
+        val handlers = queryCameraActivities(intent)
+        if (handlers.isEmpty()) {
+            photoFile.delete()
+            cameraBusy.set(false)
+            invoke.reject("no camera app available")
+            return
+        }
+
+        // Explicitly grant URI permissions to every camera package that can handle the intent;
+        // some Samsung One UI builds drop EXTRA_OUTPUT writes without this. Unwind any grants
+        // already issued if setup fails midway.
+        try {
+            for (info in handlers) {
+                appContext.grantUriPermission(
+                    info.activityInfo.packageName,
+                    photoUri,
+                    CAMERA_URI_FLAGS,
+                )
+            }
+            persistActiveCapture(appContext, photoFile.name)
+        } catch (e: Exception) {
+            revokeCaptureUri(appContext, photoUri)
+            clearPersistedActiveCaptureIfMatches(appContext, photoFile.name)
+            photoFile.delete()
+            cameraBusy.set(false)
+            invoke.reject(e.message ?: "unable to prepare camera launch")
+            return
+        }
+
+        mainHandler.post {
+            val launcher = PluginManager.activity?.let { cameraLaunchers[it] }
+                ?: cameraLaunchers.values.lastOrNull()
+            if (launcher == null) {
+                revokeCaptureUri(appContext, photoUri)
+                clearPersistedActiveCaptureIfMatches(appContext, photoFile.name)
+                photoFile.delete()
+                cameraBusy.set(false)
+                invoke.reject("camera launcher unavailable")
+                return@post
+            }
+            activeCameraInvoke = invoke
+            activeCameraFile = photoFile
+            activeCameraUri = photoUri
+            try {
+                launcher.launch(intent)
+            } catch (e: Exception) {
+                clearInMemoryCamera()
+                revokeCaptureUri(appContext, photoUri)
+                clearPersistedActiveCaptureIfMatches(appContext, photoFile.name)
+                photoFile.delete()
+                cameraBusy.set(false)
+                invoke.reject(e.message ?: "unable to launch camera")
+            }
+        }
+    }
+
+    @Command
+    fun prepareCameraPhoto(invoke: Invoke) {
+        val args = invoke.parseArgs(PrepareCameraPhotoArgs::class.java)
+        val file = try {
+            val cameraRoot = File(appContext.filesDir, CAMERA_DIR_NAME).canonicalFile
+            val cameraRootPrefix = cameraRoot.path.trimEnd(File.separatorChar) + File.separator
+            val candidate = File(args.path).canonicalFile
+            if (!candidate.path.startsWith(cameraRootPrefix) || !candidate.isFile) {
+                invoke.reject("invalid camera photo path")
+                return
+            }
+            candidate
+        } catch (_: Exception) {
+            invoke.reject("invalid camera photo path")
+            return
+        }
+
+        cameraExecutor.execute {
+            try {
+                val base64 = CameraPhoto.toBase64Jpeg(file)
+                invoke.resolve(JSObject().apply { put("content", base64) })
+            } catch (e: Throwable) {
+                invoke.reject(e.message ?: "failed to prepare camera photo")
+            }
+        }
     }
 
     @Command
     fun readText(invoke: Invoke) {
         val args = invoke.parseArgs(ReadTextArgs::class.java)
         val file = try {
-            val draftRoot = File(activity.dataDir, "draft").canonicalFile
+            val draftRoot = File(appContext.dataDir, "draft").canonicalFile
             val draftRootPrefix = draftRoot.path.trimEnd(File.separatorChar) + File.separator
             val candidate = File(args.path).canonicalFile
             if (!candidate.path.startsWith(draftRootPrefix) || !candidate.isFile) {
@@ -86,11 +468,10 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("invalid draft receipt path")
             return
         }
-        val context = activity.applicationContext
         backgroundExecutor.execute {
             try {
                 val array = JSArray()
-                for (piece in TextReader.readText(context, file)) {
+                for (piece in TextReader.readText(appContext, file)) {
                     array.put(piece.toJSObject())
                 }
                 invoke.resolve(JSObject().apply { put("pieces", array) })
@@ -119,7 +500,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        val shareRoot = File(activity.cacheDir, "share").canonicalFile
+        val shareRoot = File(appContext.cacheDir, "share").canonicalFile
         val shareRootPrefix = shareRoot.path.trimEnd(File.separatorChar) + File.separator
         val uris = ArrayList<Uri>(args.paths.size)
         for (rawPath in args.paths) {
@@ -128,7 +509,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("invalid share path")
                 return
             }
-            uris.add(FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file))
+            uris.add(FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file))
         }
 
         val send = if (uris.size == 1) {
@@ -144,19 +525,19 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         // Different for each share, so that a late answer to an earlier one is not taken for this.
-        val chosenAction = "${activity.packageName}.SHARE_TARGET_CHOSEN.${UUID.randomUUID()}"
+        val chosenAction = "${appContext.packageName}.SHARE_TARGET_CHOSEN.${UUID.randomUUID()}"
         // The system adds the chosen app to this intent, so it has to be mutable. It names
         // this app as the only receiver.
         var flags = PendingIntent.FLAG_UPDATE_CURRENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags = flags or PendingIntent.FLAG_MUTABLE
         val callback = PendingIntent.getBroadcast(
-            activity, 0, Intent(chosenAction).setPackage(activity.packageName), flags
+            appContext, 0, Intent(chosenAction).setPackage(appContext.packageName), flags
         )
 
-        activity.runOnUiThread {
+        mainHandler.post {
             if (activeReceiver != null) {
                 invoke.reject("share sheet already open")
-                return@runOnUiThread
+                return@post
             }
             chosen = false
             val receiver = object : BroadcastReceiver() {
@@ -166,7 +547,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
             }
             activeReceiver = receiver
             ContextCompat.registerReceiver(
-                activity, receiver, IntentFilter(chosenAction), ContextCompat.RECEIVER_NOT_EXPORTED
+                appContext, receiver, IntentFilter(chosenAction), ContextCompat.RECEIVER_NOT_EXPORTED
             )
             try {
                 startActivityForResult(
@@ -182,7 +563,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     @ActivityCallback
     fun shareClosed(invoke: Invoke, result: ActivityResult) {
         // The broadcast can arrive just after the result.
-        Handler(Looper.getMainLooper()).postDelayed({
+        mainHandler.postDelayed({
             unregisterActiveReceiver()
             invoke.resolve(JSObject().apply { put("completed", chosen) })
         }, 500)

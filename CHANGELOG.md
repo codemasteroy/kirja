@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-26
+
+### Fixed
+- **Android Camera Capture on Samsung & Activity Recreation:** Replaced WebView `<input capture>` camera handling on Android in Kirja Kuitti with native `MediaStore.ACTION_IMAGE_CAPTURE` capture via `SharePlugin` (`takePhoto` / `prepareCameraPhoto`), explicit `FileProvider` URI permission grants (`ClipData` + `grantUriPermission` for resolved camera packages), `singleTop` launch mode, and durable recovery in `files/camera` (`mobile/src/camera.rs`). Photos are decoded upright (handling EXIF orientation and HEIF) and downscaled before being redrawn in `ui/app.js` to strip metadata, survive Activity/process recreation while the camera is open, and are kept until attached or explicitly discarded by the user.
+
 ## [0.15.2] - 2026-12-25
 
 ### Fixed
