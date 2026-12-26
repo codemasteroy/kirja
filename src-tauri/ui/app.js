@@ -5754,6 +5754,9 @@ function populateInvoiceContactDropdown() {
   if (cur) sel.value = cur;
 }
 
+/// Only in a new invoice, until the user changes the delivery date.
+let invDeliveryFollowsIssue = false;
+
 function openInvoiceEditor(existingInvoice = null) {
   if (!snapshot) {
     showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
@@ -5785,6 +5788,8 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-buyer-email").value = existingInvoice.buyer_email || "";
     $("inv-number").value = existingInvoice.invoice_number;
     setDateInputIso($("inv-issue-date"), existingInvoice.issue_date);
+    setDateInputIso($("inv-delivery-date"), existingInvoice.delivery_date);
+    invDeliveryFollowsIssue = false;
     $("inv-terms").value = existingInvoice.payment_terms_days;
     setDateInputIso($("inv-due-date"), existingInvoice.due_date);
     $("inv-ref-format").value = existingInvoice.reference_format || "finnish";
@@ -5824,6 +5829,8 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-buyer-email").value = "";
     $("inv-number").value = nextNo;
     setDateInputIso($("inv-issue-date"), issueIso);
+    setDateInputIso($("inv-delivery-date"), issueIso);
+    invDeliveryFollowsIssue = true;
     $("inv-terms").value = terms;
     setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
     $("inv-ref-format").value = "finnish";
@@ -6102,12 +6109,25 @@ async function exportInvoiceFinvoiceInteractive(inv) {
   }
 }
 
+/// The same rule as `LedgerStore::delivery_year_note`.
+function deliveryYearNote(inv) {
+  const fy = snapshot.fiscal_years.find((f) => f.id === inv.fiscal_year_id);
+  const day = inv.delivery_date;
+  if (inv.kind === "credit_note" || !fy || !day || (fy.start_date <= day && day <= fy.end_date)) return "";
+  return `Toimituspäivä ${formatDateFi(day)} ei ole laskun tilikaudella (${fiscalYearLabel(fy.id)}). ` +
+    `Myyntitosite päivätään laskun päivälle ${formatDateFi(inv.issue_date)}. ` +
+    "Tarkista, mille tilikaudelle ja ALV-kaudelle myynti kuuluu.";
+}
+
 function openFinalizeInvoiceModal(inv) {
   pendingFinalizeInvoiceId = inv.id;
   const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
   $("fin-inv-title").textContent = `Viimeistele ${label}`;
   $("fin-inv-desc").textContent =
     `${inv.buyer_name} — ${formatDecimalFi(inv.total_gross)} €, viite ${formatRefDisplayJs(inv.reference_number)}. Viimeistelyn jälkeen laskun tiedot lukitaan muuttumattomiksi.`;
+  const deliveryNote = deliveryYearNote(inv);
+  $("fin-inv-delivery-note").textContent = deliveryNote;
+  $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
   $("fin-inv-error").classList.add("hidden");
   $("finalize-invoice-dialog").showModal();
 }
@@ -6341,7 +6361,16 @@ const syncInvDueFromTerms = () => {
   }
   recalcInvoiceTotals();
 };
-$("inv-issue-date")?.addEventListener("change", syncInvDueFromTerms);
+$("inv-issue-date")?.addEventListener("change", () => {
+  const issueIso = parseFiDateToIso($("inv-issue-date").value);
+  if (invDeliveryFollowsIssue && issueIso) setDateInputIso($("inv-delivery-date"), issueIso);
+  syncInvDueFromTerms();
+});
+["input", "change"].forEach((type) => {
+  $("inv-delivery-date")?.addEventListener(type, () => {
+    invDeliveryFollowsIssue = false;
+  });
+});
 $("inv-terms")?.addEventListener("change", syncInvDueFromTerms);
 ["inv-number", "inv-due-date", "inv-ref-format", "inv-custom-ref"].forEach((id) => {
   $(id)?.addEventListener("input", () => recalcInvoiceTotals());
@@ -6360,6 +6389,13 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
   const dueIso = parseFiDateToIso($("inv-due-date").value);
   if (!issueIso || !dueIso) {
     showToast("Tarkista päivämäärät (muoto pp.kk.vvvv).", true);
+    return;
+  }
+  let deliveryIso;
+  try {
+    deliveryIso = optionalDateInputIso($("inv-delivery-date"), "toimituspäivä");
+  } catch (err) {
+    showToast(err.message, true);
     return;
   }
   const lines = collectInvoiceLinesFromDom().filter((l) => l.description);
@@ -6387,7 +6423,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         buyer_email: $("inv-buyer-email").value.trim() || null,
         issue_date: issueIso,
         due_date: dueIso,
-        delivery_date: issueIso,
+        delivery_date: deliveryIso,
         payment_terms_days: Number($("inv-terms").value) || 0,
         late_interest_pct: snapshot.organization.default_late_interest_pct || null,
         our_reference: $("inv-our-ref").value.trim() || null,

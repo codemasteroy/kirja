@@ -2141,7 +2141,7 @@ impl McpServer {
                 .or_else(|| contact.as_ref().and_then(|c| c.email.clone())),
             issue_date,
             due_date,
-            delivery_date: parse_opt_date(args, "delivery_date")?,
+            delivery_date: Some(parse_opt_date(args, "delivery_date")?.unwrap_or(issue_date)),
             payment_terms_days,
             late_interest_pct: opt_str(args, "late_interest_pct")
                 .or_else(|| org.default_late_interest_pct.clone()),
@@ -2156,6 +2156,7 @@ impl McpServer {
         })?;
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
+            "note": store.delivery_year_note(&inv)?,
             "invoice": inv,
         }))
     }
@@ -2220,8 +2221,10 @@ impl McpServer {
             anyhow!("invalid booking_mode '{booking_raw}'; use stage, commit, or none")
         })?;
         let mut store = self.open_store()?;
+        let note = store.delivery_year_note(&store.get_invoice(id)?)?;
         let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, id, mode)?;
         Ok(json!({
+            "note": note,
             "formatted_reference": fin.invoice.formatted_reference(),
             "pdf_byte_size": pdf_bytes.len(),
             "invoice": fin.invoice,
@@ -2738,7 +2741,7 @@ fn invoice_input_schema() -> Value {
             "buyer_email": { "type": "string" },
             "issue_date": { "type": "string", "description": "YYYY-MM-DD (defaults to today)." },
             "due_date": { "type": "string", "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days)." },
-            "delivery_date": { "type": "string" },
+            "delivery_date": { "type": "string", "description": "YYYY-MM-DD, when the goods were delivered or the service was completed (defaults to issue_date). Shown on the invoice." },
             "payment_terms_days": { "type": "integer" },
             "late_interest_pct": { "type": "string" },
             "our_reference": { "type": "string" },
@@ -3862,6 +3865,26 @@ mod tests {
             created["isError"], false,
             "create_invoice_draft failed: {created}"
         );
+        // The invoice date, unless another one is given.
+        assert_eq!(
+            created["structuredContent"]["invoice"]["delivery_date"],
+            "2026-05-01"
+        );
+        assert!(created["structuredContent"]["note"].is_null());
+        let earlier = call_tool(
+            &mut server,
+            20,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "issue_date": "2026-01-05",
+                "delivery_date": "2025-12-15",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+            }),
+        );
+        let earlier = &earlier["structuredContent"];
+        assert_eq!(earlier["invoice"]["delivery_date"], "2025-12-15");
+        assert!(earlier["note"].as_str().unwrap().contains("2025-12-15"));
         let inv_id = created["structuredContent"]["invoice"]["id"]
             .as_str()
             .unwrap()

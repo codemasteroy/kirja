@@ -5380,6 +5380,36 @@ mod tests {
     }
 
     #[test]
+    fn a_delivery_in_another_fiscal_year_is_noted() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let mut noted = |delivery: Option<&str>| {
+            input.delivery_date = delivery.map(date);
+            let inv = store.create_invoice(&input).unwrap();
+            assert_eq!(inv.delivery_date, input.delivery_date);
+            store.delivery_year_note(&inv).unwrap()
+        };
+        assert_eq!(noted(None), None);
+        assert_eq!(noted(Some("2026-01-01")), None);
+        assert_eq!(noted(Some("2026-12-31")), None);
+        assert!(noted(Some("2025-12-31")).unwrap().contains("2025-12-31"));
+        assert!(noted(Some("2027-01-01")).is_some());
+
+        // The voucher is still booked by the invoice date, and a credit note keeps the delivery date.
+        input.delivery_date = Some(date("2025-12-31"));
+        let inv = issue(&mut store, &input);
+        let voucher = store
+            .get_voucher(inv.voucher_id.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(voucher.entry_date, input.issue_date);
+        let note = store
+            .create_credit_note_draft(&inv.id, input.issue_date, None)
+            .unwrap();
+        assert_eq!(note.delivery_date, input.delivery_date);
+        assert_eq!(store.delivery_year_note(&note).unwrap(), None);
+    }
+
+    #[test]
     fn an_invoice_of_a_locked_year_is_credited_in_the_year_of_the_credit_note() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));

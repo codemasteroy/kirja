@@ -902,6 +902,37 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
         .expect("invoice id in output")
         .to_string();
 
+    // The delivery date is the invoice date unless given, and one in another year is noted.
+    let show = |id: &str| {
+        let out = kirja_bin()
+            .args(["invoice", "show", db.to_str().unwrap(), "--id", id])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(show(&inv_id).contains("Delivery:   2026-05-01"));
+    let late = kirja_bin()
+        .args([
+            "invoice",
+            "create",
+            db.to_str().unwrap(),
+            "--buyer",
+            "Asiakas Oy",
+            "--date",
+            "2026-01-05",
+            "--delivery-date",
+            "2025-12-15",
+            "--line",
+            "Konsultointi|1|h|100.00|ALV255|3000",
+        ])
+        .output()
+        .unwrap();
+    assert!(late.status.success());
+    assert!(String::from_utf8_lossy(&late.stderr).contains("Note: the delivery date 2025-12-15"));
+    let late_out = String::from_utf8_lossy(&late.stdout);
+    let late_id = late_out.split("[id=").nth(1).unwrap();
+    assert!(show(late_id.split(']').next().unwrap()).contains("Delivery:   2025-12-15"));
+
     // 4. Finalize invoice -> commit MY voucher + export offline PDF with barcode
     let pdf_path = dir.path().join("lasku-1001.pdf");
     let fin_out = kirja_bin()

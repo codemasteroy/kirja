@@ -1408,6 +1408,71 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
   await expect(page.locator("#fin-inv-error")).toBeHidden();
 });
 
+test("the delivery date follows the invoice date until it is changed", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const base = {
+      buyer_name: "Asiakas Oy", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "10.00", status: "draft",
+      delivery_date: "2019-12-15", lines: [{ description: "Työ", quantity: "1", unit_price_net: "10.00", account_code: "3000" }],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, kind: "invoice", delivery_date: null },
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", credits_invoice_id: "inv-0" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice" },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const issue = page.locator("#inv-issue-date");
+  const delivery = page.locator("#inv-delivery-date");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req;
+  };
+  const setDate = async (input, value) => {
+    await input.fill(value);
+    await input.press("Tab");
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  await expect(delivery).toHaveValue(await issue.inputValue());
+  await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+  await page.locator(".inv-l-desc").fill("Työ");
+  await setDate(issue, "05.01.2026");
+  await expect(delivery).toHaveValue("05.01.2026");
+  await setDate(delivery, "15.12.2025");
+  await setDate(issue, "07.01.2026");
+  await expect(delivery).toHaveValue("15.12.2025");
+  expect(await saved(1)).toMatchObject({ issue_date: "2026-01-07", delivery_date: "2025-12-15" });
+  await setDate(delivery, "32.12.2025");
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect(page.locator("#toast")).toContainText("Virheellinen toimituspäivä");
+  expect(await app.calls("save_invoice_draft")).toHaveLength(1);
+  await setDate(delivery, "");
+  expect((await saved(2)).delivery_date).toBeNull();
+
+  // Drafts and credit notes keep what was saved, also when the invoice date changes.
+  const rows = page.locator("#inv-list-body tr");
+  for (const [row, value] of [[0, null], [1, "2019-12-15"], [2, "2019-12-15"]]) {
+    await rows.nth(row).locator(".inv-act-edit").click();
+    await setDate(issue, "09.02.2026");
+    expect((await saved(row + 3)).delivery_date).toBe(value);
+  }
+
+  // Only an invoice delivered in another fiscal year is noted when it is finalized.
+  const note = page.locator("#fin-inv-delivery-note");
+  for (const row of [2, 1, 0]) {
+    await rows.nth(row).locator(".inv-act-finalize").click();
+    if (row === 2) await expect(note).toContainText("Toimituspäivä 15.12.2019 ei ole laskun tilikaudella");
+    else await expect(note).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+});
+
 test("a partly credited invoice shows and pays what is open", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

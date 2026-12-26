@@ -928,6 +928,10 @@
                 Päivämäärä
                 <input type="text" id="inv-issue-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
               </label>
+              <label title="Tavaran toimituspäivä tai palvelun suorituspäivä. Jos tarkkaa päivää ei tiedetä, jätä tyhjäksi ja kirjoita kuukausi tai ajanjakso lisätietoihin.">
+                Toimituspäivä
+                <input type="text" id="inv-delivery-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
+              </label>
               <label style="width: 104px;">
                 Maksuehto (pv)
                 <input type="number" id="inv-terms" min="0" max="365" value="14" required />
@@ -1405,6 +1409,7 @@
     <form method="dialog" id="finalize-invoice-form">
       <h2 id="fin-inv-title">Viimeistele lasku</h2>
       <p class="muted" id="fin-inv-desc">Viimeistelyn jälkeen laskun rivit ja summat lukitaan muuttumattomiksi (mahdolliset korjaukset tehdään hyvityslaskulla).</p>
+      <p id="fin-inv-delivery-note" class="hidden" role="status" style="color: var(--warn);"></p>
       <div class="modal-section">
         <div class="modal-section-title">Kirjanpitokirjaus</div>
         <label class="checkbox-row" style="margin-bottom: 8px;">

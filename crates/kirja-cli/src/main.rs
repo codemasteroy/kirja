@@ -886,6 +886,9 @@ struct InvoiceCreateArgs {
     /// Due date (YYYY-MM-DD, defaults to date + payment terms)
     #[arg(long)]
     due: Option<NaiveDate>,
+    /// Delivery or completion date (YYYY-MM-DD, defaults to the issue date)
+    #[arg(long)]
+    delivery_date: Option<NaiveDate>,
     /// Payment terms in days (defaults to organization default, e.g. 14)
     #[arg(long)]
     terms: Option<i64>,
@@ -2862,6 +2865,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         "Dates:      {} -> {} ({} d)",
                         inv.issue_date, inv.due_date, inv.payment_terms_days
                     );
+                    if let Some(date) = inv.delivery_date {
+                        println!("Delivery:   {date}");
+                    }
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
                         println!("Barcode:    {bc}");
@@ -2912,6 +2918,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     buyer_email,
                     date,
                     due,
+                    delivery_date,
                     terms,
                     ref_format,
                     language,
@@ -3006,7 +3013,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .or_else(|| loaded_contact.as_ref().and_then(|c| c.email.clone())),
                     issue_date,
                     due_date,
-                    delivery_date: Some(issue_date),
+                    delivery_date: Some(delivery_date.unwrap_or(issue_date)),
                     payment_terms_days,
                     late_interest_pct: org.default_late_interest_pct.clone(),
                     our_reference: our_ref,
@@ -3029,6 +3036,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     inv.formatted_reference(),
                     inv.id
                 );
+                if let Some(note) = store.delivery_year_note(&inv)? {
+                    eprintln!("Note: {note}");
+                }
                 if let Some(ref bc) = inv.virtual_barcode {
                     println!("Virtual barcode: {bc}");
                 }
@@ -3047,6 +3057,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     validate_export_destination(&file, out_path)?;
                 }
                 let mut store = LedgerStore::open(&file)?;
+                if let Some(note) = store.delivery_year_note(&store.get_invoice(&id)?)? {
+                    eprintln!("Note: {note}");
+                }
                 let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;

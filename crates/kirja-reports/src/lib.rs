@@ -608,7 +608,7 @@ mod tests {
                 buyer_email: None,
                 issue_date: NaiveDate::from_ymd_opt(2026, 8, 27).unwrap(),
                 due_date: NaiveDate::from_ymd_opt(2026, 9, 10).unwrap(),
-                delivery_date: None,
+                delivery_date: Some(NaiveDate::from_ymd_opt(2026, 7, 31).unwrap()),
                 payment_terms_days: 14,
                 late_interest_pct: None,
                 our_reference: None,
@@ -632,6 +632,11 @@ mod tests {
         assert!(src_sv.contains("FAKTURA"));
         assert!(src_sv.contains("GIRERING"));
         assert!(src_sv.contains("Förfallodag"));
+        assert!(src_sv.contains("[*Leveransdatum:*], [31.07.2026]"));
+        // Left out when it is not known.
+        assert!(!src_en.contains("Delivery date"));
+        let src_fi = build_invoice_typst_source(&org, &finalized.invoice).unwrap();
+        assert!(src_fi.contains("[*Toimituspäivä:*], [30.04.2026]"));
         let pdf_sv = generate_invoice_pdf(&store, &inv_sv.id).unwrap();
         assert!(pdf_sv.starts_with(b"%PDF-"));
         assert!(pdf_sv.len() > 3000);
@@ -648,10 +653,15 @@ mod tests {
         ));
         assert!(xml_fi.contains("<ImplementationCode>FINVOICE3.0</ImplementationCode>"));
         assert!(xml_fi.contains("</Finvoice>"));
+        // The schema wants it between the buyer and the invoice details.
+        assert!(xml_fi.contains(
+            "  </BuyerPartyDetails>\n  <DeliveryDetails>\n    <DeliveryDate Format=\"CCYYMMDD\">20260430</DeliveryDate>\n  </DeliveryDetails>\n  <InvoiceDetails>"
+        ));
 
         let xml_rf = generate_invoice_finvoice_xml(&store, &inv_rf.id).unwrap();
         assert!(xml_rf.contains("IdentificationSchemeName=\"ISO\""));
         assert!(xml_rf.contains("<CountryCode>SE</CountryCode>"));
+        assert!(!xml_rf.contains("DeliveryDetails"));
         assert!(xml_rf.contains("500,00"));
 
         // 4. Credit note PDF & Finvoice 3.0 XML (INV02 with negative amounts)
@@ -668,6 +678,7 @@ mod tests {
         assert!(xml_cn
             .contains("<InvoiceTypeCode CodeListAgencyIdentifier=\"SPY\">INV02</InvoiceTypeCode>"));
         assert!(xml_cn.contains("<InvoiceTypeText>HYVITYSLASKU</InvoiceTypeText>"));
+        assert!(xml_cn.contains(">20260430</DeliveryDate>"));
         assert!(
             xml_cn.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">-")
         );

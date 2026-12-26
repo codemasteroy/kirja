@@ -5000,6 +5000,23 @@ impl LedgerStore {
         self.create_invoice(&input)
     }
 
+    /// A note for the user when the goods or services of an invoice are delivered in another fiscal
+    /// year than the one it is booked in. During a fiscal year sales may be booked by invoice date,
+    /// but not across its end. A credit note keeps the date of the original, so it needs no note.
+    pub fn delivery_year_note(&self, inv: &Invoice) -> Result<Option<String>, StorageError> {
+        let Some(date) = inv.delivery_date else {
+            return Ok(None);
+        };
+        let fy = self.get_fiscal_year(&inv.fiscal_year_id)?;
+        if inv.kind == InvoiceKind::CreditNote || (fy.start_date..=fy.end_date).contains(&date) {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "the delivery date {date} is not in the invoice's fiscal year {}. The sales voucher is dated {}, the invoice date. Check which fiscal year and VAT period the sale belongs to.",
+            fy.name, inv.issue_date
+        )))
+    }
+
     /// The id of the fiscal year that `date` is in, preferably an open one, or else `fallback`.
     pub fn fiscal_year_on(&self, date: NaiveDate, fallback: &str) -> Result<String, StorageError> {
         let years = self.list_fiscal_years()?;

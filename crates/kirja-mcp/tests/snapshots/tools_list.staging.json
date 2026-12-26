@@ -855,6 +855,7 @@
             "type": "string"
           },
           "delivery_date": {
+            "description": "YYYY-MM-DD, when the goods were delivered or the service was completed (defaults to issue_date). Shown on the invoice.",
             "type": "string"
           },
           "due_date": {

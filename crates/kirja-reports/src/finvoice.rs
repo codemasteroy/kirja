@@ -382,6 +382,16 @@ pub fn generate_finvoice_xml(
     let _ = writeln!(xml, "    </BuyerPostalAddressDetails>");
     let _ = writeln!(xml, "  </BuyerPartyDetails>");
 
+    if let Some(date) = invoice.delivery_date {
+        let _ = writeln!(xml, "  <DeliveryDetails>");
+        let _ = writeln!(
+            xml,
+            "    <DeliveryDate Format=\"CCYYMMDD\">{}</DeliveryDate>",
+            date.format("%Y%m%d")
+        );
+        let _ = writeln!(xml, "  </DeliveryDetails>");
+    }
+
     // 5. InvoiceDetails
     let _ = writeln!(xml, "  <InvoiceDetails>");
     let _ = writeln!(

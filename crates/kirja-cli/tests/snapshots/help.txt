@@ -760,6 +760,8 @@ Options:
           Issue date (YYYY-MM-DD, defaults to today)
       --due <DUE>
           Due date (YYYY-MM-DD, defaults to date + payment terms)
+      --delivery-date <DELIVERY_DATE>
+          Delivery or completion date (YYYY-MM-DD, defaults to the issue date)
       --terms <TERMS>
           Payment terms in days (defaults to organization default, e.g. 14)
       --ref-format <REF_FORMAT>
