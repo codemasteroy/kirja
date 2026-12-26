@@ -435,12 +435,16 @@ test.describe("receipt packages", () => {
       pendingReceiptPaths = ["/demo/kuitti.pdf"];
       renderPendingReceipts();
     });
-    await page.locator("#voucher-form").evaluate((f) => f.requestSubmit());
+    await page.locator("#voucher-form").evaluate((f) => {
+      f.requestSubmit();
+      // Picked while the first one is being saved
+      pendingReceiptPaths.push("/demo/toinen.pdf");
+    });
     await expect(page.locator("#toast")).toContainText("approval refused");
     await page.locator("#btn-save-draft").click();
     await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(2);
     const paths = (await app.calls("save_staged_voucher")).map((c) => c.args.receiptPaths);
-    expect(paths).toEqual([["/demo/kuitti.pdf"], []]);
+    expect(paths).toEqual([["/demo/kuitti.pdf"], ["/demo/toinen.pdf"]]);
   });
 
   for (const [who, before, expected] of [

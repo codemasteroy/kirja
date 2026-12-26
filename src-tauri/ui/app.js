@@ -1469,8 +1469,8 @@ async function submitVoucher(e) {
       });
       // If the approval fails, the form is still open and can be saved again.
       editingDraftVersion = saved.updated_at;
-      // They are on the draft now, and must not be attached again.
-      pendingReceiptPaths = [];
+      // They are on the draft now, and must not be attached again. Ones picked meanwhile are not.
+      pendingReceiptPaths = pendingReceiptPaths.filter((p) => !receiptPaths.includes(p));
       renderPendingReceipts();
       committed = await invoke("commit_staged_voucher", {
         ledgerPath,
