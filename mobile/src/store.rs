@@ -119,6 +119,18 @@ impl Store {
     }
 
     pub fn add_draft_receipt(&self, filename: &str, content: Vec<u8>) -> Result<()> {
+        self.add_draft_receipt_noting(filename, content, |_| Ok(()))
+            .map(|_| ())
+    }
+
+    /// Like `add_draft_receipt`, but `note` gets the receipt's id before anything is written, so
+    /// that an interrupted caller can tell afterwards whether the receipt was stored.
+    pub fn add_draft_receipt_noting(
+        &self,
+        filename: &str,
+        content: Vec<u8>,
+        note: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<u64> {
         let files = self.draft_files()?;
         if files.len() >= MAX_RECEIPTS {
             return Err(message(CaptureError::ReceiptCount(files.len() + 1)));
@@ -136,7 +148,9 @@ impl Store {
         let now = Utc::now().timestamp_millis().unsigned_abs();
         let id = files.last().map_or(now, |(r, _)| now.max(r.id + 1));
         let name = format!("{id}_{}", receipt.filename());
-        write_atomically(&self.draft.join(name), receipt.content())
+        note(id)?;
+        write_atomically(&self.draft.join(name), receipt.content())?;
+        Ok(id)
     }
 
     pub fn draft_details(&self) -> Result<Details> {
@@ -400,7 +414,7 @@ pub fn remove_old_exports(dir: &Path) {
 
 /// Never leaves half a receipt behind under its real name. Once this returns, the file is
 /// still there after a power cut.
-fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
+pub fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
     let tmp = path.with_file_name("incomplete.tmp");
     let write = || -> io::Result<()> {
         let mut file = fs::File::create(&tmp)?;

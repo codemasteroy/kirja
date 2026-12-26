@@ -2,5 +2,6 @@
 <!-- Only what other apps need: the camera writes photos, share targets read packages. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-files-path name="camera" path="Pictures/" />
+  <files-path name="camera-capture" path="camera/" />
   <cache-path name="share" path="share/" />
 </paths>

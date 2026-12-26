@@ -70,6 +70,7 @@ function show(view) {
 // --- New receipt
 
 const thumbnails = new Map();
+let useNativeCamera = false;
 
 /** Field name → the value read from a photo and the receipt it came from. */
 const suggestions = new Map();
@@ -220,6 +221,13 @@ function toBase64(blob) {
   });
 }
 
+function fromBase64(base64, type) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
 async function addFiles(input) {
   const files = [...input.files];
   input.value = ""; // So that the same file can be chosen again.
@@ -241,6 +249,59 @@ async function addFiles(input) {
   }, { wait: true });
   // Only when every file is on the disk: Android may close the app at any time.
   readInBackground(photos);
+}
+
+/**
+ * Redraw and store the photos taken with the native Android camera, including ones left on disk
+ * if Android closed the app. A photo that fails stays on the phone until it is attached or the
+ * user deletes it.
+ */
+async function attachCameraPhotos() {
+  if (!useNativeCamera) return;
+  const photos = [];
+  const failed = [];
+  let capturing = false;
+  await run(async () => {
+    const pending = await invoke("pending_camera_photos");
+    capturing = pending.capturing;
+    let receipts = null;
+    for (const id of pending.ids) {
+      try {
+        const original = fromBase64(await invoke("camera_photo_content", { id }), "image/jpeg");
+        const content = await toBase64(await preparePhoto(original));
+        const attached = await invoke("attach_camera_photo", { id, content });
+        receipts = attached.receipts;
+        if (attached.added !== null) photos.push(attached.added);
+      } catch (e) {
+        failed.push({ id, error: typeof e === "string" ? e : e?.message || "Jokin meni pieleen." });
+      }
+    }
+    if (receipts) await renderReceipts(receipts);
+  }, { wait: true });
+  readInBackground(photos);
+  // This page was loaded while the camera was open, so nobody else attaches its photo.
+  if (capturing) setTimeout(attachCameraPhotos, 500);
+  for (const { id, error } of failed) await offerDiscard(id, error);
+}
+
+async function offerDiscard(id, error) {
+  if ($("confirm").open) {
+    toast(error, true);
+    return;
+  }
+  const discard = await confirmDelete(
+    `Kameran kuvaa ei voitu lisätä. ${error} Kuva on tallessa puhelimessa, ja sitä yritetään lisätä`
+    + " uudelleen, kun otat seuraavan kuvan tai avaat sovelluksen. Poistetaanko kuva pysyvästi?",
+  );
+  if (discard) await run(() => invoke("discard_camera_photo", { id }), { wait: true });
+}
+
+async function takeNativePhoto() {
+  let captured = false;
+  await run(async () => {
+    captured = await invoke("take_photo");
+  });
+  if (captured) await attachCameraPhotos();
 }
 
 function details() {
@@ -372,6 +433,7 @@ async function loadPackages() {
 /** Show what is stored on the phone. One part that fails doesn't keep the others from loading. */
 async function loadAll() {
   const results = await Promise.allSettled([
+    invoke("native_camera").then((v) => { useNativeCamera = Boolean(v); }),
     invoke("draft_receipts").then(renderReceipts),
     loadPackages(),
     restoreDetails(),
@@ -382,6 +444,11 @@ async function loadAll() {
 
 $("tab-new").addEventListener("click", () => show("new"));
 $("tab-packages").addEventListener("click", () => show("packages"));
+$("input-camera").addEventListener("click", (e) => {
+  if (!useNativeCamera) return;
+  e.preventDefault();
+  takeNativePhoto();
+});
 $("input-camera").addEventListener("change", (e) => addFiles(e.target));
 $("input-files").addEventListener("change", (e) => addFiles(e.target));
 $("details").addEventListener("input", () => {
@@ -397,7 +464,7 @@ $("details").addEventListener("submit", (e) => {
   if (!$("btn-save").disabled) run(save);
 });
 
-run(loadAll);
+run(loadAll).then(attachCameraPhotos);
 invoke("app_version")
   .then((version) => {
     if (!version) return;
