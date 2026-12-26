@@ -43,9 +43,9 @@ Options:
       --business-id <BUSINESS_ID>  Finnish Business ID (Y-tunnus), e.g. 1234567-8
       --domicile <DOMICILE>        Domicile (Kotipaikka), e.g. Helsinki
       --template <TEMPLATE>        Finnish chart-of-accounts template [default: liikekirjuri] [possible values: liikekirjuri, yhdistys, asunto-oy, vuokraustoiminta]
-      --fy-name <FY_NAME>          Fiscal year display name [default: "Tilikausi 2026"]
-      --fy-start <FY_START>        Fiscal year start date (YYYY-MM-DD) [default: 2026-01-01]
-      --fy-end <FY_END>            Fiscal year end date (YYYY-MM-DD) [default: 2026-12-31]
+      --fy-name <FY_NAME>          Fiscal year display name [default: "Tilikausi" and the start year]
+      --fy-start <FY_START>        Fiscal year start date (YYYY-MM-DD) [default: 1 January of the end year, or of the current year]
+      --fy-end <FY_END>            Fiscal year end date (YYYY-MM-DD) [default: 31 December of the start year]
       --multi-series               Allow several voucher series (tositelajit) instead of the default single ledger-wide series
   -h, --help                       Print help
 

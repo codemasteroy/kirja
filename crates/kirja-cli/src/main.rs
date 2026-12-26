@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
@@ -115,15 +115,15 @@ enum Commands {
         /// Finnish chart-of-accounts template
         #[arg(long, value_enum, default_value_t = CliTemplate::Liikekirjuri)]
         template: CliTemplate,
-        /// Fiscal year display name
-        #[arg(long, default_value = "Tilikausi 2026")]
-        fy_name: String,
-        /// Fiscal year start date (YYYY-MM-DD)
-        #[arg(long, default_value = "2026-01-01")]
-        fy_start: NaiveDate,
-        /// Fiscal year end date (YYYY-MM-DD)
-        #[arg(long, default_value = "2026-12-31")]
-        fy_end: NaiveDate,
+        /// Fiscal year display name [default: "Tilikausi" and the start year]
+        #[arg(long)]
+        fy_name: Option<String>,
+        /// Fiscal year start date (YYYY-MM-DD) [default: 1 January of the end year, or of the current year]
+        #[arg(long)]
+        fy_start: Option<NaiveDate>,
+        /// Fiscal year end date (YYYY-MM-DD) [default: 31 December of the start year]
+        #[arg(long)]
+        fy_end: Option<NaiveDate>,
         /// Allow several voucher series (tositelajit) instead of the default single ledger-wide series
         #[arg(long)]
         multi_series: bool,
@@ -1015,6 +1015,24 @@ fn import_tappio_year(
     }
 }
 
+/// Fills in what `kirja init` was not given: the calendar year of the given dates, or of `today`.
+fn first_fiscal_year(
+    name: Option<String>,
+    start: Option<NaiveDate>,
+    end: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<(String, NaiveDate, NaiveDate)> {
+    let year = start.or(end).unwrap_or(today).year();
+    let day = |month, day| {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .with_context(|| format!("Invalid fiscal year {year}"))
+    };
+    let start = start.map_or_else(|| day(1, 1), Ok)?;
+    let end = end.map_or_else(|| day(12, 31), Ok)?;
+    let name = name.unwrap_or_else(|| format!("Tilikausi {year}"));
+    Ok((name, start, end))
+}
+
 fn run_cli(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Init {
@@ -1028,6 +1046,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             fy_end,
             multi_series,
         } => {
+            let (fy_name, fy_start, fy_end) =
+                first_fiscal_year(fy_name, fy_start, fy_end, Local::now().date_naive())?;
             let mut store = LedgerStore::create(
                 &file,
                 InitLedgerParams {
@@ -3528,4 +3548,58 @@ fn print_accounts_table(file: &Path, all: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn init_defaults_to_the_calendar_year_of_today() {
+        for (today, year) in [("2026-12-31", 2026), ("2027-01-01", 2027)] {
+            assert_eq!(
+                first_fiscal_year(None, None, None, day(today)).unwrap(),
+                (
+                    format!("Tilikausi {year}"),
+                    day(&format!("{year}-01-01")),
+                    day(&format!("{year}-12-31"))
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn init_fills_in_the_year_of_the_given_dates() {
+        let today = day("2027-01-01");
+        let year_2025 = (
+            "Tilikausi 2025".to_string(),
+            day("2025-01-01"),
+            day("2025-12-31"),
+        );
+        for (start, end) in [
+            (Some("2025-01-01"), None),
+            (None, Some("2025-12-31")),
+            (Some("2025-01-01"), Some("2025-12-31")),
+        ] {
+            assert_eq!(
+                first_fiscal_year(None, start.map(day), end.map(day), today).unwrap(),
+                year_2025
+            );
+        }
+        let (name, start, end) = first_fiscal_year(
+            Some("1. tilikausi".to_string()),
+            Some(day("2026-07-01")),
+            Some(day("2027-06-30")),
+            today,
+        )
+        .unwrap();
+        assert_eq!(
+            (name.as_str(), start, end),
+            ("1. tilikausi", day("2026-07-01"), day("2027-06-30"))
+        );
+    }
 }

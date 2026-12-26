@@ -1405,7 +1405,9 @@ fn cli_new_ledgers_use_single_series_and_reject_other_series() {
             "--org",
             "Yksi Sarja Oy",
             "--template",
-            "liikekirjuri"
+            "liikekirjuri",
+            "--fy-start",
+            "2026-01-01"
         ])
         .output()
         .unwrap()

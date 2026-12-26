@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-26
+
+### Fixed
+- **Suggested Fiscal Year Follows the Calendar:** *Luo uusi kirjanpitotiedosto* suggests the current calendar year instead of always 2026, and says that the dates can't be changed later. *Aloita uusi tilikausi* does the same in a ledger without fiscal years. `kirja init` has the same default, and when only some of `--fy-name`, `--fy-start` and `--fy-end` are given, the others follow the year of the given dates.
+
 ## [0.16.0] - 2026-12-26
 
 ### Added
