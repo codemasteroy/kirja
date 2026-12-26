@@ -12,15 +12,16 @@ use kirja_core::{
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, parse_eur, Account, AccountType, ContactInput, FiscalYear,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, ReceiptMimeType,
-    ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    TemplateKind, ValidationContext, Voucher, VoucherDraft, VoucherLineDraft,
+    InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, PossibleDuplicate,
+    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementRow, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
-    match_camt_drafts_with_payroll, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
-    parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions,
-    TlkReviewStatus, TlkSortOrder,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
+    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
+    CamtDirection, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
+    TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -29,9 +30,9 @@ use kirja_reports::{
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
 };
 use kirja_storage::{
-    ledger_file_exists, CaptureImportOutcome, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount, StatementVoucher,
-    StorageError, TappioImportOutcome, TappioYearImport,
+    ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
+    LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount,
+    StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -184,6 +185,8 @@ enum Commands {
         /// Commit parsed vouchers to the ledger (omit for dry-run preview)
         #[arg(long)]
         commit: bool,
+        #[command(flatten)]
+        duplicates: DuplicateArgs,
     },
 
     /// Inspect, preview, or commit a configurable CSV bank statement
@@ -438,6 +441,33 @@ struct ImportCsvArgs {
     /// Commit parsed vouchers to the ledger (omit for dry-run preview)
     #[arg(long)]
     commit: bool,
+    #[command(flatten)]
+    duplicates: DuplicateArgs,
+}
+
+/// What to do with bank transactions that may already be booked. Without either flag, nothing is
+/// committed if there are any.
+#[derive(Debug, Args)]
+struct DuplicateArgs {
+    /// With --commit, leave out transactions that may already be booked and commit the rest
+    #[arg(long, conflicts_with = "force")]
+    skip_duplicates: bool,
+    /// With --commit, also commit transactions that may already be booked (books them again)
+    #[arg(long)]
+    force: bool,
+}
+
+impl DuplicateArgs {
+    fn choice(&self) -> Option<DuplicateChoice> {
+        let action = if self.skip_duplicates {
+            DuplicateAction::Skip
+        } else if self.force {
+            DuplicateAction::Book
+        } else {
+            return None;
+        };
+        Some(DuplicateChoice { action, seen: None })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1309,6 +1339,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             series,
             rules,
             commit,
+            duplicates,
         } => {
             let raw = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CAMT.053 file")?;
             let xml = String::from_utf8(raw).with_context(|| {
@@ -1344,6 +1375,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             let default_vat_acc = store
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string());
+            let found = store.possible_duplicates(&stmt.statement_rows(&bank_account))?;
+            let found_count = found.len();
             let mut reconciled = stmt.to_voucher_drafts_with_invoices(
                 &fy_id,
                 &series,
@@ -1353,6 +1386,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 &open_invoices,
                 &vat_map,
                 &default_vat_acc,
+                found,
             );
             let payroll_match_count = match_camt_drafts_with_payroll(
                 &mut reconciled,
@@ -1369,13 +1403,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                 .count();
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches)",
+                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
                 stmt.statement_id,
                 stmt.account_iban,
                 stmt.entries.len(),
                 reconciled.len(),
                 exact_match_count,
-                payroll_match_count
+                payroll_match_count,
+                found_count
             );
 
             for skipped in stmt.skipped_entries() {
@@ -1392,17 +1427,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             if commit {
-                // Committed vouchers are immutable: validate everything before writing anything
-                // so a bad entry cannot leave a half-imported statement.
-                for (idx, item) in reconciled.iter().enumerate() {
-                    store.validate_voucher_draft(&item.draft).with_context(|| {
-                        format!(
-                            "statement entry {} ({}) is not bookable; nothing was committed",
-                            idx + 1,
-                            item.draft.entry_date
-                        )
-                    })?;
-                }
+                let dates: Vec<NaiveDate> = reconciled.iter().map(|r| r.draft.entry_date).collect();
                 let invoice_numbers: Vec<Option<i64>> = reconciled
                     .iter()
                     .map(|r| {
@@ -1421,10 +1446,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .filter(|m| m.confidence == MatchConfidence::Exact)
                             .map(|m| m.invoice_id),
                         payroll: item.matched_payroll,
+                        bank_row: item.statement_row,
                     })
                     .collect();
-                let vouchers = store.commit_statement_vouchers(items)?;
-                print_statement_vouchers(&vouchers, &invoice_numbers);
+                commit_statement(&mut store, items, &invoice_numbers, &duplicates, |i| {
+                    format!("statement entry {} ({})", i + 1, dates[i])
+                })?;
             } else {
                 for item in &reconciled {
                     let d = &item.draft;
@@ -1449,8 +1476,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .map(|m| format!(" [{}]", m.note()))
                             .unwrap_or_default(),
                     };
+                    let duplicate_tag = duplicate_tag(item.possible_duplicate.as_ref());
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}",
+                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}{duplicate_tag}",
                         d.entry_date,
                         d.description,
                         format_fi_eur(sum),
@@ -1499,6 +1527,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 vat_rate,
                 rules,
                 commit,
+                duplicates,
             } = *args;
             let bytes = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CSV file")?;
             let delim_override = delimiter.as_deref().map(parse_delimiter_spec).transpose()?;
@@ -1584,7 +1613,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
             let defaults = CsvImportDefaults {
-                bank_account,
+                bank_account: bank_account.clone(),
                 credit_account,
                 debit_account,
                 vat_debit_account,
@@ -1601,6 +1630,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
+            let found = store.possible_duplicates(&csv_statement_rows(&events, &bank_account))?;
+            let found_count = found.len();
+            mark_csv_duplicates(&mut events, found);
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
             let payroll_count =
@@ -1612,7 +1644,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             println!(
-                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches)",
+                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
                 input.display(),
                 stmt.encoding,
                 if stmt.delimiter == '\t' {
@@ -1624,7 +1656,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 stmt.skipped_rows.len(),
                 drafts.len(),
                 matched_count,
-                payroll_count
+                payroll_count,
+                found_count
             );
 
             for sk in &stmt.skipped_rows {
@@ -1635,31 +1668,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             if commit {
-                // Pre-validate every voucher before committing any so no partial batch is written
-                let fy_obj = store.get_fiscal_year(&fy_id)?;
-                let accounts: std::collections::HashMap<_, _> = store
-                    .list_accounts()?
-                    .into_iter()
-                    .map(|a| (a.code.clone(), a))
-                    .collect();
-                let vat_map: std::collections::HashMap<_, _> = vat_codes
-                    .iter()
-                    .cloned()
-                    .map(|v| (v.code.clone(), v))
-                    .collect();
-                let vat_periods = store.list_vat_periods(&fy_id)?;
-                let ctx = ValidationContext {
-                    fiscal_year: &fy_obj,
-                    accounts: &accounts,
-                    vat_codes: &vat_map,
-                    vat_periods: &vat_periods,
-                };
-                for (i, d) in drafts.iter().enumerate() {
-                    d.clone().validate(&ctx).with_context(|| {
-                        format!("validation failed for CSV row {}", events[i].row_number)
-                    })?;
-                }
-
+                let rows: Vec<usize> = events.iter().map(|ev| ev.row_number).collect();
                 let invoice_numbers: Vec<Option<i64>> = events
                     .iter()
                     .map(|ev| {
@@ -1672,13 +1681,20 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .into_iter()
                     .zip(drafts)
                     .map(|(ev, draft)| StatementVoucher {
+                        bank_row: StatementRow::from_draft(
+                            &draft,
+                            &bank_account,
+                            ev.direction == CamtDirection::Crdt,
+                            &ev.statement_text,
+                        ),
                         draft,
                         invoice_id: ev.matched_invoice_id,
                         payroll: ev.matched_payroll,
                     })
                     .collect();
-                let vouchers = store.commit_statement_vouchers(items)?;
-                print_statement_vouchers(&vouchers, &invoice_numbers);
+                commit_statement(&mut store, items, &invoice_numbers, &duplicates, |i| {
+                    format!("CSV row {}", rows[i])
+                })?;
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
                     let sum: rust_decimal::Decimal = d
@@ -1692,8 +1708,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .as_deref()
                         .map(|n| format!(" [{n}]"))
                         .unwrap_or_default();
+                    let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}",
+                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}",
                         ev.entry_date,
                         ev.description,
                         format_fi_eur(sum),
@@ -3176,8 +3193,65 @@ fn run_cli(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-fn print_statement_vouchers(vouchers: &[Voucher], invoice_numbers: &[Option<i64>]) {
-    for (v, invoice) in vouchers.iter().zip(invoice_numbers) {
+/// Marks a transaction of a dry run that may already be booked.
+fn duplicate_tag(duplicate: Option<&PossibleDuplicate>) -> String {
+    duplicate
+        .map(|d| format!(" [MAHDOLLISESTI JO KIRJATTU: {}]", d.voucher))
+        .unwrap_or_default()
+}
+
+fn describe_duplicate(d: &PossibleDuplicate) -> String {
+    format!(
+        "  {} | {} | {} € -> {} {}",
+        d.date,
+        d.text,
+        format_fi_eur(d.amount),
+        d.voucher,
+        d.voucher_description
+    )
+}
+
+/// Book the vouchers of a bank statement, all or none. `entry` names one by its index.
+fn commit_statement(
+    store: &mut LedgerStore,
+    items: Vec<StatementVoucher>,
+    invoice_numbers: &[Option<i64>],
+    duplicates: &DuplicateArgs,
+    entry: impl Fn(usize) -> String,
+) -> Result<()> {
+    let outcome = store
+        .commit_statement_vouchers(items, duplicates.choice().as_ref())
+        .map_err(|e| match e {
+            StorageError::BatchVoucherValidation { index, source, .. } => anyhow!(
+                "{} is not bookable; nothing was committed: {source}",
+                entry(index - 1)
+            ),
+            e => e.into(),
+        })?;
+    let (vouchers, skipped) = match outcome {
+        StatementOutcome::Committed { vouchers, skipped } => (vouchers, skipped),
+        StatementOutcome::PossibleDuplicates(found) => {
+            let list: Vec<String> = found.iter().map(describe_duplicate).collect();
+            bail!(
+                "{} transaction(s) may already be booked, and committed vouchers cannot be deleted. Nothing was committed. Use --skip-duplicates to commit only the others, or --force to commit all of them:\n{}",
+                found.len(),
+                list.join("\n")
+            )
+        }
+    };
+    for d in &skipped {
+        println!(
+            "  Skipped, may already be booked:{}",
+            &describe_duplicate(d)[1..]
+        );
+    }
+    let skipped_ids: std::collections::HashSet<usize> = skipped.iter().map(|d| d.index).collect();
+    let booked_invoices = invoice_numbers
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !skipped_ids.contains(i))
+        .map(|(_, n)| n);
+    for (v, invoice) in vouchers.iter().zip(booked_invoices) {
         let tag = invoice
             .map(|n| format!(" [RECONCILED Lasku #{n}]"))
             .unwrap_or_default();
@@ -3189,6 +3263,14 @@ fn print_statement_vouchers(vouchers: &[Voucher], invoice_numbers: &[Option<i64>
             format_fi_eur(v.total_debit())
         );
     }
+    if !skipped.is_empty() {
+        println!(
+            "Committed {} voucher(s), skipped {} transaction(s) that may already be booked.",
+            vouchers.len(),
+            skipped.len()
+        );
+    }
+    Ok(())
 }
 
 fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {

@@ -579,6 +579,7 @@
                 </div>
               </div>
               <div id="csv-skipped-notice" class="csv-warning hidden"></div>
+              <div id="csv-duplicate-notice" class="csv-warning hidden" role="status"></div>
               <div class="table-scroll">
                 <table class="entry-table csv-events-table">
                   <thead>
@@ -633,6 +634,7 @@
                 <button type="button" class="btn btn-secondary" id="btn-camt-preview">Esikatsele</button>
                 <button type="button" class="btn btn-primary" id="btn-camt-commit">Kirjaa tiliote</button>
               </div>
+              <div id="camt-duplicates" class="csv-warning duplicate-notice hidden" role="status"></div>
             </div>
           </div>
 
@@ -1460,6 +1462,21 @@
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="reverse-cancel" autofocus>Peruuta</button>
         <button type="submit" class="btn btn-primary" id="reverse-submit">Kirjaa korjaustosite</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Bank transactions that may already be booked -->
+  <dialog id="duplicates-dialog" class="modal" aria-labelledby="duplicates-title">
+    <form method="dialog" id="duplicates-form">
+      <h2 id="duplicates-title">Tapahtumia on ehkä jo kirjattu</h2>
+      <p id="duplicates-summary"></p>
+      <div id="duplicates-list" class="duplicates-list" tabindex="0" role="group" aria-label="Ehkä jo kirjatut tapahtumat"></div>
+      <p class="muted">Kirjattuja tositteita ei voi poistaa. Mitään ei ole vielä kirjattu.</p>
+      <div class="form-footer">
+        <button type="submit" class="btn btn-secondary" value="" autofocus>Peruuta</button>
+        <button type="submit" class="btn btn-secondary" id="duplicates-book" value="book">Kirjaa kaikki silti</button>
+        <button type="submit" class="btn btn-primary" id="duplicates-skip" value="skip">Kirjaa vain uudet</button>
       </div>
     </form>
   </dialog>

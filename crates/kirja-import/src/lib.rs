@@ -11,11 +11,11 @@ pub use camt053::{
     CamtMappingRule, CamtReconciledDraft, CamtSkippedEntry, CamtStatement,
 };
 pub use csv_stmt::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, decode_csv_bytes,
-    detect_delimiter, inspect_csv_bytes, inspect_csv_str, parse_csv_amount, parse_csv_date,
-    parse_csv_records, parse_csv_statement_bytes, parse_csv_statement_str, parse_delimiter_spec,
-    resolve_column_spec, CsvColumnMapping, CsvEntry, CsvImportDefaults, CsvInspection,
-    CsvSkippedRow, CsvStagingEvent, CsvStatement,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
+    decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str, mark_csv_duplicates,
+    parse_csv_amount, parse_csv_date, parse_csv_records, parse_csv_statement_bytes,
+    parse_csv_statement_str, parse_delimiter_spec, resolve_column_spec, CsvColumnMapping, CsvEntry,
+    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, CsvStatement,
 };
 pub use error::ImportError;
 pub use tlk::{
@@ -628,6 +628,7 @@ mod tests {
             &[open_inv],
             &HashMap::new(),
             "2939",
+            Vec::new(),
         );
         assert_eq!(reconciled.len(), 1);
         let m = reconciled[0]

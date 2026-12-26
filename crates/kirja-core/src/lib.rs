@@ -7,6 +7,7 @@ pub mod model;
 pub mod money;
 pub mod payroll;
 pub mod qr;
+pub mod statement;
 pub mod validation;
 
 pub use error::DomainError;
@@ -40,6 +41,7 @@ pub use payroll::{
     PayrollPaymentOutcome, PayrollSettlementLine,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
+pub use statement::{find_possible_duplicates, BookedTransaction, PossibleDuplicate, StatementRow};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 
 #[cfg(test)]

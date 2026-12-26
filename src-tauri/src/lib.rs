@@ -14,18 +14,18 @@ use kirja_core::{
     AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup,
-    Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VatCode, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
-    MAX_RECEIPT_BYTES,
+    PeriodStatus, PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, Voucher, VoucherDraft,
+    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
-    match_camt_drafts_with_payroll, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
-    parse_delimiter_spec, parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry,
-    CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
-    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
-    TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
+    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
+    parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
+    CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping,
+    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions,
+    TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -35,9 +35,9 @@ use kirja_reports::{
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
-    RetainedEarningsAccount, ReversalDateSuggestion, StatementVoucher, StorageError,
-    TappioImportOutcome, TappioYearImport,
+    DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
+    RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion, StatementOutcome,
+    StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -439,6 +439,10 @@ pub struct CamtPreviewSummary {
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
     pub payroll_matches: Vec<PayrollPaymentMatch>,
+    /// Entries that may already be booked. When booking, nothing was booked if there are any: the
+    /// user must first decide what to do with them.
+    pub possible_duplicates: Vec<PossibleDuplicate>,
+    pub duplicates_skipped: usize,
     /// Identifies the postings of this preview, to be sent back when they are booked.
     pub plan_sha256: String,
 }
@@ -465,6 +469,7 @@ pub struct CsvPreviewResponse {
     pub skipped_rows: Vec<CsvSkippedRow>,
     pub matched_invoice_count: usize,
     pub matched_payroll_count: usize,
+    pub possible_duplicate_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -486,6 +491,9 @@ pub struct CsvCommitEventInput {
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// The text of the statement row, from the preview.
+    #[serde(default)]
+    pub statement_text: Option<String>,
     /// Lines edited by the user. They replace the accounts and VAT rate above.
     #[serde(default)]
     pub lines: Option<Vec<CsvLineInput>>,
@@ -510,10 +518,63 @@ pub struct CommitCsvEventsRequest {
     pub fiscal_year_id: String,
     pub series_code: String,
     pub events: Vec<CsvCommitEventInput>,
+    /// The bank account the statement was previewed for.
+    #[serde(default)]
+    pub bank_account: Option<String>,
+    /// The answer to `possible_duplicates` of an earlier response.
+    #[serde(default)]
+    pub duplicate_choice: Option<ConfirmedDuplicateChoice>,
+}
+
+/// What the user decided about the transactions that may already be booked.
+#[derive(Debug, Deserialize)]
+pub struct ConfirmedDuplicateChoice {
+    /// The ledger the user was asked about.
+    pub ledger_path: String,
+    pub action: DuplicateAction,
+    /// The transactions the user was shown, sent back unchanged.
+    pub seen: Vec<PossibleDuplicate>,
+}
+
+/// Opens the active ledger for booking a statement. If the user made a choice, it must still be the
+/// ledger they were asked about.
+fn open_for_statement(
+    state: &State<'_, AppState>,
+    choice: Option<ConfirmedDuplicateChoice>,
+) -> Result<(LedgerStore, Option<DuplicateChoice>), String> {
+    let Some(c) = choice else {
+        return open_active(state).map(|(_path, store)| (store, None));
+    };
+    let store = open_confirmed(state, &c.ledger_path, "Yhtään tapahtumaa ei kirjattu")?;
+    let choice = DuplicateChoice {
+        action: c.action,
+        seen: Some(c.seen),
+    };
+    Ok((store, Some(choice)))
+}
+
+/// Says which entry of a statement can't be booked. `entry` names it by its index.
+fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
+    match err {
+        StorageError::BatchVoucherValidation { index, source, .. } => {
+            let reason = match *source {
+                StorageError::Domain(e) => e.to_string(),
+                e => e.to_string(),
+            };
+            format!(
+                "{}: {reason}. Yhtään tapahtumaa ei kirjattu.",
+                entry(index.saturating_sub(1))
+            )
+        }
+        e => e.to_string(),
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct CommitCsvEventsResponse {
+    /// If there are any, nothing was booked: the user must first decide what to do with them.
+    pub possible_duplicates: Vec<PossibleDuplicate>,
+    pub duplicates_skipped: usize,
     pub vouchers_committed: usize,
     pub invoices_reconciled: usize,
     pub first_voucher: Option<String>,
@@ -1984,8 +2045,9 @@ fn import_camt_file(
     rules: Vec<CamtMappingRule>,
     commit: bool,
     expected_plan: Option<String>,
+    duplicate_choice: Option<ConfirmedDuplicateChoice>,
 ) -> Result<CamtPreviewSummary, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let (mut store, choice) = open_for_statement(&state, duplicate_choice)?;
     let xml_pb = require_approved_read_path(&state, &xml_path)?;
     let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
     let xml = String::from_utf8(raw)
@@ -1999,6 +2061,7 @@ fn import_camt_file(
         &rules,
         commit,
         expected_plan.as_deref(),
+        choice.as_ref(),
     )
 }
 
@@ -2012,6 +2075,7 @@ fn import_camt_into_store(
     rules: &[CamtMappingRule],
     commit: bool,
     expected_plan: Option<&str>,
+    choice: Option<&DuplicateChoice>,
 ) -> Result<CamtPreviewSummary, String> {
     let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
 
@@ -2026,6 +2090,9 @@ fn import_camt_into_store(
         .default_vat_payable_account()
         .unwrap_or_else(|_| "2939".to_string());
     let series = store.default_series("PA").map_err(|e| e.to_string())?;
+    let mut possible_duplicates = store
+        .possible_duplicates(&stmt.statement_rows(bank_account))
+        .map_err(|e| e.to_string())?;
     let mut reconciled = stmt.to_voucher_drafts_with_invoices(
         fiscal_year_id,
         &series,
@@ -2035,6 +2102,7 @@ fn import_camt_into_store(
         &open_invoices,
         &vat_map,
         &default_vat_acc,
+        possible_duplicates.clone(),
     );
     match_camt_drafts_with_payroll(
         &mut reconciled,
@@ -2068,18 +2136,9 @@ fn import_camt_into_store(
 
     let mut vouchers_committed = 0usize;
     let mut invoices_reconciled = 0usize;
+    let mut duplicates_skipped = 0usize;
     if commit {
-        // Committed vouchers are immutable: validate the whole statement first so one bad
-        // entry cannot leave a half-imported file that would duplicate vouchers on retry.
-        for (idx, item) in reconciled.iter().enumerate() {
-            store.validate_voucher_draft(&item.draft).map_err(|e| {
-                format!(
-                    "Tiliotetapahtuma {} ({}): {e}. Yhtään tapahtumaa ei kirjattu.",
-                    idx + 1,
-                    item.draft.entry_date
-                )
-            })?;
-        }
+        let dates: Vec<NaiveDate> = reconciled.iter().map(|r| r.draft.entry_date).collect();
         let items: Vec<StatementVoucher> = reconciled
             .into_iter()
             .map(|item| StatementVoucher {
@@ -2089,13 +2148,27 @@ fn import_camt_into_store(
                     .filter(|m| m.confidence == MatchConfidence::Exact)
                     .map(|m| m.invoice_id),
                 payroll: item.matched_payroll,
+                bank_row: item.statement_row,
             })
             .collect();
-        invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
-        vouchers_committed = store
-            .commit_statement_vouchers(items)
-            .map_err(|e| e.to_string())?
-            .len();
+        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+        let outcome = store
+            .commit_statement_vouchers(items, choice)
+            .map_err(|e| {
+                statement_error(e, |i| {
+                    let date = dates.get(i).map(|d| format!(" ({d})")).unwrap_or_default();
+                    format!("Tiliotetapahtuma {}{date}", i + 1)
+                })
+            })?;
+        match outcome {
+            StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
+            StatementOutcome::Committed { vouchers, skipped } => {
+                invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
+                vouchers_committed = vouchers.len();
+                duplicates_skipped = skipped.len();
+                possible_duplicates.clear();
+            }
+        }
     }
 
     Ok(CamtPreviewSummary {
@@ -2105,8 +2178,16 @@ fn import_camt_into_store(
         invoices_matched,
         invoices_reconciled,
         payroll_matches,
+        possible_duplicates,
+        duplicates_skipped,
         plan_sha256,
     })
+}
+
+/// How many of the rows with an invoice to settle were booked.
+fn count_reconciled(has_invoice: &[bool], skipped: &[PossibleDuplicate]) -> usize {
+    let all = has_invoice.iter().filter(|i| **i).count();
+    all - skipped.iter().filter(|d| has_invoice[d.index]).count()
 }
 
 #[tauri::command]
@@ -2142,6 +2223,7 @@ fn preview_csv_statement(
             .map_err(|e| format!("Virheellinen ALV-prosentti '{}': {e}", req.default_vat_rate))?
     };
     let stmt = parse_csv_statement_bytes(&bytes, &req.mapping).map_err(|e| e.to_string())?;
+    let bank_account = req.bank_account.clone();
     let defaults = CsvImportDefaults {
         bank_account: req.bank_account,
         credit_account: req.credit_account,
@@ -2152,6 +2234,14 @@ fn preview_csv_statement(
         rules: req.rules,
     };
     let mut events = stmt.to_staging_events(&defaults);
+    let mut possible_duplicate_count = 0;
+    if let Ok((_path, store)) = open_active(&state) {
+        let duplicates = store
+            .possible_duplicates(&csv_statement_rows(&events, &bank_account))
+            .map_err(|e| e.to_string())?;
+        possible_duplicate_count = duplicates.len();
+        mark_csv_duplicates(&mut events, duplicates);
+    }
     let matched_invoice_count = open_active(&state)
         .ok()
         .and_then(|(_p, s)| s.list_open_invoices(None).ok())
@@ -2169,6 +2259,7 @@ fn preview_csv_statement(
         skipped_rows: stmt.skipped_rows,
         matched_invoice_count,
         matched_payroll_count,
+        possible_duplicate_count,
     })
 }
 
@@ -2213,6 +2304,8 @@ fn csv_event_draft(
         matched_invoice_confidence: None,
         matched_payroll: ev.matched_payroll.clone(),
         match_note: None,
+        statement_text: String::new(),
+        possible_duplicate: None,
         is_account_from_rule: false,
     };
     let Some(ref inputs) = ev.lines else {
@@ -2274,62 +2367,53 @@ fn commit_csv_events(
     if req.events.is_empty() {
         return Err("Ei kirjattavia tapahtumia.".into());
     }
-    let (_path, mut store) = open_active(&state)?;
+    let (mut store, choice) = open_for_statement(&state, req.duplicate_choice)?;
     let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    let bank_account = req.bank_account.as_deref().unwrap_or_default().trim();
 
-    let mut drafts = Vec::with_capacity(req.events.len());
+    let mut items = Vec::with_capacity(req.events.len());
     for ev in &req.events {
         let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
-        drafts.push((
-            ev.row_number,
-            StatementVoucher {
-                draft,
-                invoice_id: ev.matched_invoice_id.clone(),
-                payroll: ev.matched_payroll.clone(),
-            },
-        ));
+        let bank_row = StatementRow::from_draft(
+            &draft,
+            bank_account,
+            ev.direction == CamtDirection::Crdt,
+            ev.statement_text.as_deref().unwrap_or(&ev.description),
+        );
+        items.push(StatementVoucher {
+            draft,
+            invoice_id: ev.matched_invoice_id.clone(),
+            payroll: ev.matched_payroll.clone(),
+            bank_row,
+        });
     }
 
-    // Validate every voucher before committing any so no partial batch is written
-    let fy = store
-        .get_fiscal_year(&req.fiscal_year_id)
-        .map_err(|e| e.to_string())?;
-    let accounts: std::collections::HashMap<_, _> = store
-        .list_accounts()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|a| (a.code.clone(), a))
-        .collect();
-    let vat_map: std::collections::HashMap<_, _> =
-        vat_codes.into_iter().map(|v| (v.code.clone(), v)).collect();
-    let vat_periods = store
-        .list_vat_periods(&req.fiscal_year_id)
-        .map_err(|e| e.to_string())?;
-    let ctx = ValidationContext {
-        fiscal_year: &fy,
-        accounts: &accounts,
-        vat_codes: &vat_map,
-        vat_periods: &vat_periods,
-    };
-
-    for (row_no, item) in &drafts {
-        item.draft
-            .clone()
-            .validate(&ctx)
-            .map_err(|e| format!("Rivi {row_no}: {e}"))?;
-    }
-
-    let items: Vec<StatementVoucher> = drafts.into_iter().map(|(_, item)| item).collect();
-    let invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
-    let committed = store
-        .commit_statement_vouchers(items)
-        .map_err(|e| e.to_string())?;
-
-    Ok(CommitCsvEventsResponse {
-        vouchers_committed: committed.len(),
-        invoices_reconciled,
-        first_voucher: committed.first().map(|v| v.display_number()),
-        last_voucher: committed.last().map(|v| v.display_number()),
+    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+    let outcome = store
+        .commit_statement_vouchers(items, choice.as_ref())
+        .map_err(|e| {
+            statement_error(e, |i| {
+                let row = req.events.get(i).map_or(i + 1, |ev| ev.row_number);
+                format!("Rivi {row}")
+            })
+        })?;
+    Ok(match outcome {
+        StatementOutcome::PossibleDuplicates(possible_duplicates) => CommitCsvEventsResponse {
+            possible_duplicates,
+            duplicates_skipped: 0,
+            vouchers_committed: 0,
+            invoices_reconciled: 0,
+            first_voucher: None,
+            last_voucher: None,
+        },
+        StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
+            possible_duplicates: Vec::new(),
+            duplicates_skipped: skipped.len(),
+            vouchers_committed: vouchers.len(),
+            invoices_reconciled: count_reconciled(&invoice_rows, &skipped),
+            first_voucher: vouchers.first().map(|v| v.display_number()),
+            last_voucher: vouchers.last().map(|v| v.display_number()),
+        },
     })
 }
 
@@ -3603,6 +3687,7 @@ mod tests {
                 "2990",
                 &[],
                 true,
+                None,
                 None,
             )
             .expect("CAMT.053 import");

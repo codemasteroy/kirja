@@ -3052,6 +3052,7 @@ function resetLedgerInput() {
   closeInvoiceEditor();
   $("csv-events-tbody").innerHTML = "";
   $("csv-staging-section").classList.add("hidden");
+  $("camt-duplicates").classList.add("hidden");
   tlkReviewState = null;
   $("tlk-review-section").classList.add("hidden");
   $("v-desc").value = "";
@@ -4500,6 +4501,63 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
   }
 });
 
+// Bank transactions that may already be booked, with the voucher each of them looks like
+function duplicatesListHtml(duplicates) {
+  const items = duplicates.map((d) => {
+    const amount = String(d.amount).replace(".", ",").replace("-", "−");
+    return `<li>${escapeHtml(formatDateFi(d.date))} · ${escapeHtml(d.text)} · ${escapeHtml(amount)} €<br>Tosite ${escapeHtml(d.voucher)}: ${escapeHtml(d.voucher_description)}</li>`;
+  });
+  return `<ul>${items.join("")}</ul>`;
+}
+
+// Asks what to do with them: "skip", "book" or null, if nothing is to be booked.
+function askAboutDuplicates(duplicates, total) {
+  const dialog = $("duplicates-dialog");
+  const fresh = total - duplicates.length;
+  $("duplicates-summary").textContent =
+    `${duplicates.length} / ${total} tapahtumaa näyttää samalta kuin jo kirjattu tosite: sama pankkitili, päivä ja summa.` +
+    (fresh ? "" : " Uusia tapahtumia ei ole.");
+  $("duplicates-list").innerHTML = duplicatesListHtml(duplicates);
+  $("duplicates-skip").textContent = `Kirjaa vain uudet (${fresh} kpl)`;
+  $("duplicates-skip").classList.toggle("hidden", !fresh);
+  $("duplicates-book").textContent = `Kirjaa kaikki silti (${total} kpl)`;
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    // Also when Esc or opening another ledger closes the dialog
+    dialog.addEventListener("close", () => resolve(dialog.returnValue || null), { once: true });
+    dialog.showModal();
+  });
+}
+
+let statementBooking = false;
+
+// Books a bank statement with `commit`, which gets the user's choice about transactions that may
+// already be booked. The backend books nothing before it has the choice, and asks again if the
+// ledger has changed since. Returns null if nothing was booked.
+async function bookStatement(total, commit) {
+  if (statementBooking) return null;
+  statementBooking = true;
+  const ledgerPath = snapshot.file_path;
+  try {
+    let res = await commit(null);
+    while (res.possible_duplicates.length) {
+      const seen = res.possible_duplicates;
+      const action = await askAboutDuplicates(seen, total(res));
+      if (!action) return null;
+      res = await commit({ ledger_path: ledgerPath, action, seen });
+    }
+    return res;
+  } finally {
+    statementBooking = false;
+  }
+}
+
+function skippedDuplicatesNote(res) {
+  return res.duplicates_skipped > 0
+    ? ` · ${res.duplicates_skipped} ohitettiin, koska ne on ehkä jo kirjattu`
+    : "";
+}
+
 // The last CAMT preview: what was asked for and the postings it showed
 let camtPreview = null;
 
@@ -4517,15 +4575,24 @@ async function runCamtImport(commit) {
       return showToast("Tiedosto tai tilit ovat muuttuneet esikatselun jälkeen. Esikatsele tiliote uudelleen.", true);
     }
     const expectedPlan = commit && camtPreview ? camtPreview.plan : null;
-    const res = await invoke("import_camt_file", {
-      xmlPath,
-      fiscalYearId: fy.id,
-      bankAccount,
-      defaultContra,
-      rules: [],
-      commit,
-      expectedPlan,
-    });
+    const run = (duplicateChoice) =>
+      invoke("import_camt_file", {
+        xmlPath,
+        fiscalYearId: fy.id,
+        bankAccount,
+        defaultContra,
+        rules: [],
+        commit,
+        expectedPlan,
+        duplicateChoice,
+      });
+    const res = commit
+      ? await bookStatement((r) => r.statement.entries.length - r.skipped_entries.length, run)
+      : await run(null);
+    if (!res) return;
+    const duplicates = $("camt-duplicates");
+    duplicates.classList.toggle("hidden", !res.possible_duplicates.length);
+    duplicates.innerHTML = `<strong>${res.possible_duplicates.length} tapahtumaa on ehkä jo kirjattu.</strong> Voit jättää ne pois, kun kirjaat tiliotteen.${duplicatesListHtml(res.possible_duplicates)}`;
     camtPreview = commit ? null : { key, plan: res.plan_sha256 };
     $("import-output").classList.remove("hidden");
     $("import-output").textContent = JSON.stringify(res, null, 2);
@@ -4541,11 +4608,12 @@ async function runCamtImport(commit) {
       const skipNote = skipped > 0
         ? ` ${skipped} tapahtumaa ohitettiin (esim. muu valuutta kuin EUR) — katso tuontiraportti.`
         : "";
-      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}${payrollNote}.${skipNote}`, skipped > 0);
+      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}${payrollNote}${skippedDuplicatesNote(res)}.${skipNote}`, skipped > 0);
     } else {
       const matched = [];
       if (res.invoices_matched > 0) matched.push(`${res.invoices_matched} avointa laskua täsmää viitenumerolla`);
       if (res.payroll_matches.length > 0) matched.push(`${res.payroll_matches.length} maksua täsmää palkkatositteisiin`);
+      if (res.possible_duplicates.length) matched.push(`${res.possible_duplicates.length} tapahtumaa on ehkä jo kirjattu`);
       if (matched.length) showToast(`Esikatselu valmis — ${matched.join(", ")}.`);
     }
   } catch (err) {
@@ -4561,6 +4629,8 @@ $("btn-camt-commit").addEventListener("click", () => runCamtImport(true));
 // =========================================================================
 
 let csvInspection = null;
+// The bank account of the statement under review
+let csvPreviewBankAccount = null;
 
 function populateCsvColumnSelect(selectId, headers, sampleRow, selectedIndex, required = false) {
   const sel = $(selectId);
@@ -4609,7 +4679,11 @@ function csvEventRows() {
 }
 
 function updateCsvStagingSummary() {
-  const count = csvEventRows().length;
+  const rows = csvEventRows();
+  const count = rows.length;
+  const duplicates = rows.filter((tr) => tr.querySelector(".csv-duplicate-pill")).length;
+  $("csv-duplicate-notice").textContent = `${duplicates} tapahtumaa on ehkä jo kirjattu. Ne on merkitty taulukkoon, ja voit jättää ne pois, kun kirjaat.`;
+  $("csv-duplicate-notice").classList.toggle("hidden", !duplicates);
   $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
   $("btn-csv-commit").textContent = `Kirjaa tapahtumat kirjanpitoon (${count} kpl)`;
   $("btn-csv-commit").disabled = count === 0;
@@ -4673,6 +4747,7 @@ function csvEventPayload(tr) {
     vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
     description: tr.querySelector(".csv-ev-desc").value.trim(),
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
+    statement_text: tr.statementText,
     matched_invoice_id: tr.dataset.matchedInvoiceId || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
@@ -4803,6 +4878,7 @@ function appendCsvEventRow(ev) {
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
   tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
+  tr.statementText = ev.statement_text || null;
 
   const isIncoming = ev.direction === "CRDT";
   const dirPill = isIncoming
@@ -4819,6 +4895,9 @@ function appendCsvEventRow(ev) {
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
+  const duplicatePill = ev.possible_duplicate
+    ? `<span class="inv-badge inv-badge-draft csv-duplicate-pill" title="${escapeHtml(ev.possible_duplicate.voucher_description)}">Ehkä jo kirjattu: ${escapeHtml(ev.possible_duplicate.voucher)}</span>`
+    : "";
   // One payment can settle several accounts, e.g. withheld tax and health insurance
   const targetText = ev.matched_payroll
     ? ev.matched_payroll.lines.map((l) => l.account_code).join(" + ")
@@ -4831,6 +4910,7 @@ function appendCsvEventRow(ev) {
       <div class="csv-tx-cell">
         ${dirPill}
         ${invMatchPill}
+        ${duplicatePill}
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
     </td>
@@ -4879,6 +4959,18 @@ function appendCsvEventRow(ev) {
     for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput, tr.querySelector(".csv-ev-date")]) {
       el.addEventListener("input", dropMatch);
       el.addEventListener("change", dropMatch);
+    }
+  }
+
+  if (ev.possible_duplicate) {
+    // The mark is about this date and amount. Booking compares the edited row again.
+    const dropMark = () => {
+      tr.querySelector(".csv-duplicate-pill")?.remove();
+      updateCsvStagingSummary();
+    };
+    for (const sel of [".csv-ev-date", ".csv-ev-amount"]) {
+      tr.querySelector(sel).addEventListener("input", dropMark);
+      tr.querySelector(sel).addEventListener("change", dropMark);
     }
   }
 
@@ -4951,6 +5043,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
   if (!csvPath || !csvInspection) {
     return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
   }
+  const bankAccount = $("csv-bank-acct").value.trim() || "1910";
   const amountCol = parseOptionalIndex("csv-col-amount");
   const debitCol = parseOptionalIndex("csv-col-debit");
   const creditCol = parseOptionalIndex("csv-col-credit");
@@ -4978,7 +5071,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
       req: {
         csv_path: csvPath,
         mapping,
-        bank_account: $("csv-bank-acct").value.trim() || "1910",
+        bank_account: bankAccount,
         credit_account: $("csv-credit-acct").value.trim() || "2990",
         debit_account: $("csv-debit-acct").value.trim() || "2990",
         vat_debit_account: $("csv-vat-debit-acct").value.trim() || "1763",
@@ -4990,6 +5083,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
 
     const tbody = $("csv-events-tbody");
     tbody.innerHTML = "";
+    csvPreviewBankAccount = bankAccount;
     for (const ev of res.events) {
       appendCsvEventRow(ev);
     }
@@ -5046,13 +5140,17 @@ $("btn-csv-commit").addEventListener("click", async () => {
   }
 
   try {
-    const res = await invoke("commit_csv_events", {
-      req: {
-        fiscal_year_id: fy.id,
-        series_code: $("csv-series").value || "PA",
-        events,
-      },
-    });
+    const req = {
+      fiscal_year_id: fy.id,
+      series_code: $("csv-series").value || "PA",
+      events,
+      bank_account: csvPreviewBankAccount,
+    };
+    const res = await bookStatement(
+      () => events.length,
+      (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: choice } }),
+    );
+    if (!res) return;
     $("csv-events-tbody").innerHTML = "";
     $("csv-staging-section").classList.add("hidden");
     $("import-output").classList.remove("hidden");
@@ -5067,7 +5165,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
     const recNote = res.invoices_reconciled > 0
       ? ` · ${res.invoices_reconciled} laskua täsmäytetty maksetuksi`
       : "";
-    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}${recNote}.`);
+    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}${recNote}${skippedDuplicatesNote(res)}.`);
   } catch (err) {
     showToast(String(err), true);
   }

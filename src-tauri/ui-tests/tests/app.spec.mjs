@@ -1575,6 +1575,116 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
   });
 
+  test.describe("that may already be booked", () => {
+    const duplicate = {
+      index: 0, date: "2026-02-12", amount: "-438.20", text: "Vero <b>x</b>",
+      voucher_id: "v-9", voucher: "MU-0004 (12.2.2026)", voucher_description: "<i>Verot</i>",
+    };
+    const marked = { ...event(1, null), match_note: null, statement_text: "Vero <b>x</b>", possible_duplicate: duplicate };
+    test.use({
+      backend: {
+        pickedFile: "/tmp/tiliote.csv",
+        duplicates: [duplicate],
+        csvInspection: {
+          delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
+          sample_rows: [["12.02.2026", "-438,20"]], total_rows: 2,
+          suggested_mapping: { date_column: 0, amount_column: 1 },
+        },
+        csvPreview: {
+          events: [marked, { ...event(2, null), match_note: null }],
+          skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0, possible_duplicate_count: 1,
+        },
+      },
+    });
+    const preview = async ({ page, snapshot }) => {
+      await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator("#btn-browse-csv").click();
+      await page.locator("#btn-csv-preview").click();
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+    };
+    const dialog = (page) => page.locator("#duplicates-dialog");
+
+    test("are marked in the table until the row is changed", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      const pill = page.locator(".csv-duplicate-pill");
+      await expect(pill).toHaveText("Ehkä jo kirjattu: MU-0004 (12.2.2026)");
+      await expect(pill).toHaveAttribute("title", "<i>Verot</i>");
+      await expect(page.locator("#csv-duplicate-notice")).toContainText("1 tapahtumaa on ehkä jo kirjattu");
+      await page.locator(".csv-ev-amount").first().fill("400,00");
+      await expect(pill).toHaveCount(0);
+      await expect(page.locator("#csv-duplicate-notice")).toBeHidden();
+    });
+
+    for (const [button, action, toast] of [
+      ["#duplicates-skip", "skip", "Kirjattiin 1 CSV-tapahtumaa · 1 ohitettiin"],
+      ["#duplicates-book", "book", "Kirjattiin 2 CSV-tapahtumaa."],
+    ]) {
+      test(`are booked only after the choice '${action}'`, async ({ app }) => {
+        const { page, snapshot } = app;
+        await preview(app);
+        await page.locator("#btn-csv-commit").click();
+        await expect(dialog(page)).toBeVisible();
+        await expect(dialog(page)).toContainText("Vero <b>x</b> · −438,20 €");
+        await expect(dialog(page)).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
+        await page.locator(button).click();
+        await expect(page.locator("#toast")).toContainText(toast);
+        const [first, second] = (await app.calls("commit_csv_events")).map((c) => c.args.req);
+        expect(first.duplicate_choice).toBeNull();
+        expect(first.bank_account).toBe("1910");
+        expect(first.events[0].statement_text).toBe("Vero <b>x</b>");
+        expect(second.duplicate_choice).toEqual({
+          ledger_path: snapshot.file_path, action, seen: [duplicate],
+        });
+        expect(second.events).toEqual(first.events);
+        await expect(page.locator("#csv-staging-section")).toBeHidden();
+      });
+    }
+
+    test("are not booked when cancelled or when another ledger is opened", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      // The button that has the focus is the safe one.
+      await page.keyboard.press("Enter");
+      await expect(dialog(page)).toBeHidden();
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog(page)).toBeHidden();
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: "/muu/kopio.kirja" };
+        await switchLedger("/muu/kopio.kirja");
+      });
+      await expect(dialog(page)).toBeHidden();
+      expect(await app.calls("commit_csv_events")).toHaveLength(3);
+      expect((await app.calls("commit_csv_events")).every((c) => !c.args.req.duplicate_choice)).toBe(true);
+    });
+
+    test("are listed in the CAMT preview and asked about", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="camt"]').click();
+      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+      await page.locator("#btn-camt-preview").click();
+      await expect(page.locator("#camt-duplicates")).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
+      expect(await app.calls("import_camt_file")).toHaveLength(1);
+      await page.locator("#btn-camt-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toContainText("1 ohitettiin, koska ne on ehkä jo kirjattu");
+      const choices = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice?.action ?? null);
+      expect(choices).toEqual([null, null, "skip"]);
+      await expect(page.locator("#camt-duplicates")).toBeHidden();
+    });
+  });
+
   test("a CAMT statement is booked only as previewed", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);

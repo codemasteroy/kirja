@@ -1912,3 +1912,94 @@ fn cli_reverses_a_voucher_of_a_locked_fiscal_year_in_the_next_one() {
     assert!(!ok(&["voucher", "list", f]).contains("Luonnos"));
     ok(&["check", f]);
 }
+
+#[test]
+fn a_statement_is_not_booked_twice_without_a_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let vouchers = || {
+        let (ok, out, _) = run(&["check", db]);
+        assert!(ok, "{out}");
+        let (_, out, _) = run(&["voucher", "list", db]);
+        out.matches("MU-").count()
+    };
+    let (ok, _, err) = run(&["init", db, "--org", "Testi Oy", "--fy-start", "2026-01-01"]);
+    assert!(ok, "{err}");
+
+    let csv = dir.path().join("tiliote.csv");
+    let csv_path = csv.to_str().unwrap();
+    let january = "Pvm;Summa;Saaja\n10.01.2026;-20,00;Kahvila\n20.01.2026;100,00;Asiakas\n";
+    std::fs::write(&csv, january).unwrap();
+    let import = |flags: &[&str]| {
+        let mut args = vec!["import-csv", db, "--input", csv_path];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    assert!(import(&["--commit"]).0);
+    assert_eq!(vouchers(), 2);
+
+    std::fs::write(&csv, format!("{january}03.02.2026;-20,00;Kahvila\n")).unwrap();
+    let (ok, out, _) = import(&[]);
+    assert!(ok);
+    assert!(out.contains("2 possibly already booked"), "{out}");
+    assert!(
+        out.contains("[MAHDOLLISESTI JO KIRJATTU: MU-0001 (10.1.2026)]"),
+        "{out}"
+    );
+    let (ok, _, err) = import(&["--commit"]);
+    assert!(!ok);
+    assert!(
+        err.contains("2 transaction(s) may already be booked"),
+        "{err}"
+    );
+    assert!(err.contains("--skip-duplicates"), "{err}");
+    assert_eq!(vouchers(), 2);
+    assert!(!import(&["--commit", "--skip-duplicates", "--force"]).0);
+
+    let (ok, out, err) = import(&["--commit", "--skip-duplicates"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("Committed MU-0003 (2026-02-03)"), "{out}");
+    assert!(out.contains("skipped 2 transaction(s)"), "{out}");
+    assert_eq!(vouchers(), 3);
+    // Nothing new is not an error.
+    assert!(import(&["--commit", "--skip-duplicates"]).0);
+    assert_eq!(vouchers(), 3);
+    assert!(import(&["--commit", "--force"]).0);
+    assert_eq!(vouchers(), 6);
+
+    // The same transaction in a CAMT.053 statement of the bank
+    let xml = dir.path().join("tiliote.xml");
+    std::fs::write(
+        &xml,
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Ntry><NtryRef>7</NtryRef><Amt Ccy="EUR">9.90</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-03-02</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    let xml = xml.to_str().unwrap();
+    let import = |flags: &[&str]| {
+        let mut args = vec!["import-camt", db, "--input", xml];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    assert!(import(&["--commit"]).0);
+    assert_eq!(vouchers(), 7);
+    assert!(import(&[])
+        .1
+        .contains("[MAHDOLLISESTI JO KIRJATTU: MU-0007 (2.3.2026)]"));
+    let (ok, _, err) = import(&["--commit"]);
+    assert!(!ok && err.contains("may already be booked"), "{err}");
+    assert!(import(&["--commit", "--skip-duplicates"]).0);
+    assert_eq!(vouchers(), 7);
+    assert!(import(&["--commit", "--force"]).0);
+    assert_eq!(vouchers(), 8);
+}

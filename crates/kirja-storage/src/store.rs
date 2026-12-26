@@ -5,21 +5,23 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
-    build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
-    generate_invoice_reference, is_full_reversal, lines_reverse, normalize_eur,
+    build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, find_possible_duplicates,
+    format_iban, generate_invoice_reference, is_full_reversal, lines_reverse, normalize_eur,
     normalize_finnish_iban, normalize_reference, round_eur, validate_account, Account, AccountType,
-    Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus,
-    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
-    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
-    VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    BookedTransaction, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport,
+    IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage,
+    InvoiceLine, InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables,
+    PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
+    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
+    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -1795,20 +1797,65 @@ impl LedgerStore {
     /// Commit the vouchers of a bank statement and settle the invoices and payroll liabilities they
     /// pay, all in one `BEGIN IMMEDIATE` transaction. If anything is no longer open, for example
     /// because another process booked it, nothing is written.
+    ///
+    /// Transactions that look already booked are never booked without `choice`: without one, or if
+    /// they are no longer the ones the user saw, nothing is written and they are returned. They are
+    /// looked for inside the transaction, so another import can't add one in between.
     pub fn commit_statement_vouchers(
         &mut self,
-        items: Vec<StatementVoucher>,
-    ) -> Result<Vec<Voucher>, StorageError> {
+        mut items: Vec<StatementVoucher>,
+        choice: Option<&DuplicateChoice>,
+    ) -> Result<StatementOutcome, StorageError> {
         let tx = begin_immediate(&self.conn)?;
+        let mut row_items = Vec::with_capacity(items.len());
+        let mut rows = Vec::with_capacity(items.len());
+        for (i, row) in items.iter().enumerate() {
+            if let Some(row) = &row.bank_row {
+                row_items.push(i);
+                rows.push(row.clone());
+            }
+        }
+        let mut duplicates = self.possible_duplicates(&rows)?;
+        for d in &mut duplicates {
+            d.index = row_items[d.index];
+        }
+        let is_approved = choice.is_some_and(|c| c.seen.as_ref().is_none_or(|s| *s == duplicates));
+        if !duplicates.is_empty() && !is_approved {
+            return Ok(StatementOutcome::PossibleDuplicates(duplicates));
+        }
+
+        let mut positions: Vec<usize> = (0..items.len()).collect();
+        let mut skipped = Vec::new();
+        if choice.is_some_and(|c| c.action == DuplicateAction::Skip) {
+            let skip: std::collections::HashSet<usize> =
+                duplicates.iter().map(|d| d.index).collect();
+            positions.retain(|i| !skip.contains(i));
+            let mut i = 0;
+            items.retain(|_| {
+                i += 1;
+                !skip.contains(&(i - 1))
+            });
+            skipped = duplicates;
+        }
+
         self.check_payroll_matches(&items)?;
         let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
             items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
         let mut committed = Vec::with_capacity(drafts.len());
-        for (draft, invoice_id) in self
-            .validate_vouchers_batch(drafts)?
-            .into_iter()
-            .zip(invoice_ids)
-        {
+        let validated = self.validate_vouchers_batch(drafts).map_err(|e| match e {
+            // Name the item by its place in the whole statement.
+            StorageError::BatchVoucherValidation {
+                index,
+                label,
+                source,
+            } => StorageError::BatchVoucherValidation {
+                index: positions[index - 1] + 1,
+                label,
+                source,
+            },
+            e => e,
+        })?;
+        for (draft, invoice_id) in validated.into_iter().zip(invoice_ids) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
             if let Some(id) = invoice_id {
                 let updated = tx.execute(
@@ -1832,7 +1879,35 @@ impl LedgerStore {
             committed.push(voucher);
         }
         tx.commit()?;
-        Ok(committed)
+        Ok(StatementOutcome::Committed {
+            vouchers: committed,
+            skipped,
+        })
+    }
+
+    /// The bank transactions in `rows` that a committed voucher of any fiscal year may already
+    /// have booked. Vouchers cancelled by a full reversal don't count.
+    pub fn possible_duplicates(
+        &self,
+        rows: &[StatementRow],
+    ) -> Result<Vec<PossibleDuplicate>, StorageError> {
+        let mut wanted: HashMap<&str, std::collections::HashSet<(NaiveDate, Decimal)>> =
+            HashMap::new();
+        for r in rows {
+            wanted
+                .entry(&r.bank_account)
+                .or_default()
+                .insert((r.date, r.amount));
+        }
+        let mut booked = Vec::new();
+        for (account, wanted) in wanted {
+            booked.extend(booked_transactions(&self.conn, account, &wanted)?);
+        }
+        if !booked.is_empty() {
+            let cancelled = cancelled_vouchers(&self.conn)?;
+            booked.retain(|b| !cancelled.contains(&b.voucher_id));
+        }
+        Ok(find_possible_duplicates(rows, &booked))
     }
 
     /// Check that booking `items` settles the payroll vouchers they were matched to. The payments
@@ -5191,6 +5266,106 @@ fn find_reversals(
     Ok(found)
 }
 
+/// What the committed vouchers change on `account`, for the dates and amounts in `wanted`.
+fn booked_transactions(
+    conn: &Connection,
+    account: &str,
+    wanted: &std::collections::HashSet<(NaiveDate, Decimal)>,
+) -> Result<Vec<BookedTransaction>, StorageError> {
+    let dates: std::collections::HashSet<NaiveDate> = wanted.iter().map(|(d, _)| *d).collect();
+    let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT v.rowid, v.id, v.series_code, v.voucher_number, v.entry_date, v.reference,
+                v.description, l.side, l.amount
+         FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+         WHERE l.account_code = ?1 AND v.entry_date BETWEEN ?2 AND ?3",
+    )?;
+    let mut found = stmt.query(params![
+        account,
+        first.format("%Y-%m-%d").to_string(),
+        last.format("%Y-%m-%d").to_string()
+    ])?;
+    // By rowid, so in the order they were booked.
+    let mut by_voucher: BTreeMap<i64, BookedTransaction> = BTreeMap::new();
+    while let Some(r) = found.next()? {
+        let date = parse_date(&r.get::<_, String>(4)?)?;
+        if !dates.contains(&date) {
+            continue;
+        }
+        let side: String = r.get(7)?;
+        let amount = parse_dec_col(&r.get::<_, String>(8)?, "voucher_lines.amount")?;
+        let signed = match Side::parse(&side) {
+            Some(Side::Debit) => amount,
+            Some(Side::Credit) => -amount,
+            None => {
+                return Err(StorageError::CorruptedData(format!(
+                    "invalid line side: {side}"
+                )))
+            }
+        };
+        let id: String = r.get(1)?;
+        let entry = match by_voucher.entry(r.get(0)?) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let series: String = r.get(2)?;
+                e.insert(BookedTransaction {
+                    voucher: voucher_label(&series, r.get(3)?, date),
+                    voucher_id: id,
+                    bank_account: account.to_string(),
+                    date,
+                    amount: Decimal::ZERO,
+                    reference: r.get(5)?,
+                    description: r.get(6)?,
+                })
+            }
+        };
+        entry.amount = entry.amount.checked_add(signed).ok_or_else(|| {
+            StorageError::CorruptedData(format!(
+                "amounts of voucher {} are too large",
+                entry.voucher
+            ))
+        })?;
+    }
+    Ok(by_voucher
+        .into_values()
+        .filter(|b| wanted.contains(&(b.date, b.amount)))
+        .collect())
+}
+
+/// Ids of the committed vouchers that a full reversal cancels, and of those reversals. Reversing a
+/// reversal brings the original back.
+fn cancelled_vouchers(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, corrects_voucher_id FROM vouchers
+         WHERE corrects_voucher_id IS NOT NULL ORDER BY rowid DESC",
+    )?;
+    let corrections = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    let mut cancelled = std::collections::HashSet::new();
+    // Newest first, like the payroll payments
+    for (id, original) in corrections {
+        if id == original || cancelled.contains(&id) || cancelled.contains(&original) {
+            continue;
+        }
+        let lines = posting_lines(conn, &original)?;
+        if !lines.is_empty()
+            && lines_reverse(
+                borrow_lines(&posting_lines(conn, &id)?),
+                borrow_lines(&lines),
+            )
+        {
+            cancelled.insert(id);
+            cancelled.insert(original);
+        }
+    }
+    Ok(cancelled)
+}
+
 type PostingLine = (String, Side, Decimal);
 
 fn borrow_lines(lines: &[PostingLine]) -> impl Iterator<Item = (&str, Side, Decimal)> {
@@ -5780,6 +5955,39 @@ pub struct StatementVoucher {
     pub invoice_id: Option<String>,
     /// Open payroll liabilities that `draft` debits.
     pub payroll: Option<PayrollPaymentMatch>,
+    /// The bank transaction to look for among the committed vouchers.
+    pub bank_row: Option<StatementRow>,
+}
+
+/// What to do with statement transactions that may already have been booked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateAction {
+    /// Leave them out and book the rest.
+    Skip,
+    /// Book them too.
+    Book,
+}
+
+/// The user's decision on transactions that may already have been booked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateChoice {
+    pub action: DuplicateAction,
+    /// The ones the user was shown. The choice does not hold for any others. `None` if the user
+    /// decided for whatever is found.
+    pub seen: Option<Vec<PossibleDuplicate>>,
+}
+
+/// What [`LedgerStore::commit_statement_vouchers`] did.
+#[derive(Debug)]
+pub enum StatementOutcome {
+    Committed {
+        vouchers: Vec<Voucher>,
+        /// Transactions left out, because they may already have been booked.
+        skipped: Vec<PossibleDuplicate>,
+    },
+    /// Nothing was booked: the user must first decide what to do with these.
+    PossibleDuplicates(Vec<PossibleDuplicate>),
 }
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older

@@ -5,7 +5,8 @@ use chrono::NaiveDate;
 use kirja_core::{
     canonical_reference_keys, match_reference_to_open_invoice, normalize_eur, Invoice,
     InvoicePaymentMatch, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
-    PayrollPaymentOutcome, Side, VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
+    PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow, VatCode, VoucherDraft,
+    VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -79,6 +80,12 @@ pub struct CamtReconciledDraft {
     /// Open payroll liabilities that this outgoing payment settles.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// The committed voucher that may already have booked this transaction.
+    #[serde(default)]
+    pub possible_duplicate: Option<PossibleDuplicate>,
+    /// The transaction as it is on the statement, for finding duplicates again when booking.
+    #[serde(skip)]
+    pub statement_row: Option<StatementRow>,
     /// A keyword rule chose the contra account, even if it is the default one.
     #[serde(skip)]
     pub is_account_from_rule: bool,
@@ -86,7 +93,8 @@ pub struct CamtReconciledDraft {
 
 /// Match outgoing payments in `drafts` to open payroll liabilities. A match replaces the contra
 /// account lines, and one payment can be split over several liability accounts. An account set by a
-/// keyword rule is kept unless the match debits it. Returns the number of matches.
+/// keyword rule is kept unless the match debits it. A payment that may already be booked is left
+/// alone, so that it can't take the match of a new one. Returns the number of matches.
 pub fn match_camt_drafts_with_payroll(
     drafts: &mut [CamtReconciledDraft],
     bank_account: &str,
@@ -96,7 +104,7 @@ pub fn match_camt_drafts_with_payroll(
     let outgoing: Vec<(usize, Decimal)> = drafts
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.matched_invoice.is_none())
+        .filter(|(_, d)| d.matched_invoice.is_none() && d.possible_duplicate.is_none())
         .filter_map(|(i, d)| match d.draft.lines.as_slice() {
             [contra, bank]
                 // An incoming payment whose contra account is the bank account itself
@@ -183,6 +191,27 @@ impl CamtEntry {
     }
 }
 
+impl CamtEntry {
+    /// Reference of the voucher: the payment reference, or else the bank's own one.
+    fn voucher_reference(&self) -> Option<String> {
+        self.reference_number
+            .clone()
+            .or_else(|| self.entry_reference.clone())
+    }
+
+    /// Description of the voucher: the other party and the message.
+    fn voucher_description(&self) -> String {
+        let counterparty = self
+            .counterparty_name
+            .as_deref()
+            .unwrap_or("Pankkitapahtuma");
+        match self.remittance_info.as_deref() {
+            None | Some("") => counterparty.to_string(),
+            Some(msg) => format!("{counterparty} — {msg}"),
+        }
+    }
+}
+
 impl CamtStatement {
     /// Entries that the voucher-draft builders leave out, with a human-readable reason each.
     pub fn skipped_entries(&self) -> Vec<CamtSkippedEntry> {
@@ -194,6 +223,28 @@ impl CamtStatement {
                     index,
                     entry_reference: entry.entry_reference.clone(),
                     reason,
+                })
+            })
+            .collect()
+    }
+
+    /// The entries that the voucher-draft builders book, in the same order, for finding the ones
+    /// that are already in the ledger.
+    pub fn statement_rows(&self, bank_account: &str) -> Vec<StatementRow> {
+        self.entries
+            .iter()
+            .filter(|e| e.skip_reason().is_none())
+            .filter_map(|e| {
+                let amount = normalize_eur(e.amount).ok()?;
+                Some(StatementRow {
+                    bank_account: bank_account.to_string(),
+                    date: e.booking_date.or(e.value_date)?,
+                    amount: match e.direction {
+                        CamtDirection::Crdt => amount,
+                        CamtDirection::Dbit => -amount,
+                    },
+                    reference: e.voucher_reference(),
+                    text: e.voucher_description(),
                 })
             })
             .collect()
@@ -226,11 +277,7 @@ impl CamtStatement {
                 .as_deref()
                 .unwrap_or("Pankkitapahtuma");
             let msg = entry.remittance_info.as_deref().unwrap_or("");
-            let desc = if msg.is_empty() {
-                counterparty.to_string()
-            } else {
-                format!("{counterparty} — {msg}")
-            };
+            let desc = entry.voucher_description();
 
             let haystack = format!(
                 "{} {} {}",
@@ -264,10 +311,7 @@ impl CamtStatement {
                 series_code: series_code.to_string(),
                 entry_date,
                 description: desc,
-                reference: entry
-                    .reference_number
-                    .clone()
-                    .or_else(|| entry.entry_reference.clone()),
+                reference: entry.voucher_reference(),
                 corrects_voucher_id: None,
                 lines,
             });
@@ -283,6 +327,8 @@ impl CamtStatement {
     ///   `matched_invoice` with `MatchConfidence::Exact`.
     /// - Reference match with amount mismatch: routes to `receivable_account_code` (if accrual-booked)
     ///   and attaches `MatchConfidence::ReferenceAmountMismatch` so callers do not silently close it.
+    ///
+    /// `duplicates` are the ones found for [`Self::statement_rows`].
     #[allow(clippy::too_many_arguments)]
     pub fn to_voucher_drafts_with_invoices(
         &self,
@@ -294,6 +340,7 @@ impl CamtStatement {
         open_invoices: &[Invoice],
         vat_codes: &HashMap<String, VatCode>,
         default_vat_payable_account: &str,
+        duplicates: Vec<PossibleDuplicate>,
     ) -> Vec<CamtReconciledDraft> {
         let mut out = Vec::new();
         let mut consumed_invoices: HashSet<String> = HashSet::new();
@@ -304,10 +351,18 @@ impl CamtStatement {
             }
         }
 
-        for entry in &self.entries {
-            if entry.skip_reason().is_some() {
-                continue;
-            }
+        let rows = self.statement_rows(bank_account);
+        let mut duplicate_of: HashMap<usize, PossibleDuplicate> =
+            duplicates.into_iter().map(|d| (d.index, d)).collect();
+        // A payment that may already be booked must not take the invoice of a new one.
+        let (new, booked): (Vec<_>, Vec<_>) = self
+            .entries
+            .iter()
+            .filter(|e| e.skip_reason().is_none())
+            .enumerate()
+            .partition(|(i, _)| !duplicate_of.contains_key(i));
+
+        for (index, entry) in new.into_iter().chain(booked) {
             let Some(entry_date) = entry.booking_date.or(entry.value_date) else {
                 continue;
             };
@@ -320,11 +375,7 @@ impl CamtStatement {
                 .as_deref()
                 .unwrap_or("Pankkitapahtuma");
             let msg = entry.remittance_info.as_deref().unwrap_or("");
-            let desc = if msg.is_empty() {
-                counterparty.to_string()
-            } else {
-                format!("{counterparty} — {msg}")
-            };
+            let desc = entry.voucher_description();
 
             if entry.direction == CamtDirection::Crdt {
                 if let Some(ref ref_no) = entry.reference_number {
@@ -355,12 +406,17 @@ impl CamtStatement {
                                     series_code,
                                 ) {
                                     consumed_invoices.insert(inv.id.clone());
-                                    out.push(CamtReconciledDraft {
-                                        draft: pay_draft,
-                                        matched_invoice: Some(m),
-                                        matched_payroll: None,
-                                        is_account_from_rule: false,
-                                    });
+                                    out.push((
+                                        index,
+                                        CamtReconciledDraft {
+                                            draft: pay_draft,
+                                            matched_invoice: Some(m),
+                                            matched_payroll: None,
+                                            possible_duplicate: None,
+                                            statement_row: None,
+                                            is_account_from_rule: false,
+                                        },
+                                    ));
                                     continue;
                                 }
                             }
@@ -371,26 +427,31 @@ impl CamtStatement {
                             } else {
                                 default_contra_account
                             };
-                            out.push(CamtReconciledDraft {
-                                draft: VoucherDraft {
-                                    fiscal_year_id: fiscal_year_id.to_string(),
-                                    series_code: series_code.to_string(),
-                                    entry_date,
-                                    description: format!(
-                                        "Osasuoritus/erotus Lasku #{} — {}",
-                                        m.invoice_number, m.buyer_name
-                                    ),
-                                    reference: Some(ref_no.clone()),
-                                    corrects_voucher_id: None,
-                                    lines: vec![
-                                        VoucherLineDraft::debit(bank_account, amount),
-                                        VoucherLineDraft::credit(contra, amount),
-                                    ],
+                            out.push((
+                                index,
+                                CamtReconciledDraft {
+                                    draft: VoucherDraft {
+                                        fiscal_year_id: fiscal_year_id.to_string(),
+                                        series_code: series_code.to_string(),
+                                        entry_date,
+                                        description: format!(
+                                            "Osasuoritus/erotus Lasku #{} — {}",
+                                            m.invoice_number, m.buyer_name
+                                        ),
+                                        reference: Some(ref_no.clone()),
+                                        corrects_voucher_id: None,
+                                        lines: vec![
+                                            VoucherLineDraft::debit(bank_account, amount),
+                                            VoucherLineDraft::credit(contra, amount),
+                                        ],
+                                    },
+                                    matched_invoice: Some(m),
+                                    matched_payroll: None,
+                                    possible_duplicate: None,
+                                    statement_row: None,
+                                    is_account_from_rule: false,
                                 },
-                                matched_invoice: Some(m),
-                                matched_payroll: None,
-                                is_account_from_rule: false,
-                            });
+                            ));
                             continue;
                         }
                     }
@@ -422,26 +483,36 @@ impl CamtStatement {
                 ],
             };
 
-            out.push(CamtReconciledDraft {
-                draft: VoucherDraft {
-                    fiscal_year_id: fiscal_year_id.to_string(),
-                    series_code: series_code.to_string(),
-                    entry_date,
-                    description: desc,
-                    reference: entry
-                        .reference_number
-                        .clone()
-                        .or_else(|| entry.entry_reference.clone()),
-                    corrects_voucher_id: None,
-                    lines,
+            out.push((
+                index,
+                CamtReconciledDraft {
+                    draft: VoucherDraft {
+                        fiscal_year_id: fiscal_year_id.to_string(),
+                        series_code: series_code.to_string(),
+                        entry_date,
+                        description: desc,
+                        reference: entry.voucher_reference(),
+                        corrects_voucher_id: None,
+                        lines,
+                    },
+                    matched_invoice: None,
+                    matched_payroll: None,
+                    possible_duplicate: None,
+                    statement_row: None,
+                    is_account_from_rule: rule_contra.is_some(),
                 },
-                matched_invoice: None,
-                matched_payroll: None,
-                is_account_from_rule: rule_contra.is_some(),
-            });
+            ));
         }
 
-        out
+        out.sort_by_key(|(index, _)| *index);
+        out.into_iter()
+            .zip(rows)
+            .map(|((index, mut item), row)| {
+                item.possible_duplicate = duplicate_of.remove(&index);
+                item.statement_row = Some(row);
+                item
+            })
+            .collect()
     }
 }
 

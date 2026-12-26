@@ -166,7 +166,11 @@ function installFakeTauri({ snapshot, opts }) {
       if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
-    import_camt_file: ({ commit }) => ({
+    // Like the backend: nothing is booked before there is a choice about `opts.duplicates`.
+    import_camt_file: ({ commit, duplicateChoice }) => ({
+      statement: { entries: [{}, {}] },
+      possible_duplicates: duplicateChoice ? [] : clone(opts.duplicates ?? []),
+      duplicates_skipped: duplicateChoice?.action === "skip" ? opts.duplicates.length : 0,
       vouchers_committed: commit ? 1 : 0,
       invoices_matched: 0,
       invoices_reconciled: 0,
@@ -174,12 +178,20 @@ function installFakeTauri({ snapshot, opts }) {
       skipped_entries: [],
       plan_sha256: "plan-1",
     }),
-    commit_csv_events: ({ req }) => ({
-      vouchers_committed: req.events.length,
-      invoices_reconciled: 0,
-      first_voucher: null,
-      last_voucher: null,
-    }),
+    commit_csv_events: ({ req }) => {
+      const found = opts.duplicates ?? [];
+      const choice = req.duplicate_choice;
+      const asks = found.length > 0 && !choice;
+      const skipped = choice?.action === "skip" ? found.length : 0;
+      return {
+        possible_duplicates: asks ? clone(found) : [],
+        duplicates_skipped: skipped,
+        vouchers_committed: asks ? 0 : req.events.length - skipped,
+        invoices_reconciled: 0,
+        first_voucher: null,
+        last_voucher: null,
+      };
+    },
     pick_open_file: () => clone(opts.pickedFile ?? null),
     pick_open_files: async () => {
       if (state.onPickOpenFiles) await state.onPickOpenFiles();

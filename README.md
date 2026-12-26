@@ -126,6 +126,7 @@ kirja import-csv yritys.kirja \
   --commit
 
 # 4. Import an ISO 20022 CAMT.053 XML statement or a Tappio .tlk ledger
+#    (transactions that may already be booked stop the import; --skip-duplicates books only the others)
 kirja import-camt yritys.kirja --input tiliote.xml --rule "elisa=8560" --commit
 kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create
 
