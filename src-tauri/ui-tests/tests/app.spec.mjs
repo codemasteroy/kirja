@@ -1017,11 +1017,10 @@ test.describe("correcting voucher", () => {
         const t = window.__kirjaTest;
         t.beforeReverse = async () => {
           await new Promise((r) => (window.__finish = r));
-          // The backend books in the first ledger.
           if (fails) throw "hylätty";
-          t.snapshot = window.__first;
         };
         window.__first = t.snapshot;
+        window.__count = t.snapshot.vouchers.length;
       }, fails);
       await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
       await expect(page.locator("#reverse-submit")).toBeDisabled();
@@ -1047,12 +1046,35 @@ test.describe("correcting voucher", () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("alert")).toBeHidden();
       await expect(page.locator("#reverse-submit")).toBeEnabled();
-      // Still the second ledger on screen.
+      // Still the second ledger on screen, also after the refresh that runs every few seconds.
+      await page.evaluate(() => refreshSnapshotIfChanged({ force: true }));
       await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
       expect(await page.evaluate(() => snapshot.file_path)).toBe("/muu/toinen.kirja");
+      // Booked in the first ledger.
+      expect(await page.evaluate(() => window.__first.vouchers.length - window.__count)).toBe(fails ? 0 : 1);
     });
   }
 
+  test("a refresh that arrives after another ledger was opened is ignored", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    const refreshed = await page.evaluate(async () => {
+      const t = window.__kirjaTest;
+      // A refresh of the timer may be running.
+      while (snapshotRefreshInFlight) await new Promise((r) => setTimeout(r, 5));
+      let arrive;
+      t.beforeSnapshotArrives = () => new Promise((r) => (arrive = r));
+      const refresh = refreshSnapshotIfChanged({ force: true });
+      const path = "/muu/toinen.kirja";
+      t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+      t.snapshot.organization.name = "Toinen Oy";
+      await switchLedger(path);
+      arrive();
+      return refresh;
+    });
+    expect(refreshed).toBe(false);
+    await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+  });
 
   test.describe("of an invoice payment", () => {
     for (const [status, text] of [
@@ -1861,6 +1883,9 @@ test.describe("payroll payments in a CSV statement", () => {
         const original = await input.inputValue();
         await input.fill(value);
         expect(await seen()).toEqual([]);
+        // It was still left out of the matching.
+        const last = (await app.calls("commit_csv_events")).at(-1);
+        expect(last.args.req.duplicate_choice.left_out).toEqual([duplicate.index]);
         await input.fill(original);
         expect(await seen()).toEqual([duplicate]);
       }
@@ -1881,12 +1906,12 @@ test.describe("payroll payments in a CSV statement", () => {
         await expect(page.locator("#toast")).toContainText(toast);
         const [first, second] = (await app.calls("commit_csv_events")).map((c) => c.args.req);
         expect(first.duplicate_choice).toEqual({
-          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate],
+          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate], left_out: [duplicate.index],
         });
         expect(first.bank_account).toBe("1910");
         expect(first.events[0].statement_text).toBe("Vero <b>x</b>");
         expect(second.duplicate_choice).toEqual({
-          ledger_path: snapshot.file_path, action, seen: [duplicate],
+          ledger_path: snapshot.file_path, action, seen: [duplicate], left_out: [duplicate.index],
         });
         expect(second.events).toEqual(first.events);
         await expect(page.locator("#csv-staging-section")).toBeHidden();

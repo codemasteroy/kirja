@@ -1781,6 +1781,7 @@ impl LedgerStore {
     /// no answer, or there are others than the user saw, nothing is written and they are returned.
     /// If one that `items` were made with no longer looks booked, nothing is written either: such
     /// rows are left out of the matching with invoices and payroll, so `items` must be made again.
+    /// The same goes for skipping one that was not marked when `items` were made.
     /// They are looked for inside the transaction, so another program can't change them in between.
     pub fn commit_statement_vouchers(
         &mut self,
@@ -1810,6 +1811,12 @@ impl LedgerStore {
         };
         if !is_approved {
             return Ok(StatementOutcome::PossibleDuplicates(duplicates));
+        }
+
+        if choice.action == DuplicateAction::Skip
+            && marked.iter().any(|i| !choice.left_out.contains(i))
+        {
+            return Ok(StatementOutcome::SkippedWasMatched);
         }
 
         let mut positions: Vec<usize> = (0..items.len()).collect();
@@ -6445,6 +6452,9 @@ pub struct DuplicateChoice {
     /// The ones the vouchers were made with and the user was shown, in the preview or in the
     /// question. The choice does not hold for any others.
     pub seen: Vec<PossibleDuplicate>,
+    /// The places of the vouchers that were left out when the payments were matched with invoices
+    /// and payroll, because they were marked then. Only these can be skipped.
+    pub left_out: Vec<usize>,
 }
 
 /// What [`LedgerStore::commit_statement_vouchers`] did.
@@ -6460,6 +6470,9 @@ pub enum StatementOutcome {
     /// Nothing was booked: a transaction the user saw marked no longer looks booked, so the
     /// statement must be matched again.
     DuplicatesGone,
+    /// Nothing was booked: a transaction to skip was not marked when the payments were matched. It
+    /// may hold the match of another payment, so the statement must be matched again.
+    SkippedWasMatched,
 }
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older

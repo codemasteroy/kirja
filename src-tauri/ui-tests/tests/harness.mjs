@@ -57,8 +57,7 @@ function installFakeTauri({ snapshot, opts }) {
   const opposite = (side) => (side === "debit" ? "credit" : "debit");
   // Like the backend: a full reversal cancels the net amount of every account, however its lines
   // are split. Vouchers that change no balance are left out here.
-  const isReversed = (voucherId) => {
-    const { vouchers } = state.snapshot;
+  const isReversed = (voucherId, { vouchers } = state.snapshot) => {
     const net = (lines, sign) => {
       const sums = {};
       for (const l of lines) {
@@ -92,10 +91,12 @@ function installFakeTauri({ snapshot, opts }) {
       }
       return clone(state.snapshot);
     },
-    get_ledger_snapshot: () => {
+    get_ledger_snapshot: async () => {
       requireActive();
       if (state.failRefresh) throw state.failRefresh;
-      return clone(state.snapshot);
+      const read = clone(state.snapshot);
+      if (state.beforeSnapshotArrives) await state.beforeSnapshotArrives();
+      return read;
     },
     select_fiscal_year: () => {
       if (state.failSelectYear) throw state.failSelectYear;
@@ -327,13 +328,16 @@ function installFakeTauri({ snapshot, opts }) {
       return clone({ ...own, ...opts.reversalSuggestion });
     },
     reverse_voucher: async ({ ledgerPath, voucherId, reversalDate }) => {
-      if (state.beforeReverse) await state.beforeReverse();
-      if (state.failReverse) throw state.failReverse;
-      if (ledgerPath !== state.snapshot.file_path) {
+      // Like the backend: the ledger is chosen at the start. Another one opened while the booking
+      // runs becomes the active one, and stays so.
+      const ledger = state.snapshot;
+      if (ledgerPath !== ledger.file_path) {
         throw "Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.";
       }
-      const { vouchers } = state.snapshot;
-      if (isReversed(voucherId)) {
+      if (state.beforeReverse) await state.beforeReverse();
+      if (state.failReverse) throw state.failReverse;
+      const { vouchers } = ledger;
+      if (isReversed(voucherId, ledger)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
       const original = vouchers.find((v) => v.id === voucherId);
@@ -343,7 +347,7 @@ function installFakeTauri({ snapshot, opts }) {
         id: `v-test-${state.nextNumber}`,
         voucher_number: state.nextNumber++,
         entry_date: reversalDate,
-        fiscal_year_id: state.snapshot.fiscal_years.find(
+        fiscal_year_id: ledger.fiscal_years.find(
           (f) => f.start_date <= reversalDate && reversalDate <= f.end_date,
         ).id,
         corrects_voucher_id: voucherId,

@@ -539,6 +539,10 @@ pub struct ConfirmedDuplicateChoice {
     /// place among its events, and rows whose date, amount, bank account or reference was edited
     /// after the preview are left out: the mark was not about them.
     pub seen: Vec<PossibleDuplicate>,
+    /// The places of the events that were marked in the preview, also those edited since. A
+    /// CAMT.053 file is matched again for each request, so there it is not used.
+    #[serde(default)]
+    pub left_out: Vec<usize>,
 }
 
 /// Opens the active ledger for booking a statement. It must still be the one of the preview or the
@@ -551,6 +555,7 @@ fn open_for_statement(
     let choice = DuplicateChoice {
         action: choice.action,
         seen: choice.seen,
+        left_out: choice.left_out,
     };
     Ok((store, choice))
 }
@@ -559,6 +564,10 @@ fn open_for_statement(
 /// accounts may be wrong.
 const DUPLICATES_GONE: &str = "Kirjanpito muuttui: tapahtuma, joka näytti jo kirjatulta, ei enää \
      näytä siltä. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen.";
+
+const SKIPPED_WAS_MATCHED: &str = "Tapahtuma, joka nyt näyttää jo kirjatulta, oli mukana, kun \
+     maksut täsmäytettiin laskuihin ja palkkoihin. Jos se jätetään pois, muiden tilit voivat olla \
+     väärin. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen tai poista rivi itse.";
 
 /// Says which entry of a statement can't be booked. `entry` names it by its index.
 fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
@@ -2241,12 +2250,14 @@ fn import_camt_into_store(
             .collect();
         let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
         // The postings above were made with these marks.
-        let unasked = DuplicateChoice {
+        let mut choice = choice.cloned().unwrap_or(DuplicateChoice {
             action: DuplicateAction::Ask,
             seen: possible_duplicates.clone(),
-        };
+            left_out: Vec::new(),
+        });
+        choice.left_out = possible_duplicates.iter().map(|d| d.index).collect();
         let outcome = store
-            .commit_statement_vouchers(items, choice.unwrap_or(&unasked))
+            .commit_statement_vouchers(items, &choice)
             .map_err(|e| {
                 statement_error(e, |i| {
                     let date = dates.get(i).map(|d| format!(" ({d})")).unwrap_or_default();
@@ -2256,6 +2267,7 @@ fn import_camt_into_store(
         match outcome {
             StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
             StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+            StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
             StatementOutcome::Committed { vouchers, skipped } => {
                 invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
                 vouchers_committed = vouchers.len();
@@ -2501,6 +2513,7 @@ fn commit_csv_events(
             last_voucher: None,
         },
         StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+        StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
         StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
             possible_duplicates: Vec::new(),
             duplicates_skipped: skipped.len(),

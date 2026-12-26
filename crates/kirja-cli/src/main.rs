@@ -468,7 +468,11 @@ impl DuplicateArgs {
         } else {
             DuplicateAction::Ask
         };
-        DuplicateChoice { action, seen }
+        DuplicateChoice {
+            action,
+            left_out: seen.iter().map(|d| d.index).collect(),
+            seen,
+        }
     }
 }
 
@@ -3301,7 +3305,9 @@ fn commit_statement(
                 list.join("\n")
             )
         }
-        StatementOutcome::PossibleDuplicates(_) | StatementOutcome::DuplicatesGone => bail!(
+        StatementOutcome::PossibleDuplicates(_)
+        | StatementOutcome::DuplicatesGone
+        | StatementOutcome::SkippedWasMatched => bail!(
             "The ledger changed while the statement was being read, so other transactions may already be booked now. Nothing was committed. Run the command again."
         ),
     };

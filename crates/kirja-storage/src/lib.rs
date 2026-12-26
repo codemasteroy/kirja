@@ -307,6 +307,7 @@ mod tests {
         DuplicateChoice {
             action,
             seen: seen.to_vec(),
+            left_out: seen.iter().map(|d| d.index).collect(),
         }
     }
 

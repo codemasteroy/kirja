@@ -261,7 +261,8 @@ fn unasked(h: &Harness, events: &Value) -> Value {
         .map(|e| e["possible_duplicate"].clone())
         .filter(Value::is_object)
         .collect();
-    json!({ "ledger_path": ledger, "action": "ask", "seen": seen })
+    let left_out: Vec<&Value> = seen.iter().map(|d| &d["index"]).collect();
+    json!({ "ledger_path": ledger, "action": "ask", "seen": seen, "left_out": left_out })
 }
 
 /// Arguments for approving `draft` as it was when it was read.
@@ -1543,7 +1544,8 @@ fn csv_rows_that_look_booked_need_a_choice() {
     assert_eq!(res["vouchers_committed"], 0);
     assert_eq!(voucher_count(&h), 2);
 
-    let choice = |action: &str, seen: &Value| json!({ "ledger_path": ledger, "action": action, "seen": seen });
+    // The preview had marked the first two.
+    let choice = |action: &str, seen: &Value| json!({ "ledger_path": ledger, "action": action, "seen": seen, "left_out": [0, 1] });
     // The user was asked about another ledger.
     let mut other = choice("skip", &seen);
     other["ledger_path"] = json!("/muu/kopio.kirja");
@@ -1803,6 +1805,48 @@ fn a_booked_payment_does_not_take_the_payroll_match_of_a_new_one() {
     assert!(preview["events"][0]["possible_duplicate"].is_object());
     assert!(preview["events"][0]["matched_payroll"].is_null());
     assert!(preview["events"][1]["matched_payroll"].is_object());
+}
+
+#[test]
+fn skipping_a_payment_that_was_booked_after_the_preview_needs_a_new_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let csv = dir.path().join("tiliote.csv");
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let rows = "12.02.2026;-438,20;Verohallinto;\n13.02.2026;-438,20;Verohallinto;\n";
+    let events = preview_csv(&h, &csv, rows)["events"].clone();
+    assert!(events[0]["matched_payroll"].is_object(), "{events}");
+    assert!(events[1]["matched_payroll"].is_null());
+    let req = |events: &Value, choice: &Value| {
+        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+                         "events": events, "duplicate_choice": choice }})
+    };
+
+    // Another program books the matched payment to another account.
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-12", "Verot", "438.20"), "receiptPaths": [] }),
+    );
+    let mut choice = unasked(&h, &events);
+    let asked = h.ok("commit_csv_events", req(&events, &choice));
+    assert_eq!(asked["possible_duplicates"].as_array().unwrap().len(), 1);
+    choice["seen"] = asked["possible_duplicates"].clone();
+    choice["action"] = json!("skip");
+    let e = h.err("commit_csv_events", req(&events, &choice));
+    assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
+    assert_eq!(voucher_count(&h), 2);
+
+    // The new preview gives the match to the payment that is left.
+    let events = preview_csv(&h, &csv, rows)["events"].clone();
+    assert!(events[1]["matched_payroll"].is_object());
+    let mut choice = unasked(&h, &events);
+    choice["action"] = json!("skip");
+    let res = h.ok("commit_csv_events", req(&events, &choice));
+    assert_eq!(res["vouchers_committed"], 1);
 }
 
 #[test]

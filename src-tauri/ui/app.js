@@ -1006,8 +1006,11 @@ function switchView(name) {
 async function refreshSnapshotIfChanged({ force = false, preserveEntryForm = true } = {}) {
   if (!snapshot || snapshotRefreshInFlight) return false;
   snapshotRefreshInFlight = true;
+  const shownPath = snapshot.file_path;
   try {
     const data = await invoke("get_ledger_snapshot");
+    // Another ledger was opened meanwhile, so this may be the previous one.
+    if (snapshot.file_path !== shownPath) return false;
     const nextDigest = JSON.stringify(data);
     if (force || nextDigest !== snapshotDigest) {
       applySnapshot(data, { preserveEntryForm, digest: nextDigest });
@@ -5250,10 +5253,12 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
+    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
+    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
       csvMarkedDuplicates(rows),
       () => events.length,
-      (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: choice } }),
+      (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: { ...choice, left_out: leftOut } } }),
     );
     if (!res) return;
     $("csv-events-tbody").innerHTML = "";
