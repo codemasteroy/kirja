@@ -621,6 +621,8 @@ Options:
           
       --business-id <BUSINESS_ID>
           
+      --vat-id <VAT_ID>
+          VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
       --street <STREET>
           
       --postal-code <POSTAL_CODE>
@@ -628,7 +630,7 @@ Options:
       --city <CITY>
           
       --country <COUNTRY>
-          
+          Country as an ISO code (e.g. SE) or a name, default Finland
       --email <EMAIL>
           
       --phone <PHONE>
@@ -653,20 +655,36 @@ Arguments:
   <FILE>  
 
 Options:
-      --id <ID>                                Saved contact ID to edit (e.g. cust-...)
-      --name <NAME>                            
-      --business-id <BUSINESS_ID>              
-      --street <STREET>                        
-      --postal-code <POSTAL_CODE>              
-      --city <CITY>                            
-      --country <COUNTRY>                      
-      --email <EMAIL>                          
-      --phone <PHONE>                          
-      --reference-note <REFERENCE_NOTE>        
-      --payment-terms <PAYMENT_TERMS>          
-      --einvoice-address <EINVOICE_ADDRESS>    
-      --einvoice-operator <EINVOICE_OPERATOR>  
-  -h, --help                                   Print help
+      --id <ID>
+          Saved contact ID to edit (e.g. cust-...)
+      --name <NAME>
+          
+      --business-id <BUSINESS_ID>
+          
+      --vat-id <VAT_ID>
+          VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
+      --street <STREET>
+          
+      --postal-code <POSTAL_CODE>
+          
+      --city <CITY>
+          
+      --country <COUNTRY>
+          Country as an ISO code (e.g. SE) or a name
+      --email <EMAIL>
+          
+      --phone <PHONE>
+          
+      --reference-note <REFERENCE_NOTE>
+          
+      --payment-terms <PAYMENT_TERMS>
+          
+      --einvoice-address <EINVOICE_ADDRESS>
+          
+      --einvoice-operator <EINVOICE_OPERATOR>
+          
+  -h, --help
+          Print help
 
 ===== kirja contact delete --help =====
 Delete a saved customer contact
@@ -746,6 +764,8 @@ Options:
           Buyer name (required unless --contact is given)
       --buyer-id <BUYER_ID>
           
+      --buyer-vat-id <BUYER_VAT_ID>
+          Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU service sales (reverse charge). Only the format is checked, not VIES
       --buyer-address <BUYER_ADDRESS>
           
       --buyer-postal-code <BUYER_POSTAL_CODE>
@@ -753,7 +773,7 @@ Options:
       --buyer-city <BUYER_CITY>
           
       --buyer-country <BUYER_COUNTRY>
-          
+          Buyer country as an ISO code (e.g. SE) or a name
       --buyer-email <BUYER_EMAIL>
           
       --date <DATE>

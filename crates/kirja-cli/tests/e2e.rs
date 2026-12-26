@@ -2236,3 +2236,69 @@ fn cli_reopens_an_invoice_when_its_payment_is_reversed() {
     assert_eq!(json["payments"].as_array().unwrap().len(), 2);
     assert_eq!(json["payments"][0]["is_cancelled"], true);
 }
+
+#[test]
+fn eu_service_invoice_needs_vat_id_and_gets_reverse_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("eu.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let id_of = |text: &str| {
+        let (_, rest) = text.split_once("[id=").expect("id in output");
+        rest.split_once(']').unwrap().0.to_string()
+    };
+    #[rustfmt::skip]
+    let (ok, _, err) = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&[
+        "contact", "add", db, "--name", "Kund AB", "--vat-id", "SE12",
+    ]);
+    assert!(!ok && err.contains("ALV-tunnus 'SE12'"), "{err}");
+    let (ok, contact, err) = run(&[
+        "contact",
+        "add",
+        db,
+        "--name",
+        "Kund AB",
+        "--country",
+        "Sweden",
+    ]);
+    assert!(ok, "{err}");
+    let contact = id_of(&contact);
+    #[rustfmt::skip]
+    let create = [
+        "invoice", "create", db, "--contact", &contact, "--date", "2026-05-01",
+        "--line", "Konsultointi|1|h|100.00|ALV0|3300",
+    ];
+    let (_, first, _) = run(&create);
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", &id_of(&first)]);
+    assert!(!ok && err.contains("ostajan ALV-tunnus"), "{err}");
+
+    let (ok, _, err) = run(&[
+        "contact",
+        "update",
+        db,
+        "--id",
+        &contact,
+        "--vat-id",
+        "SE5566778899-01",
+    ]);
+    assert!(ok, "{err}");
+    let (_, second, _) = run(&create);
+    let second = id_of(&second);
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", &second]);
+    assert!(ok, "{err}");
+    let (_, shown, _) = run(&["invoice", "show", db, "--id", &second]);
+    assert!(shown.contains("Buyer VAT:  SE556677889901"), "{shown}");
+    assert!(shown.contains("Country:    SE"), "{shown}");
+    assert!(shown.contains("reverse charge"), "{shown}");
+}

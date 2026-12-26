@@ -7,11 +7,12 @@
 use std::fmt::Write as _;
 
 use kirja_core::{
-    derive_fi_vat_id, normalize_finnish_iban, Contact, Invoice, InvoiceKind, Organization,
-    ReferenceFormat,
+    derive_fi_vat_id, find_country, normalize_finnish_iban, Contact, Invoice, InvoiceKind,
+    InvoiceLine, Organization, ReferenceFormat,
 };
 use rust_decimal::Decimal;
 
+use crate::typst_engine::reverse_charge_text;
 use crate::ReportError;
 
 /// Escape XML text and attribute content strictly.
@@ -60,9 +61,12 @@ fn derive_ovt_from_business_id(bid: &str) -> Option<String> {
     }
 }
 
-/// Map a Finnish `kirja` VAT code & rate to the EN 16931 / Finvoice 3.0 UNCL5305 VAT category code.
-fn finvoice_vat_category(vat_code: Option<&str>, vat_rate: Decimal) -> &'static str {
-    if let Some(code) = vat_code {
+/// Map an invoice line to the EN 16931 / Finvoice 3.0 UNCL5305 VAT category code.
+fn finvoice_vat_category(line: &InvoiceLine) -> &'static str {
+    if line.reverse_charge {
+        return "AE";
+    }
+    if let Some(code) = line.vat_code.as_deref() {
         let up = code.trim().to_ascii_uppercase();
         if up.contains("EU") || up.contains("RC") || up.contains("KAANNETTY") {
             return "AE"; // Reverse charge
@@ -74,7 +78,7 @@ fn finvoice_vat_category(vat_code: Option<&str>, vat_rate: Decimal) -> &'static 
             return "Z"; // Zero-rated goods/services
         }
     }
-    if vat_rate > Decimal::ZERO {
+    if line.vat_rate > Decimal::ZERO {
         "S" // Standard rate
     } else {
         "Z"
@@ -97,21 +101,29 @@ fn finvoice_unit_code(unit: &str) -> &'static str {
     }
 }
 
-/// Map a country name to ISO 3166-1 alpha-2 code (defaults to `FI`).
-fn country_iso_code(country: Option<&str>) -> (&'static str, String) {
-    let raw = country.map(str::trim).filter(|s| !s.is_empty());
-    match raw {
-        None => ("FI", "Suomi".to_string()),
-        Some(c) => match c.to_ascii_lowercase().as_str() {
-            "suomi" | "finland" | "fi" => ("FI", "Suomi".to_string()),
-            "ruotsi" | "sverige" | "sweden" | "se" => ("SE", c.to_string()),
-            "viro" | "eesti" | "estonia" | "ee" => ("EE", c.to_string()),
-            "norja" | "norge" | "norway" | "no" => ("NO", c.to_string()),
-            "saksa" | "deutschland" | "germany" | "de" => ("DE", c.to_string()),
-            "tanska" | "danmark" | "denmark" | "dk" => ("DK", c.to_string()),
-            "alankomaat" | "netherlands" | "nl" => ("NL", c.to_string()),
-            _ => ("FI", c.to_string()),
+/// The ISO code and name of the buyer's country, for `CountryCode` and `CountryName`.
+///
+/// A country that is not recognized has no code, and one that is missing is Finland only if the
+/// buyer's VAT number doesn't say otherwise.
+fn buyer_country(invoice: &Invoice) -> (Option<&'static str>, Option<String>) {
+    let text = invoice
+        .buyer_country
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match text {
+        Some(text) => match find_country(text) {
+            Some(c) => (Some(c.code), Some(c.name_fi.to_string())),
+            None => (None, Some(text.to_string())),
         },
+        None if invoice
+            .buyer_vat_id
+            .as_deref()
+            .is_some_and(|id| !id.starts_with("FI")) =>
+        {
+            (None, None)
+        }
+        None => (Some("FI"), Some("Suomi".into())),
     }
 }
 
@@ -174,12 +186,15 @@ pub fn generate_finvoice_xml(
         .or_else(|| (!bic_electronic.is_empty()).then(|| bic_electronic.clone()))
         .unwrap_or_else(|| "NDEAFIHH".into());
 
+    let (buyer_country_code, buyer_country_name) = buyer_country(invoice);
     let to_identifier = buyer_contact
         .and_then(|c| c.einvoice_address.clone())
         .or_else(|| {
+            // A foreign number of 8 digits would become the address of a Finnish company.
             invoice
                 .buyer_business_id
                 .as_deref()
+                .filter(|_| buyer_country_code == Some("FI"))
                 .and_then(derive_ovt_from_business_id)
         })
         .unwrap_or_else(|| "003700000000".into());
@@ -192,8 +207,6 @@ pub fn generate_finvoice_xml(
         .as_deref()
         .or(org.domicile.as_deref())
         .unwrap_or("");
-    let (buyer_country_code, buyer_country_name) =
-        country_iso_code(invoice.buyer_country.as_deref());
 
     let inv_type_code = if is_credit { "INV02" } else { "INV01" };
     let inv_type_text = if is_credit { "HYVITYSLASKU" } else { "LASKU" };
@@ -353,6 +366,13 @@ pub fn generate_finvoice_xml(
         "    <BuyerOrganisationName>{}</BuyerOrganisationName>",
         xml_esc(&invoice.buyer_name)
     );
+    if let Some(ref vat_id) = invoice.buyer_vat_id {
+        let _ = writeln!(
+            xml,
+            "    <BuyerOrganisationTaxCode>{}</BuyerOrganisationTaxCode>",
+            xml_esc(vat_id)
+        );
+    }
     let _ = writeln!(xml, "    <BuyerPostalAddressDetails>");
     let _ = writeln!(
         xml,
@@ -369,16 +389,14 @@ pub fn generate_finvoice_xml(
         "      <BuyerPostCodeIdentifier>{}</BuyerPostCodeIdentifier>",
         xml_esc(invoice.buyer_postal_code.as_deref().unwrap_or(""))
     );
-    let _ = writeln!(
-        xml,
-        "      <CountryCode>{}</CountryCode>",
-        xml_esc(buyer_country_code)
-    );
-    let _ = writeln!(
-        xml,
-        "      <CountryName>{}</CountryName>",
-        xml_esc(&buyer_country_name)
-    );
+    if let Some(code) = buyer_country_code {
+        let _ = writeln!(xml, "      <CountryCode>{code}</CountryCode>");
+    }
+    if let Some(name) = buyer_country_name {
+        // The schema allows 35 characters.
+        let name: String = name.chars().take(35).collect();
+        let _ = writeln!(xml, "      <CountryName>{}</CountryName>", xml_esc(&name));
+    }
     let _ = writeln!(xml, "    </BuyerPostalAddressDetails>");
     let _ = writeln!(xml, "  </BuyerPartyDetails>");
 
@@ -442,17 +460,12 @@ pub fn generate_finvoice_xml(
         fmt_finvoice_amount(sign(invoice.total_gross))
     );
 
-    // VAT Specification breakdown grouped by rate
+    // VAT specification by rate and category: reverse charge is separate from other 0 % sales
     let vat_rows = invoice
-        .vat_breakdown()
+        .vat_breakdown_by(|line| (line.vat_rate.normalize(), finvoice_vat_category(line)))
         .map_err(|_| ReportError::ArithmeticOverflow)?;
-    for row in vat_rows {
-        let sample_code = invoice
-            .lines
-            .iter()
-            .find(|l| l.vat_rate == row.vat_rate)
-            .and_then(|l| l.vat_code.as_deref());
-        let cat = finvoice_vat_category(sample_code, row.vat_rate);
+    let reverse_charge = reverse_charge_text(invoice.language);
+    for ((_, cat), row) in vat_rows {
         let _ = writeln!(xml, "    <VatSpecificationDetails>");
         let _ = writeln!(
             xml,
@@ -470,7 +483,16 @@ pub fn generate_finvoice_xml(
             "      <VatRateAmount AmountCurrencyIdentifier=\"EUR\">{}</VatRateAmount>",
             fmt_finvoice_amount(sign(row.vat_amount))
         );
+        if cat == "AE" {
+            let _ = writeln!(xml, "      <VatFreeText>{reverse_charge}</VatFreeText>");
+        }
         let _ = writeln!(xml, "    </VatSpecificationDetails>");
+    }
+    if invoice.has_reverse_charge() {
+        let _ = writeln!(
+            xml,
+            "    <InvoiceFreeText>{reverse_charge}</InvoiceFreeText>"
+        );
     }
 
     if let Some(ref notes) = invoice.notes {
@@ -525,7 +547,7 @@ pub fn generate_finvoice_xml(
     // 6. InvoiceRow items
     for line in &invoice.lines {
         let unit_code = finvoice_unit_code(&line.unit);
-        let cat = finvoice_vat_category(line.vat_code.as_deref(), line.vat_rate);
+        let cat = finvoice_vat_category(line);
         let _ = writeln!(xml, "  <InvoiceRow>");
         let _ = writeln!(
             xml,

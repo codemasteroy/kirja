@@ -2177,6 +2177,51 @@ fn commands_without_an_open_ledger_fail_cleanly() {
 }
 
 #[test]
+fn eu_service_invoice_needs_the_buyers_country_and_vat_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let countries = h.ok("list_countries", json!({}));
+    assert_eq!(countries.as_array().unwrap().len(), 249);
+    assert!(countries
+        .as_array()
+        .unwrap()
+        .contains(&json!({ "code": "SE", "name": "Ruotsi", "is_eu": true })));
+
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |id: &Value, country: &str, vat_id: Value| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": id, "fiscal_year_id": fy, "buyer_name": "Kund AB",
+                "buyer_country": country, "buyer_vat_id": vat_id,
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": "ALV0", "vat_rate": "0", "account_code": "3300"
+                }]
+            } }),
+        )["invoice"]
+            .clone()
+    };
+    let finalize = |id: &Value| {
+        h.invoke(
+            "finalize_invoice_cmd",
+            json!({ "invoiceId": id, "bookingMode": "commit" }),
+        )
+    };
+    let id = save(&Value::Null, "FI", Value::Null)["id"].clone();
+    let error = finalize(&id).unwrap_err();
+    assert!(
+        error.as_str().unwrap().contains("ostajan ALV-tunnus"),
+        "{error}"
+    );
+    let invoice = save(&id, "SE", json!("SE 556677889901"));
+    assert_eq!(invoice["buyer_vat_id"], "SE556677889901");
+    assert_eq!(finalize(&id).unwrap()["invoice"]["status"], "issued");
+}
+
+#[test]
 fn os_opened_captures_are_queued_approved_and_imported() {
     let dir = tempfile::tempdir().unwrap();
     let ledger_a = dir.path().join("os-open-a.kirja");

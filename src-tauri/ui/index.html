@@ -898,6 +898,10 @@
                 Ostajan Y-tunnus
                 <input type="text" id="inv-buyer-bid" placeholder="1234567-8" />
               </label>
+              <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">
+                Ostajan ALV-tunnus
+                <input type="text" id="inv-buyer-vat-id" placeholder="esim. SE556677889901" autocomplete="off" />
+              </label>
             </div>
 
             <div class="form-row">
@@ -912,6 +916,10 @@
               <label>
                 Postitoimipaikka
                 <input type="text" id="inv-buyer-city" placeholder="Helsinki" />
+              </label>
+              <label style="width: 170px;">
+                Maa
+                <select id="inv-buyer-country"><option value="FI">Suomi</option></select>
               </label>
               <label>
                 Sähköposti
@@ -1371,12 +1379,14 @@
       <div class="form-row">
         <label class="grow">Asiakkaan nimi <input type="text" id="ct-name" required placeholder="Asiakas Oy" /></label>
         <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-8" /></label>
+        <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">ALV-tunnus <input type="text" id="ct-vat-id" placeholder="esim. SE556677889901" autocomplete="off" /></label>
         <label>Maksuehto (pv) <input type="number" id="ct-terms" min="0" max="365" placeholder="14" style="width: 90px;" /></label>
       </div>
       <div class="form-row">
         <label class="grow">Lähiosoite <input type="text" id="ct-street" placeholder="Katu 1" /></label>
         <label style="width: 100px;">Postinro <input type="text" id="ct-postal" placeholder="00100" /></label>
         <label>Kaupunki <input type="text" id="ct-city" placeholder="Helsinki" /></label>
+        <label style="width: 170px;">Maa <select id="ct-country"><option value="FI">Suomi</option></select></label>
         <label>Sähköposti <input type="email" id="ct-email" placeholder="ostolaskut@asiakas.fi" /></label>
       </div>
       <div class="form-row">
@@ -1410,6 +1420,7 @@
       <h2 id="fin-inv-title">Viimeistele lasku</h2>
       <p class="muted" id="fin-inv-desc">Viimeistelyn jälkeen laskun rivit ja summat lukitaan muuttumattomiksi (mahdolliset korjaukset tehdään hyvityslaskulla).</p>
       <p id="fin-inv-delivery-note" class="hidden" role="status" style="color: var(--warn);"></p>
+      <p id="fin-inv-vat-note" class="hidden" role="status" style="color: var(--warn);"></p>
       <div class="modal-section">
         <div class="modal-section-title">Kirjanpitokirjaus</div>
         <label class="checkbox-row" style="margin-bottom: 8px;">

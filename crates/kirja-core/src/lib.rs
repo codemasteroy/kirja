@@ -1,6 +1,7 @@
 //! Pure domain models, exact decimal math, and Finnish Accounting Act (*Kirjanpitolaki 1336/1997*)
 //! invariants for `kirja`.
 
+pub mod country;
 pub mod error;
 pub mod invoice;
 pub mod model;
@@ -10,6 +11,7 @@ pub mod qr;
 pub mod statement;
 pub mod validation;
 
+pub use country::{find_country, Country, COUNTRIES};
 pub use error::DomainError;
 pub use invoice::{
     build_epc_sepa_qr_payload, build_virtual_barcode, build_virtual_barcode_v4,
@@ -17,13 +19,14 @@ pub use invoice::{
     compute_receivables_summary, compute_rf_reference, derive_fi_vat_id, detect_finnish_bank_name,
     encode_code128c, finnish_to_rf_reference, format_finnish_reference, format_iban,
     format_reference_display, format_rf_reference, generate_invoice_reference,
-    match_reference_to_open_invoice, normalize_finnish_iban, normalize_finnish_reference,
-    normalize_reference, normalize_rf_reference, references_match, resolve_bank_name,
-    validate_finnish_iban, validate_finnish_reference, validate_rf_reference, BarcodeBar,
-    Code128Barcode, Contact, ContactInput, CreditExcess, Invoice, InvoiceBookingMode,
-    InvoiceCreditRate, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
-    InvoiceLineInput, InvoicePayment, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown,
-    MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
+    is_eu_service_sales_account, match_reference_to_open_invoice, normalize_finnish_iban,
+    normalize_finnish_reference, normalize_reference, normalize_rf_reference, normalize_vat_id,
+    references_match, resolve_bank_name, validate_finnish_iban, validate_finnish_reference,
+    validate_rf_reference, BarcodeBar, Code128Barcode, Contact, ContactInput, CreditExcess,
+    Invoice, InvoiceBookingMode, InvoiceCreditRate, InvoiceCredits, InvoiceInput, InvoiceKind,
+    InvoiceLanguage, InvoiceLine, InvoiceLineInput, InvoicePayment, InvoicePaymentMatch,
+    InvoiceStatus, InvoiceVatBreakdown, MatchConfidence, OpenReceivableItem, ReceivablesAging,
+    ReceivablesSummary, ReferenceFormat, ReverseChargeIssue,
 };
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,

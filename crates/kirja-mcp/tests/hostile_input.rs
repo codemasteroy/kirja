@@ -425,6 +425,20 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
         );
         assert_eq!(r["isError"], true, "terms={bad_terms}: {}", text(&r));
     }
+    for bad_vat_id in ["SE".repeat(100_000), "ÄÖ€\u{0}123".into(), "SE-- ..".into()] {
+        let r = call(
+            &mut server,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Asiakas Oy",
+                "buyer_vat_id": bad_vat_id,
+                "issue_date": "2026-04-01",
+                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00" }]
+            }),
+        );
+        assert_eq!(r["isError"], true, "{}", text(&r));
+        assert!(text(&r).len() < 500);
+    }
     assert_eq!(invoice_count(&mut server), invoices_before);
 
     // Mixed receipt_paths + inline receipts exceeding the 50 MiB aggregate cap and > 20 count cap.

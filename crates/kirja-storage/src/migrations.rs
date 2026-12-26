@@ -748,6 +748,13 @@ pub const INVOICE_V12_TRIGGER_DEFS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Part of schema version 13: the buyer's VAT number of a finalized invoice can't be changed. The
+/// reverse charge mark on its lines is protected by the triggers of version 4.
+pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
+    "trg_invoices_issued_vat_id_no_update",
+    "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
+);
+
 /// Returns whether `(name, sql)` matches one of `kirja`'s canonical schema triggers.
 pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
     let norm = normalize_trigger_sql(sql);
@@ -757,12 +764,13 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
+        .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
         .any(|&(expected_name, expected_sql)| {
             expected_name == name && norm == normalize_trigger_sql(expected_sql)
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 12;
+pub const LATEST_SCHEMA_VERSION: i64 = 13;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -1000,6 +1008,22 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     }
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (12, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+
+    // Schema version 13: VAT numbers of buyers, and which invoice lines have reverse charge.
+    // Invoices finalized before this have neither, and stay so.
+    add_column_if_missing(conn, "contacts", "vat_id", "TEXT")?;
+    add_column_if_missing(conn, "invoices", "buyer_vat_id", "TEXT")?;
+    add_column_if_missing(
+        conn,
+        "invoice_lines",
+        "reverse_charge",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (reverse_charge IN (0, 1))",
+    )?;
+    conn.execute_batch(INVOICE_V13_TRIGGER_DEF.1)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
 

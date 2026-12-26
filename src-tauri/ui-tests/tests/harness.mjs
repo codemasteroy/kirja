@@ -143,6 +143,12 @@ function installFakeTauri({ snapshot, opts }) {
         ),
       };
     },
+    list_countries: () => [
+      { code: "AT", name: "Itävalta", is_eu: true },
+      { code: "FI", name: "Suomi", is_eu: true },
+      { code: "NO", name: "Norja", is_eu: false },
+      { code: "SE", name: "Ruotsi", is_eu: true },
+    ],
     get_app_info: () => ({
       version: "0.0.0-test",
       schema_version: 1,

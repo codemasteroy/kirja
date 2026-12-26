@@ -781,12 +781,16 @@ struct ContactAddArgs {
     name: String,
     #[arg(long)]
     business_id: Option<String>,
+    /// VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
+    #[arg(long)]
+    vat_id: Option<String>,
     #[arg(long)]
     street: Option<String>,
     #[arg(long)]
     postal_code: Option<String>,
     #[arg(long)]
     city: Option<String>,
+    /// Country as an ISO code (e.g. SE) or a name, default Finland
     #[arg(long)]
     country: Option<String>,
     #[arg(long)]
@@ -815,12 +819,16 @@ struct ContactUpdateArgs {
     name: Option<String>,
     #[arg(long)]
     business_id: Option<String>,
+    /// VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
+    #[arg(long)]
+    vat_id: Option<String>,
     #[arg(long)]
     street: Option<String>,
     #[arg(long)]
     postal_code: Option<String>,
     #[arg(long)]
     city: Option<String>,
+    /// Country as an ISO code (e.g. SE) or a name
     #[arg(long)]
     country: Option<String>,
     #[arg(long)]
@@ -870,12 +878,17 @@ struct InvoiceCreateArgs {
     buyer: Option<String>,
     #[arg(long)]
     buyer_id: Option<String>,
+    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU
+    /// service sales (reverse charge). Only the format is checked, not VIES
+    #[arg(long)]
+    buyer_vat_id: Option<String>,
     #[arg(long)]
     buyer_address: Option<String>,
     #[arg(long)]
     buyer_postal_code: Option<String>,
     #[arg(long)]
     buyer_city: Option<String>,
+    /// Buyer country as an ISO code (e.g. SE) or a name
     #[arg(long)]
     buyer_country: Option<String>,
     #[arg(long)]
@@ -2724,6 +2737,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     file,
                     name,
                     business_id,
+                    vat_id,
                     street,
                     postal_code,
                     city,
@@ -2749,6 +2763,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     payment_terms_days: payment_terms,
                     einvoice_address,
                     einvoice_operator,
+                    vat_id,
                 })?;
                 println!("Created contact '{}' [id={}]", c.name, c.id);
             }
@@ -2758,6 +2773,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     name,
                     business_id,
+                    vat_id,
                     street,
                     postal_code,
                     city,
@@ -2786,6 +2802,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         payment_terms_days: payment_terms.or(existing.payment_terms_days),
                         einvoice_address: einvoice_address.or(existing.einvoice_address),
                         einvoice_operator: einvoice_operator.or(existing.einvoice_operator),
+                        vat_id: vat_id.or(existing.vat_id),
                     },
                 )?;
                 println!("Updated contact '{}' [id={}]", c.name, c.id);
@@ -2861,6 +2878,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                     println!("{} [{}]", inv.display_title(), inv.status.as_str());
                     println!("ID:         {}", inv.id);
                     println!("Buyer:      {}", inv.buyer_name);
+                    if let Some(ref vat_id) = inv.buyer_vat_id {
+                        println!("Buyer VAT:  {vat_id}");
+                    }
+                    if let Some(ref country) = inv.buyer_country {
+                        println!("Country:    {country}");
+                    }
                     println!(
                         "Dates:      {} -> {} ({} d)",
                         inv.issue_date, inv.due_date, inv.payment_terms_days
@@ -2890,7 +2913,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                     for l in &inv.lines {
                         println!(
-                            "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]",
+                            "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]{}",
                             l.line_no,
                             l.description,
                             l.quantity,
@@ -2898,7 +2921,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(l.unit_price_net),
                             l.vat_rate,
                             format_fi_eur(l.line_gross),
-                            l.account_code
+                            l.account_code,
+                            if l.reverse_charge {
+                                " reverse charge"
+                            } else {
+                                ""
+                            }
                         );
                     }
                 }
@@ -2911,6 +2939,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     contact,
                     buyer,
                     buyer_id,
+                    buyer_vat_id,
                     buyer_address,
                     buyer_postal_code,
                     buyer_city,
@@ -2998,6 +3027,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     buyer_name,
                     buyer_business_id: buyer_id
                         .or_else(|| loaded_contact.as_ref().and_then(|c| c.business_id.clone())),
+                    buyer_vat_id: buyer_vat_id
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.vat_id.clone())),
                     buyer_address: buyer_address.or_else(|| {
                         loaded_contact
                             .as_ref()

@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use kirja_core::{format_fi_eur, DomainError};
+use kirja_core::{format_fi_eur, DomainError, ReverseChargeIssue};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -82,6 +82,12 @@ pub enum StorageError {
 
     #[error("Laskuluonnos #{0} muuttui viimeistelyn aikana. Tarkista se ja yritä uudelleen.")]
     InvoiceDraftChanged(i64),
+
+    #[error("{0}")]
+    BuyerVatId(DomainError),
+
+    #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
+    ReverseCharge(ReverseChargeIssue),
 
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
     CreditsUnfinishedInvoice,
@@ -185,6 +191,20 @@ pub enum StorageError {
         #[source]
         source: Box<StorageError>,
     },
+}
+
+fn reverse_charge_advice(issue: &ReverseChargeIssue) -> &'static str {
+    match issue {
+        ReverseChargeIssue::NoVatId => {
+            "laskulla on oltava ostajan ALV-tunnus. Lisää se laskuluonnokseen."
+        }
+        ReverseChargeIssue::VatIdNotFromOtherEuCountry => {
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille."
+        }
+        ReverseChargeIssue::BuyerCountry => {
+            "ostajan maa ei voi olla Suomi tai puuttua. Korjaa se laskuluonnokseen."
+        }
+    }
 }
 
 fn reversal_advice(last_in_chain: &Option<String>) -> String {

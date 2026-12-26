@@ -2682,6 +2682,7 @@ mod tests {
                 payment_terms_days: Some(14),
                 einvoice_address: Some("003723456789".into()),
                 einvoice_operator: Some("003723327487".into()),
+                vat_id: None,
             })
             .unwrap();
         assert_eq!(store.list_contacts().unwrap().len(), 1);
@@ -2701,6 +2702,7 @@ mod tests {
                     payment_terms_days: Some(21),
                     einvoice_address: Some("003723456789".into()),
                     einvoice_operator: Some("ndeafihh".into()),
+                    vat_id: None,
                 },
             )
             .unwrap();
@@ -2723,6 +2725,7 @@ mod tests {
             contact_id: Some(contact.id.clone()),
             buyer_name: contact.name.clone(),
             buyer_business_id: contact.business_id.clone(),
+            buyer_vat_id: None,
             buyer_address: contact.street_address.clone(),
             buyer_postal_code: contact.postal_code.clone(),
             buyer_city: contact.city.clone(),
@@ -2873,6 +2876,7 @@ mod tests {
             contact_id: None,
             buyer_name: buyer.into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -3990,6 +3994,7 @@ mod tests {
                 payment_terms_days: Some(14),
                 einvoice_address: None,
                 einvoice_operator: None,
+                vat_id: None,
             })
             .unwrap();
 
@@ -4005,6 +4010,7 @@ mod tests {
                 contact_id: Some(contact.id.clone()),
                 buyer_name: contact.name.clone(),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: None,
@@ -4442,6 +4448,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -5673,6 +5680,262 @@ mod tests {
         raw.execute("DROP TRIGGER trg_invoice_payments_no_delete", [])
             .unwrap();
         drop((raw, store));
+        assert!(LedgerStore::open(&path).is_err());
+        let report = LedgerStore::open_read_only(&path)
+            .unwrap()
+            .verify_integrity()
+            .unwrap();
+        assert!(report.issues.iter().any(|i| i.check == "invoice_triggers"));
+    }
+
+    fn eu_service(net: &str) -> kirja_core::InvoiceLineInput {
+        kirja_core::InvoiceLineInput {
+            vat_code: Some("ALV0".into()),
+            account_code: "3300".into(),
+            ..line(net, "0")
+        }
+    }
+
+    #[test]
+    fn eu_service_sales_need_the_buyers_vat_id_to_be_finalized() {
+        use kirja_core::ReverseChargeIssue as Issue;
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        // Everything can be saved as a draft.
+        let draft = store.create_invoice(&input).unwrap();
+        assert!(draft.lines[0].reverse_charge);
+        for (vat_id, country, expected) in [
+            (None, Some("SE"), Issue::NoVatId),
+            (
+                Some("FI12345678"),
+                Some("SE"),
+                Issue::VatIdNotFromOtherEuCountry,
+            ),
+            (
+                Some("XI123456789"),
+                Some("GB"),
+                Issue::VatIdNotFromOtherEuCountry,
+            ),
+            (
+                Some("NO123456789MVA"),
+                Some("NO"),
+                Issue::VatIdNotFromOtherEuCountry,
+            ),
+            (Some("SE556677889901"), None, Issue::BuyerCountry),
+            (Some("SE556677889901"), Some("Suomi"), Issue::BuyerCountry),
+        ] {
+            input.buyer_vat_id = vat_id.map(Into::into);
+            input.buyer_country = country.map(Into::into);
+            store.update_invoice(&draft.id, &input).unwrap();
+            for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+                match store.finalize_invoice(&draft.id, mode, None) {
+                    Err(StorageError::ReverseCharge(issue)) => assert_eq!(issue, expected),
+                    other => panic!("{vat_id:?} {country:?}: {other:?}"),
+                }
+            }
+        }
+        assert!(store.list_vouchers(&fy, None, None).unwrap().is_empty());
+
+        input.buyer_vat_id = Some("se 556677-8899 01".into());
+        input.buyer_country = Some("Ruotsi".into());
+        store.update_invoice(&draft.id, &input).unwrap();
+        let inv = book(&mut store, &draft.id).unwrap().invoice;
+        assert_eq!(inv.buyer_vat_id.as_deref(), Some("SE556677889901"));
+        assert_eq!(inv.buyer_country.as_deref(), Some("SE"));
+
+        // The mark is stored: renaming the account doesn't change a finalized invoice.
+        let mut account = store.get_account("3300").unwrap().unwrap();
+        account.name = "Muu myynti".into();
+        store.update_account(&account).unwrap();
+        assert!(store.get_invoice(&inv.id).unwrap().lines[0].reverse_charge);
+        account.name = "EU-palvelumyynti".into();
+        store.update_account(&account).unwrap();
+
+        for sql in [
+            "UPDATE invoices SET buyer_vat_id = NULL",
+            "UPDATE invoices SET buyer_vat_id = 'DE123456789'",
+            "UPDATE invoices SET buyer_country = 'DE'",
+            "UPDATE invoice_lines SET reverse_charge = 0",
+        ] {
+            let err = store.connection().execute(sql, []).unwrap_err();
+            assert!(
+                err.to_string().to_lowercase().contains("finalized"),
+                "{sql}: {err}"
+            );
+        }
+
+        // A credit note has the same buyer and mark.
+        let note = store
+            .create_credit_note_draft(&inv.id, inv.issue_date, None)
+            .unwrap();
+        assert_eq!(note.buyer_vat_id, inv.buyer_vat_id);
+        assert_eq!(note.buyer_country, inv.buyer_country);
+        assert!(note.lines[0].reverse_charge);
+        book(&mut store, &note.id).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn other_zero_rated_sales_have_no_reverse_charge() {
+        let (mut store, fy) = test_ledger();
+        let other = kirja_core::InvoiceLineInput {
+            account_code: "3100".into(),
+            ..eu_service("100.00")
+        };
+        let taxed = kirja_core::InvoiceLineInput {
+            vat_rate: dec("25.5"),
+            vat_code: Some("ALV255".into()),
+            ..eu_service("100.00")
+        };
+        let inv = issue(&mut store, &sales_input(&fy, vec![other, taxed]));
+        assert!(!inv.has_reverse_charge());
+
+        // In an imported chart 3300 may be another account.
+        let mut account = store.get_account("3300").unwrap().unwrap();
+        account.name = "Vientimyynti".into();
+        store.update_account(&account).unwrap();
+        let inv = issue(&mut store, &sales_input(&fy, vec![eu_service("100.00")]));
+        assert!(!inv.has_reverse_charge());
+    }
+
+    #[test]
+    fn countries_and_vat_ids_are_normalized_when_saved() {
+        let (mut store, fy) = test_ledger();
+        let mut contact = kirja_core::ContactInput {
+            name: "Kund AB".into(),
+            business_id: None,
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: Some("sverige".into()),
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: None,
+            einvoice_operator: None,
+            vat_id: Some("SE 5566778899 01".into()),
+        };
+        let saved = store.create_contact(&contact).unwrap();
+        assert_eq!(saved.country, "SE");
+        assert_eq!(saved.vat_id.as_deref(), Some("SE556677889901"));
+        contact.vat_id = Some("SE123".into());
+        let err = store.update_contact(&saved.id, &contact).unwrap_err();
+        assert!(err.to_string().starts_with("ALV-tunnus 'SE123' ei ole"));
+        contact.vat_id = None;
+        for (country, expected) in [(None, "FI"), (Some("Atlantis"), "Atlantis")] {
+            contact.country = country.map(Into::into);
+            let saved = store.update_contact(&saved.id, &contact).unwrap();
+            assert_eq!(saved.country, expected);
+            assert_eq!(saved.vat_id, None);
+        }
+
+        let mut input = sales_input(&fy, vec![line("10.00", "25.5")]);
+        input.buyer_vat_id = Some("1234567-8".into());
+        assert!(matches!(
+            store.create_invoice(&input),
+            Err(StorageError::BuyerVatId(_))
+        ));
+        input.buyer_vat_id = None;
+        input.buyer_country = Some("Atlantis".into());
+        let inv = store.create_invoice(&input).unwrap();
+        assert_eq!(inv.buyer_country.as_deref(), Some("Atlantis"));
+    }
+
+    #[test]
+    fn v12_ledger_opens_and_its_eu_invoice_can_be_credited() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let mut contact = kirja_core::ContactInput {
+            name: "Kund AB".into(),
+            business_id: None,
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: None,
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: None,
+            einvoice_operator: None,
+            vat_id: None,
+        };
+        let contact_id = store.create_contact(&contact).unwrap().id;
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        input.contact_id = Some(contact_id.clone());
+        let old = store.create_invoice(&input).unwrap().id;
+        let draft = store.create_invoice(&input).unwrap().id;
+        // As version 12 left it: no VAT number, and Finland as the country.
+        store
+            .connection()
+            .execute_batch(
+                "DROP TRIGGER trg_invoices_issued_vat_id_no_update;
+                 ALTER TABLE contacts DROP COLUMN vat_id;
+                 ALTER TABLE invoices DROP COLUMN buyer_vat_id;
+                 ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
+                 DELETE FROM schema_migrations WHERE version >= 13;
+                 UPDATE contacts SET country = 'Suomi';
+                 UPDATE invoices SET buyer_country = 'Suomi';",
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET status = 'issued', issued_at = created_at WHERE id = ?1",
+                [&old],
+            )
+            .unwrap();
+        drop(store);
+
+        let open = LedgerStore::open_read_only(&path).unwrap();
+        assert!(open.verify_integrity().unwrap().ok);
+        assert_eq!(open.list_contacts().unwrap()[0].vat_id, None);
+        assert_eq!(open.get_contact(&contact_id).unwrap().country, "Suomi");
+        assert!(!open.get_invoice(&old).unwrap().has_reverse_charge());
+        assert!(open.get_invoice(&draft).unwrap().has_reverse_charge());
+        drop(open);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        let inv = store.get_invoice(&old).unwrap();
+        assert!(!inv.has_reverse_charge());
+        assert_eq!(inv.buyer_country.as_deref(), Some("Suomi"));
+        assert!(matches!(
+            book(&mut store, &draft),
+            Err(StorageError::ReverseCharge(_))
+        ));
+
+        // The credit note gets what is missing from the customer.
+        contact.vat_id = Some("SE556677889901".into());
+        contact.country = Some("SE".into());
+        store.update_contact(&contact_id, &contact).unwrap();
+        let note = store
+            .create_credit_note_draft(&old, inv.issue_date, None)
+            .unwrap();
+        assert_eq!(note.buyer_vat_id.as_deref(), Some("SE556677889901"));
+        assert_eq!(note.buyer_country.as_deref(), Some("SE"));
+        book(&mut store, &note.id).unwrap();
+
+        store
+            .connection()
+            .execute("DROP TRIGGER trg_invoices_issued_vat_id_no_update", [])
+            .unwrap();
+        drop(store);
         assert!(LedgerStore::open(&path).is_err());
         let report = LedgerStore::open_read_only(&path)
             .unwrap()

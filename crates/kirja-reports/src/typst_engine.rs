@@ -930,6 +930,16 @@ impl InvoiceLabels {
     }
 }
 
+/// The text that the law requires on an invoice when the buyer is liable for the VAT.
+/// Source: vero.fi, VAT invoice requirements, 5.1.12.
+pub(crate) fn reverse_charge_text(language: kirja_core::InvoiceLanguage) -> &'static str {
+    match language {
+        kirja_core::InvoiceLanguage::Fi => "Käännetty verovelvollisuus",
+        kirja_core::InvoiceLanguage::En => "Reverse charge",
+        kirja_core::InvoiceLanguage::Sv => "Omvänd betalningsskyldighet",
+    }
+}
+
 /// Convert integer hundredths of a millimeter (`0.01 mm`) into a millimeter string
 /// (e.g. `2378` -> `"23.78mm"`) without any floating-point arithmetic.
 fn format_hundredth_mm(hundredths: usize) -> String {
@@ -954,8 +964,8 @@ pub fn build_invoice_typst_source(
 ) -> Result<String, ReportError> {
     use kirja_core::{
         build_epc_sepa_qr_payload, build_virtual_barcode, derive_fi_vat_id, encode_code128c,
-        encode_qr_matrix, format_iban, resolve_bank_name, InvoiceKind, InvoiceLanguage,
-        InvoiceStatus,
+        encode_qr_matrix, find_country, format_iban, resolve_bank_name, InvoiceKind,
+        InvoiceLanguage, InvoiceStatus,
     };
 
     let lang = invoice.language;
@@ -1035,6 +1045,9 @@ pub fn build_invoice_typst_source(
     if let Some(ref bid) = invoice.buyer_business_id {
         buyer_lines.push(format!("{}: {}", l.business_id, esc(bid)));
     }
+    if let Some(ref vat_id) = invoice.buyer_vat_id {
+        buyer_lines.push(format!("{}: {}", l.vat_id, esc(vat_id)));
+    }
     if let Some(ref addr) = invoice.buyer_address {
         buyer_lines.push(esc(addr));
         payer_slip_lines.push(esc(addr));
@@ -1050,9 +1063,16 @@ pub fn build_invoice_typst_source(
         payer_slip_lines.push(esc(pc_city));
     }
     if let Some(ref country) = invoice.buyer_country {
-        if !country.eq_ignore_ascii_case("suomi") && !country.eq_ignore_ascii_case("finland") {
-            buyer_lines.push(esc(country));
-            payer_slip_lines.push(esc(country));
+        // A code gets its name in the language of the invoice. Names saved by earlier versions are
+        // printed as they are.
+        let known = find_country(country);
+        let name = match known {
+            Some(c) if c.code == country => c.name(lang),
+            _ => country,
+        };
+        if known.is_none_or(|c| c.code != "FI") {
+            buyer_lines.push(esc(name));
+            payer_slip_lines.push(esc(name));
         }
     }
 
@@ -1202,16 +1222,34 @@ pub fn build_invoice_typst_source(
         InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
     };
 
+    // The VAT rate is not marked when the buyer is liable for the VAT (vero.fi, 5.1.9).
+    let rate_cell = |rate: rust_decimal::Decimal, reverse_charge: bool| {
+        if reverse_charge {
+            "–".to_string()
+        } else {
+            format!("{}{pct_suffix}", esc(&format_inv_number(rate, lang)))
+        }
+    };
+    // When other sales are on the same invoice, the lines tell which ones it concerns.
+    let is_mixed = invoice.has_reverse_charge() && !invoice.lines.iter().all(|l| l.reverse_charge);
+
     for line in &invoice.lines {
+        let mark = if is_mixed && line.reverse_charge {
+            format!(
+                " \\ #text(size: 7.5pt, fill: luma(80))[{}]",
+                reverse_charge_text(lang)
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             doc,
-            "  [{}], [{}], [{}], [{}], [{}{}], [{}], [{}],",
+            "  [{}{mark}], [{}], [{}], [{}], [{}], [{}], [{}],",
             esc(&line.description),
             esc(&format_inv_number(line.quantity, lang)),
             esc(&line.unit),
             esc(&format_localized_eur(line.unit_price_net, lang)),
-            esc(&format_inv_number(line.vat_rate, lang)),
-            pct_suffix,
+            rate_cell(line.vat_rate, line.reverse_charge),
             esc(&sign_amount(line.line_net)),
             esc(&sign_amount(line.line_gross)),
         );
@@ -1220,6 +1258,9 @@ pub fn build_invoice_typst_source(
     doc.push_str(")\n#v(10pt)\n");
 
     let mut notes_parts: Vec<String> = Vec::new();
+    if invoice.has_reverse_charge() {
+        notes_parts.push(format!("*{}*", reverse_charge_text(lang)));
+    }
     if let Some(ref n) = invoice.notes {
         notes_parts.push(format!("*{}* \\ {}", l.notes_heading, esc(n)));
     }
@@ -1234,7 +1275,7 @@ pub fn build_invoice_typst_source(
     }
 
     let breakdown = invoice
-        .vat_breakdown()
+        .vat_breakdown_by(|line| (line.vat_rate.normalize(), line.reverse_charge))
         .map_err(|_| ReportError::ArithmeticOverflow)?;
     let total_label = if is_credit {
         l.total_credit
@@ -1265,14 +1306,17 @@ pub fn build_invoice_typst_source(
         vc_gross = l.vat_col_gross,
     );
 
-    for row in &breakdown {
+    for ((_, reverse_charge), row) in &breakdown {
+        let vat_cell = if *reverse_charge {
+            "–".to_string()
+        } else {
+            esc(&sign_amount(row.vat_amount))
+        };
         let _ = writeln!(
             doc,
-            "      [{}{}], [{}], [{}], [{}],",
-            esc(&format_inv_number(row.vat_rate, lang)),
-            pct_suffix,
+            "      [{}], [{}], [{vat_cell}], [{}],",
+            rate_cell(row.vat_rate, *reverse_charge),
             esc(&sign_amount(row.net_amount)),
-            esc(&sign_amount(row.vat_amount)),
             esc(&sign_amount(row.gross_amount)),
         );
     }

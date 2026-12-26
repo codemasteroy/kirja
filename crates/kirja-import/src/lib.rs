@@ -527,6 +527,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -572,6 +573,7 @@ mod tests {
                 line_net: dec("100.00"),
                 line_vat: dec("25.50"),
                 line_gross: dec("125.50"),
+                reverse_charge: false,
             }],
         };
 

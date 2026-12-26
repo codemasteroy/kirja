@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, normalize_eur, round_eur, DomainError, VatCode, VoucherDraft,
-    VoucherLineDraft,
+    compute_vat_from_net, find_country, normalize_eur, round_eur, AccountType, DomainError,
+    VatCode, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -431,6 +431,123 @@ pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// VAT number formats in the EU by prefix: `9` is a digit, `A` a letter, `X` either, and anything
+/// else stands for itself. Greece uses `EL` and Northern Ireland `XI`.
+const EU_VAT_FORMATS: &[(&str, &[&str])] = &[
+    ("AT", &["U99999999"]),
+    ("BE", &["0999999999", "1999999999"]),
+    ("BG", &["999999999", "9999999999"]),
+    ("CY", &["99999999A"]),
+    ("CZ", &["99999999", "999999999", "9999999999"]),
+    ("DE", &["999999999"]),
+    ("DK", &["99999999"]),
+    ("EE", &["999999999"]),
+    ("EL", &["999999999"]),
+    ("ES", &["A99999999", "99999999A", "A9999999A"]),
+    ("FI", &["99999999"]),
+    ("FR", &["XX999999999"]),
+    ("HR", &["99999999999"]),
+    ("HU", &["99999999"]),
+    (
+        "IE",
+        &["9999999A", "9999999AA", "9A99999A", "9+99999A", "9*99999A"],
+    ),
+    ("IT", &["99999999999"]),
+    ("LT", &["999999999", "999999999999"]),
+    ("LU", &["99999999"]),
+    ("LV", &["99999999999"]),
+    ("MT", &["99999999"]),
+    ("NL", &["999999999B99"]),
+    ("PL", &["9999999999"]),
+    ("PT", &["999999999"]),
+    (
+        "RO",
+        &[
+            "99",
+            "999",
+            "9999",
+            "99999",
+            "999999",
+            "9999999",
+            "99999999",
+            "999999999",
+            "9999999999",
+        ],
+    ),
+    ("SE", &["999999999999"]),
+    ("SI", &["99999999"]),
+    ("SK", &["9999999999"]),
+    ("XI", &["999999999", "999999999999", "GD999", "HA999"]),
+];
+
+/// Normalize a VAT number (*ALV-tunnus*) to capital letters without separators, and check its
+/// format. The Greek ISO code `GR` becomes the VAT prefix `EL`.
+///
+/// Numbers of EU countries and Northern Ireland are checked by country. For others, only the
+/// country code and length are. Nothing is asked from VIES, so the number may still be invalid.
+pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
+    let mut id: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.'))
+        .flat_map(char::to_uppercase)
+        .collect();
+    let shown = || raw.trim().chars().take(30).collect::<String>();
+    if id.starts_with("GR") {
+        id.replace_range(..2, "EL");
+    }
+    let unknown = || DomainError::UnknownVatIdCountry(shown());
+    let (prefix, number) = id.split_at_checked(2).ok_or_else(unknown)?;
+    let matches = |format: &str| {
+        format.len() == number.len()
+            && format.bytes().zip(number.bytes()).all(|(f, c)| match f {
+                b'9' => c.is_ascii_digit(),
+                b'A' => c.is_ascii_uppercase(),
+                b'X' => c.is_ascii_digit() || c.is_ascii_uppercase(),
+                _ => f == c,
+            })
+    };
+    let (valid, expected) = match EU_VAT_FORMATS.iter().find(|(p, _)| *p == prefix) {
+        Some((_, formats)) => {
+            let shown: Vec<String> = match formats {
+                [first, .., last] if prefix == "RO" => {
+                    vec![format!("RO{first}–RO{last}")]
+                }
+                _ => formats.iter().map(|f| format!("{prefix}{f}")).collect(),
+            };
+            (
+                formats.iter().any(|f| matches(f)),
+                format!(
+                    "{} (9 = numero, A = kirjain, X = numero tai kirjain)",
+                    shown.join(" tai ")
+                ),
+            )
+        }
+        None if find_country(prefix).is_some_and(|c| c.code == prefix) => (
+            (2..=15).contains(&number.len()) && number.bytes().all(|c| c.is_ascii_alphanumeric()),
+            format!("{prefix} ja 2–15 numeroa tai kirjainta"),
+        ),
+        None => return Err(unknown()),
+    };
+    if !valid {
+        return Err(DomainError::InvalidVatId {
+            vat_id: shown(),
+            expected,
+        });
+    }
+    Ok(id)
+}
+
+/// Why an invoice with reverse charge lines can't be finalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReverseChargeIssue {
+    NoVatId,
+    /// The number is not from another EU country. Services sold to Northern Ireland (`XI`) are
+    /// treated as sales outside the EU.
+    VatIdNotFromOtherEuCountry,
+    /// The country of the buyer is missing or Finland.
+    BuyerCountry,
 }
 
 /// Auto-detect the Finnish bank display name from a BIC/SWIFT code and/or Finnish IBAN.
@@ -981,6 +1098,9 @@ pub struct ContactInput {
     /// Optional buyer e-invoice operator / intermediator code (*Välittäjätunnus* / BIC) for Finvoice 3.0.
     #[serde(default)]
     pub einvoice_operator: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub vat_id: Option<String>,
 }
 
 /// Saved customer/buyer record stored in the `.kirja` ledger.
@@ -992,6 +1112,7 @@ pub struct Contact {
     pub street_address: Option<String>,
     pub postal_code: Option<String>,
     pub city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub country: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -1001,6 +1122,8 @@ pub struct Contact {
     pub einvoice_address: Option<String>,
     #[serde(default)]
     pub einvoice_operator: Option<String>,
+    #[serde(default)]
+    pub vat_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1041,6 +1164,17 @@ pub struct InvoiceLine {
     pub line_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub line_gross: Decimal,
+    /// The buyer is liable for the VAT. Follows the account while the invoice is a draft, see
+    /// [`is_eu_service_sales_account`], and is stored when the invoice is finalized.
+    #[serde(default)]
+    pub reverse_charge: bool,
+}
+
+/// Whether 0 % sales on this account are services to businesses in other EU countries, for which
+/// the buyer is liable for the VAT. `ALV0` can't tell that, because exports, EU goods sales and
+/// exempt sales use it too, and the code 3300 can be another account in an imported chart.
+pub fn is_eu_service_sales_account(account_type: AccountType, name: &str) -> bool {
+    account_type == AccountType::Revenue && name.to_lowercase().contains("eu-palvelu")
 }
 
 impl InvoiceLineInput {
@@ -1103,9 +1237,13 @@ pub struct InvoiceInput {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub buyer_country: Option<String>,
     pub buyer_email: Option<String>,
     pub issue_date: NaiveDate,
@@ -1353,9 +1491,13 @@ pub struct Invoice {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub buyer_country: Option<String>,
     pub buyer_email: Option<String>,
     pub issue_date: NaiveDate,
@@ -1487,37 +1629,71 @@ impl Invoice {
 
     /// Group invoice line amounts by VAT rate for Finnish statutory *ALV-erittely*.
     pub fn vat_breakdown(&self) -> Result<Vec<InvoiceVatBreakdown>, DomainError> {
-        let mut by_rate: BTreeMap<Decimal, (Decimal, Decimal, Decimal)> = BTreeMap::new();
+        let rows = self.vat_breakdown_by(|line| line.vat_rate.normalize())?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// Like [`Self::vat_breakdown`], but with a row for each value of `key`, in its order. Lines
+    /// with the same key must have the same VAT rate.
+    pub fn vat_breakdown_by<K: Ord>(
+        &self,
+        key: impl Fn(&InvoiceLine) -> K,
+    ) -> Result<Vec<(K, InvoiceVatBreakdown)>, DomainError> {
+        let mut groups: BTreeMap<K, InvoiceVatBreakdown> = BTreeMap::new();
         for line in &self.lines {
-            let rate = line.vat_rate.normalize();
-            let entry =
-                by_rate
-                    .entry(rate)
-                    .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
-            entry.0 = entry
-                .0
-                .checked_add(line.line_net)
-                .ok_or(DomainError::ArithmeticOverflow)?;
-            entry.1 = entry
-                .1
-                .checked_add(line.line_vat)
-                .ok_or(DomainError::ArithmeticOverflow)?;
-            entry.2 = entry
-                .2
-                .checked_add(line.line_gross)
-                .ok_or(DomainError::ArithmeticOverflow)?;
+            let row = groups
+                .entry(key(line))
+                .or_insert_with(|| InvoiceVatBreakdown {
+                    vat_rate: line.vat_rate.normalize(),
+                    net_amount: Decimal::ZERO,
+                    vat_amount: Decimal::ZERO,
+                    gross_amount: Decimal::ZERO,
+                });
+            for (sum, amount) in [
+                (&mut row.net_amount, line.line_net),
+                (&mut row.vat_amount, line.line_vat),
+                (&mut row.gross_amount, line.line_gross),
+            ] {
+                *sum = sum
+                    .checked_add(amount)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
+            }
         }
-        Ok(by_rate
-            .into_iter()
-            .map(
-                |(vat_rate, (net_amount, vat_amount, gross_amount))| InvoiceVatBreakdown {
-                    vat_rate,
-                    net_amount: round_eur(net_amount),
-                    vat_amount: round_eur(vat_amount),
-                    gross_amount: round_eur(gross_amount),
-                },
-            )
-            .collect())
+        for row in groups.values_mut() {
+            row.net_amount = round_eur(row.net_amount);
+            row.vat_amount = round_eur(row.vat_amount);
+            row.gross_amount = round_eur(row.gross_amount);
+        }
+        Ok(groups.into_iter().collect())
+    }
+
+    pub fn has_reverse_charge(&self) -> bool {
+        self.lines.iter().any(|l| l.reverse_charge)
+    }
+
+    /// What reverse charge lines still need before the invoice can be finalized.
+    pub fn reverse_charge_issue(&self) -> Option<ReverseChargeIssue> {
+        if !self.has_reverse_charge() {
+            return None;
+        }
+        let Some(vat_id) = self.buyer_vat_id.as_deref() else {
+            return Some(ReverseChargeIssue::NoVatId);
+        };
+        let other_eu = normalize_vat_id(vat_id).is_ok_and(|id| {
+            !id.starts_with("FI")
+                && !id.starts_with("XI")
+                && EU_VAT_FORMATS.iter().any(|(p, _)| id.starts_with(p))
+        });
+        if !other_eu {
+            return Some(ReverseChargeIssue::VatIdNotFromOtherEuCountry);
+        }
+        match self.buyer_country.as_deref().map(str::trim) {
+            None | Some("") => Some(ReverseChargeIssue::BuyerCountry),
+            Some(c) if find_country(c).is_some_and(|c| c.code == "FI") => {
+                Some(ReverseChargeIssue::BuyerCountry)
+            }
+            Some(_) => None,
+        }
     }
 
     /// Build a balanced double-entry `MY` sales voucher (or reversing credit-note voucher) from this invoice.
@@ -1699,6 +1875,7 @@ impl Invoice {
             contact_id: self.contact_id.clone(),
             buyer_name: self.buyer_name.clone(),
             buyer_business_id: self.buyer_business_id.clone(),
+            buyer_vat_id: self.buyer_vat_id.clone(),
             buyer_address: self.buyer_address.clone(),
             buyer_postal_code: self.buyer_postal_code.clone(),
             buyer_city: self.buyer_city.clone(),
@@ -2336,6 +2513,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
             buyer_business_id: Some("2345678-9".into()),
+            buyer_vat_id: None,
             buyer_address: Some("Esimerkkikatu 1".into()),
             buyer_postal_code: Some("00100".into()),
             buyer_city: Some("Helsinki".into()),
@@ -2381,6 +2559,7 @@ mod tests {
                 line_net: net,
                 line_vat: vat,
                 line_gross: gross,
+                reverse_charge: false,
             }],
         };
 
@@ -2460,6 +2639,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: format!("Asiakas {num}"),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: None,
@@ -2505,6 +2685,7 @@ mod tests {
                     line_net: dec(net),
                     line_vat: dec(vat),
                     line_gross: dec(gross),
+                    reverse_charge: false,
                 }],
             }
         };
@@ -2808,6 +2989,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Test".into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -2854,6 +3036,7 @@ mod tests {
                     line_net: Decimal::MAX,
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
+                    reverse_charge: false,
                 },
                 InvoiceLine {
                     id: "l2".into(),
@@ -2868,6 +3051,7 @@ mod tests {
                     line_net: Decimal::MAX,
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
+                    reverse_charge: false,
                 },
             ],
         };
@@ -2916,5 +3100,65 @@ mod tests {
         large_valid.open_gross = large_valid.total_gross;
         let sum = compute_receivables_summary(&[large_valid.clone(), large_valid], today).unwrap();
         assert_eq!(sum.total_open_gross, dec("1800000000000.00"));
+    }
+
+    #[test]
+    fn vat_id_formats() {
+        for (raw, expected) in [
+            ("se 5566778899-01", "SE556677889901"),
+            ("DE 123 456 789", "DE123456789"),
+            ("ATU12345678", "ATU12345678"),
+            ("BE 0123.456.789", "BE0123456789"),
+            ("nl123456789b01", "NL123456789B01"),
+            ("ESX1234567X", "ESX1234567X"),
+            ("FRXX123456789", "FRXX123456789"),
+            ("IE1234567FA", "IE1234567FA"),
+            ("RO12", "RO12"),
+            ("EL123456789", "EL123456789"),
+            ("GR123456789", "EL123456789"),
+            ("XI123456789", "XI123456789"),
+            ("FI12345678", "FI12345678"),
+            ("CHE-123.456.789 MWST", "CHE123456789MWST"),
+            ("NO123456789MVA", "NO123456789MVA"),
+        ] {
+            assert_eq!(normalize_vat_id(raw).unwrap(), expected, "{raw}");
+        }
+        for raw in [
+            "SE5566778899",
+            "DE12345678",
+            "AT12345678",
+            "ES123456789",
+            "RO1",
+            "RO12345678901",
+            "XI1234",
+            "DE12345678Ä",
+            "NO",
+        ] {
+            assert!(
+                matches!(normalize_vat_id(raw), Err(DomainError::InvalidVatId { .. })),
+                "{raw}"
+            );
+        }
+        for raw in ["", "1234567-8", "XX123456789", "Ä", "ÄÖ123456", "€€€€", "S"] {
+            assert!(
+                matches!(
+                    normalize_vat_id(raw),
+                    Err(DomainError::UnknownVatIdCountry(_))
+                ),
+                "{raw}"
+            );
+        }
+        let long = normalize_vat_id(&"SE9".repeat(100_000)).unwrap_err();
+        assert!(long.to_string().len() < 200);
+        let all: Vec<&str> = crate::COUNTRIES
+            .iter()
+            .filter(|c| c.is_eu())
+            .map(|c| if c.code == "GR" { "EL" } else { c.code })
+            .chain(["XI"])
+            .collect();
+        assert_eq!(all.len(), EU_VAT_FORMATS.len());
+        assert!(all
+            .iter()
+            .all(|p| EU_VAT_FORMATS.iter().any(|(q, _)| p == q)));
     }
 }

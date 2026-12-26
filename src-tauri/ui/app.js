@@ -5754,6 +5754,48 @@ function populateInvoiceContactDropdown() {
   if (cur) sel.value = cur;
 }
 
+/// From `list_countries`: { code, name, is_eu }.
+let countries = [];
+
+/// Finland first, then the other EU countries and the rest.
+async function loadCountries() {
+  try {
+    countries = await invoke("list_countries");
+  } catch {
+    return;
+  }
+  countries.sort((a, b) => a.name.localeCompare(b.name, "fi"));
+  for (const id of ["inv-buyer-country", "ct-country"]) {
+    const sel = $(id);
+    const current = sel.value;
+    sel.innerHTML = '<option value="FI">Suomi</option>';
+    for (const [label, isEu] of [["EU-maat", true], ["Muut maat", false]]) {
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const c of countries) {
+        if (c.is_eu === isEu && c.code !== "FI") group.appendChild(new Option(c.name, c.code));
+      }
+      sel.appendChild(group);
+    }
+    setCountry(sel, current);
+  }
+}
+
+/// Earlier versions saved names instead of codes. An unknown or missing country is shown as it is,
+/// so that it doesn't turn into Finland.
+function setCountry(sel, country) {
+  sel.querySelector("[data-unknown]")?.remove();
+  const text = country || "";
+  const code = countries.find((c) => c.name.toLowerCase() === text.toLowerCase())?.code
+    || (text === "Suomi" ? "FI" : text);
+  if (![...sel.options].some((o) => o.value === code)) {
+    const opt = new Option(text || "— Ei valittu —", text);
+    opt.dataset.unknown = "";
+    sel.prepend(opt);
+  }
+  sel.value = code;
+}
+
 /// Only in a new invoice, until the user changes the delivery date.
 let invDeliveryFollowsIssue = false;
 
@@ -5782,6 +5824,8 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-contact-select").value = existingInvoice.contact_id || "";
     $("inv-buyer-name").value = existingInvoice.buyer_name || "";
     $("inv-buyer-bid").value = existingInvoice.buyer_business_id || "";
+    $("inv-buyer-vat-id").value = existingInvoice.buyer_vat_id || "";
+    setCountry($("inv-buyer-country"), existingInvoice.buyer_country);
     $("inv-buyer-address").value = existingInvoice.buyer_address || "";
     $("inv-buyer-postal").value = existingInvoice.buyer_postal_code || "";
     $("inv-buyer-city").value = existingInvoice.buyer_city || "";
@@ -5823,6 +5867,8 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-contact-select").value = "";
     $("inv-buyer-name").value = "";
     $("inv-buyer-bid").value = "";
+    $("inv-buyer-vat-id").value = "";
+    setCountry($("inv-buyer-country"), "FI");
     $("inv-buyer-address").value = "";
     $("inv-buyer-postal").value = "";
     $("inv-buyer-city").value = "";
@@ -6119,6 +6165,21 @@ function deliveryYearNote(inv) {
     "Tarkista, mille tilikaudelle ja ALV-kaudelle myynti kuuluu.";
 }
 
+/// What to check before an invoice to another EU country is locked.
+function buyerVatNote(inv) {
+  const lines = inv.lines || [];
+  if (lines.some((l) => l.reverse_charge)) {
+    return "Laskulle tulee merkintä käännetystä verovelvollisuudesta. kirja tarkistaa vain ostajan ALV-tunnuksen muodon. " +
+      "Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.";
+  }
+  const prefix = (inv.buyer_vat_id || "").slice(0, 2);
+  const isEu = ["EL", "XI"].includes(prefix) || countries.some((c) => c.is_eu && c.code === prefix);
+  if (prefix === "FI" || !isEu || !lines.some((l) => Number(l.vat_rate) === 0)) return "";
+  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää käännetystä verovelvollisuudesta. " +
+    "Jos myyt palvelua, käytä rivillä EU-palvelumyynnin tiliä. " +
+    "Jos myyt tavaraa yhteisömyyntinä, kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
+}
+
 function openFinalizeInvoiceModal(inv) {
   pendingFinalizeInvoiceId = inv.id;
   const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
@@ -6128,6 +6189,9 @@ function openFinalizeInvoiceModal(inv) {
   const deliveryNote = deliveryYearNote(inv);
   $("fin-inv-delivery-note").textContent = deliveryNote;
   $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
+  const vatNote = buyerVatNote(inv);
+  $("fin-inv-vat-note").textContent = vatNote;
+  $("fin-inv-vat-note").classList.toggle("hidden", !vatNote);
   $("fin-inv-error").classList.add("hidden");
   $("finalize-invoice-dialog").showModal();
 }
@@ -6191,6 +6255,7 @@ function openBillingDialog() {
 function resetContactForm() {
   editingContactId = null;
   $("contact-add-form")?.reset();
+  setCountry($("ct-country"), "FI");
   if ($("ct-form-title")) $("ct-form-title").textContent = "Lisää uusi asiakas";
   if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "+ Tallenna asiakas";
   $("ct-cancel-edit")?.classList.add("hidden");
@@ -6201,6 +6266,8 @@ function startEditingContact(c) {
   editingContactId = c.id;
   $("ct-name").value = c.name || "";
   $("ct-bid").value = c.business_id || "";
+  $("ct-vat-id").value = c.vat_id || "";
+  setCountry($("ct-country"), c.country);
   $("ct-terms").value = Number.isInteger(c.payment_terms_days) ? String(c.payment_terms_days) : "";
   $("ct-street").value = c.street_address || "";
   $("ct-postal").value = c.postal_code || "";
@@ -6340,6 +6407,8 @@ $("inv-contact-select")?.addEventListener("change", () => {
   if (!c) return;
   $("inv-buyer-name").value = c.name || "";
   $("inv-buyer-bid").value = c.business_id || "";
+  $("inv-buyer-vat-id").value = c.vat_id || "";
+  setCountry($("inv-buyer-country"), c.country);
   $("inv-buyer-address").value = c.street_address || "";
   $("inv-buyer-postal").value = c.postal_code || "";
   $("inv-buyer-city").value = c.city || "";
@@ -6419,7 +6488,8 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         buyer_address: $("inv-buyer-address").value.trim() || null,
         buyer_postal_code: $("inv-buyer-postal").value.trim() || null,
         buyer_city: $("inv-buyer-city").value.trim() || null,
-        buyer_country: "Suomi",
+        buyer_vat_id: $("inv-buyer-vat-id").value.trim() || null,
+        buyer_country: $("inv-buyer-country").value || null,
         buyer_email: $("inv-buyer-email").value.trim() || null,
         issue_date: issueIso,
         due_date: dueIso,
@@ -6494,7 +6564,8 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         street_address: $("ct-street").value.trim() || null,
         postal_code: $("ct-postal").value.trim() || null,
         city: $("ct-city").value.trim() || null,
-        country: "Suomi",
+        vat_id: $("ct-vat-id").value.trim() || null,
+        country: $("ct-country").value || null,
         email: $("ct-email").value.trim() || null,
         phone: $("ct-phone")?.value.trim() || null,
         reference_note: $("ct-ref-note")?.value.trim() || null,
@@ -6547,6 +6618,7 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
 // Initialize theme, app version metadata, Finnish date inputs & blank entry rows on load
 applyThemePreference(readSavedTheme(), false);
 loadAppInfo();
+loadCountries();
 initFiDateInputs();
 resetEntryLines();
 initOsFileOpen();

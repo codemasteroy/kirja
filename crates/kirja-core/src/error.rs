@@ -142,6 +142,12 @@ pub enum DomainError {
     #[error("palkkamaksun täsmäytys: {0}")]
     InvalidPayrollMatch(String),
 
+    #[error("ALV-tunnus '{0}' ei ala tunnetulla maatunnuksella. Kirjoita se maatunnuksen kanssa, esim. FI12345678.")]
+    UnknownVatIdCountry(String),
+
+    #[error("ALV-tunnus '{vat_id}' ei ole oikeaa muotoa. Oikea muoto: {expected}.")]
+    InvalidVatId { vat_id: String, expected: String },
+
     #[error("invoice validation failed: {0}")]
     InvalidInvoice(String),
 }

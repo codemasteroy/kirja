@@ -717,10 +717,11 @@ impl McpServer {
                         "properties": {
                             "name": { "type": "string" },
                             "business_id": { "type": "string" },
+                            "vat_id": { "type": "string", "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES." },
                             "street_address": { "type": "string" },
                             "postal_code": { "type": "string" },
                             "city": { "type": "string" },
-                            "country": { "type": "string" },
+                            "country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name; Finland (FI) if omitted from a new contact." },
                             "email": { "type": "string" },
                             "phone": { "type": "string" },
                             "reference_note": { "type": "string" },
@@ -741,10 +742,11 @@ impl McpServer {
                             "contact_id": { "type": "string", "description": "Contact ID (e.g. cust-...)." },
                             "name": { "type": "string" },
                             "business_id": { "type": "string" },
+                            "vat_id": { "type": "string", "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES." },
                             "street_address": { "type": "string" },
                             "postal_code": { "type": "string" },
                             "city": { "type": "string" },
-                            "country": { "type": "string" },
+                            "country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name." },
                             "email": { "type": "string" },
                             "phone": { "type": "string" },
                             "reference_note": { "type": "string" },
@@ -1907,6 +1909,7 @@ impl McpServer {
             payment_terms_days: args.get("payment_terms_days").and_then(Value::as_i64),
             einvoice_address: opt_str(args, "einvoice_address"),
             einvoice_operator: opt_str(args, "einvoice_operator"),
+            vat_id: opt_str(args, "vat_id"),
         };
         let contact = store.create_contact(&input)?;
         Ok(serde_json::to_value(contact)?)
@@ -1948,6 +1951,7 @@ impl McpServer {
             payment_terms_days,
             einvoice_address: opt_field("einvoice_address", existing.einvoice_address),
             einvoice_operator: opt_field("einvoice_operator", existing.einvoice_operator),
+            vat_id: opt_field("vat_id", existing.vat_id),
         };
         let contact = store.update_contact(id, &input)?;
         Ok(serde_json::to_value(contact)?)
@@ -2129,6 +2133,8 @@ impl McpServer {
             buyer_name,
             buyer_business_id: opt_str(args, "buyer_business_id")
                 .or_else(|| contact.as_ref().and_then(|c| c.business_id.clone())),
+            buyer_vat_id: opt_str(args, "buyer_vat_id")
+                .or_else(|| contact.as_ref().and_then(|c| c.vat_id.clone())),
             buyer_address: opt_str(args, "buyer_address")
                 .or_else(|| contact.as_ref().and_then(|c| c.street_address.clone())),
             buyer_postal_code: opt_str(args, "buyer_postal_code")
@@ -2734,10 +2740,11 @@ fn invoice_input_schema() -> Value {
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
             "buyer_business_id": { "type": "string" },
+            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES." },
             "buyer_address": { "type": "string" },
             "buyer_postal_code": { "type": "string" },
             "buyer_city": { "type": "string" },
-            "buyer_country": { "type": "string" },
+            "buyer_country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name." },
             "buyer_email": { "type": "string" },
             "issue_date": { "type": "string", "description": "YYYY-MM-DD (defaults to today)." },
             "due_date": { "type": "string", "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days)." },
@@ -4012,6 +4019,8 @@ mod tests {
             json!({
                 "contact_id": ct_id,
                 "city": "Tampere",
+                "country": "Viro",
+                "vat_id": "EE 123456789",
                 "einvoice_address": "003723456789",
                 "einvoice_operator": "003721291126"
             }),
@@ -4022,6 +4031,25 @@ mod tests {
         );
         assert_eq!(updated_ct["structuredContent"]["name"], "Verkkolasku Oy");
         assert_eq!(updated_ct["structuredContent"]["city"], "Tampere");
+        assert_eq!(updated_ct["structuredContent"]["country"], "EE");
+        assert_eq!(updated_ct["structuredContent"]["vat_id"], "EE123456789");
+        let eu_draft = call_tool(
+            &mut commit_server,
+            90,
+            "create_invoice_draft",
+            json!({
+                "contact_id": ct_id,
+                "issue_date": "2026-05-20",
+                "lines": [{
+                    "description": "Konsultointi", "unit_price_net": "100.00",
+                    "vat_code": "ALV0", "account_code": "3300"
+                }]
+            }),
+        );
+        let eu_invoice = &eu_draft["structuredContent"]["invoice"];
+        assert_eq!(eu_invoice["buyer_vat_id"], "EE123456789", "{eu_draft}");
+        assert_eq!(eu_invoice["buyer_country"], "EE");
+        assert_eq!(eu_invoice["lines"][0]["reverse_charge"], true);
         assert_eq!(
             updated_ct["structuredContent"]["einvoice_address"],
             "003723456789"

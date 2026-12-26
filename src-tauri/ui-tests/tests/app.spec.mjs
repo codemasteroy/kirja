@@ -1473,6 +1473,98 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
   }
 });
 
+test("the buyer's country and VAT number are kept on customers and invoices", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const line = { description: "Työ", quantity: "1", unit_price_net: "10.00", vat_rate: "0", account_code: "3300" };
+    const base = {
+      buyer_name: "Kund AB", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15", kind: "invoice",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "10.00", status: "draft",
+    };
+    const s = window.__kirjaTest.snapshot;
+    s.contacts = [
+      { id: "c-1", name: "Kund AB", country: "SE", vat_id: "SE556677889901" },
+      { id: "c-2", name: "Vanha Oy", country: "Suomi" },
+      { id: "c-3", name: "Muu Ltd", country: "Atlantis" },
+    ];
+    s.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, buyer_country: "Ruotsi", buyer_vat_id: "SE556677889901", lines: [{ ...line, reverse_charge: true }] },
+      { ...base, id: "inv-2", invoice_number: 1002, buyer_country: null, buyer_vat_id: "SE556677889901", lines: [{ ...line, account_code: "3100" }] },
+      { ...base, id: "inv-1", invoice_number: 1001, buyer_country: "FI", lines: [line] },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const country = page.locator("#inv-buyer-country");
+  const vatId = page.locator("#inv-buyer-vat-id");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req;
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  await expect(country).toHaveValue("FI");
+  await expect(country.locator("optgroup").first().locator("option")).toHaveText(["Itävalta", "Ruotsi"]);
+  for (const [contact, code, vat] of [["c-1", "SE", "SE556677889901"], ["c-3", "Atlantis", ""], ["c-2", "FI", ""]]) {
+    await page.locator("#inv-contact-select").selectOption(contact);
+    await expect(country).toHaveValue(code);
+    await expect(vatId).toHaveValue(vat);
+  }
+  await country.selectOption("NO");
+  await vatId.fill("NO123456789MVA");
+  await page.locator(".inv-l-desc").fill("Työ");
+  expect(await saved(1)).toMatchObject({ buyer_country: "NO", buyer_vat_id: "NO123456789MVA" });
+
+  // A missing country is shown as missing and doesn't become Finland.
+  const rows = page.locator("#inv-list-body tr");
+  for (const [row, value] of [[0, "SE"], [1, null], [2, "FI"]]) {
+    await rows.nth(row).locator(".inv-act-edit").click();
+    expect((await saved(row + 2)).buyer_country).toBe(value);
+  }
+
+  const note = page.locator("#fin-inv-vat-note");
+  for (const text of ["VIES-palvelussa", "ilman merkintää", null]) {
+    const row = ["VIES-palvelussa", "ilman merkintää", null].indexOf(text);
+    await rows.nth(row).locator(".inv-act-finalize").click();
+    if (text) await expect(note).toContainText(text);
+    else await expect(note).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+
+  await page.locator("#btn-open-contacts").click();
+  const contacts = page.locator("#contacts-list-body tr");
+  await contacts.nth(2).locator(".ct-edit-btn").click();
+  await expect(page.locator("#ct-country")).toHaveValue("Atlantis");
+  await page.locator("#ct-cancel-edit").click();
+  await expect(page.locator("#ct-country")).toHaveValue("FI");
+  await contacts.nth(0).locator(".ct-edit-btn").click();
+  await page.locator("#ct-submit-btn").click();
+  await expect.poll(async () => (await app.calls("save_contact")).length).toBe(1);
+  expect((await app.calls("save_contact"))[0].args.input).toMatchObject({ country: "SE", vat_id: "SE556677889901" });
+});
+
+for (const width of [1280, 960]) {
+  test(`the invoice and customer forms fit in ${width} px`, async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.setViewportSize({ width, height: 800 });
+    await page.keyboard.press("F9");
+    await page.locator("#btn-new-invoice").click();
+    const overflow = (form) => page.locator(form).evaluate((el) => {
+      const right = el.getBoundingClientRect().right;
+      return [...el.querySelectorAll(".form-row input, .form-row select")]
+        .filter((f) => f.getBoundingClientRect().right > right || f.getBoundingClientRect().width < 60)
+        .map((f) => f.id);
+    });
+    expect(await overflow("#invoice-editor-card")).toEqual([]);
+    await page.locator("#btn-open-contacts").click();
+    expect(await overflow("#contact-add-form")).toEqual([]);
+  });
+}
+
 test("a partly credited invoice shows and pays what is open", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

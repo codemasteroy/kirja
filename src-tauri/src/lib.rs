@@ -3114,6 +3114,7 @@ pub struct SaveInvoiceDraftRequest {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
@@ -3166,6 +3167,26 @@ pub struct PreviewPaymentCodesResponse {
     pub epc_qr_payload: Option<String>,
     pub epc_qr_svg: Option<String>,
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CountryDto {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub is_eu: bool,
+}
+
+/// Countries for the customer and invoice forms, with their Finnish names.
+#[tauri::command]
+fn list_countries() -> Vec<CountryDto> {
+    kirja_core::COUNTRIES
+        .iter()
+        .map(|c| CountryDto {
+            code: c.code,
+            name: c.name_fi,
+            is_eu: c.is_eu(),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -3272,6 +3293,7 @@ fn save_invoice_draft(
         contact_id: req.contact_id,
         buyer_name: req.buyer_name,
         buyer_business_id: req.buyer_business_id,
+        buyer_vat_id: req.buyer_vat_id,
         buyer_address: req.buyer_address,
         buyer_postal_code: req.buyer_postal_code,
         buyer_city: req.buyer_city,
@@ -3569,6 +3591,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         pick_directory,
         ask_confirm,
         get_app_info,
+        list_countries,
         check_for_update,
         open_download_page,
         set_window_theme,

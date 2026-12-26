@@ -910,6 +910,7 @@
             "type": "string"
           },
           "country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name; Finland (FI) if omitted from a new contact.",
             "type": "string"
           },
           "einvoice_address": {
@@ -940,6 +941,10 @@
           },
           "street_address": {
             "type": "string"
+          },
+          "vat_id": {
+            "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES.",
+            "type": "string"
           }
         },
         "required": [
@@ -965,6 +970,7 @@
             "type": "string"
           },
           "country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name.",
             "type": "string"
           },
           "einvoice_address": {
@@ -993,6 +999,10 @@
           },
           "street_address": {
             "type": "string"
+          },
+          "vat_id": {
+            "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES.",
+            "type": "string"
           }
         },
         "required": [
@@ -1017,6 +1027,7 @@
             "type": "string"
           },
           "buyer_country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name.",
             "type": "string"
           },
           "buyer_email": {
@@ -1027,6 +1038,10 @@
             "type": "string"
           },
           "buyer_postal_code": {
+            "type": "string"
+          },
+          "buyer_vat_id": {
+            "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES.",
             "type": "string"
           },
           "contact_id": {

@@ -487,6 +487,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: "Asiakas & Kumppanit Oy".into(),
                 buyer_business_id: Some("1234567-8".into()),
+                buyer_vat_id: None,
                 buyer_address: Some("Keskuskatu 5".into()),
                 buyer_postal_code: Some("33100".into()),
                 buyer_city: Some("Tampere".into()),
@@ -545,6 +546,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: "Nordic Client AB".into(),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: Some("Stockholm".into()),
@@ -601,6 +603,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: "Kemiö Ab".into(),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: Some("Pedersåvägen 144".into()),
                 buyer_postal_code: Some("25700".into()),
                 buyer_city: Some("Kimito".into()),
@@ -730,6 +733,133 @@ mod tests {
     }
 
     #[test]
+    fn reverse_charge_and_buyer_country_on_pdf_and_finvoice() {
+        use kirja_core::{
+            InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, ReferenceFormat,
+        };
+        let (mut store, fy_id) = seeded_ledger();
+        let org = store.organization().unwrap();
+        let line = |account: &str, net: &str| InvoiceLineInput {
+            description: "Työ".into(),
+            quantity: dec("1"),
+            unit: "kpl".into(),
+            unit_price_net: dec(net),
+            vat_code: Some("ALV0".into()),
+            vat_rate: dec("0"),
+            account_code: account.into(),
+        };
+        let mut input = InvoiceInput {
+            fiscal_year_id: fy_id,
+            invoice_number: None,
+            kind: InvoiceKind::Invoice,
+            language: InvoiceLanguage::Fi,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Kunde GmbH".into(),
+            buyer_business_id: Some("12345678".into()),
+            buyer_vat_id: Some("DE123456789".into()),
+            buyer_address: Some("Hauptstr. 1".into()),
+            buyer_postal_code: Some("10115".into()),
+            buyer_city: Some("Berlin".into()),
+            buyer_country: Some("Saksa".into()),
+            buyer_email: None,
+            issue_date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(2026, 5, 15).unwrap(),
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            lines: vec![line("3300", "500.00")],
+        };
+        let inv = store.create_invoice(&input).unwrap();
+        for (language, text, vat_id, country) in [
+            (
+                InvoiceLanguage::Fi,
+                "Käännetty verovelvollisuus",
+                "ALV-tunnus",
+                "Saksa",
+            ),
+            (InvoiceLanguage::En, "Reverse charge", "VAT ID", "Germany"),
+            (
+                InvoiceLanguage::Sv,
+                "Omvänd betalningsskyldighet",
+                "Momsnummer",
+                "Tyskland",
+            ),
+        ] {
+            input.language = language;
+            let inv = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            assert_eq!(src.matches(text).count(), 1, "{language:?}");
+            assert!(src.contains(&format!("{vat_id}: DE123456789")));
+            assert!(src.contains(country));
+            // Neither the rate nor the amount of VAT is marked.
+            assert!(src.contains("[–], [500"), "{language:?}");
+            assert!(!src.contains("[0 %]") && !src.contains("[0%]"));
+            assert!(generate_invoice_pdf(&store, &inv.id)
+                .unwrap()
+                .starts_with(b"%PDF-"));
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            assert!(xml.contains(&format!("<VatFreeText>{text}</VatFreeText>")));
+            assert!(xml.contains(&format!("<InvoiceFreeText>{text}</InvoiceFreeText>")));
+        }
+        let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+        assert!(xml.contains(
+            "</BuyerOrganisationName>\n    <BuyerOrganisationTaxCode>DE123456789</BuyerOrganisationTaxCode>\n    <BuyerPostalAddressDetails>"
+        ));
+        assert!(
+            xml.contains("<CountryCode>DE</CountryCode>\n      <CountryName>Saksa</CountryName>")
+        );
+        assert!(xml.contains("<VatCode>AE</VatCode>"));
+        assert!(xml.contains("<RowVatCode>AE</RowVatCode>"));
+        // A German number of 8 digits is not the e-invoice address of a Finnish company.
+        assert!(!xml.contains("003712345678"));
+
+        // Other 0 % sales on the same invoice are separate, and the lines tell which is which.
+        input.lines.push(line("3100", "70.00"));
+        let mixed = store.update_invoice(&inv.id, &input).unwrap();
+        let src = build_invoice_typst_source(&org, &mixed).unwrap();
+        assert_eq!(src.matches("Omvänd betalningsskyldighet").count(), 2);
+        assert!(src.contains("[0 %], [70"));
+        assert!(generate_invoice_pdf(&store, &inv.id)
+            .unwrap()
+            .starts_with(b"%PDF-"));
+        let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+        assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 2);
+        assert!(xml.contains(">70,00</VatBaseAmount>"));
+        assert!(xml.contains("<VatCode>Z</VatCode>"));
+
+        // No other country becomes Finland.
+        input.lines.truncate(1);
+        for (country, vat_id, code, name) in [
+            (Some("Itävalta"), None, Some("AT"), Some("Itävalta")),
+            (Some("Atlantis & Co"), None, None, Some("Atlantis &amp; Co")),
+            (None, Some("DE123456789"), None, None),
+            (None, None, Some("FI"), Some("Suomi")),
+        ] {
+            input.buyer_country = country.map(Into::into);
+            input.buyer_vat_id = vat_id.map(Into::into);
+            store.update_invoice(&inv.id, &input).unwrap();
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            let buyer = &xml[xml.find("<BuyerPostalAddressDetails>").unwrap()
+                ..xml.find("</BuyerPostalAddressDetails>").unwrap()];
+            let element = |tag: &str| {
+                buyer
+                    .split_once(&format!("<{tag}>"))
+                    .and_then(|(_, rest)| rest.split_once('<'))
+                    .map(|(value, _)| value)
+            };
+            assert_eq!(element("CountryCode"), code, "{country:?}");
+            assert_eq!(element("CountryName"), name, "{country:?}");
+        }
+    }
+
+    #[test]
     fn booked_invoice_credit_note_cancels_invoice_vat() {
         use kirja_core::{
             InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
@@ -758,6 +888,7 @@ mod tests {
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: None,

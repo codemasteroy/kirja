@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -6,17 +6,17 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
-    find_possible_duplicates, format_iban, generate_invoice_reference, is_full_reversal,
-    lines_reverse, normalize_eur, normalize_finnish_iban, normalize_reference, round_eur,
-    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess,
-    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
-    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment,
-    InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch,
-    PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType,
-    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind,
-    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
-    MAX_RECEIPT_BYTES,
+    find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
+    is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_eur,
+    normalize_finnish_iban, normalize_reference, normalize_vat_id, round_eur, validate_account,
+    Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess, DomainError,
+    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
+    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
+    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -29,8 +29,8 @@ use uuid::Uuid;
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
     harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
-    INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS, INVOICE_V4_TRIGGER_DEFS,
-    KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS, INVOICE_V13_TRIGGER_DEF,
+    INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
@@ -3439,16 +3439,20 @@ impl LedgerStore {
             });
         }
 
-        if schema_version >= 12 {
-            for &(name, expected_sql) in INVOICE_V12_TRIGGER_DEFS {
-                if existing_triggers.get(name).is_none_or(|sql| {
+        let since_v12 = INVOICE_V12_TRIGGER_DEFS
+            .iter()
+            .map(|def| (12, def))
+            .chain([(13, &INVOICE_V13_TRIGGER_DEF)]);
+        for (since, &(name, expected_sql)) in since_v12.clone() {
+            if schema_version >= since
+                && existing_triggers.get(name).is_none_or(|sql| {
                     normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
-                }) {
-                    issues.push(IntegrityIssue {
-                        check: "invoice_triggers".into(),
-                        message: format!("SQLite trigger '{name}' is missing or has been modified"),
-                    });
-                }
+                })
+            {
+                issues.push(IntegrityIssue {
+                    check: "invoice_triggers".into(),
+                    message: format!("SQLite trigger '{name}' is missing or has been modified"),
+                });
             }
         }
 
@@ -3464,9 +3468,7 @@ impl LedgerStore {
                         .any(|&(n, _)| n == name.as_str())
                     && name.as_str() != guard
                     && name.as_str() != inv_v11_guard
-                    && !INVOICE_V12_TRIGGER_DEFS
-                        .iter()
-                        .any(|&(n, _)| n == name.as_str())
+                    && !since_v12.clone().any(|(_, &(n, _))| n == name.as_str())
                     && !is_canonical_trigger(name, sql)
             })
             .map(|(name, _)| name)
@@ -3796,21 +3798,11 @@ impl LedgerStore {
         if !self.has_table("contacts")? {
             return Ok(Vec::new());
         }
-        let has_v6 = self.has_column("contacts", "einvoice_address")?;
-        let sql = if has_v6 {
-            "SELECT id, name, business_id, street_address, postal_code, city, country,
-                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
-                    einvoice_address, einvoice_operator
-             FROM contacts
-             ORDER BY name COLLATE NOCASE ASC"
-        } else {
-            "SELECT id, name, business_id, street_address, postal_code, city, country,
-                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
-                    NULL, NULL
-             FROM contacts
-             ORDER BY name COLLATE NOCASE ASC"
-        };
-        let mut stmt = self.conn.prepare(sql)?;
+        let sql = format!(
+            "{} ORDER BY name COLLATE NOCASE ASC",
+            self.select_contacts()?
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt
             .query_map([], map_contact_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -3821,23 +3813,32 @@ impl LedgerStore {
         Ok(out)
     }
 
+    /// Columns that an older ledger opened read-only doesn't have are `NULL`.
+    fn select_contacts(&self) -> Result<String, StorageError> {
+        let einvoice = if self.has_column("contacts", "einvoice_address")? {
+            "einvoice_address, einvoice_operator"
+        } else {
+            "NULL, NULL"
+        };
+        let vat_id = if self.has_column("contacts", "vat_id")? {
+            "vat_id"
+        } else {
+            "NULL"
+        };
+        Ok(format!(
+            "SELECT id, name, business_id, street_address, postal_code, city, country,
+                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
+                    {einvoice}, {vat_id}
+             FROM contacts"
+        ))
+    }
+
     /// Fetch a single saved contact by ID.
     pub fn get_contact(&self, id: &str) -> Result<Contact, StorageError> {
-        let has_v6 = self.has_column("contacts", "einvoice_address")?;
-        let sql = if has_v6 {
-            "SELECT id, name, business_id, street_address, postal_code, city, country,
-                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
-                    einvoice_address, einvoice_operator
-             FROM contacts WHERE id = ?1"
-        } else {
-            "SELECT id, name, business_id, street_address, postal_code, city, country,
-                    email, phone, reference_note, payment_terms_days, created_at, updated_at,
-                    NULL, NULL
-             FROM contacts WHERE id = ?1"
-        };
+        let sql = format!("{} WHERE id = ?1", self.select_contacts()?);
         let row = self
             .conn
-            .query_row(sql, [id], map_contact_row)
+            .query_row(&sql, [id], map_contact_row)
             .optional()?
             .ok_or_else(|| StorageError::NotFound(format!("contact '{id}'")))?;
         row
@@ -3859,13 +3860,14 @@ impl LedgerStore {
         }
         let id = format!("cust-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        let country = clean_opt(input.country.as_deref()).unwrap_or_else(|| "Suomi".into());
+        let country = clean_country(input.country.as_deref()).unwrap_or_else(|| "FI".into());
+        let vat_id = clean_vat_id(input.vat_id.as_deref())?;
         self.conn.execute(
             "INSERT INTO contacts (
                 id, name, business_id, street_address, postal_code, city, country,
                 email, phone, reference_note, payment_terms_days, einvoice_address,
-                einvoice_operator, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                einvoice_operator, vat_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 id,
                 name,
@@ -3880,6 +3882,7 @@ impl LedgerStore {
                 input.payment_terms_days,
                 clean_opt(input.einvoice_address.as_deref()),
                 clean_opt(input.einvoice_operator.as_deref()).map(|s| s.to_ascii_uppercase()),
+                vat_id,
                 now,
                 now,
             ],
@@ -3907,14 +3910,15 @@ impl LedgerStore {
             }
         }
         let now = Utc::now().to_rfc3339();
-        let country = clean_opt(input.country.as_deref()).unwrap_or_else(|| "Suomi".into());
+        let country = clean_country(input.country.as_deref()).unwrap_or_else(|| "FI".into());
+        let vat_id = clean_vat_id(input.vat_id.as_deref())?;
         self.conn.execute(
             "UPDATE contacts SET
                 name = ?1, business_id = ?2, street_address = ?3, postal_code = ?4,
                 city = ?5, country = ?6, email = ?7, phone = ?8, reference_note = ?9,
                 payment_terms_days = ?10, einvoice_address = ?11, einvoice_operator = ?12,
-                updated_at = ?13
-             WHERE id = ?14",
+                vat_id = ?13, updated_at = ?14
+             WHERE id = ?15",
             params![
                 name,
                 clean_opt(input.business_id.as_deref()),
@@ -3928,6 +3932,7 @@ impl LedgerStore {
                 input.payment_terms_days,
                 clean_opt(input.einvoice_address.as_deref()),
                 clean_opt(input.einvoice_operator.as_deref()).map(|s| s.to_ascii_uppercase()),
+                vat_id,
                 now,
                 id,
             ],
@@ -4235,6 +4240,8 @@ impl LedgerStore {
                 line_net,
                 line_vat,
                 line_gross,
+                // Set from the account when the draft is read.
+                reverse_charge: false,
             });
         }
 
@@ -4264,6 +4271,7 @@ impl LedgerStore {
 
         Ok(PreparedInvoice {
             buyer_name: buyer_name.to_string(),
+            buyer_vat_id: clean_vat_id(input.buyer_vat_id.as_deref())?,
             receivable_account_code: rec_code.to_string(),
             reference_number,
             virtual_barcode,
@@ -4309,11 +4317,11 @@ impl LedgerStore {
                 payment_terms_days, late_interest_pct, our_reference, your_reference,
                 reference_format, reference_number, virtual_barcode, receivable_account_code,
                 notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                total_gross, issued_at, paid_at, created_at, updated_at
+                total_gross, issued_at, paid_at, created_at, updated_at, buyer_vat_id
              ) VALUES (
                 ?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, NULL, NULL, NULL, ?27, ?28, ?29,
-                NULL, NULL, ?30, ?31
+                NULL, NULL, ?30, ?31, ?32
              )",
             params![
                 id,
@@ -4328,7 +4336,7 @@ impl LedgerStore {
                 clean_opt(input.buyer_address.as_deref()),
                 clean_opt(input.buyer_postal_code.as_deref()),
                 clean_opt(input.buyer_city.as_deref()),
-                clean_opt(input.buyer_country.as_deref()),
+                clean_country(input.buyer_country.as_deref()),
                 clean_opt(input.buyer_email.as_deref()),
                 input.issue_date.format("%Y-%m-%d").to_string(),
                 input.due_date.format("%Y-%m-%d").to_string(),
@@ -4349,6 +4357,7 @@ impl LedgerStore {
                 format!("{:.2}", prep.total_gross),
                 now,
                 now,
+                prep.buyer_vat_id,
             ],
         )?;
 
@@ -4425,8 +4434,9 @@ impl LedgerStore {
                 payment_terms_days = ?17, late_interest_pct = ?18, our_reference = ?19,
                 your_reference = ?20, reference_format = ?21, reference_number = ?22,
                 virtual_barcode = ?23, receivable_account_code = ?24, notes = ?25,
-                subtotal_net = ?26, total_vat = ?27, total_gross = ?28, updated_at = ?29
-             WHERE id = ?30",
+                subtotal_net = ?26, total_vat = ?27, total_gross = ?28, updated_at = ?29,
+                buyer_vat_id = ?30
+             WHERE id = ?31",
             params![
                 input.fiscal_year_id,
                 invoice_number,
@@ -4439,7 +4449,7 @@ impl LedgerStore {
                 clean_opt(input.buyer_address.as_deref()),
                 clean_opt(input.buyer_postal_code.as_deref()),
                 clean_opt(input.buyer_city.as_deref()),
-                clean_opt(input.buyer_country.as_deref()),
+                clean_country(input.buyer_country.as_deref()),
                 clean_opt(input.buyer_email.as_deref()),
                 input.issue_date.format("%Y-%m-%d").to_string(),
                 input.due_date.format("%Y-%m-%d").to_string(),
@@ -4459,6 +4469,7 @@ impl LedgerStore {
                 format!("{:.2}", prep.total_vat),
                 format!("{:.2}", prep.total_gross),
                 now,
+                prep.buyer_vat_id,
                 id,
             ],
         )?;
@@ -4537,6 +4548,9 @@ impl LedgerStore {
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
+        if let Some(issue) = inv.reverse_charge_issue() {
+            return Err(StorageError::ReverseCharge(issue));
+        }
 
         let pdf_filename = inv.pdf_filename();
         if let Some(bytes) = pdf_bytes {
@@ -4605,6 +4619,13 @@ impl LedgerStore {
         // Another credit note of the same invoice changes the lines without touching the draft.
         if current.updated_at != inv.updated_at || current.lines != inv.lines {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
+        }
+        // From here on the mark no longer follows the account.
+        for line in inv.lines.iter().filter(|l| l.reverse_charge) {
+            tx.execute(
+                "UPDATE invoice_lines SET reverse_charge = 1 WHERE id = ?1",
+                [&line.id],
+            )?;
         }
         if inv.kind == InvoiceKind::CreditNote {
             check_credit_limit(&tx, &inv)?;
@@ -4994,6 +5015,22 @@ impl LedgerStore {
             .into());
         }
         let mut input = orig.build_credit_note_input(issue_date, notes);
+        // An invoice finalized before version 0.17 has no VAT number and may have the wrong
+        // country, but the credit note needs them.
+        if input.buyer_vat_id.is_none() && !orig.has_reverse_charge() {
+            let eu_service_accounts = eu_service_sales_accounts(&self.conn)?;
+            let contact = input.contact_id.as_deref().map(|id| self.get_contact(id));
+            if let Some(Ok(contact)) = contact {
+                let needed = input
+                    .lines
+                    .iter()
+                    .any(|l| l.vat_rate.is_zero() && eu_service_accounts.contains(&l.account_code));
+                if needed && contact.vat_id.is_some() {
+                    input.buyer_vat_id = contact.vat_id;
+                    input.buyer_country = Some(contact.country);
+                }
+            }
+        }
         // An invoice of an earlier year is credited in the year of the credit note, or the credit
         // note could not be booked.
         input.fiscal_year_id = self.fiscal_year_on(issue_date, &orig.fiscal_year_id)?;
@@ -5055,6 +5092,11 @@ fn query_invoices(
     } else {
         "'fi' AS language"
     };
+    let vat_col = if has_column(conn, "invoices", "buyer_vat_id")? {
+        "buyer_vat_id"
+    } else {
+        "NULL AS buyer_vat_id"
+    };
     let headers = conn
         .prepare(&format!(
             "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
@@ -5063,19 +5105,47 @@ fn query_invoices(
                     payment_terms_days, late_interest_pct, our_reference, your_reference,
                     reference_format, reference_number, virtual_barcode, receivable_account_code,
                     notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col},
+                    {vat_col}
              FROM invoices WHERE {filter}"
         ))?
         .query_map(params, map_invoice_header_row)?
         .collect::<Result<Vec<_>, _>>()?;
+    let mark_col = if has_column(conn, "invoice_lines", "reverse_charge")? {
+        "reverse_charge"
+    } else {
+        "0"
+    };
+    let eu_service_accounts = eu_service_sales_accounts(conn)?;
     headers
         .into_iter()
         .map(|header| {
             let mut inv = header?;
-            inv.lines = load_invoice_lines(conn, &inv.id)?;
+            inv.lines = load_invoice_lines(conn, &inv.id, mark_col)?;
+            if inv.status == InvoiceStatus::Draft {
+                for line in &mut inv.lines {
+                    line.reverse_charge =
+                        line.vat_rate.is_zero() && eu_service_accounts.contains(&line.account_code);
+                }
+            }
             Ok(inv)
         })
         .collect()
+}
+
+/// Codes of the accounts for which [`is_eu_service_sales_account`] is true.
+fn eu_service_sales_accounts(conn: &Connection) -> Result<HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare("SELECT code, name FROM accounts WHERE account_type = ?1")?;
+    let accounts = stmt
+        .query_map([AccountType::Revenue.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(accounts
+        .into_iter()
+        .filter(|(_, name)| is_eu_service_sales_account(AccountType::Revenue, name))
+        .map(|(code, _)| code)
+        .collect())
 }
 
 const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
@@ -5321,14 +5391,15 @@ fn ensure_open(inv: &Invoice) -> Result<(), StorageError> {
 fn load_invoice_lines(
     conn: &Connection,
     invoice_id: &str,
+    mark_col: &'static str,
 ) -> Result<Vec<InvoiceLine>, StorageError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, line_no, description, quantity, unit, unit_price_net,
-                vat_code, vat_rate, account_code, line_net, line_vat, line_gross
+                vat_code, vat_rate, account_code, line_net, line_vat, line_gross, {mark_col}
          FROM invoice_lines
          WHERE invoice_id = ?1
-         ORDER BY line_no ASC",
-    )?;
+         ORDER BY line_no ASC"
+    ))?;
     let rows = stmt
         .query_map([invoice_id], |r| {
             Ok((
@@ -5344,6 +5415,7 @@ fn load_invoice_lines(
                 r.get::<_, String>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, String>(11)?,
+                r.get::<_, bool>(12)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -5362,6 +5434,7 @@ fn load_invoice_lines(
         net_s,
         vat_s,
         gross_s,
+        reverse_charge,
     ) in rows
     {
         lines.push(InvoiceLine {
@@ -5377,6 +5450,7 @@ fn load_invoice_lines(
             line_net: parse_dec_col(&net_s, "line_net")?,
             line_vat: parse_dec_col(&vat_s, "line_vat")?,
             line_gross: parse_dec_col(&gross_s, "line_gross")?,
+            reverse_charge,
         });
     }
     Ok(lines)
@@ -5421,6 +5495,7 @@ fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), St
 
 struct PreparedInvoice {
     buyer_name: String,
+    buyer_vat_id: Option<String>,
     receivable_account_code: String,
     reference_number: String,
     virtual_barcode: Option<String>,
@@ -5434,6 +5509,21 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
     s.map(str::trim)
         .filter(|t| !t.is_empty())
         .map(ToString::to_string)
+}
+
+/// The ISO code of a known country. Another text is kept as it is.
+fn clean_country(s: Option<&str>) -> Option<String> {
+    clean_opt(s).map(|text| match find_country(&text) {
+        Some(country) => country.code.to_string(),
+        None => text,
+    })
+}
+
+fn clean_vat_id(s: Option<&str>) -> Result<Option<String>, StorageError> {
+    clean_opt(s)
+        .map(|raw| normalize_vat_id(&raw))
+        .transpose()
+        .map_err(StorageError::BuyerVatId)
 }
 
 pub(crate) fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
@@ -5458,6 +5548,7 @@ fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, 
     let updated_s: String = row.get(12)?;
     let einvoice_address: Option<String> = row.get(13)?;
     let einvoice_operator: Option<String> = row.get(14)?;
+    let vat_id: Option<String> = row.get(15)?;
     Ok((|| {
         Ok(Contact {
             id,
@@ -5473,6 +5564,7 @@ fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact, 
             payment_terms_days,
             einvoice_address,
             einvoice_operator,
+            vat_id,
             created_at: parse_dt(&created_s)?,
             updated_at: parse_dt(&updated_s)?,
         })
@@ -5520,6 +5612,7 @@ fn map_invoice_header_row(
     let updated_s: String = row.get(35)?;
     let payment_voucher_id: Option<String> = row.get(36)?;
     let language_s: String = row.get(37)?;
+    let buyer_vat_id: Option<String> = row.get(38)?;
 
     Ok((|| {
         let status = InvoiceStatus::parse(&status_s).ok_or_else(|| {
@@ -5545,6 +5638,7 @@ fn map_invoice_header_row(
             contact_id,
             buyer_name,
             buyer_business_id,
+            buyer_vat_id,
             buyer_address,
             buyer_postal_code,
             buyer_city,
@@ -6135,6 +6229,7 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
+        .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
     {
         match present.get(name) {
             None => {
