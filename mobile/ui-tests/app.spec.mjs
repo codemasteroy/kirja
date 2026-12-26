@@ -337,12 +337,43 @@ const release = (page) => page.evaluate(async () => {
 test("a slow description holds back neither the total nor saving", async ({ page }) => {
   await open(page);
   await addSlowlyDescribed(page);
+  await expect(page.locator("#reading-status")).toHaveText("Ehdotetaan selitettä…");
   await page.getByRole("button", { name: "Tallenna paketti" }).click();
   await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
+  await expect(page.locator("#reading-status")).toBeHidden();
   await release(page);
   // It must not land in the next purchase.
   await page.getByRole("button", { name: "Uusi kuitti" }).click();
   await expect(page.getByLabel("Selite")).toHaveValue("");
+});
+
+test("reading status shows OCR and description progress and clears on user input or completion", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    window.reading = { amount: "13,50", description: "Neste" };
+    window.backend.hold = {
+      read_draft_receipt: new Promise((r) => { window.releaseOcr = r; }),
+      suggest_description: new Promise((r) => { window.releaseDesc = r; }),
+    };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect(page.locator("#reading-status")).toHaveText("Luetaan kuittia…");
+
+  await page.evaluate(() => window.releaseOcr());
+  await expect(page.getByLabel("Summa, €")).toHaveValue("13,50");
+  await expect(page.locator("#reading-status")).toHaveText("Ehdotetaan selitettä…");
+
+  await page.evaluate(() => window.releaseDesc());
+  await expect(page.getByLabel("Selite")).toHaveValue("Neste");
+  await expect(page.locator("#reading-status")).toBeHidden();
+
+  // Typing a description hides the description-suggestion indicator immediately.
+  await page.getByLabel("Selite").fill("");
+  await addSlowlyDescribed(page);
+  await expect(page.locator("#reading-status")).toHaveText("Ehdotetaan selitettä…");
+  await page.getByLabel("Selite").fill("Oma");
+  await expect(page.locator("#reading-status")).toBeHidden();
+  await release(page);
 });
 
 test("a late description is dropped if its photo was removed or one was typed", async ({ page }) => {

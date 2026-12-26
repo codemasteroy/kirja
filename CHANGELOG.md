@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.5] - 2026-12-26
+
+### Fixed
+- **Android On-Device `Selite` Suggestions (AICore Provisioning):** Updated `DescriptionSuggester.kt` in Kirja Kuitti so that when Android AICore reports `FeatureStatus.DOWNLOADABLE`, the app asks the system AICore service over IPC to provision the Prompt API feature (waiting briefly for quick adapter activation or letting larger downloads finish in the background) and increased the generation timeout to 20 s, while keeping zero network permissions in Kirja Kuitti.
+- **Windows `unused_variables` Warning in `kirja-cli`:** Gated the `symlink_metadata` lookup in `write_export_file` (`crates/kirja-cli/src/main.rs`) under `#[cfg(unix)]` so non-Unix builds no longer trigger an unused `meta` warning.
+
+### Added
+- **Background Reading Indicator in Kirja Kuitti:** Added a subtle, non-blocking progress indicator (`Luetaan kuittia…` during OCR and `Ehdotetaan selitettä…` while the on-device model runs) that clears immediately when suggestions finish or when the user types in **Selite**, removes the photo, or saves.
+
 ## [0.15.4] - 2026-12-26
 
 ### Changed

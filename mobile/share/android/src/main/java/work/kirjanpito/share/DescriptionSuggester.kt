@@ -1,22 +1,31 @@
 package work.kirjanpito.share
 
+import com.google.mlkit.genai.common.DownloadCallback
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.prompt.java.GenerativeModelFutures
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Suggests a concise, consistent Finnish bookkeeping description ("selite") from recognized
- * receipt text using Android's OS-native on-device Gemini Nano (via AICore) when already
- * available on the device. Never triggers a network download and falls back gracefully to null
- * on unsupported devices or when AICore is busy.
+ * receipt text using Android's OS-native on-device Gemini Nano (via AICore).
+ *
+ * When AICore reports `DOWNLOADABLE`, Kirja Kuitti asks the system AICore service over IPC to
+ * provision the Prompt API feature (the app itself holds no network permissions). Once
+ * provisioned (`AVAILABLE`), inference runs 100% offline on-device.
  */
 internal object DescriptionSuggester {
     private const val STATUS_TIMEOUT_SECONDS = 5L
-    private const val GENERATE_TIMEOUT_SECONDS = 10L
+    private const val QUICK_DOWNLOAD_WAIT_SECONDS = 15L
+    private const val BACKGROUND_DOWNLOAD_TIMEOUT_MINUTES = 15L
+    private const val GENERATE_TIMEOUT_SECONDS = 20L
     private const val MAX_OUTPUT_TOKENS = 64
+
+    private val downloadInProgress = AtomicBoolean(false)
 
     private fun buildPrompt(receiptText: String): String =
         """
@@ -38,13 +47,46 @@ internal object DescriptionSuggester {
         } catch (_: Throwable) {
             return null
         }
+        var keepModelOpenForDownload = false
         return try {
             val futures = GenerativeModelFutures.from(model)
-            // Offline-only: use AICore only when Gemini Nano is already provisioned on-device.
-            val status = futures.checkStatus().get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            var status = futures.checkStatus().get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+            if (status == FeatureStatus.DOWNLOADABLE) {
+                if (!downloadInProgress.compareAndSet(false, true)) {
+                    return null
+                }
+                val downloadFuture = futures.download(object : DownloadCallback {})
+                try {
+                    downloadFuture.get(QUICK_DOWNLOAD_WAIT_SECONDS, TimeUnit.SECONDS)
+                    downloadInProgress.set(false)
+                    status = futures.checkStatus().get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                } catch (_: TimeoutException) {
+                    // Large model still downloading in AICore; keep the client open until it completes.
+                    keepModelOpenForDownload = true
+                    Thread {
+                        try {
+                            downloadFuture.get(BACKGROUND_DOWNLOAD_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+                        } catch (_: Throwable) {
+                        } finally {
+                            downloadInProgress.set(false)
+                            runCatching { model.close() }
+                        }
+                    }.apply {
+                        isDaemon = true
+                        start()
+                    }
+                    return null
+                } catch (e: Throwable) {
+                    downloadInProgress.set(false)
+                    throw e
+                }
+            }
+
             if (status != FeatureStatus.AVAILABLE) {
                 return null
             }
+
             val request = generateContentRequest(TextPart(buildPrompt(receiptText))) {
                 temperature = 0.0f
                 candidateCount = 1
@@ -58,7 +100,9 @@ internal object DescriptionSuggester {
         } catch (_: Throwable) {
             null
         } finally {
-            runCatching { model.close() }
+            if (!keepModelOpenForDownload) {
+                runCatching { model.close() }
+            }
         }
     }
 }
