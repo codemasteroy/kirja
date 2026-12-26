@@ -559,7 +559,7 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
-fn drafts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
+fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
     let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
@@ -585,6 +585,12 @@ fn drafts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             }]
         } }),
     );
+    let contact = h.ok(
+        "save_contact",
+        json!({ "id": null, "input": { "name": "Asiakas Oy" } }),
+    )["contacts"][0]["id"]
+        .clone();
+    assert!(contact.is_string());
     let snapshot = || h.ok("get_ledger_snapshot", json!({}));
     let before = snapshot();
     let receipts = |snap: &Value| {
@@ -609,6 +615,10 @@ fn drafts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
                 "delete_invoice_draft",
                 json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"] }),
             ),
+            (
+                "delete_contact",
+                json!({ "ledgerPath": ledger, "contactId": contact }),
+            ),
         ]
     };
     // Another ledger was opened after the user confirmed: nothing is deleted.
@@ -625,6 +635,7 @@ fn drafts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     assert_eq!(receipts(&after), 0);
     assert_eq!(after["staged_vouchers"], json!([]));
     assert_eq!(after["invoices"], json!([]));
+    assert_eq!(after["contacts"], json!([]));
 }
 
 #[test]

@@ -1243,14 +1243,32 @@ test.describe("deleting a draft", () => {
         issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016",
         total_gross: "10.00", lines: [],
       }];
+      s.contacts = [{ id: "c-1", name: "Asiakas <b>Oy</b>" }, { id: "c-2", name: "Toinen Oy" }];
       await refreshSnapshotIfChanged({ force: true });
     });
-    await page.keyboard.press(view);
+    await page.keyboard.press(view === "contacts" ? "F9" : view);
+    if (view === "contacts") await page.locator("#btn-open-contacts").click();
   };
   const holdConfirm = (page) =>
     page.evaluate(() => {
       window.__kirjaTest.beforeConfirm = () => new Promise((r) => (window.__answer = r));
     });
+
+  test("deleting the contact being edited empties the form", async ({ app }) => {
+    const { page, snapshot } = app;
+    await start(app, "contacts");
+    await page.locator(".ct-edit-btn").first().click();
+    await page.locator(".ct-del-btn").first().click();
+    await expect(page.locator("#toast")).toHaveText("Asiakas 'Asiakas <b>Oy</b>' poistettu.");
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("asiakas 'Asiakas <b>Oy</b>'?");
+    expect((await app.calls("delete_contact")).map((c) => c.args)).toEqual([
+      { ledgerPath: snapshot.file_path, contactId: "c-1" },
+    ]);
+    await expect(page.locator("#ct-name")).toHaveValue("");
+    await expect(page.locator("#contacts-list-body tr")).toHaveCount(1);
+    await expect(page.locator("#contacts-list-body")).toContainText("Toinen Oy");
+  });
 
   test("the question names the draft and what is deleted with it", async ({ app }) => {
     const { page, snapshot } = app;
@@ -1352,6 +1370,7 @@ test.describe("deleting a draft", () => {
     ["F8", ".btn-delete-draft", "delete_staged_voucher"],
     ["F8", ".btn-delete-staged-receipt", "delete_staged_receipt"],
     ["F9", ".inv-act-delete", "delete_invoice_draft"],
+    ["contacts", ".ct-del-btn", "delete_contact"],
   ]) {
     test(`${command} is not called when cancelled`, async ({ app }) => {
       const { page } = app;
@@ -1375,12 +1394,17 @@ test.describe("deleting a draft", () => {
         const t = window.__kirjaTest;
         const path = "/muu/kopio.kirja";
         t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        // An open dialog makes the switch ask a question of its own, which is not held.
+        const answer = window.__answer;
+        t.beforeConfirm = null;
         await switchLedger(path);
-        window.__answer();
+        answer();
       });
       await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
       const [{ args }] = await app.calls(command);
       expect(args.ledgerPath).toBe(snapshot.file_path);
+      // Opening a ledger closes the contacts dialog.
+      if (view === "contacts") await page.locator("#btn-open-contacts").click();
       await expect(page.locator(button).first()).toBeVisible();
     });
   }

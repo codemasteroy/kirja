@@ -5974,21 +5974,18 @@ function renderContactsModalList() {
     `;
     tr.querySelector(".ct-edit-btn").addEventListener("click", () => startEditingContact(c));
     tr.querySelector(".ct-del-btn").addEventListener("click", async () => {
-      try {
-        const snap = await invoke("delete_contact", { contactId: c.id });
-        if (editingContactId === c.id) {
-          editingContactId = null;
-          $("contact-add-form")?.reset();
-          if ($("ct-form-title")) $("ct-form-title").textContent = "Lisää uusi asiakas";
-          if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "+ Tallenna asiakas";
-          $("ct-cancel-edit")?.classList.add("hidden");
-        }
-        applySnapshot(snap, { preserveEntryForm: true });
-        renderContactsModalList();
-        showToast(`Asiakas '${c.name}' poistettu.`);
-      } catch (err) {
-        showToast(String(err), true);
-      }
+      await confirmAndRun({
+        title: "Poista asiakas",
+        message: `Poistetaanko asiakas ${quoteBriefly(c.name)}? Toimintoa ei voi perua. Laskut säilyvät ennallaan.`,
+        confirmLabel: "Poista",
+        run: (ledgerPath) => invoke("delete_contact", { ledgerPath, contactId: c.id }),
+        done: `Asiakas ${quoteBriefly(c.name)} poistettu`,
+        afterRun: () => {
+          if (editingContactId === c.id) resetContactForm();
+        },
+        refreshOptions: { preserveEntryForm: true },
+      });
+      renderContactsModalList();
     });
     tbody.appendChild(tr);
   }

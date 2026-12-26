@@ -3094,17 +3094,15 @@ fn save_contact(
     build_snapshot(&path, &store, preferred.as_deref())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_contact(
     state: State<'_, AppState>,
+    ledger_path: String,
     contact_id: String,
-) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
-    store
-        .delete_contact(&contact_id)
-        .map_err(|e| e.to_string())?;
-    let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+) -> Result<(), String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Asiakasta ei poistettu")?;
+    store.delete_contact(&contact_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

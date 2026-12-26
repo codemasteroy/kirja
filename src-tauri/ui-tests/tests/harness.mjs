@@ -267,6 +267,13 @@ function installFakeTauri({ snapshot, opts }) {
       state.snapshot.invoices = state.snapshot.invoices.filter((i) => i.id !== invoiceId);
       return null;
     },
+    delete_contact: ({ ledgerPath, contactId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Asiakasta ei poistettu, yritä uudelleen.";
+      }
+      state.snapshot.contacts = state.snapshot.contacts.filter((c) => c.id !== contactId);
+      return null;
+    },
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     save_staged_voucher: ({ draftId, input }) => ({
       ...clone(input),
