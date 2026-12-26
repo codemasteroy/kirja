@@ -1462,7 +1462,8 @@ impl LedgerStore {
     }
 
     /// Open a new fiscal year (*Uuden tilikauden aloitus*) and optionally carry forward closing
-    /// balance-sheet balances plus the previous period's net profit/loss as an opening voucher (`TP`).
+    /// balance-sheet balances plus the previous period's net profit/loss as an opening voucher
+    /// (in the ledger's single series, or `TP` in a multi-series ledger).
     pub fn open_new_fiscal_year(
         &mut self,
         params: OpenNewFiscalYearParams,

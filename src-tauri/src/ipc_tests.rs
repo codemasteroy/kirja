@@ -912,7 +912,9 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     loan["lines"][1]["account_code"] = json!("2990");
     h.ok("commit_voucher", json!({ "draft": loan }));
     let res = h.ok("start_new_fiscal_year", start(&json!(fy), 2027));
-    assert!(res["opening_voucher"].is_object(), "{res}");
+    // A new ledger has one series, also for the opening voucher.
+    assert_eq!(res["opening_voucher"]["series_code"], "MU", "{res}");
+    assert_eq!(res["opening_voucher"]["voucher_number"], 1, "{res}");
     assert_eq!(res["retained_earnings_account"], Value::Null);
 
     h.ok(

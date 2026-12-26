@@ -120,6 +120,22 @@ test.describe("new fiscal year", () => {
     await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
   });
 
+  for (const [series, single_series_code] of [["MU", "MU"], ["TP", null]]) {
+    test.describe(`when the opening voucher goes to ${series}`, () => {
+      test.use({ backend: { snapshot: { organization: { name: "Demo Oy", single_series_code } } } });
+      test("names the voucher only once it is booked", async ({ app }) => {
+        const { page } = app;
+        await expect(page.locator("#org-subtitle")).toHaveText("Demo Oy");
+        await page.keyboard.press("F7");
+        await page.locator("#btn-audit-new-fy").click();
+        await expect(page.locator("#new-fy-dialog")).toContainText("tilinavaustositteeksi");
+        await expect(page.locator("#new-fy-dialog")).not.toContainText(/\b[A-Z]{2}-\d+/);
+        await page.locator("#new-fy-form button[type=submit]").click();
+        await expect(page.locator("#toast")).toContainText(`tilinavaustosite ${series}-0001`);
+      });
+    });
+  }
+
   test.describe("when the suggested account is not in the list", () => {
     test.use({ backend: { snapshot: { default_retained_earnings_account: "9999" } } });
     test("selects nothing instead of the first account", async ({ app }) => {

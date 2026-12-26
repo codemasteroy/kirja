@@ -145,7 +145,7 @@ enum Commands {
         /// Ordering of imported Tappio documents before assigning voucher numbers
         #[arg(long, value_enum, default_value_t = CliTlkSortOrder::Chronological)]
         sort_by: CliTlkSortOrder,
-        /// Put all imported vouchers (including opening balances) into a single series instead of separating TP
+        /// Put all imported vouchers (including opening balances) into a single series instead of separating opening balances into TP. Always so in a ledger with a single series
         #[arg(long)]
         single_series: bool,
         /// Preview all parsed Tappio events (including any flagged for attention) without modifying the ledger

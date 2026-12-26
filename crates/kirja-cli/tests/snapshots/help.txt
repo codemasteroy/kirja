@@ -78,7 +78,7 @@ Options:
           [default: chronological]
 
       --single-series
-          Put all imported vouchers (including opening balances) into a single series instead of separating TP
+          Put all imported vouchers (including opening balances) into a single series instead of separating opening balances into TP. Always so in a ledger with a single series
 
       --preview
           Preview all parsed Tappio events (including any flagged for attention) without modifying the ledger
