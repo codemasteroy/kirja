@@ -6572,7 +6572,8 @@ $("billing-form")?.addEventListener("submit", async (e) => {
           : undefined,
         email: $("bill-email").value.trim(),
         phone: $("bill-phone").value.trim(),
-        default_payment_terms_days: Number($("bill-terms").value) || 14,
+        // A number input is empty also when its text is not a number. 0 days is a valid term.
+        default_payment_terms_days: $("bill-terms").value === "" ? 14 : Number($("bill-terms").value),
         default_late_interest_pct: $("bill-interest").value.trim(),
         invoice_footer: $("bill-footer").value.trim(),
         einvoice_address: $("bill-einvoice-addr") ? $("bill-einvoice-addr").value.trim() : undefined,

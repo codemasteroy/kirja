@@ -1687,6 +1687,35 @@ test("late interest is set per invoice and may be empty", async ({ app }) => {
   expect(await saved(6)).toBeNull();
 });
 
+test("default payment terms of 0 days are kept", async ({ app }) => {
+  const { page } = app;
+  const terms = page.locator("#bill-terms");
+  await page.keyboard.press("F9");
+  const saved = async (typed, n) => {
+    await page.locator("#btn-open-billing").click();
+    await terms.fill(typed);
+    await page.locator("#billing-form button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("update_organization_billing")).length).toBe(n);
+    return (await app.calls("update_organization_billing"))[n - 1].args.update.default_payment_terms_days;
+  };
+  expect(await saved("", 1)).toBe(14);
+  expect(await saved("30", 2)).toBe(30);
+  expect(await saved("0", 3)).toBe(0);
+
+  await page.evaluate(async () => {
+    window.__kirjaTest.snapshot.organization.default_payment_terms_days = 0;
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.locator("#btn-open-billing").click();
+  await expect(terms).toHaveValue("0");
+  await page.locator("#bill-cancel").click();
+  // A new invoice is due on the invoice date.
+  await page.locator("#btn-new-invoice").click();
+  await expect(page.locator("#inv-terms")).toHaveValue("0");
+  const due = page.locator("#inv-due-date");
+  await expect(due).toHaveValue(await page.locator("#inv-issue-date").inputValue());
+});
+
 test("old invalid billing details and customer IDs are named", async ({ app }) => {
   const { page } = app;
   const issues = page.locator("#bill-issues");
