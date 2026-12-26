@@ -38,7 +38,7 @@ use kirja_import::{
     CsvImportDefaults,
 };
 use kirja_reports::{
-    finalize_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
+    finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
     generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
 use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
@@ -1845,8 +1845,7 @@ impl McpServer {
         let series_code = opt_str(args, "series_code");
         let description = opt_str(args, "description");
         let mut store = self.open_store()?;
-        let invoices = store.invoices_changed_by_reversal(voucher_id)?;
-        let rev = store.reverse_voucher(
+        let (rev, invoices) = store.reverse_voucher_with_changes(
             voucher_id,
             reversal_date,
             series_code.as_deref(),
@@ -2264,8 +2263,9 @@ impl McpServer {
             anyhow!("invalid booking_mode '{booking_raw}'; use stage, commit, or none")
         })?;
         let mut store = self.open_store()?;
-        let note = store.delivery_year_note(&store.get_invoice(id)?)?;
-        let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, id, mode)?;
+        let draft = store.get_invoice(id)?;
+        let note = store.delivery_year_note(&draft)?;
+        let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
         Ok(json!({
             "note": note,
             "formatted_reference": fin.invoice.formatted_reference(),

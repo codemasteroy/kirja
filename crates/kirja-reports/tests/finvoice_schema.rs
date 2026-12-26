@@ -622,6 +622,49 @@ fn nothing_is_made_up_and_finalized_invoices_can_be_exported_later() {
 }
 
 #[test]
+fn the_same_business_id_in_another_country_is_another_buyer() {
+    let mut l = Ledger::new();
+    let finnish = ContactInput {
+        business_id: Some("1234567-1".into()),
+        vat_id: Some("FI12345671".into()),
+        ..contact("Asiakas Oy")
+    };
+    l.store.create_contact(&finnish).unwrap();
+    l.seller(OrganizationBillingUpdate {
+        bic: Some("NDEAFIHH".into()),
+        ..Default::default()
+    });
+    for (country, vat_id) in [("DE", Some("DE123456789")), ("DE", None), ("AT", None)] {
+        let input = InvoiceInput {
+            buyer_business_id: Some("12345671".into()),
+            buyer_vat_id: vat_id.map(Into::into),
+            buyer_country: Some(country.into()),
+            ..l.input("Kunde GmbH", vec![line("Työ", "1", "10", "25.5")])
+        };
+        let id = l.store.create_invoice(&input).unwrap().id;
+        let buyer = l.missing(&id).buyer.unwrap();
+        assert!(buyer.contains("Tallenna ”Kunde GmbH”"), "{buyer}");
+        assert!(buyer.contains("(maa: "), "{buyer}");
+    }
+    let german = ContactInput {
+        business_id: Some("12345671".into()),
+        country: Some("DE".into()),
+        vat_id: None,
+        einvoice_operator: Some("DEUTDEFF".into()),
+        ..contact("Kunde GmbH")
+    };
+    l.store.create_contact(&german).unwrap();
+    let input = InvoiceInput {
+        buyer_business_id: Some("1234567-1".into()),
+        buyer_country: Some("DE".into()),
+        ..l.input("Kunde GmbH", vec![line("Työ", "1", "10", "25.5")])
+    };
+    let id = l.store.create_invoice(&input).unwrap().id;
+    let xml = l.export("same-id-abroad", &id);
+    assert_eq!(xml.all("ToIntermediator"), ["DEUTDEFF"]);
+}
+
+#[test]
 fn a_linked_customer_is_not_used_for_another_buyer() {
     let mut l = Ledger::new();
     let linked = l.store.create_contact(&contact("Asiakas Oy")).unwrap().id;

@@ -3910,6 +3910,51 @@ mod tests {
     }
 
     #[test]
+    fn two_programs_can_upgrade_a_v12_ledger_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..10 {
+            let path = dir.path().join(format!("v12-{round}.kirja"));
+            drop(
+                LedgerStore::create(
+                    &path,
+                    InitLedgerParams {
+                        org_name: "Esimerkki Oy".into(),
+                        business_id: None,
+                        domicile: None,
+                        template: TemplateKind::Liikekirjuri,
+                        fiscal_year_name: "2026".into(),
+                        fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                        fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                    },
+                )
+                .unwrap(),
+            );
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!(
+                "DROP TRIGGER {};
+                 ALTER TABLE contacts DROP COLUMN vat_id;
+                 ALTER TABLE invoices DROP COLUMN buyer_vat_id;
+                 ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
+                 DELETE FROM schema_migrations WHERE version >= 13;",
+                crate::migrations::INVOICE_V13_TRIGGER_DEF.0
+            ))
+            .unwrap();
+            drop(conn);
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| {
+                        start.wait();
+                        LedgerStore::open(&path).unwrap();
+                    });
+                }
+            });
+            let store = LedgerStore::open(&path).unwrap();
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
     fn upgrades_a_v9_ledger_to_accept_captures() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v9.kirja");
@@ -5063,6 +5108,61 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_credit_note_voucher_counts_as_unbooked_in_the_payment() {
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+        ] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store
+                .finalize_invoice(&id, InvoiceBookingMode::None, None)
+                .unwrap()
+                .invoice;
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "0")]]);
+            let note = store.finalize_invoice(&ids[0], mode, None).unwrap();
+            let voucher = match note.staged_voucher {
+                Some(draft) => store.commit_staged_voucher(&draft.id).unwrap(),
+                None => note.voucher.unwrap(),
+            };
+            assert!(store.get_invoice(&id).unwrap().has_booked_credit());
+            let (_, changed) = store
+                .reverse_voucher_with_changes(&voucher.id, inv.issue_date, None, None)
+                .unwrap();
+            assert!(changed.is_empty());
+            let open = store.get_invoice(&id).unwrap();
+            assert!(!open.has_booked_credit());
+            assert_eq!(store.list_open_invoices(None).unwrap(), [open]);
+
+            let paid = store
+                .record_invoice_payment(&id, inv.issue_date, None, true, None)
+                .unwrap();
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "80.00"), ("3000", "-80.00")]),
+                "{mode:?}"
+            );
+            let (_, changed) = store
+                .reverse_voucher_with_changes(
+                    &paid.payment_voucher.unwrap().id,
+                    inv.issue_date,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                changed,
+                [ReversalInvoiceChange {
+                    invoice_number: inv.invoice_number,
+                    status: InvoiceStatus::Issued
+                }]
+            );
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
     fn zero_credit_note_leaves_the_invoice_open() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
@@ -5804,6 +5904,19 @@ mod tests {
         account.name = "Muu myynti".into();
         store.update_account(&account).unwrap();
         assert!(store.get_invoice(&inv.id).unwrap().lines[0].reverse_charge);
+        // The credit note keeps the mark of the invoice, but a new invoice doesn't get one.
+        let note = store
+            .create_credit_note_draft(&inv.id, inv.issue_date, None)
+            .unwrap();
+        assert!(note.lines[0].reverse_charge);
+        let note = store
+            .finalize_invoice(&note.id, InvoiceBookingMode::None, None)
+            .unwrap()
+            .invoice;
+        assert!(note.lines[0].reverse_charge);
+        let new = store.create_invoice(&input).unwrap();
+        assert!(!new.lines[0].reverse_charge);
+        store.delete_invoice(&new.id).unwrap();
         account.name = "EU-palvelumyynti".into();
         store.update_account(&account).unwrap();
 
@@ -5821,6 +5934,8 @@ mod tests {
         }
 
         // A credit note has the same buyer and mark.
+        let new = store.create_invoice(&input).unwrap();
+        let inv = book(&mut store, &new.id).unwrap().invoice;
         let note = store
             .create_credit_note_draft(&inv.id, inv.issue_date, None)
             .unwrap();

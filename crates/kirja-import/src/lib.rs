@@ -555,6 +555,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: dec("125.50"),
             credit_notes: Vec::new(),
+            is_voucher_reversed: false,
             payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,

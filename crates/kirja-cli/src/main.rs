@@ -24,7 +24,7 @@ use kirja_import::{
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
+    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportError, ReportKind,
 };
@@ -1858,8 +1858,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let invoices = store.invoices_changed_by_reversal(&id)?;
-                let rev = store.reverse_voucher(&id, date, series.as_deref(), desc)?;
+                let (rev, invoices) =
+                    store.reverse_voucher_with_changes(&id, date, series.as_deref(), desc)?;
                 println!(
                     "Committed correcting voucher {} (id={}) reversing {} on {}",
                     rev.display_number(),
@@ -3117,10 +3117,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     validate_export_destination(&file, out_path)?;
                 }
                 let mut store = LedgerStore::open(&file)?;
-                if let Some(note) = store.delivery_year_note(&store.get_invoice(&id)?)? {
+                let draft = store.get_invoice(&id)?;
+                if let Some(note) = store.delivery_year_note(&draft)? {
                     eprintln!("Note: {note}");
                 }
-                let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
+                let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;
                     println!(

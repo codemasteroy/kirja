@@ -6764,7 +6764,10 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
 
 $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pendingFinalizeInvoice) return;
+  const invoice = pendingFinalizeInvoice;
+  if (!invoice) return;
+  // The dialog may be closed and opened for another invoice before the answer comes.
+  const ownsDialog = () => $("finalize-invoice-dialog").open && pendingFinalizeInvoice === invoice;
   $("fin-inv-error").classList.add("hidden");
   const selected = document.querySelector('input[name="fin-booking"]:checked');
   const bookingMode = selected ? selected.value : "stage";
@@ -6772,12 +6775,14 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   try {
     const res = await invoke("finalize_invoice_cmd", {
       ledgerPath,
-      invoice: pendingFinalizeInvoice,
+      invoice,
       bookingMode,
     });
     if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
-      $("finalize-invoice-dialog").close();
-      pendingFinalizeInvoice = null;
+      if (ownsDialog()) {
+        $("finalize-invoice-dialog").close();
+        pendingFinalizeInvoice = null;
+      }
       if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
     }
     if (res.voucher_number) {
@@ -6789,7 +6794,7 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
     }
   } catch (err) {
     // A toast would be behind the dialog.
-    if ($("finalize-invoice-dialog").open) {
+    if (ownsDialog()) {
       $("fin-inv-error").textContent = String(err);
       $("fin-inv-error").classList.remove("hidden");
     } else {

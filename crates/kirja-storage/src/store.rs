@@ -2047,6 +2047,26 @@ impl LedgerStore {
         series_code: Option<&str>,
         custom_description: Option<String>,
     ) -> Result<Voucher, StorageError> {
+        let (voucher, _) = self.reverse_voucher_with_changes(
+            voucher_id,
+            reversal_date,
+            series_code,
+            custom_description,
+        )?;
+        Ok(voucher)
+    }
+
+    /// Like [`Self::reverse_voucher`], and tells which invoices the reversal opened again or made
+    /// paid again. They are looked up under the write lock, so another program can't change them in
+    /// between.
+    pub fn reverse_voucher_with_changes(
+        &mut self,
+        voucher_id: &str,
+        reversal_date: NaiveDate,
+        series_code: Option<&str>,
+        custom_description: Option<String>,
+    ) -> Result<(Voucher, Vec<ReversalInvoiceChange>), StorageError> {
+        let tx = begin_immediate(&self.conn)?;
         let original = self.get_voucher(voucher_id)?;
         let default_series = self.default_series("KO")?;
         let series = series_code.unwrap_or(&default_series);
@@ -2064,7 +2084,11 @@ impl LedgerStore {
                 return Err(locked);
             }
         };
-        self.commit_voucher(draft)
+        let validated = self.validate_voucher_draft_internal(&draft)?;
+        let invoices = self.invoices_changed_by_reversal(voucher_id)?;
+        let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
+        tx.commit()?;
+        Ok((voucher, invoices))
     }
 
     /// The date to suggest for reversing `voucher_id`: its own date if that is open, otherwise the
@@ -4151,7 +4175,7 @@ impl LedgerStore {
             &[&fiscal_year_id],
         )?;
         let mut notes: HashMap<String, Vec<Invoice>> = HashMap::new();
-        for note in query_invoices(&self.conn, FINALIZED_CREDIT_NOTES, &[])? {
+        for note in query_credit_notes(&self.conn, FINALIZED_CREDIT_NOTES, &[])? {
             if let Some(id) = note.credits_invoice_id.clone() {
                 notes.entry(id).or_default().push(note);
             }
@@ -5271,14 +5295,35 @@ fn query_invoices(
             let mut inv = header?;
             inv.lines = load_invoice_lines(conn, &inv.id, mark_col)?;
             if inv.status == InvoiceStatus::Draft {
+                let credited = match inv.credits_invoice_id.as_deref() {
+                    Some(id) if inv.kind == InvoiceKind::CreditNote && mark_col != "0" => {
+                        reverse_charge_accounts(conn, id)?
+                    }
+                    _ => HashSet::new(),
+                };
                 for line in &mut inv.lines {
-                    line.reverse_charge =
-                        line.vat_rate.is_zero() && eu_service_accounts.contains(&line.account_code);
+                    line.reverse_charge = line.vat_rate.is_zero()
+                        && (eu_service_accounts.contains(&line.account_code)
+                            || credited.contains(&line.account_code));
                 }
             }
             Ok(inv)
         })
         .collect()
+}
+
+/// The accounts of the lines that have reverse charge on a finalized invoice. Its credit note has it
+/// on the same accounts, also if they have been renamed since.
+fn reverse_charge_accounts(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT l.account_code FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+         WHERE i.id = ?1 AND i.kind = 'invoice' AND i.status != 'draft' AND l.reverse_charge = 1",
+    )?;
+    let accounts = stmt.query_map([invoice_id], |r| r.get(0))?;
+    Ok(accounts.collect::<Result<_, _>>()?)
 }
 
 /// Codes of the accounts for which [`is_eu_service_sales_account`] is true.
@@ -5294,6 +5339,36 @@ fn eu_service_sales_accounts(conn: &Connection) -> Result<HashSet<String>, Stora
         .filter(|(_, name)| is_eu_service_sales_account(AccountType::Revenue, name))
         .map(|(code, _)| code)
         .collect())
+}
+
+/// [`query_invoices`] for finalized credit notes, with `is_voucher_reversed`.
+fn query_credit_notes(
+    conn: &Connection,
+    filter: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Invoice>, StorageError> {
+    let mut notes = query_invoices(conn, filter, params)?;
+    if !notes.iter().any(Invoice::is_accrual_booked) {
+        return Ok(notes);
+    }
+    let cancelled = cancelled_vouchers(conn)?;
+    if cancelled.is_empty() {
+        return Ok(notes);
+    }
+    let mut approved =
+        conn.prepare("SELECT committed_voucher_id FROM staged_vouchers WHERE id = ?1")?;
+    for note in &mut notes {
+        let voucher_id = match (&note.voucher_id, &note.staged_voucher_id) {
+            (Some(id), _) => Some(id.clone()),
+            (None, Some(draft)) => approved
+                .query_row([draft], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten(),
+            (None, None) => None,
+        };
+        note.is_voucher_reversed = voucher_id.is_some_and(|id| cancelled.contains(&id));
+    }
+    Ok(notes)
 }
 
 const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
@@ -5439,7 +5514,7 @@ fn load_invoice_after(
         .pop()
         .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
     if inv.kind == InvoiceKind::Invoice && inv.status != InvoiceStatus::Draft {
-        let notes = query_invoices(
+        let notes = query_credit_notes(
             conn,
             &format!("credits_invoice_id = ?1 AND {FINALIZED_CREDIT_NOTES}"),
             &[&id],
@@ -5678,7 +5753,7 @@ fn check_payment_vat_codes(
         let credited = inv
             .credit_notes
             .iter()
-            .filter(|n| n.is_accrual_booked())
+            .filter(|n| n.is_booked_credit())
             .flat_map(|n| &n.lines)
             .filter(|l| l.vat_code.as_deref() == Some(code))
             .map(|l| -l.line_net);
@@ -6001,6 +6076,7 @@ fn map_invoice_header_row(
             credited_gross: Decimal::ZERO,
             open_gross: Decimal::ZERO,
             credit_notes: Vec::new(),
+            is_voucher_reversed: false,
             payments: Vec::new(),
             issued_at: issued_at_s.as_deref().map(parse_dt).transpose()?,
             paid_at: paid_at_s.as_deref().map(parse_date).transpose()?,

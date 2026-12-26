@@ -300,7 +300,8 @@ function installFakeTauri({ snapshot, opts }) {
       draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
     }),
     // Like the backend: only the draft that the user saw is finalized.
-    finalize_invoice_cmd: ({ invoice }) => {
+    finalize_invoice_cmd: async ({ invoice }) => {
+      if (state.finalizeGate) await state.finalizeGate;
       if (state.failFinalize) throw state.failFinalize;
       const draft = state.snapshot.invoices.find((i) => i.id === invoice.id);
       if (JSON.stringify(draft) !== JSON.stringify(invoice)) {

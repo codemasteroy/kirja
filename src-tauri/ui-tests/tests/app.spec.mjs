@@ -1409,6 +1409,39 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
   await expect(page.locator("#fin-inv-error")).toBeHidden();
 });
 
+test("a late answer to finalizing does not touch the window of another invoice", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const base = {
+    kind: "invoice", status: "draft", buyer_name: "Asiakas Oy", fiscal_year_id: snapshot.active_fiscal_year_id,
+    issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016", total_gross: "10.00", lines: [],
+  };
+  const dialog = page.locator("#finalize-invoice-dialog");
+  for (const failure of ["Laskun #1002 vika.", null]) {
+    await page.evaluate(async ([b, fail]) => {
+      const t = window.__kirjaTest;
+      t.snapshot.invoices = [
+        { ...b, id: "inv-2", invoice_number: 1002 },
+        { ...b, id: "inv-1", invoice_number: 1001 },
+      ];
+      t.failFinalize = fail;
+      t.finalizeGate = new Promise((resolve) => { t.openFinalizeGate = resolve; });
+      await refreshSnapshotIfChanged({ force: true });
+    }, [base, failure]);
+    if (failure) await page.keyboard.press("F9");
+    await page.locator(".inv-act-finalize").first().click();
+    await page.locator("#fin-inv-submit").click();
+    await page.locator("#fin-inv-cancel").click();
+    await page.locator(".inv-act-finalize").nth(1).click();
+    await page.evaluate(() => window.__kirjaTest.openFinalizeGate());
+    await expect(page.locator("#toast")).toContainText(failure ?? "Lasku #1002 viimeistelty");
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#fin-inv-title")).toHaveText("Viimeistele Lasku #1001");
+    await expect(page.locator("#fin-inv-error")).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+});
+
 test("an invoice draft changed elsewhere must be looked at again before finalizing", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

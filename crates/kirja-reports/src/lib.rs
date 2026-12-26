@@ -851,7 +851,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        store
+        let contact = store
             .create_contact(&ContactInput {
                 country: Some("DE".into()),
                 ..finvoice_contact("Kunde GmbH", Some("12345671"))
@@ -952,7 +952,8 @@ mod tests {
         assert!(xml.contains(">70,00</VatBaseAmount>"));
         assert!(xml.contains("<VatCode>Z</VatCode>"));
 
-        // No other country becomes Finland.
+        // No other country becomes Finland. Linked, because the customer is in Germany.
+        input.contact_id = Some(contact.id);
         input.lines.truncate(1);
         input.language = InvoiceLanguage::Fi;
         for (country, vat_id, code, name) in [

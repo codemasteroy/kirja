@@ -1721,6 +1721,10 @@ pub struct Invoice {
     /// The finalized credit notes of this invoice, from any fiscal year.
     #[serde(skip)]
     pub credit_notes: Vec<Invoice>,
+    /// For a credit note in `credit_notes`: its voucher is fully reversed, so the ledger no longer
+    /// has the credit. Derived, not stored.
+    #[serde(skip)]
+    pub is_voucher_reversed: bool,
     /// All recorded payments, oldest first, also the cancelled ones.
     #[serde(default)]
     pub payments: Vec<InvoicePayment>,
@@ -2106,11 +2110,17 @@ impl Invoice {
         self.voucher_id.is_some() || self.staged_voucher_id.is_some()
     }
 
+    /// This is a credit note whose voucher is in the ledger or waits as a draft. One whose voucher
+    /// has been fully reversed is like one that was never booked.
+    pub fn is_booked_credit(&self) -> bool {
+        self.is_accrual_booked() && !self.is_voucher_reversed
+    }
+
     /// A credit note of this invoice has been booked or waits as a voucher draft.
     pub fn has_booked_credit(&self) -> bool {
         self.credit_notes
             .iter()
-            .any(|n| n.is_accrual_booked() && n.total_gross > Decimal::ZERO)
+            .any(|n| n.is_booked_credit() && n.total_gross > Decimal::ZERO)
     }
 
     /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
@@ -2188,7 +2198,7 @@ impl Invoice {
             if note.total_gross <= Decimal::ZERO {
                 continue;
             }
-            if note.is_accrual_booked() {
+            if note.is_booked_credit() {
                 draft.lines.push(
                     VoucherLineDraft::debit(&note.receivable_account_code, note.total_gross)
                         .with_description(note.display_title()),
@@ -2746,6 +2756,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: gross,
             credit_notes: Vec::new(),
+            is_voucher_reversed: false,
             payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
@@ -2872,6 +2883,7 @@ mod tests {
                 credited_gross: Decimal::ZERO,
                 open_gross: dec(gross),
                 credit_notes: Vec::new(),
+                is_voucher_reversed: false,
                 payments: Vec::new(),
                 issued_at: Some(Utc::now()),
                 paid_at: None,
@@ -3222,6 +3234,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: Decimal::MAX,
             credit_notes: Vec::new(),
+            is_voucher_reversed: false,
             payments: Vec::new(),
             issued_at: None,
             paid_at: None,

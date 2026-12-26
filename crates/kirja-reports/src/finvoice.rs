@@ -168,7 +168,8 @@ impl FinvoiceBuyer {
     /// Find the buyer among the saved customers. The buyer of a finalized invoice can't be changed,
     /// so a customer that was saved afterwards, or saved again after deleting, is found by its ID,
     /// or by name and address if the ID is missing. A linked customer is not used if the invoice
-    /// was made out to someone else.
+    /// was made out to someone else. One that is not linked and has the same business ID is not used
+    /// either if its VAT number, or its country when a VAT number is missing, is another one.
     pub fn find(invoice: &Invoice, contacts: &[Contact]) -> Self {
         let same_text = |a: Option<&str>, b: Option<&str>| {
             let key = |t: Option<&str>| t.unwrap_or("").trim().to_lowercase();
@@ -200,8 +201,24 @@ impl FinvoiceBuyer {
         if let Some(contact) = linked {
             return Self::Contact(Box::new(contact.clone()));
         }
+        // The same business ID in another country is another company.
+        let is_foreign_namesake = |c: &Contact| {
+            let id = same_id(
+                invoice.buyer_business_id.as_deref(),
+                c.business_id.as_deref(),
+            );
+            let vat_id = same_id(invoice.buyer_vat_id.as_deref(), c.vat_id.as_deref());
+            let countries = (
+                invoice.buyer_country.as_deref().and_then(find_country),
+                find_country(&c.country),
+            );
+            id == Some(true)
+                && !vat_id
+                    .unwrap_or_else(|| !matches!(countries, (Some(a), Some(b)) if a.code != b.code))
+        };
         let found: Vec<&Contact> = contacts
             .iter()
+            .filter(|c| !is_foreign_namesake(c))
             .filter(|c| by_id(c).unwrap_or_else(|| same_name(c) && same_address(c)))
             .collect();
         let route = |c: &Contact| {
@@ -285,8 +302,10 @@ fn buyer_missing(invoice: &Invoice, buyer: &FinvoiceBuyer) -> Option<String> {
                 (None, Some(id)) => format!("ALV-tunnuksella {id}"),
                 (None, None) => "nimellä ja osoitteella kuin laskulla".into(),
             };
+            let country = invoice.buyer_country.as_deref().and_then(find_country);
+            let country = country.map_or_else(String::new, |c| format!(" (maa: {})", c.name_fi));
             Some(format!(
-                "Tallenna ”{name}” asiakkaaksi (Laskutus → Asiakkaat) samalla {same} ja lisää: {ADDRESS}, {OPERATOR}."
+                "Tallenna ”{name}” asiakkaaksi (Laskutus → Asiakkaat) samalla {same}{country} ja lisää: {ADDRESS}, {OPERATOR}."
             ))
         }
         FinvoiceBuyer::Ambiguous => Some(format!(

@@ -970,12 +970,17 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
     let h = Harness::new();
     let path = dir.path().join("ipc.kirja");
     let old = h.create_ledger(&path);
-    let save = |fy: &Value, id: &Value, date: &str| {
+    let save = |fy: &Value, id: &Value, date: &str, credits: &Value| {
+        let kind = if credits.is_null() {
+            "invoice"
+        } else {
+            "credit_note"
+        };
         h.ok(
             "save_invoice_draft",
             json!({ "req": {
                 "invoice_id": id, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
-                "issue_date": date, "due_date": date, "payment_terms_days": 0,
+                "kind": kind, "credits_invoice_id": credits, "issue_date": date, "due_date": date, "payment_terms_days": 0,
                 "reference_format": "fi", "receivable_account_code": "1701",
                 "lines": [{
                     "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
@@ -988,7 +993,7 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
     let finalize = |id: &Value| h.ok("finalize_invoice_cmd", finalization(&h, id));
     let ids: Vec<Value> = (0..2)
         .map(|_| {
-            let id = save(&json!(old), &Value::Null, "2026-12-15")["id"].clone();
+            let id = save(&json!(old), &Value::Null, "2026-12-15", &Value::Null)["id"].clone();
             finalize(&id);
             id
         })
@@ -1044,11 +1049,15 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
     assert_eq!(note["invoice"]["fiscal_year_id"], new);
     let shown = note["snapshot"]["invoices"].as_array().unwrap();
     assert!(shown.iter().any(|i| i["id"] == note["invoice"]["id"]));
-    let edited = save(&json!(old), &note["invoice"]["id"], "2027-01-11");
+    let edited = save(&json!(old), &note["invoice"]["id"], "2027-01-11", &ids[1]);
     assert_eq!(edited["fiscal_year_id"], new);
     // An edited date can also move a draft to another year.
-    let moved = save(&json!(old), &note["invoice"]["id"], "2026-12-20");
+    let moved = save(&json!(old), &note["invoice"]["id"], "2026-12-20", &ids[1]);
     assert_eq!(moved["fiscal_year_id"], json!(old));
+    for draft in [&edited, &moved] {
+        assert_eq!(draft["kind"], "credit_note");
+        assert_eq!(draft["credits_invoice_id"], ids[1]);
+    }
 }
 
 #[test]

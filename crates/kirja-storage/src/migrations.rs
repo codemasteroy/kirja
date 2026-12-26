@@ -1013,19 +1013,22 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
 
     // Schema version 13: VAT numbers of buyers, and which invoice lines have reverse charge.
     // Invoices finalized before this have neither, and stay so.
-    add_column_if_missing(conn, "contacts", "vat_id", "TEXT")?;
-    add_column_if_missing(conn, "invoices", "buyer_vat_id", "TEXT")?;
+    // In a write transaction, so that two programs that upgrade at once don't add a column twice.
+    let tx = crate::store::begin_immediate(conn)?;
+    add_column_if_missing(&tx, "contacts", "vat_id", "TEXT")?;
+    add_column_if_missing(&tx, "invoices", "buyer_vat_id", "TEXT")?;
     add_column_if_missing(
-        conn,
+        &tx,
         "invoice_lines",
         "reverse_charge",
         "INTEGER NOT NULL DEFAULT 0 CHECK (reverse_charge IN (0, 1))",
     )?;
-    conn.execute_batch(INVOICE_V13_TRIGGER_DEF.1)?;
-    conn.execute(
+    tx.execute_batch(INVOICE_V13_TRIGGER_DEF.1)?;
+    tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
+    tx.commit()?;
 
     Ok(())
 }

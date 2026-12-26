@@ -696,7 +696,11 @@ fn numbers_and_booleans_sent_as_text_are_used() {
     assert_eq!(update(json!("viikko"))["isError"], true);
     assert_eq!(update(json!("366"))["isError"], true);
     let r = update(Value::Null);
-    assert_eq!(r["structuredContent"]["payment_terms_days"], Value::Null);
+    assert_eq!(r["isError"], false, "{}", text(&r));
+    assert_eq!(
+        r["structuredContent"].get("payment_terms_days"),
+        Some(&Value::Null)
+    );
 
     let all = call(
         &mut server,
