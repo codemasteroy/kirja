@@ -3605,6 +3605,7 @@ function renderTlkImportReport(res) {
 let tlkReviewState = null;
 let tlkImportRunning = false;
 
+// Whole cents as a BigInt, which is exact for any amount
 function parseEurToCentsExact(raw) {
   const cleaned = String(raw == null ? "" : raw)
     .replace(/\s+/g, "")
@@ -3613,17 +3614,22 @@ function parseEurToCentsExact(raw) {
   if (!cleaned) return null;
   const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
   if (!m) return null;
-  const sign = m[1] === "-" ? -1 : 1;
-  const whole = parseInt(m[2], 10);
+  const sign = m[1] === "-" ? -1n : 1n;
+  const whole = BigInt(m[2]);
   const fracRaw = m[3] || "";
   if (fracRaw.length > 2) {
-    const firstTwo = parseInt(fracRaw.slice(0, 2), 10);
+    const firstTwo = BigInt(fracRaw.slice(0, 2));
     const third = parseInt(fracRaw[2], 10);
-    const rounded = third >= 5 ? firstTwo + 1 : firstTwo;
-    return sign * (whole * 100 + rounded);
+    const rounded = third >= 5 ? firstTwo + 1n : firstTwo;
+    return sign * (whole * 100n + rounded);
   }
-  const frac = parseInt(fracRaw.padEnd(2, "0"), 10);
-  return sign * (whole * 100 + frac);
+  const frac = BigInt(fracRaw.padEnd(2, "0"));
+  return sign * (whole * 100n + frac);
+}
+
+function formatExactCents(cents) {
+  const abs = cents < 0n ? -cents : cents;
+  return `${cents < 0n ? "-" : ""}${abs / 100n},${String(abs % 100n).padStart(2, "0")}`;
 }
 
 function formatCentsFi(cents) {
@@ -3636,8 +3642,8 @@ function formatCentsFi(cents) {
 
 // Totals and problems of editable posting lines, for the Tappio and CSV reviews
 function checkPostingLines(lines, accountMap) {
-  let debitCents = 0;
-  let creditCents = 0;
+  let debitCents = 0n;
+  let creditCents = 0n;
   let positiveLines = 0;
   let invalidAmount = false;
   let unknownAccount = null;
@@ -3649,7 +3655,7 @@ function checkPostingLines(lines, accountMap) {
       invalidAmount = true;
       continue;
     }
-    if (cents === 0) continue;
+    if (cents === 0n) continue;
     positiveLines += 1;
     if (l.side === "debit") debitCents += cents;
     else creditCents += cents;
@@ -3669,8 +3675,8 @@ function checkPostingLines(lines, accountMap) {
   } else if (positiveLines === 1) {
     balanceIssue = "Vain 1 nollasta poikkeava vientirivi (vaaditaan vähintään 2)";
   } else if (positiveLines >= 2 && (debitCents !== creditCents || debitCents <= 0)) {
-    const diff = Math.abs(debitCents - creditCents);
-    balanceIssue = `Epätasapainossa: Debet ${formatCentsFi(debitCents)} € ≠ Kredit ${formatCentsFi(creditCents)} € (erotus ${formatCentsFi(diff)} €)`;
+    const diff = debitCents > creditCents ? debitCents - creditCents : creditCents - debitCents;
+    balanceIssue = `Epätasapainossa: Debet ${formatExactCents(debitCents)} € ≠ Kredit ${formatExactCents(creditCents)} € (erotus ${formatExactCents(diff)} €)`;
   }
   let accountIssue = null;
   if (unknownAccount) {
@@ -3715,21 +3721,21 @@ function createLineEditor(cell, opts) {
   const balance = () => {
     const { debitCents, creditCents } = opts.check(filledLines(opts.lines()));
     const diff = debitCents - creditCents;
-    if (diff === 0) return;
+    if (diff === 0n) return;
     opts.beforeEdit();
     const lines = opts.lines();
     let idx = lines.findIndex((l) => !l.amount);
     if (idx < 0) idx = lines.push(newLine()) - 1;
     lines[idx].side = diff > 0 ? "credit" : "debit";
-    lines[idx].amount = formatCentsFi(Math.abs(diff));
+    lines[idx].amount = formatExactCents(diff > 0n ? diff : -diff);
     changed();
     focusAccount(idx);
   };
 
   function refresh() {
     const { debitCents, creditCents, issue } = opts.check(filledLines(opts.lines()));
-    cell.querySelector(".led-total-debit").textContent = formatCentsFi(debitCents);
-    cell.querySelector(".led-total-credit").textContent = formatCentsFi(creditCents);
+    cell.querySelector(".led-total-debit").textContent = formatExactCents(debitCents);
+    cell.querySelector(".led-total-credit").textContent = formatExactCents(creditCents);
     const pill = cell.querySelector(".balance-pill");
     pill.textContent = issue || (debitCents > 0 ? "Debet ja kredit täsmäävät" : "Ei summia");
     pill.classList.toggle("balanced", !issue && debitCents > 0);
@@ -3804,6 +3810,8 @@ function createLineEditor(cell, opts) {
       if (ev.target.value.trim()) (ev.target === debit ? credit : debit).value = "";
       line.side = credit.value.trim() ? "credit" : "debit";
       line.amount = debit.value.trim() || credit.value.trim();
+      // Rust computes the VAT again from the new amount
+      line.vat_amount = null;
     }
     line.account_code = row.querySelector(".led-acc").value.trim();
     line.description = row.querySelector(".led-desc").value;
@@ -3907,7 +3915,7 @@ function summarizeTlkItemLines(item) {
   const parts = item.lines.slice(0, 3).map((l) => {
     const side = l.side === "debit" ? "D" : "K";
     const cents = parseEurToCentsExact(l.amount);
-    const amt = cents !== null ? `${formatCentsFi(cents)} €` : l.amount;
+    const amt = cents !== null ? `${formatExactCents(cents)} €` : l.amount;
     return `${l.account_code || "?"} ${side} ${amt}`;
   });
   if (item.lines.length > 3) parts.push(`+${item.lines.length - 3} riviä`);
@@ -3919,7 +3927,7 @@ function checkTlkLines(lines) {
   const check = checkPostingLines(lines, tlkReviewState.accountMap);
   const diff = check.debitCents - check.creditCents;
   const issue =
-    diff !== 0 && !check.invalidAmount ? `Erotus ${formatCentsFi(diff)} €` : check.balanceIssue || check.accountIssue;
+    diff !== 0n && !check.invalidAmount ? `Erotus ${formatExactCents(diff)} €` : check.balanceIssue || check.accountIssue;
   return { ...check, issue };
 }
 
@@ -4527,8 +4535,8 @@ function checkCsvLines(lines) {
   let balanceIssue = null;
   if (lines.some((l) => !(parseEurToCentsExact(l.amount) > 0))) {
     balanceIssue = "Virheellinen summa";
-  } else if (diff !== 0) {
-    balanceIssue = `Erotus ${formatCentsFi(diff)} €`;
+  } else if (diff !== 0n) {
+    balanceIssue = `Erotus ${formatExactCents(diff)} €`;
   } else if (lines.length < 2) {
     balanceIssue = "Vähintään 2 vientiriviä";
   }

@@ -148,6 +148,7 @@ function installFakeTauri({ snapshot, opts }) {
       const debits = event.matched_payroll
         ? event.matched_payroll.lines.map((l) => line(l.account_code, "debit", l.amount))
         : [line(event.target_account, "debit", amount)];
+      if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
     import_camt_file: ({ commit }) => ({

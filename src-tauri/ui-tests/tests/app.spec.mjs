@@ -986,6 +986,32 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect.poll(plans).toEqual([null, "plan-1"]);
   });
 
+  test("a one-cent difference is found in very large amounts", async ({ app }) => {
+    const { editor, line } = await openReview(app);
+    await line(0).locator(".led-debit").fill("90071992547409,92");
+    await line(1).locator(".led-debit").fill("0,01");
+    await line(2).locator(".led-credit").fill("90071992547409,94");
+    await expect(editor.locator(".balance-pill")).toHaveText("Erotus -0,01 €");
+    await editor.locator(".led-balance").click();
+    await expect(line(3).locator(".led-debit")).toHaveValue("0,01");
+  });
+
+  test("a line keeps its VAT amount until its own amount changes", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-vat").fill("8");
+    await row.locator(".csv-ev-vat").blur();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await line(0).locator(".led-desc").fill("Osto");
+    const vatOf = () =>
+      page.evaluate(() => {
+        const { vat_rate, vat_amount } = document.querySelector(".csv-event-row").lines[0];
+        return [vat_rate, vat_amount];
+      });
+    expect(await vatOf()).toEqual(["8", "2.01"]);
+    await line(0).locator(".led-debit").fill("438,10");
+    expect(await vatOf()).toEqual(["8", null]);
+  });
+
   test("open lines follow the row's own fields until they are edited", async ({ app }) => {
     const { row, editor, line } = await openReview(app);
     await row.locator(".csv-ev-amount").fill("400,00");

@@ -366,20 +366,13 @@ impl PayrollPayables {
         }
         payables.credits = credits;
         for v in &live {
-            let mut debits = v.lines.iter().filter(|l| l.side == Side::Debit);
-            if debits.all(|l| payables.credits.contains_key(&l.account_code))
-                && payables.settle_payment(v)
-            {
-                continue;
-            }
-            // A damaged file can hold negative amounts, which would add to a credit and overflow
-            let positive_debits = v
+            let debits: Vec<(&str, Decimal)> = v
                 .lines
                 .iter()
-                .filter(|l| l.side == Side::Debit && l.amount > Decimal::ZERO);
-            for l in positive_debits {
-                payables.settle(v.entry_date, &l.account_code, l.amount);
-            }
+                .filter(|l| l.side == Side::Debit)
+                .map(|l| (l.account_code.as_str(), l.amount))
+                .collect();
+            payables.settle_debits(v.entry_date, &debits);
         }
         if payables.work == 0 {
             // Some payments were not taken into account, so nothing can be offered safely.
@@ -411,26 +404,27 @@ impl PayrollPayables {
         self.work > 0
     }
 
-    /// Settle the lines of one payroll voucher that equal all the liability debits of a committed
-    /// payment, the way [`Self::match_payments`] chose them. Returns whether one was found.
-    fn settle_payment(&mut self, payment: &Voucher) -> bool {
-        let window = self.window(payment.entry_date);
-        let debits: Vec<(&str, Decimal)> = payment
-            .lines
-            .iter()
-            .filter(|l| l.side == Side::Debit)
-            .map(|l| (l.account_code.as_str(), l.amount))
-            .collect();
-        for pi in window {
-            let vi = self.payroll[pi];
-            if !self.spend(vi) {
-                return false;
-            }
-            if self.vouchers[vi].take(&debits) {
-                return true;
+    /// Apply the debits of a payment, committed or in the statement being matched. The lines of one
+    /// payroll voucher that equal all the debits come first, the way [`Self::match_payments`]
+    /// chooses them.
+    fn settle_debits(&mut self, date: NaiveDate, debits: &[(&str, Decimal)]) {
+        if debits.iter().all(|(a, _)| self.credits.contains_key(*a)) {
+            for pi in self.window(date) {
+                let vi = self.payroll[pi];
+                if !self.spend(vi) {
+                    break;
+                }
+                if self.vouchers[vi].take(debits) {
+                    return;
+                }
             }
         }
-        false
+        for &(account, amount) in debits {
+            // A damaged file can hold negative amounts, which would add to a credit and overflow
+            if amount > Decimal::ZERO {
+                self.settle(date, account, amount);
+            }
+        }
     }
 
     /// Apply one debit to the credits of the same account.
@@ -528,8 +522,8 @@ impl PayrollPayables {
             let is_matched = matches!(out[i], PayrollPaymentOutcome::Matched(_));
             // A payment that matched nothing can still pay part of a payroll liability
             if let Some(account) = p.fallback_account {
-                if !is_matched && p.amount > Decimal::ZERO {
-                    self.settle(p.date, account, p.amount);
+                if !is_matched {
+                    self.settle_debits(p.date, &[(account, p.amount)]);
                 }
             }
         }
@@ -1072,6 +1066,32 @@ mod tests {
             to("2990", "2026-02-12", "600.00"),
         ]);
         assert!(matches!(out[1], PayrollPaymentOutcome::Matched(_)));
+
+        // An exact payroll line comes before older debt, so the second payment is unambiguous
+        let lines = |extra: &[&str]| {
+            let mut l = vec![VoucherLineDraft::debit("5000", dec("1.00"))];
+            l.extend(
+                extra
+                    .iter()
+                    .map(|a| VoucherLineDraft::credit(*a, dec("100.00"))),
+            );
+            l
+        };
+        let mut old = lines(&["2921"]);
+        old[0].account_code = "1910".into();
+        let v = [
+            voucher(1, "2026-01-02", old),
+            voucher(2, "2026-01-15", lines(&["2921", "2960"])),
+        ];
+        let out = PayrollPayables::new(&v, &chart()).match_payments(&[
+            to("2921", "2026-02-10", "100.00"),
+            to("2990", "2026-02-12", "100.00"),
+        ]);
+        assert_eq!(out[0], PayrollPaymentOutcome::Ambiguous);
+        let PayrollPaymentOutcome::Matched(m) = &out[1] else {
+            panic!("no match");
+        };
+        assert_eq!(m.lines[0].account_code, "2960");
 
         // An ambiguous payment to 2921 is taken as 40.00 + 60.00, so 40.00 is no longer open
         let lines = vec![
