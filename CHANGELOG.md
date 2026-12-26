@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Payroll Payments in Bank Statements:** Outgoing payments in imported CSV and CAMT.053 statements are matched to open payroll liabilities in the desktop app (`F6`), the CLI and the MCP previews. Net pay, withheld tax and insurance payments are found by their exact amount, and a payment to the Tax Administration is split between *Ennakonpidätysvelka* and *Sairausvakuutusmaksuvelka*. The payroll voucher is an ordinary one typed in *Tositesyöttö* (`F2`), with the net pay credited to a liability account such as 2960 instead of the bank account. Payments already booked, reversed vouchers and taxes paid in the next fiscal year are taken into account, and nothing is chosen when several postings would fit.
-- **Debit and Credit Lines in the CSV Review:** *Muokkaa* on a bank transaction (`F6`) opens the exact lines it will be booked with, as in the Tappio review. Accounts, sides, amounts, VAT codes and line descriptions can be changed, and lines added or removed. An unbalanced voucher is not booked, and *Palauta* discards the edits.
+- **Debit and Credit Lines in the CSV Review:** *Muokkaa* on a bank transaction (`F6`) opens the exact lines it will be booked with, in the same table as *Tositesyöttö* (`F2`). Accounts, debits, credits, VAT codes and line descriptions can be changed, and lines added or removed. An unbalanced voucher is not booked, and *Palauta* discards the edits.
 
 ### Changed
 - **Bank Statement Commits Are All or Nothing:** The desktop app and the CLI book a statement's vouchers, invoice payments and payroll payments in one transaction. If an invoice or payroll liability was settled by another program after the preview, nothing is booked.

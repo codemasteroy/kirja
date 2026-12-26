@@ -1010,6 +1010,7 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .csv-sample-table { font-size: 12px; }
 .csv-events-table { font-size: 13px; }
 .csv-events-table input { font-size: 12.5px; padding: 5px 6px; }
+.csv-events-table .csv-editor-row > td { background: var(--surface-subtle); padding: 6px 14px 12px; }
 .csv-tx-cell { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.3; }
 .csv-tx-label { color: var(--text); font-weight: 500; word-break: break-word; }
 .dir-pill {
@@ -1098,8 +1099,6 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
   margin-bottom: 8px;
 }
-.csv-lines-totals { font-family: var(--mono); font-size: 12px; color: var(--ok); }
-.csv-lines-totals.attention { color: var(--warn); }
 .tlk-line-editor-table { width: 100%; border-collapse: collapse; margin: 0 0 8px; }
 .tlk-line-editor-table th, .tlk-line-editor-table td {
   padding: 4px 6px; border-bottom: 1px solid var(--border-subtle);

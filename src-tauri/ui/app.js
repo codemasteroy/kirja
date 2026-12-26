@@ -3681,17 +3681,6 @@ function checkPostingLines(lines, accountMap) {
   return { debitCents, creditCents, balanceIssue, accountIssue };
 }
 
-// A new line that would balance the voucher
-function balancingLine(debitCents, creditCents) {
-  const diffCents = Math.abs(debitCents - creditCents);
-  return {
-    account_code: "",
-    side: debitCents > creditCents ? "credit" : "debit",
-    amount: formatCentsFi(diffCents),
-    description: "",
-  };
-}
-
 function evaluateTlkReviewItem(item, state) {
   const prevStatus = item.status;
   const check = checkPostingLines(item.lines, state.accountMap);
@@ -4086,7 +4075,14 @@ $("tlk-review-tbody").addEventListener("click", (ev) => {
     const rowId = Number(addBtn.dataset.row);
     const it = tlkReviewState.items.find((x) => x.row_id === rowId);
     if (!it) return;
-    it.lines.push(balancingLine(it.debit_cents || 0, it.credit_cents || 0));
+    const defaultSide = it.debit_cents > it.credit_cents ? "credit" : "debit";
+    const diffCents = Math.abs((it.debit_cents || 0) - (it.credit_cents || 0));
+    it.lines.push({
+      account_code: "",
+      side: defaultSide,
+      amount: diffCents > 0 ? formatCentsFi(diffCents) : "0,00",
+      description: "",
+    });
     evaluateTlkReviewItem(it, tlkReviewState);
     renderTlkReviewTable();
     return;
@@ -4351,6 +4347,11 @@ async function inspectCsvStatement() {
   }
 }
 
+// Empty lines are ignored, as in Tositesyöttö (F2)
+function filledCsvLines(tr) {
+  return tr.lines.filter((l) => l.account_code || l.amount);
+}
+
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
   return {
@@ -4375,7 +4376,7 @@ function csvEventPayload(tr) {
     matched_invoice_id: tr.dataset.matchedInvoiceId || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
-    lines: custom ? tr.lines : null,
+    lines: custom ? filledCsvLines(tr) : null,
   };
 }
 
@@ -4383,15 +4384,19 @@ function csvEventPayload(tr) {
 const CSV_QUICK_FIELDS = [".csv-ev-amount", ".csv-ev-vat", ".csv-ev-source", ".csv-ev-target", ".csv-ev-vat-acct"];
 
 function checkCsvLines(tr) {
+  const lines = filledCsvLines(tr);
   const accountMap = new Map((snapshot ? snapshot.accounts : []).map((a) => [a.code, a]));
-  const check = checkPostingLines(tr.lines, accountMap);
-  let issue = check.balanceIssue || check.accountIssue;
-  if (tr.lines.length < 2) {
-    issue = "Tositteella on oltava vähintään 2 vientiriviä";
-  } else if (tr.lines.some((l) => !(parseEurToCentsExact(l.amount) > 0))) {
-    issue = "Virheellinen rahasumma vientirivillä";
+  const check = checkPostingLines(lines, accountMap);
+  const diff = check.debitCents - check.creditCents;
+  let balanceIssue = null;
+  if (lines.some((l) => !(parseEurToCentsExact(l.amount) > 0))) {
+    balanceIssue = "Virheellinen summa";
+  } else if (diff !== 0) {
+    balanceIssue = `Erotus ${formatCentsFi(diff)} €`;
+  } else if (lines.length < 2) {
+    balanceIssue = "Vähintään 2 vientiriviä";
   }
-  return { ...check, issue };
+  return { ...check, diff, balanceIssue, issue: balanceIssue || check.accountIssue };
 }
 
 function updateCsvLinesState(tr) {
@@ -4413,10 +4418,12 @@ function updateCsvLinesState(tr) {
   }
   if (!tr.editorRow) return;
   const check = checkCsvLines(tr);
-  const totals = tr.editorRow.querySelector(".csv-lines-totals");
-  totals.textContent = `Debet: ${formatCentsFi(check.debitCents)} € · Kredit: ${formatCentsFi(check.creditCents)} €`;
-  totals.classList.toggle("attention", Boolean(check.issue));
-  tr.editorRow.querySelector(".tlk-issue-text").textContent = check.issue || "";
+  tr.editorRow.querySelector(".csv-total-debit").textContent = formatCentsFi(check.debitCents);
+  tr.editorRow.querySelector(".csv-total-credit").textContent = formatCentsFi(check.creditCents);
+  const balance = tr.editorRow.querySelector(".balance-pill");
+  balance.textContent = check.issue || "Debet ja kredit täsmäävät";
+  balance.classList.toggle("balanced", !check.issue);
+  balance.classList.toggle("unbalanced", Boolean(check.issue));
   tr.editorRow.querySelector(".csv-lines-reset").classList.toggle("hidden", !custom);
 }
 
@@ -4433,76 +4440,128 @@ function closeCsvLineEditor(tr) {
   updateCsvLinesState(tr);
 }
 
+function addCsvLine(tr) {
+  markCsvLinesCustom(tr);
+  tr.lines.push({ account_code: "", side: "debit", amount: "", description: "", vat_code: null, vat_amount: null });
+  renderCsvLineEditor(tr);
+  tr.editorRow.querySelector("tr[data-lidx]:last-child .csv-line-acc").focus();
+}
+
+// Put the difference on the first line without an amount, or on a new line
+function balanceCsvLines(tr) {
+  const { diff } = checkCsvLines(tr);
+  if (diff === 0) return;
+  markCsvLinesCustom(tr);
+  let idx = tr.lines.findIndex((l) => !l.amount);
+  if (idx < 0) {
+    idx = tr.lines.length;
+    tr.lines.push({ account_code: "", description: "", vat_code: null, vat_amount: null });
+  }
+  tr.lines[idx].side = diff > 0 ? "credit" : "debit";
+  tr.lines[idx].amount = formatCentsFi(Math.abs(diff));
+  renderCsvLineEditor(tr);
+  tr.editorRow.querySelector(`tr[data-lidx="${idx}"] .csv-line-acc`).focus();
+}
+
+function resetCsvLines(tr) {
+  tr.customLines = false;
+  CSV_QUICK_FIELDS.forEach((sel, i) => {
+    const input = tr.querySelector(sel);
+    input.value = tr.quickValues[i];
+    input.disabled = false;
+  });
+  openCsvLineEditor(tr);
+}
+
+function createCsvEditorRow(tr) {
+  const row = document.createElement("tr");
+  row.className = "csv-editor-row";
+  row.addEventListener("input", (ev) => {
+    const lineRow = ev.target.closest("tr[data-lidx]");
+    if (!lineRow) return;
+    markCsvLinesCustom(tr);
+    const debit = lineRow.querySelector(".csv-line-debit");
+    const credit = lineRow.querySelector(".csv-line-credit");
+    if (ev.target === debit && debit.value.trim()) credit.value = "";
+    if (ev.target === credit && credit.value.trim()) debit.value = "";
+    const line = tr.lines[Number(lineRow.dataset.lidx)];
+    line.account_code = lineRow.querySelector(".csv-line-acc").value.trim();
+    line.side = credit.value.trim() ? "credit" : "debit";
+    line.amount = debit.value.trim() || credit.value.trim();
+    line.vat_code = lineRow.querySelector(".csv-line-vat").value || null;
+    line.description = lineRow.querySelector(".csv-line-desc").value;
+    updateCsvLinesState(tr);
+  });
+  row.addEventListener("click", (ev) => {
+    if (ev.target.closest(".csv-line-add")) addCsvLine(tr);
+    else if (ev.target.closest(".csv-lines-balance")) balanceCsvLines(tr);
+    else if (ev.target.closest(".csv-lines-reset")) resetCsvLines(tr);
+    else if (ev.target.closest(".csv-line-del") && tr.lines.length > 2) {
+      markCsvLinesCustom(tr);
+      tr.lines.splice(Number(ev.target.closest("tr[data-lidx]").dataset.lidx), 1);
+      renderCsvLineEditor(tr);
+    }
+  });
+  // Same shortcuts as in Tositesyöttö (F2), which would otherwise change its lines
+  row.addEventListener("keydown", (ev) => {
+    const key = ev.key.toLowerCase();
+    if (!ev.altKey || (key !== "n" && key !== "b")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (key === "n") addCsvLine(tr);
+    else balanceCsvLines(tr);
+  });
+  return row;
+}
+
 function renderCsvLineEditor(tr) {
   if (!tr.editorRow) {
-    const row = document.createElement("tr");
-    row.className = "tlk-editor-row csv-editor-row";
-    row.addEventListener("input", (ev) => {
-      const lineRow = ev.target.closest("tr[data-lidx]");
-      if (!lineRow) return;
-      markCsvLinesCustom(tr);
-      const line = tr.lines[Number(lineRow.dataset.lidx)];
-      line.account_code = lineRow.querySelector(".csv-line-acc").value.trim();
-      line.side = lineRow.querySelector(".csv-line-side").value;
-      line.amount = lineRow.querySelector(".csv-line-amt").value.trim();
-      line.vat_code = lineRow.querySelector(".csv-line-vat").value || null;
-      line.description = lineRow.querySelector(".csv-line-desc").value;
-      updateCsvLinesState(tr);
-    });
-    row.addEventListener("click", (ev) => {
-      if (ev.target.closest(".csv-line-add")) {
-        markCsvLinesCustom(tr);
-        const { debitCents, creditCents } = checkCsvLines(tr);
-        tr.lines.push({ ...balancingLine(debitCents, creditCents), vat_code: null, vat_amount: null });
-        renderCsvLineEditor(tr);
-        row.querySelector("tr[data-lidx]:last-child .csv-line-acc").focus();
-      } else if (ev.target.closest(".csv-line-del")) {
-        markCsvLinesCustom(tr);
-        tr.lines.splice(Number(ev.target.closest("tr[data-lidx]").dataset.lidx), 1);
-        renderCsvLineEditor(tr);
-      } else if (ev.target.closest(".csv-lines-reset")) {
-        tr.customLines = false;
-        CSV_QUICK_FIELDS.forEach((sel, i) => {
-          const input = tr.querySelector(sel);
-          input.value = tr.quickValues[i];
-          input.disabled = false;
-        });
-        openCsvLineEditor(tr);
-      }
-    });
-    tr.after(row);
-    tr.editorRow = row;
+    tr.editorRow = createCsvEditorRow(tr);
+    tr.after(tr.editorRow);
   }
   const rowsHtml = tr.lines
-    .map(
-      (l, idx) => `<tr data-lidx="${idx}">
-        <td style="width: 120px;"><input type="text" list="account-datalist" class="csv-line-acc" value="${escapeHtml(l.account_code)}" placeholder="Tili" aria-label="Tili" /></td>
-        <td style="width: 105px;">
-          <select class="csv-line-side" aria-label="Puoli">
-            <option value="debit" ${l.side === "debit" ? "selected" : ""}>Debet</option>
-            <option value="credit" ${l.side === "credit" ? "selected" : ""}>Kredit</option>
-          </select>
-        </td>
-        <td style="width: 120px;"><input type="text" class="csv-line-amt num" value="${escapeHtml(String(l.amount).replace(".", ","))}" placeholder="0,00" aria-label="Summa €" /></td>
-        <td style="width: 170px;"><select class="csv-line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
-        <td><input type="text" class="csv-line-desc" value="${escapeHtml(l.description || "")}" placeholder="Riviselite (valinnainen)" aria-label="Riviselite" /></td>
-        <td style="width: 34px;"><button type="button" class="btn-icon csv-line-del" title="Poista vientirivi">&times;</button></td>
-      </tr>`
-    )
+    .map((l, idx) => {
+      const amount = escapeHtml(l.amount);
+      return `<tr data-lidx="${idx}">
+        <td><input type="text" class="csv-line-acc" list="account-datalist" placeholder="1910" aria-label="Tili" value="${escapeHtml(l.account_code)}" /></td>
+        <td class="money-lead"><input type="text" class="csv-line-debit num" placeholder="0,00" aria-label="Debet €" value="${l.side === "debit" ? amount : ""}" /></td>
+        <td class="money money-end"><input type="text" class="csv-line-credit num" placeholder="0,00" aria-label="Kredit €" value="${l.side === "credit" ? amount : ""}" /></td>
+        <td><select class="csv-line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
+        <td><input type="text" class="csv-line-desc" placeholder="Valinnainen riviselite" aria-label="Riviselite" value="${escapeHtml(l.description)}" /></td>
+        <td><button type="button" class="btn-icon csv-line-del" title="Poista vientirivi">&times;</button></td>
+      </tr>`;
+    })
     .join("");
   tr.editorRow.innerHTML = `<td colspan="11">
-      <div class="tlk-line-editor-head">
-        <div class="btn-group">
-          <button type="button" class="btn btn-secondary btn-sm csv-line-add">+ Lisää rivi</button>
-          <button type="button" class="btn btn-ghost btn-sm csv-lines-reset" title="Hylkää rivien muutokset">Palauta</button>
-        </div>
-        <span class="csv-lines-totals"></span>
-      </div>
-      <table class="tlk-line-editor-table">
-        <thead><tr><th>Tili</th><th>Puoli</th><th class="num">Summa €</th><th>ALV-koodi</th><th>Riviselite</th><th></th></tr></thead>
+      <table class="entry-table">
+        <thead>
+          <tr>
+            <th style="width: 28%">Tili</th>
+            <th class="num money-lead" style="width: 14%">Debet €</th>
+            <th class="num money money-end" style="width: 14%">Kredit €</th>
+            <th style="width: 16%">ALV-koodi</th>
+            <th style="width: 22%">Riviselite</th>
+            <th style="width: 6%"></th>
+          </tr>
+        </thead>
         <tbody>${rowsHtml}</tbody>
+        <tfoot>
+          <tr>
+            <td>Yhteensä</td>
+            <td class="num money-lead csv-total-debit"></td>
+            <td class="num money money-end csv-total-credit"></td>
+            <td colspan="3"></td>
+          </tr>
+        </tfoot>
       </table>
-      <span class="tlk-issue-text" role="status"></span>
+      <div class="form-footer">
+        <div class="btn-group">
+          <button type="button" class="btn btn-ghost csv-line-add">+ Lisää rivi <span class="btn-key">Alt+N</span></button>
+          <button type="button" class="btn btn-ghost csv-lines-balance">Täsmäytä erotus <span class="btn-key">Alt+B</span></button>
+          <button type="button" class="btn btn-ghost csv-lines-reset" title="Hylkää rivien muutokset">Palauta</button>
+        </div>
+        <span class="balance-pill" role="status"></span>
+      </div>
     </td>`;
   tr.lines.forEach((l, idx) => {
     tr.editorRow.querySelector(`tr[data-lidx="${idx}"] .csv-line-vat`).value = l.vat_code || "";

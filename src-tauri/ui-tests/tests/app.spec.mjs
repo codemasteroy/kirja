@@ -842,28 +842,36 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(row.locator(".csv-payroll-pill")).toBeVisible();
     await expect(line(1).locator(".csv-line-acc")).toHaveValue("2922");
 
-    await line(0).locator(".csv-line-amt").fill("390,00");
-    await expect(editor.locator(".tlk-issue-text")).toContainText("erotus 10,00 €");
+    await line(0).locator(".csv-line-debit").fill("390,00");
+    await expect(editor.locator(".balance-pill")).toHaveText("Erotus -10,00 €");
     await expect(row.locator(".csv-payroll-pill")).toBeHidden();
     await expect(row.locator(".csv-ev-target")).toBeDisabled();
 
     // An unbalanced voucher is not sent
     await page.locator("#btn-csv-commit").click();
-    await expect(page.locator("#toast")).toContainText("Rivi 1: Epätasapainossa");
+    await expect(page.locator("#toast")).toContainText("Rivi 1: Erotus -10,00 €");
     expect(await app.calls("commit_csv_events")).toHaveLength(0);
 
-    // A new line gets the missing side and amount
-    await editor.locator(".csv-line-add").click();
-    await expect(line(3).locator(".csv-line-amt")).toHaveValue("10,00");
-    await expect(line(3).locator(".csv-line-side")).toHaveValue("debit");
+    // The F2 shortcuts work on these lines and leave the F2 form alone
+    await line(0).locator(".csv-line-acc").focus();
+    await page.keyboard.press("Alt+n");
     await expect(line(3).locator(".csv-line-acc")).toBeFocused();
-    await page.keyboard.type("1910");
-    await expect(editor.locator(".tlk-issue-text")).toHaveText("");
+    await page.keyboard.press("Alt+b");
+    await expect(line(3).locator(".csv-line-debit")).toHaveValue("10,00");
+    await expect(page.locator("#v-lines-body tr")).toHaveCount(2);
+    await line(3).locator(".csv-line-acc").fill("1910");
+    await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
+    // An amount is on one side only
+    await line(3).locator(".csv-line-credit").fill("10,00");
+    await expect(line(3).locator(".csv-line-debit")).toHaveValue("");
+    await line(3).locator(".csv-line-debit").fill("10,00");
+    // An empty line is ignored
+    await editor.locator(".csv-line-add").click();
 
     // Edited lines are kept while the editor is closed
     await row.locator(".csv-ev-lines").click();
     await expect(editor).toHaveCount(0);
-    await expect(row.locator(".csv-ev-lines")).toHaveText("Muokkaa (4)");
+    await expect(row.locator(".csv-ev-lines")).toHaveText("Muokkaa (5)");
     await page.locator("#btn-csv-commit").click();
     await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
     const [{ args }] = await app.calls("commit_csv_events");
@@ -894,7 +902,7 @@ test.describe("payroll payments in a CSV statement", () => {
     await row.locator(".csv-ev-amount").fill("400,00");
     await row.locator(".csv-ev-amount").blur();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
-    await expect(line(1).locator(".csv-line-amt")).toHaveValue("400,00");
+    await expect(line(1).locator(".csv-line-credit")).toHaveValue("400,00");
     await row.locator(".csv-ev-amount").fill("abc");
     await row.locator(".csv-ev-amount").blur();
     await expect(editor).toHaveCount(0);
