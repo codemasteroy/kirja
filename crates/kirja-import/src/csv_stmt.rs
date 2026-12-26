@@ -406,6 +406,23 @@ pub fn annotate_csv_events_with_open_invoices(
         ev.matched_invoice_buyer = Some(m.buyer_name.clone());
         ev.matched_invoice_confidence = Some(m.confidence);
 
+        // The postings of an unbooked invoice with a booked credit note don't fit on one CSV row.
+        if m.confidence == MatchConfidence::Exact
+            && !m.is_accrual_booked
+            && remaining
+                .iter()
+                .any(|i| i.id == m.invoice_id && i.has_booked_credit())
+        {
+            ev.matched_invoice_number = None;
+            ev.matched_invoice_buyer = None;
+            ev.matched_invoice_confidence = None;
+            ev.match_note = Some(format!(
+                "Maksaa laskun #{} ({}), jonka hyvityslasku on kirjattu mutta lasku ei. Jätä rivi pois ja kirjaa maksu Laskutuksessa (F9).",
+                m.invoice_number, m.buyer_name
+            ));
+            continue;
+        }
+
         match m.confidence {
             MatchConfidence::Exact => {
                 consumed.insert(m.invoice_id.clone());
@@ -429,8 +446,11 @@ pub fn annotate_csv_events_with_open_invoices(
                     if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
                         if let Some(first_line) = inv.lines.first() {
                             ev.source_account = first_line.account_code.clone();
-                            let uniform_vat =
-                                inv.lines.iter().all(|l| l.vat_rate == first_line.vat_rate);
+                            let uniform_vat = inv
+                                .lines
+                                .iter()
+                                .chain(inv.credit_notes.iter().flat_map(|n| &n.lines))
+                                .all(|l| l.vat_rate == first_line.vat_rate);
                             if uniform_vat {
                                 ev.vat_rate = first_line.vat_rate;
                                 ev.vat_code = first_line.vat_code.clone();

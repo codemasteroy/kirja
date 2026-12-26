@@ -1238,6 +1238,65 @@ impl InvoiceCredits {
         })
     }
 
+    /// Nothing is left to credit. A cent of VAT that rounding left over in an old ledger, after all
+    /// of the net amount was credited, can't be credited any more and doesn't count.
+    pub fn is_fully_credited(&self) -> bool {
+        self.left_gross.is_zero() || self.by_rate.iter().all(|r| r.left_net.is_zero())
+    }
+
+    /// Fit the VAT of a draft credit note to what is left of the invoice's VAT.
+    ///
+    /// VAT is rounded on every line, so the parts of an invoice can have a few cents more or less
+    /// VAT than the whole. A credit note never gets more VAT than is left at the rate, and one that
+    /// credits all that is left of the net amount gets all of the VAT that is left. The credit notes
+    /// then add up to exactly the invoice. A rate whose net amount doesn't fit is not changed.
+    pub fn fit(&self, credit_note: &mut Invoice) -> Result<(), DomainError> {
+        for credit in credit_note.vat_breakdown()? {
+            let Some(left) = self.by_rate.iter().find(|r| r.vat_rate == credit.vat_rate) else {
+                continue;
+            };
+            if credit.net_amount.is_zero() || credit.net_amount > left.left_net {
+                continue;
+            }
+            let target = if credit.net_amount == left.left_net {
+                left.left_vat
+            } else {
+                credit.vat_amount.min(left.left_vat)
+            };
+            let mut lines: Vec<&mut InvoiceLine> = credit_note
+                .lines
+                .iter_mut()
+                .filter(|l| l.vat_rate == credit.vat_rate && !l.line_net.is_zero())
+                .collect();
+            lines.sort_by_key(|l| std::cmp::Reverse(l.line_net));
+            // A rise goes to the largest line. A cut goes on to the next one when VAT runs out.
+            let mut change = target.saturating_sub(credit.vat_amount);
+            for line in lines {
+                if change.is_zero() {
+                    break;
+                }
+                let part = change.max(-line.line_vat);
+                line.line_vat = canon_eur(line.line_vat.saturating_add(part));
+                line.line_gross = canon_eur(line.line_net.saturating_add(line.line_vat));
+                change = change.saturating_sub(part);
+            }
+        }
+        let mut total_vat = Decimal::ZERO;
+        for line in &credit_note.lines {
+            total_vat = total_vat
+                .checked_add(line.line_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+        }
+        credit_note.total_gross = canon_eur(
+            credit_note
+                .subtotal_net
+                .checked_add(total_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?,
+        );
+        credit_note.total_vat = canon_eur(total_vat);
+        Ok(())
+    }
+
     /// Check a credit note that is not yet counted in `self`. `None` means that it fits: neither
     /// its total nor its net amount or VAT at any rate is more than what is left.
     pub fn excess(&self, credit_note: &Invoice) -> Result<Option<CreditExcess>, DomainError> {
@@ -1268,6 +1327,7 @@ pub struct Invoice {
     pub id: String,
     pub fiscal_year_id: String,
     pub invoice_number: i64,
+    /// For a finalized invoice, see [`Invoice::apply_credit_notes`].
     pub status: InvoiceStatus,
     pub kind: InvoiceKind,
     #[serde(default)]
@@ -1304,6 +1364,15 @@ pub struct Invoice {
     pub total_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_gross: Decimal,
+    /// Total of the finalized credit notes of this invoice. Derived, not stored.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    pub credited_gross: Decimal,
+    /// What the customer still owes on this invoice: zero unless it is `Issued`. Derived, not stored.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    pub open_gross: Decimal,
+    /// The finalized credit notes of this invoice, from any fiscal year.
+    #[serde(skip)]
+    pub credit_notes: Vec<Invoice>,
     pub issued_at: Option<DateTime<Utc>>,
     pub paid_at: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
@@ -1312,6 +1381,47 @@ pub struct Invoice {
 }
 
 impl Invoice {
+    /// Derive the status and the open amount from the stored row and the finalized credit notes of
+    /// this invoice. This is the only place that decides what is open.
+    ///
+    /// A credit note counts from the moment it is finalized, whether or not it is booked and
+    /// whatever its date is, just like a payment does. The stored status can't be trusted alone:
+    /// versions before 0.17 stored `Credited` also after a partial credit, and that can't be undone.
+    pub fn apply_credit_notes(&mut self, notes: Vec<Invoice>) -> Result<(), DomainError> {
+        self.credit_notes = notes;
+        self.credited_gross = canon_eur(Decimal::ZERO);
+        self.open_gross = self.credited_gross;
+        if self.kind != InvoiceKind::Invoice || self.status == InvoiceStatus::Draft {
+            return Ok(());
+        }
+        let mut left = canon_eur(self.total_gross.max(Decimal::ZERO));
+        if !self.credit_notes.is_empty() {
+            let credits = InvoiceCredits::new(self, &self.credit_notes)?;
+            self.credited_gross = credits.credited_gross;
+            left = credits.left_gross;
+            self.status = if credits.is_fully_credited() {
+                InvoiceStatus::Credited
+            } else if self.status == InvoiceStatus::Paid || self.paid_at.is_some() {
+                InvoiceStatus::Paid
+            } else {
+                InvoiceStatus::Issued
+            };
+        }
+        if self.status == InvoiceStatus::Issued {
+            self.open_gross = left;
+        }
+        Ok(())
+    }
+
+    /// The amount for a payment code made now: what is open, or the total before finalizing.
+    pub fn payment_code_amount(&self) -> Decimal {
+        if self.status == InvoiceStatus::Issued {
+            self.open_gross
+        } else {
+            self.total_gross
+        }
+    }
+
     /// Human-readable display title (e.g. `"Lasku #1001"` or `"Hyvityslasku #1002"`).
     pub fn display_title(&self) -> String {
         match self.kind {
@@ -1469,7 +1579,65 @@ impl Invoice {
         })
     }
 
-    /// Build a draft [`InvoiceInput`] for a full credit note (*hyvityslasku*) reversing this invoice.
+    /// The invoice lines without what the credit notes have credited. A credited amount is taken
+    /// from the line it resembles most, but always at the same VAT rate.
+    fn lines_left_to_credit(&self) -> Vec<InvoiceLineInput> {
+        let mut left: Vec<Decimal> = self.lines.iter().map(|l| l.line_net).collect();
+        let mut credited: Vec<(&InvoiceLine, Decimal)> = self
+            .credit_notes
+            .iter()
+            .flat_map(|n| &n.lines)
+            .map(|l| (l, l.line_net))
+            .collect();
+        for pass in 0..3 {
+            for (credit, amount) in &mut credited {
+                for (line, left) in self.lines.iter().zip(&mut left) {
+                    let same_posting = line.account_code == credit.account_code
+                        && line.vat_code == credit.vat_code;
+                    if line.vat_rate == credit.vat_rate
+                        && (pass > 1 || same_posting)
+                        && (pass > 0 || line.description == credit.description)
+                    {
+                        // A damaged file may have negative amounts.
+                        let part = (*left).min(*amount).max(Decimal::ZERO);
+                        *left -= part;
+                        *amount -= part;
+                    }
+                }
+            }
+        }
+        self.lines
+            .iter()
+            .zip(left)
+            .filter(|(_, left)| self.credit_notes.is_empty() || !left.is_zero())
+            .map(|(l, left)| {
+                let (quantity, unit_price_net) = if left == l.line_net {
+                    (l.quantity, l.unit_price_net)
+                } else {
+                    // Fewer pieces at the same price if that is exact, else one piece.
+                    left.checked_div(l.unit_price_net)
+                        .map(|q| q.round_dp(l.quantity.normalize().scale()))
+                        .filter(|q| {
+                            q.checked_mul(l.unit_price_net)
+                                .is_some_and(|net| round_eur(net) == left)
+                        })
+                        .map_or((Decimal::ONE, left), |q| (q, l.unit_price_net))
+                };
+                InvoiceLineInput {
+                    description: l.description.clone(),
+                    quantity,
+                    unit: l.unit.clone(),
+                    unit_price_net,
+                    vat_code: l.vat_code.clone(),
+                    vat_rate: l.vat_rate,
+                    account_code: l.account_code.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Build a draft [`InvoiceInput`] for a credit note (*hyvityslasku*) of all that is left to
+    /// credit of this invoice.
     pub fn build_credit_note_input(
         &self,
         issue_date: NaiveDate,
@@ -1505,19 +1673,7 @@ impl Invoice {
             reference_number: None,
             receivable_account_code: self.receivable_account_code.clone(),
             notes: Some(notes.unwrap_or(default_note)),
-            lines: self
-                .lines
-                .iter()
-                .map(|l| InvoiceLineInput {
-                    description: l.description.clone(),
-                    quantity: l.quantity,
-                    unit: l.unit.clone(),
-                    unit_price_net: l.unit_price_net,
-                    vat_code: l.vat_code.clone(),
-                    vat_rate: l.vat_rate,
-                    account_code: l.account_code.clone(),
-                })
-                .collect(),
+            lines: self.lines_left_to_credit(),
         }
     }
 
@@ -1526,14 +1682,24 @@ impl Invoice {
         self.voucher_id.is_some() || self.staged_voucher_id.is_some()
     }
 
-    /// Build a balanced double-entry bank settlement voucher (`PA`) recording full payment of this invoice.
+    /// A credit note of this invoice has been booked or waits as a voucher draft.
+    pub fn has_booked_credit(&self) -> bool {
+        self.credit_notes
+            .iter()
+            .any(|n| n.is_accrual_booked() && n.total_gross > Decimal::ZERO)
+    }
+
+    /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
+    /// `open_gross`, what is left of this invoice after its credit notes.
     ///
     /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
     ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
-    ///   for `total_gross`, settling the receivable with zero double-counting of revenue or VAT.
+    ///   for `open_gross`, settling the receivable with zero double-counting of revenue or VAT.
     /// - **Cash-basis (unbooked) invoice**:
     ///   Recognizes revenue and VAT on `paid_at` directly against `bank_account` (`Debit bank_account`,
-    ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`).
+    ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`). Credit notes that are not
+    ///   booked either are deducted from revenue and VAT. A booked one has already done that against
+    ///   its receivable account, which is cleared here.
     pub fn build_payment_voucher_draft(
         &self,
         fiscal_year_id: &str,
@@ -1548,9 +1714,9 @@ impl Invoice {
                 "cannot record customer payment against a credit note".into(),
             ));
         }
-        if self.total_gross <= Decimal::ZERO {
+        if self.open_gross <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(
-                "cannot record payment for a zero-total invoice".into(),
+                "cannot record payment for an invoice with nothing open".into(),
             ));
         }
 
@@ -1575,8 +1741,8 @@ impl Invoice {
                 reference: Some(self.reference_number.clone()),
                 corrects_voucher_id: None,
                 lines: vec![
-                    VoucherLineDraft::debit(bank, self.total_gross).with_description(desc.clone()),
-                    VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
+                    VoucherLineDraft::debit(bank, self.open_gross).with_description(desc.clone()),
+                    VoucherLineDraft::credit(&self.receivable_account_code, self.open_gross)
                         .with_description(desc),
                 ],
             });
@@ -1592,6 +1758,26 @@ impl Invoice {
             default_vat_payable_account,
             series_code,
         )?;
+        // The first line debits the bank with the invoice total.
+        draft.lines[0].amount = self.open_gross;
+        for note in &self.credit_notes {
+            if note.total_gross <= Decimal::ZERO {
+                continue;
+            }
+            if note.is_accrual_booked() {
+                draft.lines.push(
+                    VoucherLineDraft::debit(&note.receivable_account_code, note.total_gross)
+                        .with_description(note.display_title()),
+                );
+            } else {
+                let credit = note.build_sales_voucher_draft(
+                    vat_codes,
+                    default_vat_payable_account,
+                    series_code,
+                )?;
+                draft.lines.extend(credit.lines.into_iter().skip(1));
+            }
+        }
         draft.description = format!(
             "Maksusuoritus {} — {}",
             self.display_title(),
@@ -1677,7 +1863,7 @@ pub fn references_match(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchConfidence {
-    /// Reference number matches AND incoming EUR amount equals the open invoice total exactly.
+    /// Reference number matches AND incoming EUR amount equals what is open on the invoice exactly.
     Exact,
     /// Reference number matches, but the incoming EUR amount differs (partial payment or overpayment).
     ReferenceAmountMismatch,
@@ -1692,8 +1878,12 @@ pub struct InvoicePaymentMatch {
     pub invoice_reference: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub invoice_total_gross: Decimal,
+    /// What was open before the payment: the total less credit notes.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub invoice_open_gross: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub payment_amount: Decimal,
+    /// The payment less [`Self::invoice_open_gross`].
     #[serde(with = "rust_decimal::serde::str")]
     pub amount_difference: Decimal,
     pub receivable_account_code: String,
@@ -1720,8 +1910,8 @@ pub fn match_reference_to_open_invoice(
         if !references_match(reference, &inv.reference_number) {
             continue;
         }
-        let inv_eur = round_eur(inv.total_gross);
-        let diff = round_eur(pay_eur.saturating_sub(inv_eur));
+        let open_eur = round_eur(inv.open_gross);
+        let diff = round_eur(pay_eur.saturating_sub(open_eur));
         let confidence = if diff.is_zero() {
             MatchConfidence::Exact
         } else {
@@ -1732,7 +1922,8 @@ pub fn match_reference_to_open_invoice(
             invoice_number: inv.invoice_number,
             buyer_name: inv.buyer_name.clone(),
             invoice_reference: inv.reference_number.clone(),
-            invoice_total_gross: inv_eur,
+            invoice_total_gross: round_eur(inv.total_gross),
+            invoice_open_gross: open_eur,
             payment_amount: pay_eur,
             amount_difference: diff,
             receivable_account_code: inv.receivable_account_code.clone(),
@@ -1762,6 +1953,12 @@ pub struct OpenReceivableItem {
     pub formatted_reference: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_gross: Decimal,
+    /// Credited by finalized credit notes.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_gross: Decimal,
+    /// What is still owed. The totals and aging of the summary add up these.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub open_gross: Decimal,
     pub days_overdue: i64,
     pub is_overdue: bool,
     pub is_accrual_booked: bool,
@@ -1793,6 +1990,7 @@ pub struct ReceivablesSummary {
     pub total_open_gross: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_overdue_gross: Decimal,
+    /// Totals of the paid invoices less their credit notes.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_paid_gross: Decimal,
     pub aging: ReceivablesAging,
@@ -1807,6 +2005,9 @@ fn canon_eur(amount: Decimal) -> Decimal {
 }
 
 /// Compute exact `Decimal` open receivables & aging (*Myyntireskontra*) from a list of invoices.
+///
+/// `as_of` only decides what is overdue. Payments and credit notes finalized so far count whatever
+/// their date is.
 pub fn compute_receivables_summary(
     invoices: &[Invoice],
     as_of: NaiveDate,
@@ -1836,38 +2037,42 @@ pub fn compute_receivables_summary(
             InvoiceStatus::Paid => {
                 paid_count += 1;
                 total_paid_gross = total_paid_gross
-                    .checked_add(inv.total_gross)
+                    .checked_add(
+                        inv.total_gross
+                            .saturating_sub(inv.credited_gross)
+                            .max(Decimal::ZERO),
+                    )
                     .ok_or(DomainError::ArithmeticOverflow)?;
             }
             InvoiceStatus::Credited => credited_count += 1,
             InvoiceStatus::Issued => {
                 open_count += 1;
                 total_open_gross = total_open_gross
-                    .checked_add(inv.total_gross)
+                    .checked_add(inv.open_gross)
                     .ok_or(DomainError::ArithmeticOverflow)?;
                 let days_overdue = (as_of - inv.due_date).num_days().max(0);
                 let is_overdue = days_overdue > 0;
                 if is_overdue {
                     overdue_count += 1;
                     total_overdue_gross = total_overdue_gross
-                        .checked_add(inv.total_gross)
+                        .checked_add(inv.open_gross)
                         .ok_or(DomainError::ArithmeticOverflow)?;
                     if days_overdue <= 30 {
                         overdue_1_30 = overdue_1_30
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     } else if days_overdue <= 60 {
                         overdue_31_60 = overdue_31_60
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     } else {
                         overdue_61_plus = overdue_61_plus
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     }
                 } else {
                     not_due = not_due
-                        .checked_add(inv.total_gross)
+                        .checked_add(inv.open_gross)
                         .ok_or(DomainError::ArithmeticOverflow)?;
                 }
                 open_items.push(OpenReceivableItem {
@@ -1879,6 +2084,8 @@ pub fn compute_receivables_summary(
                     reference_number: inv.reference_number.clone(),
                     formatted_reference: inv.formatted_reference(),
                     total_gross: canon_eur(inv.total_gross),
+                    credited_gross: canon_eur(inv.credited_gross),
+                    open_gross: canon_eur(inv.open_gross),
                     days_overdue,
                     is_overdue,
                     is_accrual_booked: inv.is_accrual_booked(),
@@ -2104,6 +2311,9 @@ mod tests {
             subtotal_net: net,
             total_vat: vat,
             total_gross: gross,
+            credited_gross: Decimal::ZERO,
+            open_gross: gross,
+            credit_notes: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
             created_at: Utc::now(),
@@ -2224,6 +2434,9 @@ mod tests {
                 subtotal_net: dec(net),
                 total_vat: dec(vat),
                 total_gross: dec(gross),
+                credited_gross: Decimal::ZERO,
+                open_gross: dec(gross),
+                credit_notes: Vec::new(),
                 issued_at: Some(Utc::now()),
                 paid_at: None,
                 created_at: Utc::now(),
@@ -2568,6 +2781,9 @@ mod tests {
             subtotal_net: Decimal::MAX,
             total_vat: Decimal::ZERO,
             total_gross: Decimal::MAX,
+            credited_gross: Decimal::ZERO,
+            open_gross: Decimal::MAX,
+            credit_notes: Vec::new(),
             issued_at: None,
             paid_at: None,
             created_at: Utc::now(),
@@ -2616,10 +2832,36 @@ mod tests {
             Err(DomainError::ArithmeticOverflow)
         ));
 
+        // Damaged credit notes give an error or a draft, never a panic.
+        for (net, vat) in [
+            (Decimal::MIN, Decimal::MAX),
+            (Decimal::MAX, Decimal::MIN),
+            (dec("-1.00"), dec("1.00")),
+        ] {
+            let mut invoice = extreme_inv.clone();
+            invoice.lines.truncate(1);
+            let mut note = invoice.clone();
+            note.kind = InvoiceKind::CreditNote;
+            note.credits_invoice_id = Some(invoice.id.clone());
+            note.lines[0].line_net = net;
+            note.lines[0].line_vat = vat;
+            note.subtotal_net = net;
+            for amount in [Decimal::MAX, Decimal::MIN, dec("5.00")] {
+                invoice.lines[0].line_net = amount;
+                invoice.lines[0].line_vat = amount;
+                let _ = invoice.apply_credit_notes(vec![note.clone()]);
+                let _ = invoice.build_credit_note_input(today, None);
+                if let Ok(credits) = InvoiceCredits::new(&invoice, &[]) {
+                    let _ = credits.fit(&mut note.clone());
+                }
+            }
+        }
+
         // Valid per-invoice amounts whose aggregate exceeds MAX_EUR_AMOUNT still sum accurately.
         let mut large_valid = extreme_inv;
         large_valid.subtotal_net = dec("900000000000.00");
         large_valid.total_gross = dec("900000000000.00");
+        large_valid.open_gross = large_valid.total_gross;
         let sum = compute_receivables_summary(&[large_valid.clone(), large_valid], today).unwrap();
         assert_eq!(sum.total_open_gross, dec("1800000000000.00"));
     }

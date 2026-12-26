@@ -3342,6 +3342,7 @@ fn mark_invoice_paid_cmd(
     build_snapshot(&path, &store, preferred.as_deref())
 }
 
+/// `expected_open` is the open amount that the user was shown.
 #[tauri::command]
 fn record_invoice_payment_cmd(
     state: State<'_, AppState>,
@@ -3349,7 +3350,9 @@ fn record_invoice_payment_cmd(
     paid_at: NaiveDate,
     bank_account: Option<String>,
     create_voucher: bool,
+    expected_open: String,
 ) -> Result<RecordPaymentResponse, String> {
+    let expected_open = parse_eur(&expected_open).map_err(|e| e.to_string())?;
     let (path, mut store) = open_active(&state)?;
     let settled = store
         .record_invoice_payment(
@@ -3357,6 +3360,7 @@ fn record_invoice_payment_cmd(
             paid_at,
             bank_account.as_deref(),
             create_voucher,
+            Some(expected_open),
         )
         .map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);

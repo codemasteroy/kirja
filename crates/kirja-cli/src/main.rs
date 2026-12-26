@@ -2802,13 +2802,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } else {
                     for inv in invoices {
                         println!(
-                            "#{:<5} [{:<8}] {} -> {}  {:<24} {:>11} EUR  ref={}  [id={}]",
+                            "#{:<5} [{:<8}] {} -> {}  {:<24} {:>11} EUR{}  ref={}  [id={}]",
                             inv.invoice_number,
                             inv.status.as_str(),
                             inv.issue_date,
                             inv.due_date,
                             inv.buyer_name,
                             format_fi_eur(inv.total_gross),
+                            credited_tag(&inv),
                             inv.formatted_reference(),
                             inv.id
                         );
@@ -2820,22 +2821,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let store = LedgerStore::open(&file)?;
                 let inv = store.get_invoice(&id)?;
                 let org = store.organization()?;
-                let epc_qr =
-                    if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
-                        org.iban.as_deref().and_then(|iban| {
-                            build_epc_sepa_qr_payload(
-                                &org.name,
-                                iban,
-                                org.bic.as_deref(),
-                                inv.total_gross,
-                                Some(&inv.reference_number),
-                                None,
-                            )
-                            .ok()
-                        })
-                    } else {
-                        None
-                    };
+                let epc_qr = if inv.kind != InvoiceKind::CreditNote
+                    && inv.payment_code_amount() > Decimal::ZERO
+                {
+                    org.iban.as_deref().and_then(|iban| {
+                        build_epc_sepa_qr_payload(
+                            &org.name,
+                            iban,
+                            org.bic.as_deref(),
+                            inv.payment_code_amount(),
+                            Some(&inv.reference_number),
+                            None,
+                        )
+                        .ok()
+                    })
+                } else {
+                    None
+                };
                 if json {
                     println!("{}", serde_json::to_string_pretty(&inv)?);
                 } else {
@@ -2859,6 +2861,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(inv.total_vat),
                         format_fi_eur(inv.total_gross)
                     );
+                    if !inv.credited_gross.is_zero() {
+                        println!(
+                            "Credited:   {} EUR, open {} EUR",
+                            format_fi_eur(inv.credited_gross),
+                            format_fi_eur(inv.open_gross)
+                        );
+                    }
                     for l in &inv.lines {
                         println!(
                             "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]",
@@ -3093,11 +3102,17 @@ fn run_cli(cli: Cli) -> Result<()> {
                     paid_at,
                     bank_account.as_deref(),
                     !no_voucher,
+                    None,
                 )?;
                 println!(
                     "Settled {} ({} €) on {}.",
                     settled.invoice.display_title(),
-                    format_fi_eur(settled.invoice.total_gross),
+                    format_fi_eur(
+                        settled
+                            .invoice
+                            .total_gross
+                            .saturating_sub(settled.invoice.credited_gross)
+                    ),
                     paid_at
                 );
                 if let Some(ref v) = settled.payment_voucher {
@@ -3152,7 +3167,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             status_tag,
                             item.due_date,
                             item.buyer_name,
-                            format_fi_eur(item.total_gross),
+                            format_fi_eur(item.open_gross),
                             item.formatted_reference,
                             item.invoice_id
                         );
@@ -3422,6 +3437,17 @@ fn parse_line_spec(
     }
 
     Ok(line)
+}
+
+/// What the credit notes of an invoice have credited and what is still open, for a list row.
+fn credited_tag(inv: &kirja_core::Invoice) -> String {
+    match (inv.credited_gross.is_zero(), inv.status) {
+        (true, _) => String::new(),
+        (false, InvoiceStatus::Issued) => {
+            format!(" (open {} EUR)", format_fi_eur(inv.open_gross))
+        }
+        (false, _) => format!(" (credited {} EUR)", format_fi_eur(inv.credited_gross)),
+    }
 }
 
 fn parse_invoice_line_arg(

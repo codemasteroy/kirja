@@ -106,6 +106,13 @@ pub enum StorageError {
         left_vat: Decimal,
     },
 
+    #[error("Laskusta #{invoice_number} on avoinna {} €, ei {} €. Mitään ei kirjattu. Tarkista summa tai lue tiliote uudelleen.", format_fi_eur(*.open), format_fi_eur(*.expected))]
+    InvoiceOpenAmountChanged {
+        invoice_number: i64,
+        expected: Decimal,
+        open: Decimal,
+    },
+
     #[error("invoice number {0} already exists")]
     DuplicateInvoiceNumber(i64),
 

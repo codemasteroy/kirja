@@ -31,6 +31,7 @@ let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
 let pendingFinalizeInvoiceId = null;
 let pendingPayInvoiceId = null;
+let pendingPayOpenGross = null; // The open amount that the dialog shows
 let invPreviewRequestSeq = 0;
 let invPreviewTimer = null;
 
@@ -5908,6 +5909,12 @@ function renderInvoices() {
     const numLabel = isCredit ? `H-${inv.invoice_number}` : `#${inv.invoice_number}`;
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
+    let creditedText = "";
+    if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
+      creditedText = inv.status === "issued"
+        ? `avoinna ${formatDecimalFi(inv.open_gross)} €`
+        : `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;
+    }
 
     let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna lasku PDF:nä">PDF</button>`;
     actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-xml" title="Vie Finvoice 3.0 XML -verkkolasku">XML</button>`;
@@ -5939,7 +5946,7 @@ function renderInvoices() {
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
       <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
-      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €</td>
+      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €${creditedText ? `<div class="muted inv-credited" style="font-size: 11.5px; font-weight: 400;">${escapeHtml(creditedText)}</div>` : ""}</td>
       <td><div class="inv-actions-cell">${actionsHtml}</div></td>
     `;
 
@@ -6056,15 +6063,19 @@ function openFinalizeInvoiceModal(inv) {
 
 function openPayInvoiceModal(inv) {
   pendingPayInvoiceId = inv.id;
+  pendingPayOpenGross = inv.open_gross;
   const bankAcc = (snapshot && snapshot.default_bank_account) || "1910";
   const fy = activeFiscalYear();
   let payIso = todayIsoDate();
   if (fy && (payIso < fy.start_date || payIso > fy.end_date)) {
     payIso = inv.due_date || fy.start_date;
   }
+  const credited = Number(inv.credited_gross) > 0
+    ? ` (laskun summa ${formatDecimalFi(inv.total_gross)} €, hyvitetty ${formatDecimalFi(inv.credited_gross)} €)`
+    : "";
   $("pay-inv-title").textContent = `Kirjaa maksu — Lasku #${inv.invoice_number}`;
   $("pay-inv-desc").textContent =
-    `${inv.buyer_name} · ${formatDecimalFi(inv.total_gross)} € · viite ${formatRefDisplayJs(inv.reference_number)}`;
+    `${inv.buyer_name} · ${formatDecimalFi(inv.open_gross)} €${credited} · viite ${formatRefDisplayJs(inv.reference_number)}`;
   setDateInputIso($("pay-inv-date"), payIso);
   $("pay-inv-bank").value = bankAcc;
   $("pay-inv-create-voucher").checked = true;
@@ -6225,6 +6236,7 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
       paidAt: paidIso,
       bankAccount: bankAcc,
       createVoucher,
+      expectedOpen: pendingPayOpenGross,
     });
     $("pay-invoice-dialog").close();
     pendingPayInvoiceId = null;

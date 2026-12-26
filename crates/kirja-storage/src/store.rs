@@ -1813,8 +1813,15 @@ impl LedgerStore {
         }
 
         self.check_payroll_matches(&items)?;
-        let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
-            items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
+        let (drafts, invoices): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .map(|i| {
+                (
+                    i.draft,
+                    i.invoice_id.map(|id| (id, i.bank_row.map(|r| r.amount))),
+                )
+            })
+            .unzip();
         let mut committed = Vec::with_capacity(drafts.len());
         let validated = self.validate_vouchers_batch(drafts).map_err(|e| match e {
             // Name the item by its place in the whole statement.
@@ -1829,26 +1836,10 @@ impl LedgerStore {
             },
             e => e,
         })?;
-        for (draft, invoice_id) in validated.into_iter().zip(invoice_ids) {
+        for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
-            if let Some(id) = invoice_id {
-                let updated = tx.execute(
-                    "UPDATE invoices
-                     SET status = 'paid', paid_at = ?1, payment_voucher_id = ?2, updated_at = ?3
-                     WHERE id = ?4 AND status = 'issued' AND kind = 'invoice'",
-                    params![
-                        voucher.entry_date.format("%Y-%m-%d").to_string(),
-                        voucher.id,
-                        Utc::now().to_rfc3339(),
-                        id,
-                    ],
-                )?;
-                if updated != 1 {
-                    return Err(DomainError::InvalidInvoice(format!(
-                        "invoice '{id}' is not an open issued invoice"
-                    ))
-                    .into());
-                }
+            if let Some((id, paid)) = invoice {
+                settle_invoice_in_tx(&tx, &id, voucher.entry_date, Some(&voucher.id), paid)?;
             }
             committed.push(voucher);
         }
@@ -3978,6 +3969,9 @@ impl LedgerStore {
     }
 
     /// List invoices optionally filtered by fiscal year and/or status (newest invoice number first).
+    ///
+    /// Status and open amount are derived from the credit notes of all fiscal years, see
+    /// [`Invoice::apply_credit_notes`].
     pub fn list_invoices(
         &self,
         fiscal_year_id: Option<&str>,
@@ -3986,52 +3980,30 @@ impl LedgerStore {
         if !self.has_table("invoices")? {
             return Ok(Vec::new());
         }
-        let pay_col = if self.has_column("invoices", "payment_voucher_id")? {
-            "payment_voucher_id"
-        } else {
-            "NULL AS payment_voucher_id"
+        // An invoice stored as credited may still be open or paid.
+        let stored = match status {
+            None => "",
+            Some(InvoiceStatus::Draft) => " AND status = 'draft'",
+            Some(InvoiceStatus::Issued) => " AND status IN ('issued', 'credited')",
+            Some(InvoiceStatus::Paid) => " AND status IN ('paid', 'credited')",
+            Some(InvoiceStatus::Credited) => " AND status = 'credited'",
         };
-        let lang_col = if self.has_column("invoices", "language")? {
-            "language"
-        } else {
-            "'fi' AS language"
-        };
-        let mut sql = format!(
-            "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
-                    contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
-                    buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
-                    payment_terms_days, late_interest_pct, our_reference, your_reference,
-                    reference_format, reference_number, virtual_barcode, receivable_account_code,
-                    notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
-             FROM invoices WHERE 1 = 1",
-        );
-        let mut bind_vals: Vec<String> = Vec::new();
-        if let Some(fy) = fiscal_year_id {
-            bind_vals.push(fy.to_string());
-            sql.push_str(&format!(" AND fiscal_year_id = ?{}", bind_vals.len()));
+        let mut invoices = query_invoices(
+            &self.conn,
+            &format!("(?1 IS NULL OR fiscal_year_id = ?1){stored} ORDER BY invoice_number DESC"),
+            &[&fiscal_year_id],
+        )?;
+        let mut notes: HashMap<String, Vec<Invoice>> = HashMap::new();
+        for note in query_invoices(&self.conn, FINALIZED_CREDIT_NOTES, &[])? {
+            if let Some(id) = note.credits_invoice_id.clone() {
+                notes.entry(id).or_default().push(note);
+            }
         }
-        if let Some(st) = status {
-            bind_vals.push(st.as_str().to_string());
-            sql.push_str(&format!(" AND status = ?{}", bind_vals.len()));
+        for inv in &mut invoices {
+            inv.apply_credit_notes(notes.remove(&inv.id).unwrap_or_default())?;
+            fit_draft_credit_note(&self.conn, inv)?;
         }
-        sql.push_str(" ORDER BY invoice_number DESC");
-
-        let mut stmt = self.conn.prepare(&sql)?;
-        let params_refs: Vec<&dyn rusqlite::ToSql> = bind_vals
-            .iter()
-            .map(|s| s as &dyn rusqlite::ToSql)
-            .collect();
-        let headers = stmt
-            .query_map(params_refs.as_slice(), map_invoice_header_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut invoices = Vec::with_capacity(headers.len());
-        for header in headers {
-            let mut inv = header?;
-            inv.lines = load_invoice_lines(&self.conn, &inv.id)?;
-            invoices.push(inv);
-        }
+        invoices.retain(|i| status.is_none_or(|s| i.status == s));
         Ok(invoices)
     }
 
@@ -4042,7 +4014,8 @@ impl LedgerStore {
 
     /// How much of an invoice its finalized credit notes have credited, and what is left.
     pub fn invoice_credits(&self, id: &str) -> Result<InvoiceCredits, StorageError> {
-        load_invoice_credits(&self.conn, &load_invoice(&self.conn, id)?)
+        let inv = load_invoice(&self.conn, id)?;
+        Ok(InvoiceCredits::new(&inv, &inv.credit_notes)?)
     }
 
     fn prepare_invoice_fields(
@@ -4526,11 +4499,31 @@ impl LedgerStore {
         if current.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        if current.updated_at != inv.updated_at {
+        // Another credit note of the same invoice changes the lines without touching the draft.
+        if current.updated_at != inv.updated_at || current.lines != inv.lines {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
         }
         if inv.kind == InvoiceKind::CreditNote {
             check_credit_limit(&tx, &inv)?;
+            // The VAT may have been fitted to what is left of the invoice.
+            for line in &inv.lines {
+                tx.execute(
+                    "UPDATE invoice_lines SET line_vat = ?1, line_gross = ?2 WHERE id = ?3",
+                    params![
+                        format!("{:.2}", line.line_vat),
+                        format!("{:.2}", line.line_gross),
+                        line.id
+                    ],
+                )?;
+            }
+            tx.execute(
+                "UPDATE invoices SET total_vat = ?1, total_gross = ?2 WHERE id = ?3",
+                params![
+                    format!("{:.2}", inv.total_vat),
+                    format!("{:.2}", inv.total_gross),
+                    id
+                ],
+            )?;
         }
 
         let mut committed_voucher: Option<Voucher> = None;
@@ -4645,11 +4638,14 @@ impl LedgerStore {
 
         if inv.kind == InvoiceKind::CreditNote {
             if let Some(ref orig_id) = inv.credits_invoice_id {
-                tx.execute(
-                    "UPDATE invoices SET status = 'credited', updated_at = ?1
-                     WHERE id = ?2 AND status IN ('issued', 'paid')",
-                    params![now_str, orig_id],
-                )?;
+                // What the customer still owes stays open after a partial credit.
+                if load_invoice(&tx, orig_id)?.status == InvoiceStatus::Credited {
+                    tx.execute(
+                        "UPDATE invoices SET status = 'credited', updated_at = ?1
+                         WHERE id = ?2 AND status IN ('issued', 'paid')",
+                        params![now_str, orig_id],
+                    )?;
+                }
             }
         }
 
@@ -4674,7 +4670,7 @@ impl LedgerStore {
         id: &str,
         paid_at: NaiveDate,
     ) -> Result<Invoice, StorageError> {
-        let settled = self.record_invoice_payment(id, paid_at, None, false)?;
+        let settled = self.record_invoice_payment(id, paid_at, None, false, None)?;
         Ok(settled.invoice)
     }
 
@@ -4701,7 +4697,8 @@ impl LedgerStore {
             .ok_or_else(|| StorageError::NotFound("no active bank account found".into()))
     }
 
-    /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`.
+    /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`. `fiscal_year_id` limits
+    /// the invoices, not the credit notes that reduce them.
     pub fn receivables_summary(
         &self,
         fiscal_year_id: Option<&str>,
@@ -4761,26 +4758,20 @@ impl LedgerStore {
     /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the
     /// balanced `PA` bank receipt voucher (`Debit bank / Credit 1701` for accrual invoices, or full
     /// sales+VAT voucher for cash-basis invoices) inside the same `BEGIN IMMEDIATE` transaction.
+    ///
+    /// The payment is what is open after credit notes. `expected_open` is the amount the user was
+    /// shown; nothing is written if it is no longer the open amount.
     pub fn record_invoice_payment(
         &mut self,
         id: &str,
         paid_at: NaiveDate,
         bank_account: Option<&str>,
         create_voucher: bool,
+        expected_open: Option<Decimal>,
     ) -> Result<SettledInvoice, StorageError> {
-        let inv = self.get_invoice(id)?;
-        if inv.status != InvoiceStatus::Issued {
-            return Err(DomainError::InvalidInvoice(format!(
-                "only issued invoices can be settled as paid (current status: {})",
-                inv.status.as_str()
-            ))
-            .into());
-        }
-        if inv.kind != InvoiceKind::Invoice {
-            return Err(
-                DomainError::InvalidInvoice("credit notes cannot be marked paid".into()).into(),
-            );
-        }
+        let tx = begin_immediate(&self.conn)?;
+        let inv = load_invoice(&tx, id)?;
+        ensure_open(&inv)?;
 
         let validated_voucher: Option<VoucherDraft> = if create_voucher {
             let bank = match bank_account.map(str::trim).filter(|s| !s.is_empty()) {
@@ -4831,27 +4822,16 @@ impl LedgerStore {
             None
         };
 
-        let now = Utc::now().to_rfc3339();
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let committed_voucher = match validated_voucher {
             Some(v) => Some(commit_validated_voucher_in_tx(&tx, v)?),
             None => None,
         };
-        tx.execute(
-            "UPDATE invoices
-             SET status = 'paid',
-                 paid_at = ?1,
-                 payment_voucher_id = COALESCE(?2, payment_voucher_id),
-                 updated_at = ?3
-             WHERE id = ?4 AND status = 'issued'",
-            params![
-                paid_at.format("%Y-%m-%d").to_string(),
-                committed_voucher.as_ref().map(|v| v.id.as_str()),
-                now,
-                id,
-            ],
+        settle_invoice_in_tx(
+            &tx,
+            id,
+            paid_at,
+            committed_voucher.as_ref().map(|v| v.id.as_str()),
+            expected_open,
         )?;
         tx.commit()?;
 
@@ -4869,37 +4849,11 @@ impl LedgerStore {
         draft: VoucherDraft,
         invoice_id: &str,
     ) -> Result<(Voucher, Invoice), StorageError> {
-        let inv = self.get_invoice(invoice_id)?;
-        if inv.status != InvoiceStatus::Issued || inv.kind != InvoiceKind::Invoice {
-            return Err(DomainError::InvalidInvoice(format!(
-                "invoice '{}' is not an open issued invoice (status: {})",
-                invoice_id,
-                inv.status.as_str()
-            ))
-            .into());
-        }
         let paid_at = draft.entry_date;
+        let tx = begin_immediate(&self.conn)?;
         let validated = self.validate_voucher_draft_internal(&draft)?;
-        let now = Utc::now().to_rfc3339();
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
-        tx.execute(
-            "UPDATE invoices
-             SET status = 'paid',
-                 paid_at = ?1,
-                 payment_voucher_id = ?2,
-                 updated_at = ?3
-             WHERE id = ?4 AND status = 'issued'",
-            params![
-                paid_at.format("%Y-%m-%d").to_string(),
-                voucher.id,
-                now,
-                invoice_id,
-            ],
-        )?;
+        settle_invoice_in_tx(&tx, invoice_id, paid_at, Some(&voucher.id), None)?;
         tx.commit()?;
 
         let updated = self.get_invoice(invoice_id)?;
@@ -4940,8 +4894,12 @@ fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, Storage
     Ok(cols.iter().any(|c| c == col))
 }
 
-/// Fetch a single invoice with all posting lines.
-fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
+/// Invoices as stored, with their lines. `filter` is a fixed SQL condition.
+fn query_invoices(
+    conn: &Connection,
+    filter: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Invoice>, StorageError> {
     let pay_col = if has_column(conn, "invoices", "payment_voucher_id")? {
         "payment_voucher_id"
     } else {
@@ -4952,23 +4910,122 @@ fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
     } else {
         "'fi' AS language"
     };
-    let sql = format!(
-        "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
-                contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
-                buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
-                payment_terms_days, late_interest_pct, our_reference, your_reference,
-                reference_format, reference_number, virtual_barcode, receivable_account_code,
-                notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
-         FROM invoices WHERE id = ?1"
-    );
-    let header = conn
-        .query_row(&sql, [id], map_invoice_header_row)
-        .optional()?
+    let headers = conn
+        .prepare(&format!(
+            "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                    contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                    buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                    payment_terms_days, late_interest_pct, our_reference, your_reference,
+                    reference_format, reference_number, virtual_barcode, receivable_account_code,
+                    notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
+             FROM invoices WHERE {filter}"
+        ))?
+        .query_map(params, map_invoice_header_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    headers
+        .into_iter()
+        .map(|header| {
+            let mut inv = header?;
+            inv.lines = load_invoice_lines(conn, &inv.id)?;
+            Ok(inv)
+        })
+        .collect()
+}
+
+const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
+
+/// Fetch a single invoice with its lines and credit notes.
+fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
+    let mut inv = query_invoices(conn, "id = ?1", &[&id])?
+        .pop()
         .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
-    let mut inv = header?;
-    inv.lines = load_invoice_lines(conn, &inv.id)?;
+    if inv.kind == InvoiceKind::Invoice && inv.status != InvoiceStatus::Draft {
+        let notes = query_invoices(
+            conn,
+            &format!("credits_invoice_id = ?1 AND {FINALIZED_CREDIT_NOTES}"),
+            &[&id],
+        )?;
+        inv.apply_credit_notes(notes)?;
+    }
+    fit_draft_credit_note(conn, &mut inv)?;
     Ok(inv)
+}
+
+/// Fit the VAT of a draft credit note to what is left of its invoice, so that the draft is shown,
+/// printed and booked with the same amounts. See [`InvoiceCredits::fit`].
+fn fit_draft_credit_note(conn: &Connection, inv: &mut Invoice) -> Result<(), StorageError> {
+    if inv.kind != InvoiceKind::CreditNote || inv.status != InvoiceStatus::Draft {
+        return Ok(());
+    }
+    let Some(original_id) = inv.credits_invoice_id.as_deref() else {
+        return Ok(());
+    };
+    // Also here only an invoice: a tampered file could link credit notes in a circle.
+    let is_invoice: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM invoices
+                       WHERE id = ?1 AND kind = 'invoice' AND status != 'draft')",
+        [original_id],
+        |r| r.get(0),
+    )?;
+    if is_invoice {
+        let original = load_invoice(conn, original_id)?;
+        InvoiceCredits::new(&original, &original.credit_notes)?.fit(inv)?;
+    }
+    Ok(())
+}
+
+/// Mark an open invoice as paid. `expected_open` is the amount that was paid or shown to the user:
+/// if a credit note has changed what is open since, nothing may be written.
+fn settle_invoice_in_tx(
+    conn: &Connection,
+    id: &str,
+    paid_at: NaiveDate,
+    payment_voucher_id: Option<&str>,
+    expected_open: Option<Decimal>,
+) -> Result<(), StorageError> {
+    let inv = load_invoice(conn, id)?;
+    ensure_open(&inv)?;
+    if let Some(expected) = expected_open.filter(|e| *e != inv.open_gross) {
+        return Err(StorageError::InvoiceOpenAmountChanged {
+            invoice_number: inv.invoice_number,
+            expected,
+            open: inv.open_gross,
+        });
+    }
+    // Earlier versions stored 'credited' after a partial credit, and that status is final. The
+    // payment date makes such an invoice paid, see `Invoice::apply_credit_notes`.
+    conn.execute(
+        "UPDATE invoices
+         SET status = CASE status WHEN 'credited' THEN status ELSE 'paid' END,
+             paid_at = ?1,
+             payment_voucher_id = COALESCE(?2, payment_voucher_id),
+             updated_at = ?3
+         WHERE id = ?4",
+        params![
+            paid_at.format("%Y-%m-%d").to_string(),
+            payment_voucher_id,
+            Utc::now().to_rfc3339(),
+            id,
+        ],
+    )?;
+    Ok(())
+}
+
+fn ensure_open(inv: &Invoice) -> Result<(), StorageError> {
+    if inv.kind != InvoiceKind::Invoice {
+        return Err(
+            DomainError::InvalidInvoice("credit notes cannot be marked paid".into()).into(),
+        );
+    }
+    if inv.status != InvoiceStatus::Issued {
+        return Err(DomainError::InvalidInvoice(format!(
+            "only issued invoices can be settled as paid (current status: {})",
+            inv.status.as_str()
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 fn load_invoice_lines(
@@ -5035,24 +5092,6 @@ fn load_invoice_lines(
     Ok(lines)
 }
 
-fn load_invoice_credits(
-    conn: &Connection,
-    original: &Invoice,
-) -> Result<InvoiceCredits, StorageError> {
-    let ids = conn
-        .prepare(
-            "SELECT id FROM invoices
-             WHERE credits_invoice_id = ?1 AND kind = 'credit_note' AND status != 'draft'",
-        )?
-        .query_map([&original.id], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let notes = ids
-        .iter()
-        .map(|id| load_invoice(conn, id))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(InvoiceCredits::new(original, &notes)?)
-}
-
 /// Refuse a credit note that would credit more than what is left of its invoice. A credit note
 /// without a link to an invoice has nothing to compare with.
 fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), StorageError> {
@@ -5063,7 +5102,7 @@ fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), St
     if original.kind != InvoiceKind::Invoice || original.status == InvoiceStatus::Draft {
         return Err(StorageError::CreditsUnfinishedInvoice);
     }
-    let credits = load_invoice_credits(conn, &original)?;
+    let credits = InvoiceCredits::new(&original, &original.credit_notes)?;
     let invoice_number = original.invoice_number;
     match credits.excess(credit_note)? {
         None => Ok(()),
@@ -5240,6 +5279,9 @@ fn map_invoice_header_row(
             subtotal_net: parse_dec_col(&subtotal_s, "subtotal_net")?,
             total_vat: parse_dec_col(&vat_s, "total_vat")?,
             total_gross: parse_dec_col(&gross_s, "total_gross")?,
+            credited_gross: Decimal::ZERO,
+            open_gross: Decimal::ZERO,
+            credit_notes: Vec::new(),
             issued_at: issued_at_s.as_deref().map(parse_dt).transpose()?,
             paid_at: paid_at_s.as_deref().map(parse_date).transpose()?,
             created_at: parse_dt(&created_s)?,

@@ -562,7 +562,7 @@ impl McpServer {
             ),
             tool_def(
                 "get_receivables_summary",
-                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -840,7 +840,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "record_invoice_payment",
-                    "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+                    "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -1973,13 +1973,13 @@ impl McpServer {
         let inv = store.get_invoice(id)?;
         let org = store.organization()?;
         let epc_qr_payload =
-            if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
+            if inv.kind != InvoiceKind::CreditNote && inv.payment_code_amount() > Decimal::ZERO {
                 org.iban.as_deref().and_then(|iban| {
                     build_epc_sepa_qr_payload(
                         &org.name,
                         iban,
                         org.bic.as_deref(),
-                        inv.total_gross,
+                        inv.payment_code_amount(),
                         Some(&inv.reference_number),
                         None,
                     )
@@ -2246,8 +2246,13 @@ impl McpServer {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let mut store = self.open_store()?;
-        let settled =
-            store.record_invoice_payment(id, paid_at, bank_account.as_deref(), create_voucher)?;
+        let settled = store.record_invoice_payment(
+            id,
+            paid_at,
+            bank_account.as_deref(),
+            create_voucher,
+            None,
+        )?;
         Ok(json!({
             "invoice": settled.invoice,
             "payment_voucher": settled.payment_voucher,

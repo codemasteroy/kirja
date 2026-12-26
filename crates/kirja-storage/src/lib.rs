@@ -2930,6 +2930,7 @@ mod tests {
                 NaiveDate::from_ymd_opt(2026, 5, 2).unwrap(),
                 Some("1910"),
                 true,
+                None,
             )
             .unwrap();
         assert_eq!(settled1.invoice.status, InvoiceStatus::Paid);
@@ -2948,6 +2949,7 @@ mod tests {
                 NaiveDate::from_ymd_opt(2026, 5, 10).unwrap(),
                 None,
                 true,
+                None,
             )
             .unwrap();
         let pv2 = settled2.payment_voucher.expect("cash-basis PA voucher");
@@ -4056,7 +4058,7 @@ mod tests {
         let mut store = LedgerStore::open(&path).unwrap();
         store.delete_contact(&contact.id).unwrap();
         store
-            .record_invoice_payment(&inv_id, due, Some("1910"), true)
+            .record_invoice_payment(&inv_id, due, Some("1910"), true, None)
             .unwrap();
         assert!(store.verify_integrity().unwrap().ok);
         drop(store);
@@ -4612,18 +4614,8 @@ mod tests {
     }
 
     #[test]
-    fn credit_limit_handles_rounding_zero_totals_and_missing_links() {
+    fn credit_limit_handles_zero_totals_and_missing_links() {
         let (mut store, fy) = test_ledger();
-        // VAT is rounded per line, so 3 x 0.02 has 0.03 of VAT, and 0.06 only 0.02.
-        let inv = issue(&mut store, &sales_input(&fy, vec![line("0.06", "25.5")]));
-        let ids = credit_drafts(&mut store, &inv, vec![vec![line("0.02", "25.5")]; 3]);
-        book(&mut store, &ids[0]).unwrap();
-        book(&mut store, &ids[1]).unwrap();
-        assert!(matches!(
-            book(&mut store, &ids[2]),
-            Err(StorageError::CreditExceedsInvoice { .. })
-        ));
-
         // A zero-total invoice can be credited with zero only.
         let id = store
             .create_invoice(&sales_input(&fy, vec![line("0.00", "25.5")]))
@@ -4709,5 +4701,475 @@ mod tests {
             Err(StorageError::InvoiceFullyCredited(1001))
         ));
         issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
+    }
+
+    /// What the committed vouchers of all years have posted, debits positive. Zero sums are left out.
+    fn posted(store: &LedgerStore) -> std::collections::BTreeMap<String, Decimal> {
+        let mut sums = std::collections::BTreeMap::new();
+        for fy in store.list_fiscal_years().unwrap() {
+            for l in store
+                .list_vouchers(&fy.id, None, None)
+                .unwrap()
+                .iter()
+                .flat_map(|v| &v.lines)
+            {
+                *sums.entry(l.account_code.clone()).or_insert(Decimal::ZERO) += match l.side {
+                    kirja_core::Side::Debit => l.amount,
+                    kirja_core::Side::Credit => -l.amount,
+                };
+            }
+        }
+        sums.retain(|_, sum| !sum.is_zero());
+        sums
+    }
+
+    fn expect(sums: &[(&str, &str)]) -> std::collections::BTreeMap<String, Decimal> {
+        sums.iter().map(|(a, d)| (a.to_string(), dec(d))).collect()
+    }
+
+    fn stored_status(store: &LedgerStore, id: &str) -> String {
+        store
+            .connection()
+            .query_row("SELECT status FROM invoices WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn partly_credited_invoice_stays_open_for_the_rest() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("300.00", "25.5")]));
+        // The credit note is dated in the next fiscal year and after the date of the report.
+        let next = store
+            .create_fiscal_year(
+                "2027",
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            )
+            .unwrap()
+            .id;
+        let mut input =
+            inv.build_credit_note_input(NaiveDate::from_ymd_opt(2027, 1, 5).unwrap(), None);
+        input.fiscal_year_id = next;
+        input.lines = vec![line("50.00", "25.5")];
+        let note = store.create_invoice(&input).unwrap();
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().open_gross,
+            dec("376.50")
+        );
+        book(&mut store, &note.id).unwrap();
+
+        let open = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(open.status, InvoiceStatus::Issued);
+        assert_eq!(stored_status(&store, &inv.id), "issued");
+        assert_eq!(open.credited_gross, dec("62.75"));
+        assert_eq!(open.open_gross, dec("313.75"));
+        assert_eq!(
+            store.list_open_invoices(None).unwrap(),
+            std::slice::from_ref(&open)
+        );
+        let rec = store
+            .receivables_summary(Some(&fy), NaiveDate::from_ymd_opt(2026, 5, 15).unwrap())
+            .unwrap();
+        assert_eq!((rec.open_count, rec.credited_count), (1, 0));
+        assert_eq!(rec.total_open_gross, dec("313.75"));
+        assert_eq!(rec.total_overdue_gross, dec("313.75"));
+        assert_eq!(rec.aging.overdue_31_60, dec("313.75"));
+        assert_eq!(rec.open_items[0].open_gross, dec("313.75"));
+        assert_eq!(rec.open_items[0].total_gross, dec("376.50"));
+
+        // The full amount of the invoice is now too much.
+        let matched = |amount: &str| {
+            let m = kirja_core::match_reference_to_open_invoice(
+                &inv.reference_number,
+                dec(amount),
+                std::slice::from_ref(&open),
+            )
+            .unwrap();
+            (m.confidence, m.amount_difference)
+        };
+        assert_eq!(
+            matched("313.75"),
+            (kirja_core::MatchConfidence::Exact, dec("0"))
+        );
+        assert_eq!(
+            matched("376.50"),
+            (
+                kirja_core::MatchConfidence::ReferenceAmountMismatch,
+                dec("62.75")
+            )
+        );
+
+        // Nothing is written if the user saw another amount.
+        let vouchers = store.list_vouchers(&fy, None, None).unwrap().len();
+        let err = store
+            .record_invoice_payment(&inv.id, inv.issue_date, None, true, Some(dec("376.50")))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("Laskusta #1001 on avoinna 313,75 €, ei 376,50 €."),
+            "{err}"
+        );
+        assert_eq!(
+            store.list_vouchers(&fy, None, None).unwrap().len(),
+            vouchers
+        );
+
+        let paid = store
+            .record_invoice_payment(&inv.id, inv.issue_date, None, true, Some(dec("313.75")))
+            .unwrap();
+        assert_eq!(paid.invoice.status, InvoiceStatus::Paid);
+        assert!(paid.invoice.open_gross.is_zero());
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "313.75"), ("2939", "-63.75"), ("3000", "-250.00")])
+        );
+        let rec = store.receivables_summary(None, inv.issue_date).unwrap();
+        assert_eq!(rec.total_paid_gross, dec("313.75"));
+
+        // A paid invoice stays paid until the rest is credited too.
+        let rest = store
+            .create_credit_note_draft(&inv.id, inv.issue_date, None)
+            .unwrap();
+        assert_eq!(rest.total_gross, dec("313.75"));
+        book(&mut store, &rest.id).unwrap();
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Credited
+        );
+        assert_eq!(stored_status(&store, &inv.id), "credited");
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn parts_of_an_invoice_credit_exactly_the_whole() {
+        // Invoice lines, and the net amounts of the credit notes before the last one. The last one
+        // is what `create_credit_note_draft` suggests.
+        type Case = (
+            &'static [(&'static str, &'static str)],
+            &'static [&'static str],
+        );
+        let cases: &[Case] = &[
+            // 3 x 0.02 has 0.03 of VAT but 0.06 only 0.02.
+            (&[("0.06", "25.5")], &["0.02", "0.02"]),
+            // 4 x 0.01 has no VAT at all but 0.04 has 0.01.
+            (&[("0.04", "25.5")], &["0.01", "0.01", "0.01"]),
+            // The parts use up the VAT before the net amount.
+            (&[("0.10", "25.5")], &["0.02", "0.02", "0.02", "0.02"]),
+            (&[("100.00", "25.5")], &["33.33", "33.33"]),
+            (&[("99.99", "13.5")], &["33.33", "0.01", "12.37"]),
+            // The other way round: many lines on the invoice, credited as one or two.
+            (&[("0.02", "25.5"); 5], &["0.05"]),
+            (&[("0.01", "25.5"); 5], &["0.02"]),
+            (
+                &[("10.01", "25.5"), ("7.77", "10"), ("5.00", "0")],
+                &["3.33"],
+            ),
+        ];
+        for (lines, parts) in cases {
+            let (mut store, fy) = test_ledger();
+            let lines = lines.iter().map(|(net, rate)| line(net, rate)).collect();
+            let inv = issue(&mut store, &sales_input(&fy, lines));
+            let rate = inv.lines[0].vat_rate.to_string();
+            for net in *parts {
+                let ids = credit_drafts(&mut store, &inv, vec![vec![line(net, &rate)]]);
+                let shown = store.get_invoice(&ids[0]).unwrap();
+                let booked = book(&mut store, &ids[0]).unwrap().invoice;
+                assert_eq!(booked.total_gross, shown.total_gross);
+                assert_eq!(booked.lines, shown.lines);
+                let left = store.get_invoice(&inv.id).unwrap();
+                assert_eq!(left.status, InvoiceStatus::Issued, "{parts:?}");
+                assert_eq!(left.open_gross + left.credited_gross, inv.total_gross);
+            }
+            let rest = store
+                .create_credit_note_draft(&inv.id, inv.issue_date, None)
+                .unwrap();
+            let left = store.get_invoice(&inv.id).unwrap().open_gross;
+            assert_eq!(rest.total_gross, left, "{parts:?}");
+            book(&mut store, &rest.id).unwrap();
+
+            let done = store.get_invoice(&inv.id).unwrap();
+            assert_eq!(done.status, InvoiceStatus::Credited, "{parts:?}");
+            assert_eq!(done.credited_gross, inv.total_gross, "{parts:?}");
+            // Receivables, sales and VAT are all back to zero.
+            assert_eq!(posted(&store), expect(&[]), "{parts:?}");
+            // The fitted amounts are what is stored and printed.
+            for note in &done.credit_notes {
+                assert_eq!(note.subtotal_net + note.total_vat, note.total_gross);
+                assert!(note.lines.iter().all(|l| l.line_vat >= Decimal::ZERO));
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_credit_note_has_the_lines_that_are_left() {
+        let (mut store, fy) = test_ledger();
+        let item = |desc: &str, qty: &str, price: &str, account: &str| {
+            let mut l = line(price, "25.5");
+            l.description = desc.into();
+            l.quantity = dec(qty);
+            l.account_code = account.into();
+            l
+        };
+        let inv = issue(
+            &mut store,
+            &sales_input(
+                &fy,
+                vec![
+                    item("Tuoli", "4", "25.00", "3000"),
+                    item("Pöytä", "1", "80.00", "3000"),
+                    item("Lamppu", "2", "15.00", "3000"),
+                ],
+            ),
+        );
+        let ids = credit_drafts(
+            &mut store,
+            &inv,
+            vec![vec![
+                item("Lamppu", "2", "15.00", "3000"),
+                item("Tuoli", "1", "25.00", "3000"),
+                item("Alennus pöydästä", "1", "10.00", "3000"),
+            ]],
+        );
+        book(&mut store, &ids[0]).unwrap();
+        let rest = store
+            .create_credit_note_draft(&inv.id, inv.issue_date, None)
+            .unwrap();
+        let lines: Vec<_> = rest
+            .lines
+            .iter()
+            .map(|l| (l.description.as_str(), l.quantity, l.unit_price_net))
+            .collect();
+        // 10.00 is not a whole chair, so the first line becomes one item.
+        assert_eq!(
+            lines,
+            [
+                ("Tuoli", dec("1"), dec("65.00")),
+                ("Pöytä", dec("1"), dec("80.00"))
+            ]
+        );
+    }
+
+    #[test]
+    fn payment_after_a_partial_credit_books_the_net_sale_in_every_booking_mode() {
+        use InvoiceBookingMode::{CommitVoucher, None as Unbooked, StageVoucher};
+        for (invoice_mode, credit_mode) in [
+            (CommitVoucher, CommitVoucher),
+            (CommitVoucher, StageVoucher),
+            (StageVoucher, CommitVoucher),
+            (Unbooked, Unbooked),
+            (Unbooked, CommitVoucher),
+            (Unbooked, StageVoucher),
+        ] {
+            let (mut store, fy) = test_ledger();
+            let id = store
+                .create_invoice(&sales_input(
+                    &fy,
+                    vec![line("300.00", "25.5"), line("100.00", "0")],
+                ))
+                .unwrap()
+                .id;
+            let inv = store
+                .finalize_invoice(&id, invoice_mode, None)
+                .unwrap()
+                .invoice;
+            let ids = credit_drafts(
+                &mut store,
+                &inv,
+                vec![vec![line("50.00", "25.5"), line("10.00", "0")]],
+            );
+            store.finalize_invoice(&ids[0], credit_mode, None).unwrap();
+            let open = store.get_invoice(&id).unwrap();
+            assert_eq!(open.open_gross, dec("403.75"));
+            store
+                .record_invoice_payment(&id, inv.issue_date, None, true, None)
+                .unwrap();
+            for draft in store.list_staged_vouchers(None, None).unwrap() {
+                store.commit_staged_voucher(&draft.id).unwrap();
+            }
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "403.75"), ("2939", "-63.75"), ("3000", "-340.00")]),
+                "{invoice_mode:?} {credit_mode:?}"
+            );
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn zero_credit_note_leaves_the_invoice_open() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("0.00", "25.5")]]);
+        store
+            .finalize_invoice(&ids[0], InvoiceBookingMode::None, None)
+            .unwrap();
+        let open = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(open.status, InvoiceStatus::Issued);
+        assert_eq!(open.open_gross, inv.total_gross);
+        store
+            .record_invoice_payment(&inv.id, inv.issue_date, None, true, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn statement_does_not_settle_an_invoice_with_another_amount() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("300.00", "25.5")]));
+        let payment = |amount: &str| {
+            let draft = VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "PA".into(),
+                entry_date: inv.issue_date,
+                description: "Maksu".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec(amount)),
+                    VoucherLineDraft::credit("1701", dec(amount)),
+                ],
+            };
+            let bank_row = kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu");
+            vec![StatementVoucher {
+                draft,
+                invoice_id: Some(inv.id.clone()),
+                payroll: None,
+                bank_row,
+            }]
+        };
+        // The statement was read before the credit note was finalized.
+        let stale = payment("376.50");
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("50.00", "25.5")]]);
+        book(&mut store, &ids[0]).unwrap();
+        let before = posted(&store);
+        assert!(matches!(
+            store.commit_statement_vouchers(stale, &unasked()),
+            Err(StorageError::InvoiceOpenAmountChanged { .. })
+        ));
+        assert_eq!(posted(&store), before);
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Issued
+        );
+        store
+            .commit_statement_vouchers(payment("313.75"), &unasked())
+            .unwrap();
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Paid
+        );
+    }
+
+    #[test]
+    fn invoice_that_an_earlier_version_marked_credited_is_open_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let [open, paid, cent, full] = [false, true, false, false].map(|pay| {
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("0.06", "25.5")]));
+            if pay {
+                store.mark_invoice_paid(&inv.id, inv.issue_date).unwrap();
+            }
+            inv
+        });
+        let credit = |store: &mut LedgerStore, inv: &Invoice, net: &str| {
+            let ids = credit_drafts(store, inv, vec![vec![line(net, "25.5")]]);
+            book(store, &ids[0]).unwrap();
+            ids[0].clone()
+        };
+        credit(&mut store, &open, "0.02");
+        credit(&mut store, &paid, "0.02");
+        let cent_note = credit(&mut store, &cent, "0.04");
+        credit(&mut store, &full, "0.06");
+        // Earlier versions marked every one of them credited. One of them also credited all of the
+        // net amount but a cent too little VAT.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        for inv in [&open, &paid, &cent] {
+            raw.execute(
+                "UPDATE invoices SET status = 'credited' WHERE id = ?1",
+                [&inv.id],
+            )
+            .unwrap();
+        }
+        let triggers: Vec<(String, String)> = raw
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_invoice%'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for (name, _) in &triggers {
+            raw.execute(&format!("DROP TRIGGER {name}"), []).unwrap();
+        }
+        raw.execute(
+            "UPDATE invoice_lines SET line_net = '0.06' WHERE invoice_id = ?1",
+            [&cent_note],
+        )
+        .unwrap();
+        raw.execute(
+            "UPDATE invoices SET subtotal_net = '0.06', total_gross = '0.07' WHERE id = ?1",
+            [&cent_note],
+        )
+        .unwrap();
+        for (_, sql) in &triggers {
+            raw.execute(sql, []).unwrap();
+        }
+        drop((raw, store));
+
+        let store = LedgerStore::open_read_only(&path).unwrap();
+        let status = |id: &str| {
+            let inv = store.get_invoice(id).unwrap();
+            (inv.status, inv.open_gross)
+        };
+        assert_eq!(status(&open.id), (InvoiceStatus::Issued, dec("0.05")));
+        assert_eq!(status(&paid.id), (InvoiceStatus::Paid, dec("0.00")));
+        assert_eq!(status(&cent.id), (InvoiceStatus::Credited, dec("0.00")));
+        assert_eq!(status(&full.id), (InvoiceStatus::Credited, dec("0.00")));
+        for (filter, count) in [
+            (InvoiceStatus::Issued, 1 + 4),
+            (InvoiceStatus::Paid, 1),
+            (InvoiceStatus::Credited, 2),
+        ] {
+            let found = store.list_invoices(None, Some(filter)).unwrap();
+            assert_eq!(found.len(), count, "{filter:?}");
+        }
+        drop(store);
+
+        // The open one is paid as usual, although its stored status can't change any more.
+        let mut store = LedgerStore::open(&path).unwrap();
+        let settled = store
+            .record_invoice_payment(&open.id, open.issue_date, None, true, Some(dec("0.05")))
+            .unwrap();
+        assert_eq!(settled.invoice.status, InvoiceStatus::Paid);
+        assert!(settled.invoice.payment_voucher_id.is_some());
+        assert_eq!(stored_status(&store, &open.id), "credited");
+        assert!(store.list_open_invoices(None).unwrap().is_empty());
+        assert!(store
+            .record_invoice_payment(&open.id, open.issue_date, None, true, None)
+            .is_err());
+        // The rest of the paid one can still be credited.
+        let rest = store
+            .create_credit_note_draft(&paid.id, paid.issue_date, None)
+            .unwrap();
+        book(&mut store, &rest.id).unwrap();
+        assert_eq!(
+            store.get_invoice(&paid.id).unwrap().status,
+            InvoiceStatus::Credited
+        );
+        assert!(store.verify_integrity().unwrap().ok);
     }
 }

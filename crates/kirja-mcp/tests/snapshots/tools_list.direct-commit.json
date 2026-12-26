@@ -398,7 +398,7 @@
       "name": "get_invoice"
     },
     {
-      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1260,7 +1260,7 @@
       "name": "finalize_invoice"
     },
     {
-      "description": "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+      "description": "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

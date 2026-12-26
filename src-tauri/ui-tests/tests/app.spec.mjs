@@ -1370,6 +1370,36 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
   await expect(page.locator("#fin-inv-error")).toBeHidden();
 });
 
+test("a partly credited invoice shows and pays what is open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const base = {
+      kind: "invoice", buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "376.50", receivable_account_code: "1701", lines: [],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, status: "paid", credited_gross: "62.75", open_gross: "0.00" },
+      { ...base, id: "inv-2", invoice_number: 1002, status: "issued", credited_gross: "0.00", open_gross: "376.50" },
+      { ...base, id: "inv-1", invoice_number: 1001, status: "issued", credited_gross: "62.75", open_gross: "313.75" },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  const rows = page.locator("#inv-list-body tr");
+  await expect(rows.nth(0).locator(".inv-credited")).toHaveText("hyvitetty 62,75 €");
+  await expect(rows.nth(1).locator(".inv-credited")).toHaveCount(0);
+  await expect(rows.nth(2).locator(".inv-credited")).toHaveText("avoinna 313,75 €");
+  await rows.nth(2).locator(".inv-act-paid").click();
+  await expect(page.locator("#pay-inv-desc")).toContainText(
+    "313,75 € (laskun summa 376,50 €, hyvitetty 62,75 €)"
+  );
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(1);
+  const [{ args }] = await app.calls("record_invoice_payment_cmd");
+  expect(args.expectedOpen).toBe("313.75");
+});
+
 test.describe("deleting a draft", () => {
   // The draft in the fixture gets two receipts, and an invoice draft is added.
   const start = async ({ page, snapshot }, view = "F8") => {

@@ -632,6 +632,68 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
 }
 
 #[test]
+fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |invoice_id: Value, kind: &str, credits: Value, price: &str| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": invoice_id, "kind": kind, "credits_invoice_id": credits,
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
+                    "vat_code": "ALV255", "vat_rate": "25.5", "account_code": "3000"
+                }]
+            } }),
+        )["invoice"]["id"]
+            .clone()
+    };
+    let finalize = |id: &Value| {
+        h.ok(
+            "finalize_invoice_cmd",
+            json!({ "invoiceId": id, "bookingMode": "commit" }),
+        )
+    };
+    let id = save(Value::Null, "invoice", Value::Null, "300.00");
+    finalize(&id);
+    let note = h.ok(
+        "create_credit_note_cmd",
+        json!({ "invoiceId": id, "issueDate": "2026-02-02", "notes": null }),
+    )["invoice"]["id"]
+        .clone();
+    save(note.clone(), "credit_note", id.clone(), "50.00");
+    let snapshot = finalize(&note)["snapshot"].clone();
+    let invoice = snapshot["invoices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap();
+    assert_eq!(invoice["status"], "issued");
+    assert_eq!(invoice["open_gross"], "313.75");
+    assert_eq!(invoice["credited_gross"], "62.75");
+    assert_eq!(snapshot["receivables"]["total_open_gross"], "313.75");
+
+    let pay = |expected: &str| {
+        json!({
+            "invoiceId": id, "paidAt": "2026-02-10", "bankAccount": "1910", "createVoucher": true,
+            "expectedOpen": expected
+        })
+    };
+    assert!(h
+        .err("record_invoice_payment_cmd", pay("376.50"))
+        .contains("on avoinna 313,75 €"));
+    let paid = h.ok("record_invoice_payment_cmd", pay("313.75"));
+    assert_eq!(paid["invoice"]["status"], "paid");
+    let vouchers = paid["snapshot"]["vouchers"].as_array().unwrap();
+    assert!(vouchers.iter().any(|v| v["lines"][0]["amount"] == "313.75"));
+}
+
+#[test]
 fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

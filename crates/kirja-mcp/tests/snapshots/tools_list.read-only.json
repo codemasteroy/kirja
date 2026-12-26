@@ -398,7 +398,7 @@
       "name": "get_invoice"
     },
     {
-      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
