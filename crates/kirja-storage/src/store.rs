@@ -10,11 +10,11 @@ use kirja_core::{
     round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
     FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
     InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
-    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, Receipt, ReceiptMeta,
-    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
-    MAX_RECEIPT_BYTES,
+    OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
+    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1767,6 +1767,58 @@ impl LedgerStore {
         let mut committed = Vec::with_capacity(validated.len());
         for v in validated {
             committed.push(commit_validated_voucher_in_tx(&tx, v)?);
+        }
+        tx.commit()?;
+        Ok(committed)
+    }
+
+    /// Commit the vouchers of a bank statement and settle the invoices and payroll liabilities they
+    /// pay, all in one `BEGIN IMMEDIATE` transaction. If anything is no longer open, for example
+    /// because another process booked it, nothing is written.
+    pub fn commit_statement_vouchers(
+        &mut self,
+        items: Vec<StatementVoucher>,
+    ) -> Result<Vec<Voucher>, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        if items.iter().any(|i| i.payroll.is_some()) {
+            let mut payables = self.payroll_payables()?;
+            for m in items.iter().filter_map(|i| i.payroll.as_ref()) {
+                if !payables.take(m) {
+                    return Err(StorageError::PayrollAlreadySettled(
+                        m.voucher_number.clone(),
+                    ));
+                }
+            }
+        }
+        let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
+            items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
+        let mut committed = Vec::with_capacity(drafts.len());
+        for (draft, invoice_id) in self
+            .validate_vouchers_batch(drafts)?
+            .into_iter()
+            .zip(invoice_ids)
+        {
+            let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
+            if let Some(id) = invoice_id {
+                let updated = tx.execute(
+                    "UPDATE invoices
+                     SET status = 'paid', paid_at = ?1, payment_voucher_id = ?2, updated_at = ?3
+                     WHERE id = ?4 AND status = 'issued' AND kind = 'invoice'",
+                    params![
+                        voucher.entry_date.format("%Y-%m-%d").to_string(),
+                        voucher.id,
+                        Utc::now().to_rfc3339(),
+                        id,
+                    ],
+                )?;
+                if updated != 1 {
+                    return Err(DomainError::InvalidInvoice(format!(
+                        "invoice '{id}' is not an open issued invoice"
+                    ))
+                    .into());
+                }
+            }
+            committed.push(voucher);
         }
         tx.commit()?;
         Ok(committed)
@@ -4468,8 +4520,13 @@ impl LedgerStore {
     /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
     pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
         let mut vouchers = Vec::new();
-        for fy in self.list_fiscal_years()? {
-            vouchers.extend(self.list_vouchers(&fy.id, None, None)?);
+        for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
+            vouchers.extend(
+                self.list_vouchers(&fy.id, None, None)?
+                    .into_iter()
+                    // The credits behind an opening balance are already in the earlier year.
+                    .filter(|v| idx == 0 || !is_carried_forward(v, fy)),
+            );
         }
         Ok(PayrollPayables::new(&vouchers, &self.list_accounts()?))
     }
@@ -5384,6 +5441,24 @@ fn resolve_retained_earnings_account(
         return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
     }
     Ok(account.clone())
+}
+
+/// A voucher made from one bank statement entry, and what the payment settles.
+#[derive(Debug, Clone)]
+pub struct StatementVoucher {
+    pub draft: VoucherDraft,
+    /// Open sales invoice to mark as paid.
+    pub invoice_id: Option<String>,
+    /// Open payroll liabilities that `draft` debits.
+    pub payroll: Option<PayrollPaymentMatch>,
+}
+
+/// Whether `v` repeats balances of an earlier fiscal year in the same file.
+fn is_carried_forward(v: &Voucher, fy: &FiscalYear) -> bool {
+    v.entry_date == fy.start_date
+        && (v.description.starts_with("Tilinavaus")
+            || v.description.to_lowercase().contains("alkusaldo")
+            || v.reference.as_deref() == Some("TLK-AVAUS"))
 }
 
 /// Account for the previous year's result when a new fiscal year carries balances forward, or

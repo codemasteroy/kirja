@@ -82,6 +82,9 @@ pub enum StorageError {
     #[error("invoice number {0} already exists")]
     DuplicateInvoiceNumber(i64),
 
+    #[error("Tositteen {0} palkkavelka on jo maksettu tai muuttunut. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen.")]
+    PayrollAlreadySettled(String),
+
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {
         index: usize,

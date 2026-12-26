@@ -11,7 +11,7 @@ pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
     OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    SettledInvoice, TappioImportOutcome, TappioYearImport,
+    SettledInvoice, StatementVoucher, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -47,6 +47,100 @@ mod tests {
             .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
         (store, fy_id)
+    }
+
+    #[test]
+    fn statement_vouchers_settle_payroll_once_across_connections_and_years() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("palkat.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Palkka Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: day("2026-01-01"),
+                fiscal_year_end: day("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let old_fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let draft = |fy: &str, date: &str, lines| VoucherDraft {
+            fiscal_year_id: fy.into(),
+            series_code: "MU".into(),
+            entry_date: day(date),
+            description: "Palkat".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines,
+        };
+        let payroll = || {
+            vec![
+                VoucherLineDraft::debit("5000", dec("100.00")),
+                VoucherLineDraft::credit("2921", dec("100.00")),
+            ]
+        };
+        store
+            .commit_voucher(draft(&old_fy, "2026-12-15", payroll()))
+            .unwrap();
+        let fy = store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: "2027".into(),
+                start_date: day("2027-01-01"),
+                end_date: day("2027-12-31"),
+                carry_forward_from_fy_id: Some(old_fy),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+            .unwrap()
+            .fiscal_year
+            .id;
+        store
+            .commit_voucher(draft(&fy, "2027-01-15", payroll()))
+            .unwrap();
+
+        let open = |s: &LedgerStore, date: &str| {
+            s.payroll_payables()
+                .unwrap()
+                .match_payments(&[(day(date), dec("100.00"))])
+                .remove(0)
+        };
+        let item = |date: &str, m: &kirja_core::PayrollPaymentMatch| {
+            let mut lines = m.debit_lines(dec("100.00")).unwrap();
+            lines.push(VoucherLineDraft::credit("1910", dec("100.00")));
+            StatementVoucher {
+                draft: draft(&fy, date, lines),
+                invoice_id: None,
+                payroll: Some(m.clone()),
+            }
+        };
+
+        // Two programs hold the same match: only the first one is booked.
+        let mut other = LedgerStore::open(&path).unwrap();
+        let Matched(december) = open(&store, "2027-01-12") else {
+            panic!("December's taxes are open");
+        };
+        store
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .unwrap();
+        let err = other
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .unwrap_err();
+        assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 3);
+
+        // The carried-forward balance is not a third liability.
+        let Matched(january) = open(&store, "2027-02-12") else {
+            panic!("January's taxes are open");
+        };
+        assert_ne!(january.voucher_id, december.voucher_id);
+        store
+            .commit_statement_vouchers(vec![item("2027-02-12", &january)])
+            .unwrap();
+        assert_eq!(open(&store, "2027-02-12"), NoMatch);
     }
 
     #[test]

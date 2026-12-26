@@ -95,7 +95,10 @@ pub fn match_camt_drafts_with_payroll(
         .enumerate()
         .filter(|(_, d)| d.matched_invoice.is_none())
         .filter_map(|(i, d)| match d.draft.lines.as_slice() {
-            [_, bank] if bank.side == Side::Credit && bank.account_code == bank_account => {
+            [contra, bank]
+                // An incoming payment whose contra account is the bank account itself
+                if contra.account_code != bank_account
+                    && bank.side == Side::Credit && bank.account_code == bank_account => {
                 Some((i, bank.amount))
             }
             _ => None,

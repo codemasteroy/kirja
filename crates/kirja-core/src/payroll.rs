@@ -136,6 +136,29 @@ struct CreditVoucher {
     lines: Vec<OpenLine>,
 }
 
+impl CreditVoucher {
+    /// Settle one open line for each `(account, amount)`, or change nothing and return `false`.
+    fn take(&mut self, wanted: &[(&str, Decimal)]) -> bool {
+        // Also bounds the search for vouchers with very many lines
+        if wanted.is_empty() || wanted.len() > MAX_COMBINED_LINES {
+            return false;
+        }
+        let mut picked: Vec<usize> = Vec::new();
+        for (account, amount) in wanted {
+            let Some(li) = self.lines.iter().enumerate().position(|(li, l)| {
+                l.is_open() && !picked.contains(&li) && l.account == *account && l.amount == *amount
+            }) else {
+                return false;
+            };
+            picked.push(li);
+        }
+        for li in picked {
+            self.lines[li].remaining = Decimal::ZERO;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct AccountCredits {
     by_amount: HashMap<Decimal, VecDeque<(usize, usize)>>,
@@ -249,7 +272,7 @@ impl PayrollPayables {
         let is_liability = |code: &str| {
             accounts
                 .get(code)
-                .is_some_and(|a| a.account_type == AccountType::Liability)
+                .is_some_and(|a| a.account_type == AccountType::Liability && a.is_active)
         };
         let is_payroll = |v: &Voucher| {
             v.lines.iter().any(|l| {
@@ -316,6 +339,9 @@ impl PayrollPayables {
             }
         }
         for v in &live {
+            if payables.settle_payment(v) {
+                continue;
+            }
             for l in v.lines.iter().filter(|l| l.side == Side::Debit) {
                 if let Some(c) = credits.get_mut(&l.account_code) {
                     payables.settle(c, v.entry_date, &l.account_code, l.amount);
@@ -324,6 +350,24 @@ impl PayrollPayables {
         }
         payables.vouchers.retain(|v| v.is_payroll);
         payables
+    }
+
+    /// Settle the lines of one payroll voucher that equal all the liability debits of a committed
+    /// payment, the way [`Self::match_payments`] chose them. Returns whether one was found.
+    fn settle_payment(&mut self, payment: &Voucher) -> bool {
+        let window = self.window(payment.entry_date);
+        let debits: Vec<(&str, Decimal)> = payment
+            .lines
+            .iter()
+            .filter(|l| l.side == Side::Debit)
+            .map(|l| (l.account_code.as_str(), l.amount))
+            .collect();
+        for vi in window {
+            if self.vouchers[vi].is_payroll && self.vouchers[vi].take(&debits) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Apply one committed debit to the credits of the same account.
@@ -420,17 +464,15 @@ impl PayrollPayables {
                 }
             }
         }
-        if found.is_empty() {
-            for vi in self.window(date) {
-                let open: Vec<(usize, Decimal)> = self.vouchers[vi]
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, l)| l.is_combinable())
-                    .map(|(li, l)| (li, l.amount))
-                    .collect();
-                found.extend(combinations(&open, amount).into_iter().map(|c| (vi, c)));
-            }
+        for vi in self.window(date) {
+            let open: Vec<(usize, Decimal)> = self.vouchers[vi]
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.is_combinable())
+                .map(|(li, l)| (li, l.amount))
+                .collect();
+            found.extend(combinations(&open, amount).into_iter().map(|c| (vi, c)));
         }
 
         // Candidates that post the same amounts to the same accounts are interchangeable, such as
@@ -481,22 +523,12 @@ impl PayrollPayables {
         let Some(voucher) = self.vouchers.iter_mut().find(|v| v.id == m.voucher_id) else {
             return false;
         };
-        let mut picked: Vec<usize> = Vec::new();
-        for wanted in &m.lines {
-            let Some(li) = voucher.lines.iter().enumerate().position(|(li, l)| {
-                l.is_open()
-                    && !picked.contains(&li)
-                    && l.account == wanted.account_code
-                    && l.amount == wanted.amount
-            }) else {
-                return false;
-            };
-            picked.push(li);
-        }
-        for li in picked {
-            voucher.lines[li].remaining = Decimal::ZERO;
-        }
-        true
+        let wanted: Vec<(&str, Decimal)> = m
+            .lines
+            .iter()
+            .map(|l| (l.account_code.as_str(), l.amount))
+            .collect();
+        voucher.take(&wanted)
     }
 }
 
@@ -718,6 +750,50 @@ mod tests {
             outcome(&[v], "2026-01-15", "100"),
             PayrollPaymentOutcome::Ambiguous
         );
+    }
+
+    #[test]
+    fn a_line_and_a_combination_of_the_same_amount_are_ambiguous() {
+        let v = voucher(
+            1,
+            "2026-01-15",
+            vec![
+                VoucherLineDraft::debit("5000", dec("1200")),
+                VoucherLineDraft::credit("2960", dec("600")),
+                VoucherLineDraft::credit("2921", dec("500")),
+                VoucherLineDraft::credit("2922", dec("100")),
+            ],
+        );
+        assert_eq!(
+            outcome(&[v], "2026-01-15", "600"),
+            PayrollPaymentOutcome::Ambiguous
+        );
+    }
+
+    #[test]
+    fn inactive_accounts_are_not_matched() {
+        let mut chart = chart();
+        for a in &mut chart {
+            a.is_active = a.code != "2922";
+        }
+        let out = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart)
+            .match_payments(&[(day("2026-02-12"), dec("656.10"))]);
+        assert_eq!(out, [PayrollPaymentOutcome::NoMatch]);
+    }
+
+    #[test]
+    fn a_booked_tax_payment_settles_the_voucher_it_was_matched_to() {
+        // Same withheld tax in both months, but January's taxes are still unpaid.
+        let mut january = payroll(1, "2026-01-15");
+        january.lines[4].amount = dec("50.00");
+        january.lines[1].amount = dec("50.00");
+        let v = [
+            january,
+            payroll(2, "2026-02-13"),
+            payment(3, "2026-03-12", &[("2921", "600.00"), ("2922", "56.10")]),
+        ];
+        assert_eq!(matched(&v, "2026-03-12", "656.10"), None);
+        assert!(matched(&v, "2026-03-12", "650.00").is_some());
     }
 
     #[test]

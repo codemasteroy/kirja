@@ -36,7 +36,7 @@ use kirja_reports::{
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
-    RetainedEarningsAccount, StorageError, TappioImportOutcome, TappioYearImport,
+    RetainedEarningsAccount, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -2001,22 +2001,22 @@ fn import_camt_into_store(
                 )
             })?;
         }
-        for item in reconciled {
-            if let Some(ref m) = item.matched_invoice {
-                if m.confidence == MatchConfidence::Exact {
-                    store
-                        .commit_voucher_and_reconcile_invoice(item.draft, &m.invoice_id)
-                        .map_err(|e| e.to_string())?;
-                    vouchers_committed += 1;
-                    invoices_reconciled += 1;
-                    continue;
-                }
-            }
-            store
-                .commit_voucher(item.draft)
-                .map_err(|e| e.to_string())?;
-            vouchers_committed += 1;
-        }
+        let items: Vec<StatementVoucher> = reconciled
+            .into_iter()
+            .map(|item| StatementVoucher {
+                draft: item.draft,
+                invoice_id: item
+                    .matched_invoice
+                    .filter(|m| m.confidence == MatchConfidence::Exact)
+                    .map(|m| m.invoice_id),
+                payroll: item.matched_payroll,
+            })
+            .collect();
+        invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
+        vouchers_committed = store
+            .commit_statement_vouchers(items)
+            .map_err(|e| e.to_string())?
+            .len();
     }
 
     Ok(CamtPreviewSummary {
@@ -2144,22 +2144,14 @@ fn commit_csv_events(
         let draft = staging
             .to_voucher_draft(&req.fiscal_year_id, &req.series_code, &vat_codes)
             .map_err(|e| e.to_string())?;
-        drafts.push((ev.row_number, ev.matched_invoice_id.clone(), draft));
-    }
-
-    // The ledger may have changed after the preview: never settle the same payroll twice
-    if req.events.iter().any(|ev| ev.matched_payroll.is_some()) {
-        let mut payables = store.payroll_payables().map_err(|e| e.to_string())?;
-        for ev in &req.events {
-            if let Some(ref m) = ev.matched_payroll {
-                if !payables.take(m) {
-                    return Err(format!(
-                        "Rivi {}: tositteen {} palkkavelka on jo maksettu tai muuttunut. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen.",
-                        ev.row_number, m.voucher_number
-                    ));
-                }
-            }
-        }
+        drafts.push((
+            ev.row_number,
+            StatementVoucher {
+                draft,
+                invoice_id: ev.matched_invoice_id.clone(),
+                payroll: ev.matched_payroll.clone(),
+            },
+        ));
     }
 
     // Validate every voucher before committing any so no partial batch is written
@@ -2184,40 +2176,24 @@ fn commit_csv_events(
         vat_periods: &vat_periods,
     };
 
-    for (row_no, _inv_id, draft) in &drafts {
-        draft
+    for (row_no, item) in &drafts {
+        item.draft
             .clone()
             .validate(&ctx)
             .map_err(|e| format!("Rivi {row_no}: {e}"))?;
     }
 
-    let mut first_voucher = None;
-    let mut last_voucher = None;
-    let mut committed = 0usize;
-    let mut invoices_reconciled = 0usize;
-    for (_row_no, matched_inv_id, draft) in drafts {
-        let v = if let Some(ref inv_id) = matched_inv_id {
-            let (voucher, _inv) = store
-                .commit_voucher_and_reconcile_invoice(draft, inv_id)
-                .map_err(|e| e.to_string())?;
-            invoices_reconciled += 1;
-            voucher
-        } else {
-            store.commit_voucher(draft).map_err(|e| e.to_string())?
-        };
-        let num = v.display_number();
-        if first_voucher.is_none() {
-            first_voucher = Some(num.clone());
-        }
-        last_voucher = Some(num);
-        committed += 1;
-    }
+    let items: Vec<StatementVoucher> = drafts.into_iter().map(|(_, item)| item).collect();
+    let invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
+    let committed = store
+        .commit_statement_vouchers(items)
+        .map_err(|e| e.to_string())?;
 
     Ok(CommitCsvEventsResponse {
-        vouchers_committed: committed,
+        vouchers_committed: committed.len(),
         invoices_reconciled,
-        first_voucher,
-        last_voucher,
+        first_voucher: committed.first().map(|v| v.display_number()),
+        last_voucher: committed.last().map(|v| v.display_number()),
     })
 }
 
