@@ -171,7 +171,7 @@ impl CreditVoucher {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 struct AccountCredits {
     by_amount: HashMap<Decimal, VecDeque<(usize, usize)>>,
     /// Oldest first.
@@ -184,13 +184,13 @@ struct AccountCredits {
 /// the same liability account settles the oldest credit of the same amount.
 #[derive(Debug, Clone, Default)]
 pub struct PayrollPayables {
-    /// Sorted by date.
+    /// Every voucher that credits the liability accounts of payroll vouchers, sorted by date.
     vouchers: Vec<CreditVoucher>,
     /// Indices of the payroll vouchers in `vouchers`, so by date as well.
     payroll: Vec<usize>,
     by_id: HashMap<String, usize>,
-    /// Liability accounts credited by the payroll vouchers.
-    accounts: HashSet<String>,
+    /// The credits of `vouchers` by account.
+    credits: HashMap<String, AccountCredits>,
     /// What is left of [`MAX_WORK`].
     work: usize,
 }
@@ -364,9 +364,12 @@ impl PayrollPayables {
                     .push_back((vi, li));
             }
         }
+        payables.credits = credits;
         for v in &live {
             let mut debits = v.lines.iter().filter(|l| l.side == Side::Debit);
-            if debits.all(|l| credits.contains_key(&l.account_code)) && payables.settle_payment(v) {
+            if debits.all(|l| payables.credits.contains_key(&l.account_code))
+                && payables.settle_payment(v)
+            {
                 continue;
             }
             // A damaged file can hold negative amounts, which would add to a credit and overflow
@@ -375,17 +378,15 @@ impl PayrollPayables {
                 .iter()
                 .filter(|l| l.side == Side::Debit && l.amount > Decimal::ZERO);
             for l in positive_debits {
-                if let Some(c) = credits.get_mut(&l.account_code) {
-                    payables.settle(c, v.entry_date, &l.account_code, l.amount);
-                }
+                payables.settle(v.entry_date, &l.account_code, l.amount);
             }
         }
-        payables.vouchers.retain(|v| v.is_payroll);
         if payables.work == 0 {
             // Some payments were not taken into account, so nothing can be offered safely.
             payables.vouchers.clear();
+            payables.credits.clear();
+            payables.index();
         }
-        payables.index();
         payables.work = MAX_WORK;
         payables
     }
@@ -398,12 +399,6 @@ impl PayrollPayables {
             .payroll
             .iter()
             .map(|&vi| (self.vouchers[vi].id.clone(), vi))
-            .collect();
-        self.accounts = self
-            .payroll
-            .iter()
-            .flat_map(|&vi| &self.vouchers[vi].lines)
-            .map(|l| l.account.clone())
             .collect();
     }
 
@@ -438,8 +433,15 @@ impl PayrollPayables {
         false
     }
 
-    /// Apply one committed debit to the credits of the same account.
-    fn settle(
+    /// Apply one debit to the credits of the same account.
+    fn settle(&mut self, date: NaiveDate, account: &str, amount: Decimal) {
+        if let Some(mut credits) = self.credits.remove(account) {
+            self.settle_credits(&mut credits, date, account, amount);
+            self.credits.insert(account.to_string(), credits);
+        }
+    }
+
+    fn settle_credits(
         &mut self,
         credits: &mut AccountCredits,
         date: NaiveDate,
@@ -523,48 +525,15 @@ impl PayrollPayables {
         for i in order {
             let p = &payments[i];
             out[i] = self.match_payment(p.date, p.amount);
-            if let (false, Some(account)) = (
-                matches!(out[i], PayrollPaymentOutcome::Matched(_)),
-                p.fallback_account,
-            ) {
-                self.consume(p.date, account, p.amount);
+            let is_matched = matches!(out[i], PayrollPaymentOutcome::Matched(_));
+            // A payment that matched nothing can still pay part of a payroll liability
+            if let Some(account) = p.fallback_account {
+                if !is_matched && p.amount > Decimal::ZERO {
+                    self.settle(p.date, account, p.amount);
+                }
             }
         }
         out
-    }
-
-    /// Take a payment that matched nothing, but is booked to a payroll liability account anyway,
-    /// into account: a part payment closes the line for later payments of the same statement.
-    fn consume(&mut self, date: NaiveDate, account: &str, amount: Decimal) {
-        if !self.accounts.contains(account) || amount <= Decimal::ZERO {
-            return;
-        }
-        let latest = days_after(date, PAYMENT_EARLY_DAYS);
-        let end = self
-            .payroll
-            .partition_point(|&vi| self.vouchers[vi].date <= latest);
-        let mut rest = amount;
-        // An equal line first, then the oldest ones
-        for exact in [true, false] {
-            for pi in 0..end {
-                let vi = self.payroll[pi];
-                self.work = self.work.saturating_sub(1 + self.vouchers[vi].lines.len());
-                if self.work == 0 {
-                    return;
-                }
-                for l in &mut self.vouchers[vi].lines {
-                    if l.account != account || (exact && !(l.is_open() && l.amount == amount)) {
-                        continue;
-                    }
-                    let used = rest.min(l.remaining);
-                    l.remaining -= used;
-                    rest -= used;
-                    if rest.is_zero() {
-                        return;
-                    }
-                }
-            }
-        }
     }
 
     fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
@@ -1080,5 +1049,48 @@ mod tests {
             other.match_payments(&[tax, part("4000")])[0],
             PayrollPaymentOutcome::Matched(_)
         ));
+    }
+
+    #[test]
+    fn unmatched_payments_settle_like_committed_ones() {
+        let to = |account, date, amount| OutgoingPayment {
+            fallback_account: Some(account),
+            ..pay(date, dec(amount))
+        };
+        // The part payment belongs to the older debt of another kind
+        let other_debt = voucher(
+            1,
+            "2026-01-02",
+            vec![
+                VoucherLineDraft::debit("1910", dec("900.00")),
+                VoucherLineDraft::credit("2921", dec("900.00")),
+            ],
+        );
+        let mut p = PayrollPayables::new(&[other_debt, payroll(2, "2026-01-15")], &chart());
+        let out = p.match_payments(&[
+            to("2921", "2026-02-10", "50.00"),
+            to("2990", "2026-02-12", "600.00"),
+        ]);
+        assert!(matches!(out[1], PayrollPaymentOutcome::Matched(_)));
+
+        // An ambiguous payment to 2921 is taken as 40.00 + 60.00, so 40.00 is no longer open
+        let lines = vec![
+            VoucherLineDraft::debit("5000", dec("400.00")),
+            VoucherLineDraft::credit("2921", dec("200.00")),
+            VoucherLineDraft::credit("2921", dec("40.00")),
+            VoucherLineDraft::credit("2921", dec("60.00")),
+            VoucherLineDraft::credit("2960", dec("100.00")),
+        ];
+        let mut p = PayrollPayables::new(&[voucher(1, "2026-01-15", lines)], &chart());
+        assert_eq!(
+            p.match_payments(&[
+                to("2921", "2026-02-10", "100.00"),
+                to("2990", "2026-02-12", "40.00"),
+            ]),
+            [
+                PayrollPaymentOutcome::Ambiguous,
+                PayrollPaymentOutcome::NoMatch
+            ]
+        );
     }
 }
