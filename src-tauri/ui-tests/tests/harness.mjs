@@ -229,6 +229,32 @@ function installFakeTauri({ snapshot, opts }) {
       fy.status = "locked";
       return clone(fy);
     },
+    delete_staged_voucher: ({ ledgerPath, stagedVoucherId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Luonnosta ei poistettu, yritä uudelleen.";
+      }
+      const { snapshot: s } = state;
+      s.staged_vouchers = s.staged_vouchers.filter((i) => i.draft.id !== stagedVoucherId);
+      delete s.staged_voucher_receipts[stagedVoucherId];
+      return null;
+    },
+    delete_staged_receipt: ({ ledgerPath, stagedReceiptId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Kuittia ei poistettu, yritä uudelleen.";
+      }
+      const byDraft = state.snapshot.staged_voucher_receipts;
+      for (const id of Object.keys(byDraft)) {
+        byDraft[id] = byDraft[id].filter((r) => r.id !== stagedReceiptId);
+      }
+      return null;
+    },
+    delete_invoice_draft: ({ ledgerPath, invoiceId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Laskuluonnosta ei poistettu, yritä uudelleen.";
+      }
+      state.snapshot.invoices = state.snapshot.invoices.filter((i) => i.id !== invoiceId);
+      return null;
+    },
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     save_staged_voucher: ({ draftId, input }) => ({
       ...clone(input),

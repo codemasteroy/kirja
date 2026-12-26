@@ -559,6 +559,75 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
+fn drafts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let receipt = dir.path().join("kuitti.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4").unwrap();
+    h.approve_read(&receipt);
+    let mut input = draft(&fy, "2026-02-02", "Luonnos", "5.00");
+    input["source"] = json!("desktop");
+    input["notes"] = Value::Null;
+    let staged = h.ok(
+        "save_staged_voucher",
+        json!({ "draftId": null, "input": input, "receiptPaths": [receipt] }),
+    );
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } }),
+    );
+    let snapshot = || h.ok("get_ledger_snapshot", json!({}));
+    let before = snapshot();
+    let receipts = |snap: &Value| {
+        snap["staged_voucher_receipts"][staged["id"].as_str().unwrap()]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    assert_eq!(receipts(&before), 1);
+    let receipt_id = &before["staged_voucher_receipts"][staged["id"].as_str().unwrap()][0]["id"];
+
+    let deletions = |ledger: &Value| {
+        [
+            (
+                "delete_staged_receipt",
+                json!({ "ledgerPath": ledger, "stagedReceiptId": receipt_id }),
+            ),
+            (
+                "delete_staged_voucher",
+                json!({ "ledgerPath": ledger, "stagedVoucherId": staged["id"] }),
+            ),
+            (
+                "delete_invoice_draft",
+                json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"] }),
+            ),
+        ]
+    };
+    // Another ledger was opened after the user confirmed: nothing is deleted.
+    for (command, args) in deletions(&json!("/muu/kopio.kirja")) {
+        let err = h.err(command, args);
+        assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+    }
+    assert_eq!(snapshot(), before);
+
+    for (command, args) in deletions(&before["file_path"]) {
+        h.ok(command, args);
+    }
+    let after = snapshot();
+    assert_eq!(receipts(&after), 0);
+    assert_eq!(after["staged_vouchers"], json!([]));
+    assert_eq!(after["invoices"], json!([]));
+}
+
+#[test]
 fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
@@ -1296,7 +1365,10 @@ fn commands_without_an_open_ledger_fail_cleanly() {
         ("get_ledger_snapshot", json!({})),
         ("check_integrity", json!({})),
         ("commit_all_staged_vouchers", json!({ "visibleIds": null })),
-        ("delete_staged_voucher", json!({ "stagedVoucherId": "x" })),
+        (
+            "delete_staged_voucher",
+            json!({ "ledgerPath": "x", "stagedVoucherId": "x" }),
+        ),
     ] {
         let e = h.err(cmd, body);
         assert!(!e.is_empty(), "{cmd}: empty error");

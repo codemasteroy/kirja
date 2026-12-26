@@ -2214,6 +2214,37 @@ function loadDraftIntoEntryForm(item) {
   }
 }
 
+// Empties the entry form too: without its draft, the content would be booked as a new voucher.
+function cancelDraftEdit() {
+  clearDraftEditingState();
+  $("v-desc").value = "";
+  $("v-ref").value = "";
+  pendingReceiptPaths = [];
+  renderPendingReceipts();
+  resetEntryLines();
+}
+
+// Quotes a name in a question on one line of reasonable length. It may come from a phone or an
+// MCP client.
+function quoteBriefly(text) {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return `'${chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : chars.join("")}'`;
+}
+
+function draftTitle(d) {
+  return `${quoteBriefly(d.description)} (${formatDateFi(d.entry_date)})`;
+}
+
+function deleteDraftQuestion(d, receiptCount) {
+  const lost = [];
+  if (receiptCount) lost.push(receiptCount === 1 ? "1 kuitti" : `${receiptCount} kuittia`);
+  if (d.notes) lost.push("huomio / perustelu");
+  const parts = [`Poistetaanko luonnos ${draftTitle(d)}? Toimintoa ei voi perua.`];
+  if (lost.length) parts.push(`Samalla poistetaan: ${lost.join(" ja ")}.`);
+  if (editingDraftId === d.id) parts.push("Luonnos on auki Tositesyötössä (F2). Myös lomake tyhjennetään.");
+  return parts.join("\n\n");
+}
+
 function renderDrafts() {
   const badge = $("drafts-badge");
   const list = $("drafts-list");
@@ -2344,16 +2375,20 @@ function renderDrafts() {
       }
     });
 
-    card.querySelector(".btn-delete-draft").addEventListener("click", async () => {
-      try {
-        await invoke("delete_staged_voucher", { stagedVoucherId: d.id });
-        if (editingDraftId === d.id) clearDraftEditingState();
-        showToast("Luonnos poistettu.");
-        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
-      } catch (err) {
-        showToast(String(err), true);
-      }
-    });
+    card.querySelector(".btn-delete-draft").addEventListener("click", () =>
+      confirmAndRun({
+        title: "Poista luonnos",
+        message: deleteDraftQuestion(d, receipts.length),
+        confirmLabel: "Poista",
+        run: (ledgerPath) =>
+          invoke("delete_staged_voucher", { ledgerPath, stagedVoucherId: d.id }),
+        done: "Luonnos poistettu",
+        afterRun: () => {
+          if (editingDraftId === d.id) cancelDraftEdit();
+        },
+        refreshOptions: { preserveEntryForm: true },
+      })
+    );
 
     card.querySelectorAll(".btn-preview-staged-receipt").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2363,14 +2398,17 @@ function renderDrafts() {
     });
 
     card.querySelectorAll(".btn-delete-staged-receipt").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await invoke("delete_staged_receipt", { stagedReceiptId: btn.dataset.rid });
-          showToast("Kuitti poistettu luonnoksesta.");
-          applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
-        } catch (err) {
-          showToast(String(err), true);
-        }
+      btn.addEventListener("click", () => {
+        const meta = receipts.find((r) => r.id === btn.dataset.rid);
+        return confirmAndRun({
+          title: "Poista kuitti",
+          message: `Poistetaanko kuitti ${quoteBriefly(meta.filename)} luonnoksesta ${draftTitle(d)}? Toimintoa ei voi perua.`,
+          confirmLabel: "Poista",
+          run: (ledgerPath) =>
+            invoke("delete_staged_receipt", { ledgerPath, stagedReceiptId: meta.id }),
+          done: "Kuitti poistettu luonnoksesta",
+          refreshOptions: { preserveEntryForm: true },
+        });
       });
     });
 
@@ -2443,14 +2481,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 $("btn-add-line").addEventListener("click", () => addEntryLine());
 $("btn-balance-line").addEventListener("click", balanceRemainingLine);
 $("btn-save-draft").addEventListener("click", saveCurrentAsDraft);
-$("btn-cancel-draft-edit").addEventListener("click", () => {
-  clearDraftEditingState();
-  $("v-desc").value = "";
-  $("v-ref").value = "";
-  pendingReceiptPaths = [];
-  renderPendingReceipts();
-  resetEntryLines();
-});
+$("btn-cancel-draft-edit").addEventListener("click", cancelDraftEdit);
 $("btn-refresh-drafts").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
   try {
@@ -5053,33 +5084,35 @@ $("btn-run-check").addEventListener("click", async () => {
   }
 });
 
-let lockInProgress = false;
+let confirmedActionInProgress = false;
 
-// Asks first, because a lock can't be undone. `lock` must use values read before the question, so
-// that changes made while it is open don't matter.
-async function confirmAndLock({ title, message, lock, done }) {
-  if (lockInProgress) return;
-  lockInProgress = true;
+// Asks before a lock or a deletion, because it can't be undone. `run` must use values read before
+// the question, so that changes made while it is open don't matter. `afterRun` tidies up the view
+// before it is refreshed.
+async function confirmAndRun({ title, message, confirmLabel, run, done, afterRun, refreshOptions }) {
+  if (confirmedActionInProgress) return;
+  confirmedActionInProgress = true;
   // Another ledger can be opened from the OS meanwhile.
   const ledgerPath = snapshot.file_path;
   const sameLedger = () => snapshot.file_path === ledgerPath;
   try {
-    const ok = await invoke("ask_confirm", { title, message, confirmLabel: "Lukitse pysyvästi" });
+    const ok = await invoke("ask_confirm", { title, message, confirmLabel });
     if (!ok) return;
-    await lock(ledgerPath);
-    const locked = `${done} lukittu pysyvästi${sameLedger() ? "" : ` (${fileBasename(ledgerPath)})`}.`;
-    showToast(locked);
+    await run(ledgerPath);
+    const result = `${done}${sameLedger() ? "" : ` (${fileBasename(ledgerPath)})`}.`;
+    showToast(result);
     if (!sameLedger()) return;
+    if (afterRun) afterRun();
     try {
       const fresh = await invoke("get_ledger_snapshot");
-      if (sameLedger() && fresh.file_path === ledgerPath) applySnapshot(fresh);
+      if (sameLedger() && fresh.file_path === ledgerPath) applySnapshot(fresh, refreshOptions);
     } catch (err) {
-      if (sameLedger()) showToast(`${locked} Näkymää ei voitu päivittää: ${err}`, true);
+      if (sameLedger()) showToast(`${result} Näkymää ei voitu päivittää: ${err}`, true);
     }
   } catch (err) {
     showToast(String(err), true);
   } finally {
-    lockInProgress = false;
+    confirmedActionInProgress = false;
   }
 }
 
@@ -5101,23 +5134,25 @@ $("btn-lock-vat").addEventListener("click", async () => {
   const draftWarning = drafts
     ? `\n\nHuom! Kaudella on hyväksymättömiä luonnoksia: ${drafts} kpl. Niitä ei voi lukituksen jälkeen kirjata tälle kaudelle.`
     : "";
-  await confirmAndLock({
+  await confirmAndRun({
     title: "Lukitse ALV-kausi",
+    confirmLabel: "Lukitse pysyvästi",
     message: `Lukitaanko ALV-kausi ${period} pysyvästi? Toimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
-    lock: (ledgerPath) =>
+    run: (ledgerPath) =>
       invoke("lock_vat_period", { ledgerPath, fiscalYearId: fy.id, startDate, endDate }),
-    done: `ALV-kausi ${period}`,
+    done: `ALV-kausi ${period} lukittu pysyvästi`,
   });
 });
 
 $("btn-lock-fy").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
-  await confirmAndLock({
+  await confirmAndRun({
     title: "Lukitse tilikausi",
+    confirmLabel: "Lukitse pysyvästi",
     message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
-    lock: (ledgerPath) => invoke("lock_fiscal_year", { ledgerPath, fiscalYearId: fy.id }),
-    done: `Tilikausi '${fy.name}'`,
+    run: (ledgerPath) => invoke("lock_fiscal_year", { ledgerPath, fiscalYearId: fy.id }),
+    done: `Tilikausi '${fy.name}' lukittu pysyvästi`,
   });
 });
 
@@ -5635,22 +5670,19 @@ function renderInvoices() {
     });
     tr.querySelector(".inv-act-edit")?.addEventListener("click", () => openInvoiceEditor(inv));
     tr.querySelector(".inv-act-finalize")?.addEventListener("click", () => openFinalizeInvoiceModal(inv));
-    tr.querySelector(".inv-act-delete")?.addEventListener("click", async () => {
-      try {
-        const ok = await invoke("ask_confirm", {
-          title: "Poista laskuluonnos",
-          message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
-          confirmLabel: "Poista",
-        });
-        if (!ok) return;
-        const snap = await invoke("delete_invoice_draft", { invoiceId: inv.id });
-        if (editingInvoiceId === inv.id) closeInvoiceEditor();
-        applySnapshot(snap, { preserveEntryForm: true });
-        showToast(`Laskuluonnos #${inv.invoice_number} poistettu.`);
-      } catch (err) {
-        showToast(String(err), true);
-      }
-    });
+    tr.querySelector(".inv-act-delete")?.addEventListener("click", () =>
+      confirmAndRun({
+        title: "Poista laskuluonnos",
+        message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
+        confirmLabel: "Poista",
+        run: (ledgerPath) => invoke("delete_invoice_draft", { ledgerPath, invoiceId: inv.id }),
+        done: `Laskuluonnos #${inv.invoice_number} poistettu`,
+        afterRun: () => {
+          if (editingInvoiceId === inv.id) closeInvoiceEditor();
+        },
+        refreshOptions: { preserveEntryForm: true },
+      })
+    );
     tr.querySelector(".inv-act-paid")?.addEventListener("click", () => openPayInvoiceModal(inv));
     tr.querySelector(".inv-act-credit")?.addEventListener("click", async () => {
       try {

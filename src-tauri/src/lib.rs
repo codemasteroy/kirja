@@ -1340,12 +1340,14 @@ fn commit_all_staged_vouchers(
     commit_staged_vouchers_in_store(&mut store, &target_fy_id, allowed_ids.as_ref())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_staged_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_voucher_id: String,
 ) -> Result<(), String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei poistettu")?;
     store
         .delete_staged_voucher(&staged_voucher_id)
         .map_err(|e| e.to_string())
@@ -1442,12 +1444,14 @@ fn import_captures(
     Ok(summary)
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_staged_receipt(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_receipt_id: String,
 ) -> Result<(), String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Kuittia ei poistettu")?;
     store
         .delete_staged_receipt(&staged_receipt_id)
         .map_err(|e| e.to_string())
@@ -3108,17 +3112,15 @@ fn save_invoice_draft(
     Ok(SaveInvoiceDraftResponse { invoice, snapshot })
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_invoice_draft(
     state: State<'_, AppState>,
+    ledger_path: String,
     invoice_id: String,
-) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
-    store
-        .delete_invoice(&invoice_id)
-        .map_err(|e| e.to_string())?;
-    let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+) -> Result<(), String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Laskuluonnosta ei poistettu")?;
+    store.delete_invoice(&invoice_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

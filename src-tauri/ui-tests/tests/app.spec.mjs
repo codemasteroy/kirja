@@ -1230,6 +1230,162 @@ test.describe("locking a period", () => {
   }
 });
 
+test.describe("deleting a draft", () => {
+  // The draft in the fixture gets two receipts, and an invoice draft is added.
+  const start = async ({ page, snapshot }, view = "F8") => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const receipt = (id) => ({ id, filename: `${id}.pdf`, mime_type: "application/pdf", byte_size: 9 });
+      s.staged_voucher_receipts[s.staged_vouchers[0].draft.id] = [receipt("kuitti-1"), receipt("kuitti-2")];
+      s.invoices = [{
+        id: "inv-1", invoice_number: 1001, kind: "invoice", status: "draft", buyer_name: "Asiakas Oy",
+        issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016",
+        total_gross: "10.00", lines: [],
+      }];
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await page.keyboard.press(view);
+  };
+  const holdConfirm = (page) =>
+    page.evaluate(() => {
+      window.__kirjaTest.beforeConfirm = () => new Promise((r) => (window.__answer = r));
+    });
+
+  test("the question names the draft and what is deleted with it", async ({ app }) => {
+    const { page, snapshot } = app;
+    await start(app);
+    await holdConfirm(page);
+    const button = page.locator(".btn-delete-draft");
+    await button.click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("puhelinlasku' (20.02.2026)?");
+    expect(question.message).toContain("2 kuittia ja huomio");
+    expect(question.message).not.toContain("F2");
+    expect(await app.calls("delete_staged_voucher")).toHaveLength(0);
+
+    // A second click does nothing while the question is open.
+    await button.click();
+    await page.evaluate(() => window.__answer());
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    await expect(button).toHaveCount(0);
+    expect(await app.calls("ask_confirm")).toHaveLength(1);
+    const deletions = await app.calls("delete_staged_voucher");
+    expect(deletions.map((c) => c.args)).toEqual([{
+      ledgerPath: snapshot.file_path,
+      stagedVoucherId: snapshot.staged_vouchers[0].draft.id,
+    }]);
+  });
+
+  test("a long description is cut, and nothing else is mentioned", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const { draft } = s.staged_vouchers[0];
+      Object.assign(draft, { description: `a\n\n${"😀".repeat(100)}`, notes: null });
+      s.staged_voucher_receipts = {};
+      await refreshSnapshotIfChanged();
+    });
+    await page.locator(".btn-delete-draft").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toBe(
+      `Poistetaanko luonnos 'a ${"😀".repeat(78)}…' (20.02.2026)? Toimintoa ei voi perua.`,
+    );
+  });
+
+  test("deleting the draft open in the entry form empties the form", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.locator(".btn-edit-draft").click();
+    await expect(page.locator("#editing-draft-banner")).toBeVisible();
+    await page.keyboard.press("F8");
+    await page.locator(".btn-delete-draft").click();
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("auki Tositesyötössä (F2)");
+    await page.keyboard.press("F2");
+    await expect(page.locator("#editing-draft-banner")).toBeHidden();
+    await expect(page.locator("#v-desc")).toHaveValue("");
+    await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("");
+    await expect(page.locator("#btn-save-draft")).toHaveText("Tallenna luonnoksena");
+  });
+
+  test("deleting another draft keeps what is typed in the entry form", async ({ app }) => {
+    const { page } = app;
+    await start(app, "F2");
+    await page.locator("#v-desc").fill("Uusi tosite");
+    await page.locator("#v-lines-body .line-account").first().fill("4000");
+    await page.keyboard.press("F8");
+    await page.locator(".btn-delete-draft").click();
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    await expect(page.locator(".btn-delete-draft")).toHaveCount(0);
+    await expect(page.locator("#v-desc")).toHaveValue("Uusi tosite");
+    await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
+  });
+
+  test("removing a receipt from a draft names the receipt", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.locator(".btn-delete-staged-receipt").nth(1).click();
+    await expect(page.locator("#toast")).toHaveText("Kuitti poistettu luonnoksesta.");
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("kuitti 'kuitti-2.pdf' luonnoksesta 'MCP-luonnos");
+    await expect(page.locator(".btn-delete-staged-receipt")).toHaveCount(1);
+    await expect(page.locator(".receipt-row")).toContainText("kuitti-1.pdf");
+  });
+
+  test("deleting the invoice draft being edited closes its editor", async ({ app }) => {
+    const { page } = app;
+    await start(app, "F9");
+    await page.locator(".inv-act-edit").click();
+    await expect(page.locator("#invoice-editor-card")).toBeVisible();
+    await page.locator(".inv-act-delete").click();
+    await expect(page.locator("#toast")).toHaveText("Laskuluonnos #1001 poistettu.");
+    await expect(page.locator("#invoice-editor-card")).toBeHidden();
+    await expect(page.locator(".inv-act-delete")).toHaveCount(0);
+  });
+
+  for (const [view, button, command] of [
+    ["F8", ".btn-delete-draft", "delete_staged_voucher"],
+    ["F8", ".btn-delete-staged-receipt", "delete_staged_receipt"],
+    ["F9", ".inv-act-delete", "delete_invoice_draft"],
+  ]) {
+    test(`${command} is not called when cancelled`, async ({ app }) => {
+      const { page } = app;
+      await start(app, view);
+      await page.evaluate(() => (window.__kirjaTest.confirm = false));
+      // Asking again works, so the first question has been handled.
+      await expect.poll(async () => {
+        await page.locator(button).first().click();
+        return (await app.calls("ask_confirm")).length;
+      }).toBeGreaterThan(1);
+      expect(await app.calls(command)).toHaveLength(0);
+    });
+
+    test(`${command} deletes nothing from a ledger opened during the question`, async ({ app }) => {
+      const { page, snapshot } = app;
+      await start(app, view);
+      await holdConfirm(page);
+      await page.locator(button).first().click();
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/kopio.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        await switchLedger(path);
+        window.__answer();
+      });
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      const [{ args }] = await app.calls(command);
+      expect(args.ledgerPath).toBe(snapshot.file_path);
+      await expect(page.locator(button).first()).toBeVisible();
+    });
+  }
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",
