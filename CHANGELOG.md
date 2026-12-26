@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Background Reading Indicator in Kirja Kuitti:** Added a subtle, non-blocking progress indicator (`Luetaan kuittia…` during OCR and `Ehdotetaan selitettä…` while the on-device model runs) that clears immediately when suggestions finish or when the user types in **Selite**, removes the photo, or saves.
-- **Local CodeRabbit Review Policy:** Required running `coderabbit review --agent --base origin/main` before every PR in `AGENTS.md` (section 6) and `.github/pull_request_template.md`.
+- **Local CodeRabbit Review Policy:** Required running `coderabbit review --agent --base origin/main` before every PR in `AGENTS.md` (section 6) and `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## [0.15.4] - 2026-12-26
 
