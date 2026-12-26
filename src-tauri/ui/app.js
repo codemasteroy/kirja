@@ -6034,6 +6034,11 @@ $("inv-list-body").addEventListener("keydown", (e) => {
   }
 });
 
+/// A finalized credit note stays `issued`, but nobody pays it.
+function isOpenInvoice(inv) {
+  return inv.status === "issued" && inv.kind !== "credit_note";
+}
+
 function renderInvoices() {
   if (!snapshot) return;
   const org = snapshot.organization;
@@ -6083,10 +6088,7 @@ function renderInvoices() {
     if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua · ${fiscalYearLabel(activeFyId)}`;
   }
 
-  // A finalized credit note stays `issued`, but needs no action.
-  const openCount = allInvoices.filter(
-    (i) => i.status === "draft" || (i.status === "issued" && i.kind !== "credit_note")
-  ).length;
+  const openCount = allInvoices.filter((i) => i.status === "draft" || isOpenInvoice(i)).length;
   const badge = $("invoices-badge");
   if (badge) {
     badge.textContent = String(openCount);
@@ -6097,7 +6099,9 @@ function renderInvoices() {
     ? allInvoices
     : invoiceStatusFilter === "overdue"
       ? allInvoices.filter((i) => openMap.get(i.id)?.is_overdue)
-      : allInvoices.filter((i) => i.status === invoiceStatusFilter);
+      : invoiceStatusFilter === "issued"
+        ? allInvoices.filter(isOpenInvoice)
+        : allInvoices.filter((i) => i.status === invoiceStatusFilter);
 
   const summary = $("inv-list-summary");
   if (summary) {
@@ -6143,7 +6147,7 @@ function renderInvoices() {
     let actionsHtml = "";
     if (inv.status === "draft") {
       actionsHtml += button("finalize", "Viimeistele", "primary") + button("edit", "Muokkaa");
-    } else if (inv.status === "issued" && !isCredit) {
+    } else if (isOpenInvoice(inv)) {
       actionsHtml += button("paid", "Kirjaa maksu", "secondary");
     }
     actionsHtml += button("pdf", "PDF");

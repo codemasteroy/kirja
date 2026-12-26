@@ -1897,7 +1897,7 @@ for (const width of [1280, 960]) {
   });
 }
 
-test("the number on the Laskutus button counts drafts and unpaid invoices only", async ({ app }) => {
+test("the number on the Laskutus button and Avoimet leave out finalized credit notes", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
   const show = (rows) => page.evaluate(async (rows) => {
@@ -1912,6 +1912,10 @@ test("the number on the Laskutus button counts drafts and unpaid invoices only",
     ["credit_note", "issued"], ["invoice", "paid"], ["invoice", "credited"],
   ]);
   await expect(page.locator("#invoices-badge")).toHaveText("3");
+  await page.keyboard.press("F9");
+  await page.locator('[data-inv-filter="issued"]').click();
+  await expect(page.locator("#inv-list-body tr")).toHaveCount(1);
+  await expect(page.locator("#inv-list-body tr")).toContainText("#1003");
   await show([["credit_note", "issued"]]);
   await expect(page.locator("#invoices-badge")).toBeHidden();
 });

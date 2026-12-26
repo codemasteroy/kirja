@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Today Is the Local Date:** Invoices, credit notes, payments and open receivables without a given date use the date of your computer in the desktop app, the CLI and the MCP server. Before, they used the UTC date, which in Finland is yesterday until 2 or 3 at night, so an invoice or payment could get a date in the wrong VAT period or fiscal year, and an invoice showed as overdue a few hours late. File times in the ZIP archive for the auditor are local too.
 - **Invoice Drafts Are Finalized as Shown:** *Viimeistele* in *Laskutus* (`F9`) refuses an invoice draft that another program, such as an MCP assistant, has changed since the window was opened, also when another credit note has changed its amounts. Saving and deleting refuse a changed draft too. In the desktop app, the CLI and the MCP server, the stored PDF is always made from the draft that is finalized.
 - **Changes Go to the Ledger on Screen:** If another ledger, such as a copy of the same one, is opened from the file manager at the same moment, vouchers, drafts, receipts, invoices, payments, credit notes, customers, accounts, billing details and fiscal years are no longer saved in it by mistake. The app says that the ledger changed, and nothing is saved.
+- ***Avoimet* Lists Only Unpaid Invoices:** The filter in *Laskutus* (`F9`) no longer lists finalized credit notes, which need no payment.
 
 ## [0.16.2] - 2026-12-26
 
