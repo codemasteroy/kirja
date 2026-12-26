@@ -14,18 +14,18 @@ use kirja_core::{
     AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup,
-    Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
-    ValidationContext, VatCode, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
-    MAX_RECEIPT_BYTES,
+    PeriodStatus, PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, Voucher, VoucherDraft,
+    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
-    match_camt_drafts_with_payroll, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
-    parse_delimiter_spec, parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry,
-    CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
-    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
-    TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
+    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
+    parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
+    CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping,
+    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions,
+    TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -35,8 +35,10 @@ use kirja_reports::{
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
-    RetainedEarningsAccount, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
+    ReversalDateSuggestion, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
+    TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -331,6 +333,8 @@ pub struct LedgerSnapshot {
     pub default_sales_account: Option<String>,
     pub default_bank_account: Option<String>,
     pub default_retained_earnings_account: Option<String>,
+    /// Years whose opening balances no longer match the year before, over the whole ledger.
+    pub opening_differences: Vec<OpeningDifference>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -438,6 +442,10 @@ pub struct CamtPreviewSummary {
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
     pub payroll_matches: Vec<PayrollPaymentMatch>,
+    /// Entries that may already be booked. When booking, nothing was booked if there are any: the
+    /// user must first decide what to do with them.
+    pub possible_duplicates: Vec<PossibleDuplicate>,
+    pub duplicates_skipped: usize,
     /// Identifies the postings of this preview, to be sent back when they are booked.
     pub plan_sha256: String,
 }
@@ -464,6 +472,7 @@ pub struct CsvPreviewResponse {
     pub skipped_rows: Vec<CsvSkippedRow>,
     pub matched_invoice_count: usize,
     pub matched_payroll_count: usize,
+    pub possible_duplicate_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -485,6 +494,9 @@ pub struct CsvCommitEventInput {
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// The text of the statement row, from the preview.
+    #[serde(default)]
+    pub statement_text: Option<String>,
     /// Lines edited by the user. They replace the accounts and VAT rate above.
     #[serde(default)]
     pub lines: Option<Vec<CsvLineInput>>,
@@ -509,10 +521,67 @@ pub struct CommitCsvEventsRequest {
     pub fiscal_year_id: String,
     pub series_code: String,
     pub events: Vec<CsvCommitEventInput>,
+    /// The bank account the statement was previewed for.
+    #[serde(default)]
+    pub bank_account: Option<String>,
+    /// The marks of the preview, or the answer to `possible_duplicates` of an earlier response.
+    pub duplicate_choice: ConfirmedDuplicateChoice,
+}
+
+/// What the user decided about the transactions that may already be booked. With `Ask`, nothing yet:
+/// they have only seen the marks of the preview.
+#[derive(Debug, Deserialize)]
+pub struct ConfirmedDuplicateChoice {
+    /// The ledger of the preview or the question.
+    pub ledger_path: String,
+    pub action: DuplicateAction,
+    /// The transactions the user was shown, sent back as they were. In a CSV request, `index` is the
+    /// place among its events, and rows whose date, amount, bank account or reference was edited
+    /// after the preview are left out: the mark was not about them.
+    pub seen: Vec<PossibleDuplicate>,
+}
+
+/// Opens the active ledger for booking a statement. It must still be the one of the preview or the
+/// question.
+fn open_for_statement(
+    state: &State<'_, AppState>,
+    choice: ConfirmedDuplicateChoice,
+) -> Result<(LedgerStore, DuplicateChoice), String> {
+    let store = open_confirmed(state, &choice.ledger_path, "Yhtään tapahtumaa ei kirjattu")?;
+    let choice = DuplicateChoice {
+        action: choice.action,
+        seen: choice.seen,
+    };
+    Ok((store, choice))
+}
+
+/// A marked row was left out of the matching with invoices and payroll, so when its mark is gone, its
+/// accounts may be wrong.
+const DUPLICATES_GONE: &str = "Kirjanpito muuttui: tapahtuma, joka näytti jo kirjatulta, ei enää \
+     näytä siltä. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen.";
+
+/// Says which entry of a statement can't be booked. `entry` names it by its index.
+fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
+    match err {
+        StorageError::BatchVoucherValidation { index, source, .. } => {
+            let reason = match *source {
+                StorageError::Domain(e) => e.to_string(),
+                e => e.to_string(),
+            };
+            format!(
+                "{}: {reason}. Yhtään tapahtumaa ei kirjattu.",
+                entry(index.saturating_sub(1))
+            )
+        }
+        e => e.to_string(),
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct CommitCsvEventsResponse {
+    /// If there are any, nothing was booked: the user must first decide what to do with them.
+    pub possible_duplicates: Vec<PossibleDuplicate>,
+    pub duplicates_skipped: usize,
     pub vouchers_committed: usize,
     pub invoices_reconciled: usize,
     pub first_voucher: Option<String>,
@@ -568,6 +637,21 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
     };
     let store = LedgerStore::open(path).map_err(|e| e.to_string())?;
     Ok((path.clone(), store))
+}
+
+/// Opens the active ledger for a permanent action the user confirmed in `ledger_path`. A copy of
+/// it, with the same ids, can be opened from the OS while the confirmation is up, and must not be
+/// changed. `not_done` tells what was left undone.
+fn open_confirmed(
+    state: &State<'_, AppState>,
+    ledger_path: &str,
+    not_done: &str,
+) -> Result<LedgerStore, String> {
+    let (path, store) = open_active(state)?;
+    if path.display().to_string() != ledger_path {
+        return Err(format!("Kirjanpito vaihtui. {not_done}, yritä uudelleen."));
+    }
+    Ok(store)
 }
 
 fn checked_add_dec(a: Decimal, b: Decimal) -> Result<Decimal, String> {
@@ -835,6 +919,10 @@ fn build_snapshot(
     let default_retained_earnings_account =
         find_retained_earnings_account(&accounts).map(|a| a.code.clone());
 
+    // Damaged data in another year must not keep the ledger from opening; the integrity check
+    // reports it.
+    let opening_differences = store.opening_differences().unwrap_or_default();
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
@@ -857,6 +945,7 @@ fn build_snapshot(
         default_sales_account,
         default_bank_account,
         default_retained_earnings_account,
+        opening_differences,
     })
 }
 
@@ -962,9 +1051,11 @@ fn get_ledger_snapshot(state: State<'_, AppState>) -> Result<LedgerSnapshot, Str
 #[tauri::command]
 fn select_fiscal_year(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tilikautta ei vaihdettu")?;
+    let path = PathBuf::from(ledger_path);
     store
         .get_fiscal_year(&fiscal_year_id)
         .map_err(|e| e.to_string())?;
@@ -1242,72 +1333,105 @@ fn save_staged_voucher(
     }
 
     let (_path, mut store) = open_active(&state)?;
-    let saved = match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    // The receipts go in the same transaction, so that the returned draft can be approved: it has
+    // nothing the user has not seen.
+    match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => store
-            .update_staged_voucher_if_unchanged(id, input, draft_version)
+            .update_staged_voucher_with_receipts(id, input, draft_version, &prepared_receipts)
             .map_err(|e| match e {
                 StorageError::StagedVoucherChanged(_) => "Luonnosta on muutettu muualla sen jälkeen, kun avasit sen. Mitään ei tallennettu. Avaa luonnos uudelleen (F8), niin näet muutokset.".into(),
                 StorageError::ImportedDraftYear(_) => "Tappiosta tuotua luonnosta ei voi siirtää toiselle tilikaudelle. Vaihda takaisin luonnoksen tilikauteen, tai poista luonnos ja kirjaa tapahtuma uudelleen oikealle tilikaudelle.".into(),
                 e => e.to_string(),
-            })?,
+            }),
         None => store
-            .create_staged_voucher(input)
-            .map_err(|e| e.to_string())?,
-    };
-
-    for (filename, mime, bytes) in prepared_receipts {
-        store
-            .attach_staged_receipt(&saved.id, &filename, mime, &bytes)
-            .map_err(|e| e.to_string())?;
+            .create_staged_voucher_with_receipts(input, &prepared_receipts)
+            .map_err(|e| e.to_string()),
     }
-    Ok(saved)
 }
 
 #[tauri::command]
 fn commit_staged_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_voucher_id: String,
+    draft_version: DateTime<Utc>,
 ) -> Result<Voucher, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei kirjattu")?;
     store
-        .commit_staged_voucher(&staged_voucher_id)
-        .map_err(|e| e.to_string())
+        .commit_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
+        .map_err(approval_error)
 }
 
+fn approval_error(err: StorageError) -> String {
+    match err {
+        StorageError::StagedVoucherChanged(_) => {
+            "Luonnosta on muutettu muualla, eikä sitä kirjattu. Tarkista se ja hyväksy uudelleen."
+                .into()
+        }
+        e => e.to_string(),
+    }
+}
+
+/// A draft as the user saw it when approving it.
+#[derive(Debug, Deserialize)]
+pub struct SeenDraft {
+    pub id: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A draft that bulk approval did not book.
+#[derive(Debug, Serialize)]
+pub struct RefusedDraft {
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub error: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct BulkCommitResult {
+    pub committed: Vec<Voucher>,
+    pub refused: Vec<RefusedDraft>,
+}
+
+/// Book the `approved` drafts. Each draft is booked or refused on its own. One can become invalid here although it was fine on
+/// screen, for example when an earlier draft reverses the same voucher.
 fn commit_staged_vouchers_in_store(
     store: &mut LedgerStore,
     target_fy_id: &str,
-    only_ids: Option<&HashSet<String>>,
-) -> Result<Vec<Voucher>, String> {
+    approved: &[SeenDraft],
+) -> Result<BulkCommitResult, String> {
     let pending = store
         .list_staged_vouchers(Some(target_fy_id), Some(StagedVoucherStatus::Pending))
         .map_err(|e| e.to_string())?;
 
-    let mut committed = Vec::new();
+    let seen_versions: HashMap<&str, DateTime<Utc>> = approved
+        .iter()
+        .map(|d| (d.id.as_str(), d.updated_at))
+        .collect();
+    let mut result = BulkCommitResult::default();
     for draft in pending {
-        if let Some(allowed) = only_ids {
-            if !allowed.contains(&draft.id) {
-                continue;
-            }
-        }
-        if store.validate_staged_voucher(&draft).is_ok() {
-            match store.commit_staged_voucher(&draft.id) {
-                Ok(v) => committed.push(v),
-                // Its lines were removed after the check above: it waits for review again.
-                Err(StorageError::CaptureDraftWithoutLines(_)) => {}
-                Err(e) => return Err(e.to_string()),
-            }
+        let Some(seen) = seen_versions.get(draft.id.as_str()) else {
+            continue;
+        };
+        match store.commit_staged_voucher_if_unchanged(&draft.id, Some(*seen)) {
+            Ok(v) => result.committed.push(v),
+            Err(e) => result.refused.push(RefusedDraft {
+                entry_date: draft.entry_date,
+                description: draft.description,
+                error: approval_error(e),
+            }),
         }
     }
-    Ok(committed)
+    Ok(result)
 }
 
 #[tauri::command]
 fn commit_all_staged_vouchers(
     state: State<'_, AppState>,
-    staged_voucher_ids: Option<Vec<String>>,
-) -> Result<Vec<Voucher>, String> {
-    let (_path, mut store) = open_active(&state)?;
+    ledger_path: String,
+    drafts: Vec<SeenDraft>,
+) -> Result<BulkCommitResult, String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnoksia ei kirjattu")?;
     let preferred_fy = current_fy_id(&state);
     let fys = store.list_fiscal_years().map_err(|e| e.to_string())?;
     let target_fy_id = preferred_fy
@@ -1320,19 +1444,47 @@ fn commit_all_staged_vouchers(
         })
         .ok_or_else(|| "Ei aktiivista tilikautta.".to_string())?;
 
-    let allowed_ids = staged_voucher_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
-    commit_staged_vouchers_in_store(&mut store, &target_fy_id, allowed_ids.as_ref())
+    commit_staged_vouchers_in_store(&mut store, &target_fy_id, &drafts)
 }
 
+/// `ledger_path` is the ledger where the user saw the difference.
+#[tauri::command]
+fn draft_opening_difference(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    fiscal_year_id: String,
+) -> Result<StagedVoucher, String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei tehty")?;
+    store
+        .draft_opening_difference(&fiscal_year_id)
+        .map_err(|e| e.to_string())
+}
+
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_staged_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_voucher_id: String,
+    draft_version: DateTime<Utc>,
 ) -> Result<(), String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei poistettu")?;
     store
-        .delete_staged_voucher(&staged_voucher_id)
-        .map_err(|e| e.to_string())
+        .delete_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
+        .map_err(|e| match e {
+            StorageError::StagedVoucherChanged(_) => {
+                "Luonnosta on muutettu muualla, eikä sitä poistettu. Tarkista se ennen poistamista."
+                    .into()
+            }
+            e => e.to_string(),
+        })
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttachedReceipt {
+    #[serde(flatten)]
+    pub meta: StagedReceiptMeta,
+    pub draft_version: DraftVersionChange,
 }
 
 #[tauri::command]
@@ -1340,11 +1492,15 @@ fn attach_staged_receipt_file(
     state: State<'_, AppState>,
     staged_voucher_id: String,
     file_path: String,
-) -> Result<StagedReceiptMeta, String> {
+) -> Result<AttachedReceipt, String> {
     let (_path, mut store) = open_active(&state)?;
     let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
-        .attach_staged_receipt(&staged_voucher_id, &filename, mime, &bytes)
+        .attach_staged_receipt_versioned(&staged_voucher_id, &filename, mime, &bytes)
+        .map(|(meta, draft_version)| AttachedReceipt {
+            meta,
+            draft_version,
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -1426,12 +1582,14 @@ fn import_captures(
     Ok(summary)
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_staged_receipt(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_receipt_id: String,
-) -> Result<(), String> {
-    let (_path, mut store) = open_active(&state)?;
+) -> Result<DraftVersionChange, String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Kuittia ei poistettu")?;
     store
         .delete_staged_receipt(&staged_receipt_id)
         .map_err(|e| e.to_string())
@@ -1488,13 +1646,26 @@ fn get_mcp_config(
 }
 
 #[tauri::command]
+fn suggest_reversal_date(
+    state: State<'_, AppState>,
+    voucher_id: String,
+) -> Result<ReversalDateSuggestion, String> {
+    let (_path, store) = open_active(&state)?;
+    store
+        .suggest_reversal_date(&voucher_id)
+        .map_err(|e| e.to_string())
+}
+
+/// `ledger_path` is the ledger where the user confirmed the reversal.
+#[tauri::command]
 fn reverse_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     voucher_id: String,
     reversal_date: NaiveDate,
     custom_description: Option<String>,
 ) -> Result<Voucher, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Korjaustositetta ei kirjattu")?;
     reverse_voucher_in_store(&mut store, &voucher_id, reversal_date, custom_description)
 }
 
@@ -1951,8 +2122,15 @@ fn import_camt_file(
     rules: Vec<CamtMappingRule>,
     commit: bool,
     expected_plan: Option<String>,
+    duplicate_choice: Option<ConfirmedDuplicateChoice>,
 ) -> Result<CamtPreviewSummary, String> {
-    let (_path, mut store) = open_active(&state)?;
+    // There is no choice without a preview, or when making one.
+    let (mut store, choice) = match duplicate_choice {
+        Some(choice) => {
+            open_for_statement(&state, choice).map(|(store, choice)| (store, Some(choice)))?
+        }
+        None => (open_active(&state)?.1, None),
+    };
     let xml_pb = require_approved_read_path(&state, &xml_path)?;
     let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
     let xml = String::from_utf8(raw)
@@ -1966,6 +2144,7 @@ fn import_camt_file(
         &rules,
         commit,
         expected_plan.as_deref(),
+        choice.as_ref(),
     )
 }
 
@@ -1979,6 +2158,7 @@ fn import_camt_into_store(
     rules: &[CamtMappingRule],
     commit: bool,
     expected_plan: Option<&str>,
+    choice: Option<&DuplicateChoice>,
 ) -> Result<CamtPreviewSummary, String> {
     let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
 
@@ -1993,6 +2173,9 @@ fn import_camt_into_store(
         .default_vat_payable_account()
         .unwrap_or_else(|_| "2939".to_string());
     let series = store.default_series("PA").map_err(|e| e.to_string())?;
+    let mut possible_duplicates = store
+        .possible_duplicates(&stmt.statement_rows(bank_account))
+        .map_err(|e| e.to_string())?;
     let mut reconciled = stmt.to_voucher_drafts_with_invoices(
         fiscal_year_id,
         &series,
@@ -2002,6 +2185,7 @@ fn import_camt_into_store(
         &open_invoices,
         &vat_map,
         &default_vat_acc,
+        possible_duplicates.clone(),
     );
     match_camt_drafts_with_payroll(
         &mut reconciled,
@@ -2013,10 +2197,15 @@ fn import_camt_into_store(
         .map(|r| (&r.draft, &r.matched_invoice, &r.matched_payroll))
         .collect();
     let plan_sha256 = compute_sha256_hex(&serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
-    if commit && expected_plan.is_some_and(|expected| expected != plan_sha256) {
+    // The file is read again for each call, so a choice holds only for the postings it was made for.
+    let is_expected = match expected_plan {
+        Some(expected) => expected == plan_sha256,
+        None => choice.is_none(),
+    };
+    if commit && !is_expected {
         return Err(
-            "Laskujen tai palkkavelkojen täsmäytys on muuttunut esikatselun jälkeen. \
-             Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
+            "Tiliote tai sen täsmäytys laskuihin tai palkkavelkoihin on muuttunut esikatselun tai \
+             kysymyksen jälkeen. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
                 .into(),
         );
     }
@@ -2035,18 +2224,9 @@ fn import_camt_into_store(
 
     let mut vouchers_committed = 0usize;
     let mut invoices_reconciled = 0usize;
+    let mut duplicates_skipped = 0usize;
     if commit {
-        // Committed vouchers are immutable: validate the whole statement first so one bad
-        // entry cannot leave a half-imported file that would duplicate vouchers on retry.
-        for (idx, item) in reconciled.iter().enumerate() {
-            store.validate_voucher_draft(&item.draft).map_err(|e| {
-                format!(
-                    "Tiliotetapahtuma {} ({}): {e}. Yhtään tapahtumaa ei kirjattu.",
-                    idx + 1,
-                    item.draft.entry_date
-                )
-            })?;
-        }
+        let dates: Vec<NaiveDate> = reconciled.iter().map(|r| r.draft.entry_date).collect();
         let items: Vec<StatementVoucher> = reconciled
             .into_iter()
             .map(|item| StatementVoucher {
@@ -2056,13 +2236,33 @@ fn import_camt_into_store(
                     .filter(|m| m.confidence == MatchConfidence::Exact)
                     .map(|m| m.invoice_id),
                 payroll: item.matched_payroll,
+                bank_row: item.statement_row,
             })
             .collect();
-        invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
-        vouchers_committed = store
-            .commit_statement_vouchers(items)
-            .map_err(|e| e.to_string())?
-            .len();
+        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+        // The postings above were made with these marks.
+        let unasked = DuplicateChoice {
+            action: DuplicateAction::Ask,
+            seen: possible_duplicates.clone(),
+        };
+        let outcome = store
+            .commit_statement_vouchers(items, choice.unwrap_or(&unasked))
+            .map_err(|e| {
+                statement_error(e, |i| {
+                    let date = dates.get(i).map(|d| format!(" ({d})")).unwrap_or_default();
+                    format!("Tiliotetapahtuma {}{date}", i + 1)
+                })
+            })?;
+        match outcome {
+            StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
+            StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+            StatementOutcome::Committed { vouchers, skipped } => {
+                invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
+                vouchers_committed = vouchers.len();
+                duplicates_skipped = skipped.len();
+                possible_duplicates.clear();
+            }
+        }
     }
 
     Ok(CamtPreviewSummary {
@@ -2072,8 +2272,16 @@ fn import_camt_into_store(
         invoices_matched,
         invoices_reconciled,
         payroll_matches,
+        possible_duplicates,
+        duplicates_skipped,
         plan_sha256,
     })
+}
+
+/// How many of the rows with an invoice to settle were booked.
+fn count_reconciled(has_invoice: &[bool], skipped: &[PossibleDuplicate]) -> usize {
+    let all = has_invoice.iter().filter(|i| **i).count();
+    all - skipped.iter().filter(|d| has_invoice[d.index]).count()
 }
 
 #[tauri::command]
@@ -2109,6 +2317,7 @@ fn preview_csv_statement(
             .map_err(|e| format!("Virheellinen ALV-prosentti '{}': {e}", req.default_vat_rate))?
     };
     let stmt = parse_csv_statement_bytes(&bytes, &req.mapping).map_err(|e| e.to_string())?;
+    let bank_account = req.bank_account.clone();
     let defaults = CsvImportDefaults {
         bank_account: req.bank_account,
         credit_account: req.credit_account,
@@ -2119,6 +2328,14 @@ fn preview_csv_statement(
         rules: req.rules,
     };
     let mut events = stmt.to_staging_events(&defaults);
+    let mut possible_duplicate_count = 0;
+    if let Ok((_path, store)) = open_active(&state) {
+        let duplicates = store
+            .possible_duplicates(&csv_statement_rows(&events, &bank_account))
+            .map_err(|e| e.to_string())?;
+        possible_duplicate_count = duplicates.len();
+        mark_csv_duplicates(&mut events, duplicates);
+    }
     let matched_invoice_count = open_active(&state)
         .ok()
         .and_then(|(_p, s)| s.list_open_invoices(None).ok())
@@ -2136,6 +2353,7 @@ fn preview_csv_statement(
         skipped_rows: stmt.skipped_rows,
         matched_invoice_count,
         matched_payroll_count,
+        possible_duplicate_count,
     })
 }
 
@@ -2180,6 +2398,8 @@ fn csv_event_draft(
         matched_invoice_confidence: None,
         matched_payroll: ev.matched_payroll.clone(),
         match_note: None,
+        statement_text: String::new(),
+        possible_duplicate: None,
         is_account_from_rule: false,
     };
     let Some(ref inputs) = ev.lines else {
@@ -2241,62 +2461,54 @@ fn commit_csv_events(
     if req.events.is_empty() {
         return Err("Ei kirjattavia tapahtumia.".into());
     }
-    let (_path, mut store) = open_active(&state)?;
+    let (mut store, choice) = open_for_statement(&state, req.duplicate_choice)?;
     let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    let bank_account = req.bank_account.as_deref().unwrap_or_default().trim();
 
-    let mut drafts = Vec::with_capacity(req.events.len());
+    let mut items = Vec::with_capacity(req.events.len());
     for ev in &req.events {
         let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
-        drafts.push((
-            ev.row_number,
-            StatementVoucher {
-                draft,
-                invoice_id: ev.matched_invoice_id.clone(),
-                payroll: ev.matched_payroll.clone(),
-            },
-        ));
+        let bank_row = StatementRow::from_draft(
+            &draft,
+            bank_account,
+            ev.direction == CamtDirection::Crdt,
+            ev.statement_text.as_deref().unwrap_or(&ev.description),
+        );
+        items.push(StatementVoucher {
+            draft,
+            invoice_id: ev.matched_invoice_id.clone(),
+            payroll: ev.matched_payroll.clone(),
+            bank_row,
+        });
     }
 
-    // Validate every voucher before committing any so no partial batch is written
-    let fy = store
-        .get_fiscal_year(&req.fiscal_year_id)
-        .map_err(|e| e.to_string())?;
-    let accounts: std::collections::HashMap<_, _> = store
-        .list_accounts()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|a| (a.code.clone(), a))
-        .collect();
-    let vat_map: std::collections::HashMap<_, _> =
-        vat_codes.into_iter().map(|v| (v.code.clone(), v)).collect();
-    let vat_periods = store
-        .list_vat_periods(&req.fiscal_year_id)
-        .map_err(|e| e.to_string())?;
-    let ctx = ValidationContext {
-        fiscal_year: &fy,
-        accounts: &accounts,
-        vat_codes: &vat_map,
-        vat_periods: &vat_periods,
-    };
-
-    for (row_no, item) in &drafts {
-        item.draft
-            .clone()
-            .validate(&ctx)
-            .map_err(|e| format!("Rivi {row_no}: {e}"))?;
-    }
-
-    let items: Vec<StatementVoucher> = drafts.into_iter().map(|(_, item)| item).collect();
-    let invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
-    let committed = store
-        .commit_statement_vouchers(items)
-        .map_err(|e| e.to_string())?;
-
-    Ok(CommitCsvEventsResponse {
-        vouchers_committed: committed.len(),
-        invoices_reconciled,
-        first_voucher: committed.first().map(|v| v.display_number()),
-        last_voucher: committed.last().map(|v| v.display_number()),
+    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+    let outcome = store
+        .commit_statement_vouchers(items, &choice)
+        .map_err(|e| {
+            statement_error(e, |i| {
+                let row = req.events.get(i).map_or(i + 1, |ev| ev.row_number);
+                format!("Rivi {row}")
+            })
+        })?;
+    Ok(match outcome {
+        StatementOutcome::PossibleDuplicates(found) => CommitCsvEventsResponse {
+            possible_duplicates: found,
+            duplicates_skipped: 0,
+            vouchers_committed: 0,
+            invoices_reconciled: 0,
+            first_voucher: None,
+            last_voucher: None,
+        },
+        StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+        StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
+            possible_duplicates: Vec::new(),
+            duplicates_skipped: skipped.len(),
+            vouchers_committed: vouchers.len(),
+            invoices_reconciled: count_reconciled(&invoice_rows, &skipped),
+            first_voucher: vouchers.first().map(|v| v.display_number()),
+            last_voucher: vouchers.last().map(|v| v.display_number()),
+        },
     })
 }
 
@@ -2306,25 +2518,29 @@ fn check_integrity(state: State<'_, AppState>) -> Result<IntegrityCheckReport, S
     store.verify_integrity().map_err(|e| e.to_string())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the lock.
 #[tauri::command]
 fn lock_fiscal_year(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
 ) -> Result<FiscalYear, String> {
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tilikautta ei lukittu")?;
     store
         .lock_fiscal_year(&fiscal_year_id)
         .map_err(|e| e.to_string())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the lock.
 #[tauri::command]
 fn lock_vat_period(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
 ) -> Result<PeriodLock, String> {
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "ALV-kautta ei lukittu")?;
     let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
         .map_err(|e| e.to_string())?;
     store
@@ -2973,17 +3189,15 @@ fn save_contact(
     build_snapshot(&path, &store, preferred.as_deref())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_contact(
     state: State<'_, AppState>,
+    ledger_path: String,
     contact_id: String,
-) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
-    store
-        .delete_contact(&contact_id)
-        .map_err(|e| e.to_string())?;
-    let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+) -> Result<(), String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Asiakasta ei poistettu")?;
+    store.delete_contact(&contact_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3075,17 +3289,15 @@ fn save_invoice_draft(
     Ok(SaveInvoiceDraftResponse { invoice, snapshot })
 }
 
+/// `ledger_path` is the ledger where the user confirmed the deletion.
 #[tauri::command]
 fn delete_invoice_draft(
     state: State<'_, AppState>,
+    ledger_path: String,
     invoice_id: String,
-) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
-    store
-        .delete_invoice(&invoice_id)
-        .map_err(|e| e.to_string())?;
-    let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+) -> Result<(), String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Laskuluonnosta ei poistettu")?;
+    store.delete_invoice(&invoice_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3348,12 +3560,14 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         save_staged_voucher,
         commit_staged_voucher,
         commit_all_staged_vouchers,
+        draft_opening_difference,
         delete_staged_voucher,
         attach_staged_receipt_file,
         import_captures,
         delete_staged_receipt,
         get_staged_receipt_preview,
         get_mcp_config,
+        suggest_reversal_date,
         reverse_voucher,
         attach_receipt_file,
         list_voucher_receipts,
@@ -3473,7 +3687,7 @@ mod tests {
         arg_to_path, arg_to_path_in, build_account_ledger, build_receipt_protocol_response,
         collect_os_open_paths, commit_staged_vouchers_in_store, compute_account_summaries,
         import_camt_into_store, parse_receipt_protocol_path, reverse_voucher_in_store,
-        sanitize_disposition_filename, OsOpenRequest, ReceiptProtocolTarget,
+        sanitize_disposition_filename, OsOpenRequest, ReceiptProtocolTarget, SeenDraft,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -3567,6 +3781,7 @@ mod tests {
                 "2990",
                 &[],
                 true,
+                None,
                 None,
             )
             .expect("CAMT.053 import");
@@ -3871,6 +4086,15 @@ mod tests {
         );
     }
 
+    fn seen(store: &LedgerStore, ids: &[&str]) -> Vec<SeenDraft> {
+        ids.iter()
+            .map(|id| SeenDraft {
+                id: id.to_string(),
+                updated_at: store.get_staged_voucher(id).unwrap().updated_at,
+            })
+            .collect()
+    }
+
     #[test]
     fn commit_staged_vouchers_respects_visible_id_filter_and_leaves_unseen_drafts_pending() {
         let (mut store, fy_id) = make_test_store();
@@ -3878,14 +4102,14 @@ mod tests {
         let visible_invalid = stage_sample(&mut store, &fy_id, "Visible invalid", false);
         let unseen_new = stage_sample(&mut store, &fy_id, "Arrived after UI render", true);
 
-        let allowed: HashSet<String> = [visible_valid.clone(), visible_invalid.clone()]
-            .into_iter()
-            .collect();
-        let committed =
-            commit_staged_vouchers_in_store(&mut store, &fy_id, Some(&allowed)).unwrap();
+        let approved = seen(&store, &[&visible_valid, &visible_invalid]);
+        let result = commit_staged_vouchers_in_store(&mut store, &fy_id, &approved).unwrap();
 
-        assert_eq!(committed.len(), 1);
-        assert_eq!(committed[0].description, "Visible valid");
+        assert_eq!(result.committed.len(), 1);
+        assert_eq!(result.committed[0].description, "Visible valid");
+        assert_eq!(result.refused.len(), 1);
+        assert_eq!(result.refused[0].description, "Visible invalid");
+        assert!(!result.refused[0].error.is_empty());
 
         let still_pending = store
             .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
@@ -3897,20 +4121,33 @@ mod tests {
     }
 
     #[test]
-    fn commit_staged_vouchers_without_filter_commits_all_valid_pending() {
+    fn a_draft_changed_after_the_user_saw_it_is_not_booked() {
         let (mut store, fy_id) = make_test_store();
-        stage_sample(&mut store, &fy_id, "Draft 1", true);
-        stage_sample(&mut store, &fy_id, "Draft 2", true);
-        stage_sample(&mut store, &fy_id, "Draft invalid", false);
-
-        let committed = commit_staged_vouchers_in_store(&mut store, &fy_id, None).unwrap();
-        assert_eq!(committed.len(), 2);
-
-        let remaining = store
-            .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
+        let changed = stage_sample(&mut store, &fy_id, "Changed", true);
+        let same = stage_sample(&mut store, &fy_id, "Same", true);
+        let approved = seen(&store, &[&changed, &same]);
+        let d = store.get_staged_voucher(&changed).unwrap();
+        let lines = d.to_voucher_draft().lines;
+        store
+            .update_staged_voucher(
+                &changed,
+                StagedVoucherInput {
+                    fiscal_year_id: d.fiscal_year_id,
+                    series_code: d.series_code,
+                    entry_date: d.entry_date,
+                    description: "Someone else's text".into(),
+                    reference: None,
+                    corrects_voucher_id: None,
+                    source: None,
+                    notes: None,
+                    lines,
+                },
+            )
             .unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].description, "Draft invalid");
+        let result = commit_staged_vouchers_in_store(&mut store, &fy_id, &approved).unwrap();
+        assert_eq!(result.committed.len(), 1);
+        assert_eq!(result.committed[0].description, "Same");
+        assert!(result.refused[0].error.contains("muutettu muualla"));
     }
 
     #[test]

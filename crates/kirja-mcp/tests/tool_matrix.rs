@@ -389,3 +389,50 @@ fn unknown_tool_is_a_tool_error_not_a_crash() {
         assert!(text(&r).contains("unknown tool"));
     }
 }
+
+#[test]
+fn statement_previews_mark_what_may_already_be_booked() {
+    let fx = Fixture::new();
+    std::fs::write(
+        fx.allowed.join("a.csv"),
+        "Pvm;Summa;Saaja\n12.02.2026;-9,90;Elisa Oyj\n13.02.2026;-9,90;Elisa Oyj\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.allowed.join("a.xml"),
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Ntry><Amt Ccy="EUR">9.90</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-12</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    call(
+        &mut fx.server(Mode::DirectCommit),
+        "commit_voucher",
+        json!({ "entry_date": "2026-02-12", "description": "Puhelin", "lines": [
+            { "account_code": "4000", "side": "debit", "amount": "9.90" },
+            { "account_code": "1910", "side": "credit", "amount": "9.90" }
+        ]}),
+    );
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let path = |name: &str| fx.allowed.join(name).display().to_string();
+    let res = call(
+        &mut server,
+        "preview_csv_statement",
+        json!({ "csv_path": path("a.csv") }),
+    );
+    let csv = &res["structuredContent"];
+    assert_eq!(csv["possible_duplicate_count"], 1, "{}", text(&res));
+    assert_eq!(
+        csv["events"][0]["possible_duplicate"]["voucher_description"],
+        "Puhelin"
+    );
+    assert!(csv["events"][1]["possible_duplicate"].is_null());
+    let res = call(
+        &mut server,
+        "preview_camt053",
+        json!({ "xml_path": path("a.xml") }),
+    );
+    let camt = &res["structuredContent"];
+    assert_eq!(camt["possible_duplicate_count"], 1, "{}", text(&res));
+    assert!(camt["reconciled_entries"][0]["possible_duplicate"].is_object());
+}

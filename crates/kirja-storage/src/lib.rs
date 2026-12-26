@@ -3,15 +3,18 @@
 
 pub mod error;
 pub mod migrations;
+mod opening;
 pub mod store;
 
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
+pub use opening::{OpeningDifference, OpeningDifferenceRow};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    SettledInvoice, StatementVoucher, TappioImportOutcome, TappioYearImport,
+    CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
+    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
+    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
+    SettledInvoice, StatementOutcome, StatementVoucher, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -132,6 +135,7 @@ mod tests {
                 draft: draft(&fy, date, lines),
                 invoice_id: None,
                 payroll: Some(m.clone()),
+                bank_row: None,
             }
         };
 
@@ -141,10 +145,10 @@ mod tests {
             panic!("December's taxes are open");
         };
         store
-            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)], &unasked())
             .unwrap();
         let err = other
-            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)], &unasked())
             .unwrap_err();
         assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 4);
@@ -166,19 +170,25 @@ mod tests {
             ),
             invoice_id: None,
             payroll: None,
+            bank_row: None,
         };
         let before = store.list_vouchers(&fy, None, None).unwrap().len();
         for batch in [
             vec![item("2027-02-12", &january), part("2027-02-10")],
             vec![item("2027-01-03", &january)],
         ] {
-            let err = store.commit_statement_vouchers(batch).unwrap_err();
+            let err = store
+                .commit_statement_vouchers(batch, &unasked())
+                .unwrap_err();
             assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         }
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), before);
         store
             // A later part payment does not touch the match
-            .commit_statement_vouchers(vec![part("2027-02-20"), item("2027-02-12", &january)])
+            .commit_statement_vouchers(
+                vec![part("2027-02-20"), item("2027-02-12", &january)],
+                &unasked(),
+            )
             .unwrap();
         assert_eq!(open(&store, "2027-02-12"), NoMatch);
     }
@@ -258,10 +268,417 @@ mod tests {
             ),
             invoice_id: None,
             payroll,
+            bank_row: None,
         };
         store
-            .commit_statement_vouchers(vec![item("300", None), item("700", Some(m.clone()))])
+            .commit_statement_vouchers(
+                vec![item("300", None), item("700", Some(m.clone()))],
+                &unasked(),
+            )
             .unwrap();
+    }
+
+    /// A payment of `amount` on `date`, negative when it is outgoing.
+    fn payment(fy: &str, date: &str, amount: &str, text: &str) -> StatementVoucher {
+        let (incoming, abs) = match amount.strip_prefix('-') {
+            Some(abs) => (false, abs),
+            None => (true, amount),
+        };
+        let lines = if incoming {
+            [("1910", "D", abs), ("2990", "C", abs)]
+        } else {
+            [("4000", "D", abs), ("1910", "C", abs)]
+        };
+        let mut draft = statement_draft(fy, date, &lines);
+        draft.description = text.into();
+        StatementVoucher {
+            bank_row: kirja_core::StatementRow::from_draft(&draft, "1910", incoming, text),
+            draft,
+            invoice_id: None,
+            payroll: None,
+        }
+    }
+
+    fn choose(action: DuplicateAction, seen: &[kirja_core::PossibleDuplicate]) -> DuplicateChoice {
+        DuplicateChoice {
+            action,
+            seen: seen.to_vec(),
+        }
+    }
+
+    /// Nothing was marked in the preview.
+    fn unasked() -> DuplicateChoice {
+        choose(DuplicateAction::Ask, &[])
+    }
+
+    fn booked(outcome: StatementOutcome) -> (Vec<String>, usize) {
+        match outcome {
+            StatementOutcome::Committed { vouchers, skipped } => (
+                vouchers.into_iter().map(|v| v.description).collect(),
+                skipped.len(),
+            ),
+            other => panic!("nothing was booked: {other:?}"),
+        }
+    }
+
+    fn asked(outcome: StatementOutcome) -> Vec<kirja_core::PossibleDuplicate> {
+        match outcome {
+            StatementOutcome::PossibleDuplicates(found) => found,
+            other => panic!("booked without asking: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transactions_that_look_booked_are_not_booked_without_a_choice() {
+        use DuplicateAction::{Book, Skip};
+        let (mut store, fy) = test_ledger();
+        let january = || {
+            vec![
+                payment(&fy, "2026-01-10", "-20.00", "Kahvi"),
+                payment(&fy, "2026-01-20", "100.00", "Asiakas"),
+            ]
+        };
+        let count = |s: &LedgerStore| s.list_vouchers(&fy, None, None).unwrap().len();
+        booked(
+            store
+                .commit_statement_vouchers(january(), &unasked())
+                .unwrap(),
+        );
+
+        // The same statement again
+        let seen = asked(
+            store
+                .commit_statement_vouchers(january(), &unasked())
+                .unwrap(),
+        );
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].voucher, "MU-0001 (10.1.2026)");
+        assert_eq!(count(&store), 2);
+
+        // An overlapping one, when January has been locked: only the new rows are booked, and the
+        // second of two identical payments is a new one.
+        store
+            .lock_vat_period(
+                &fy,
+                "2026-01-01".parse().unwrap(),
+                "2026-01-31".parse().unwrap(),
+                None,
+            )
+            .unwrap();
+        let mut overlapping = january();
+        overlapping.push(payment(&fy, "2026-02-03", "-20.00", "Kahvi"));
+        overlapping.push(payment(&fy, "2026-02-03", "-20.00", "Kahvi"));
+        let again = overlapping.clone();
+        let seen = asked(
+            store
+                .commit_statement_vouchers(overlapping.clone(), &unasked())
+                .unwrap(),
+        );
+        assert_eq!(seen.iter().map(|d| d.index).collect::<Vec<_>>(), [0, 1]);
+        let skip = choose(Skip, &seen);
+        let outcome = store.commit_statement_vouchers(overlapping, &skip).unwrap();
+        assert_eq!(booked(outcome), (vec!["Kahvi".into(), "Kahvi".into()], 2));
+
+        // The user has not seen the two that were booked just now.
+        let seen = asked(store.commit_statement_vouchers(again, &skip).unwrap());
+        assert_eq!(seen.len(), 4);
+        assert_eq!(count(&store), 4);
+
+        // An error names the row by its place in the statement, also when others are skipped.
+        let batch = vec![
+            payment(&fy, "2026-02-03", "-20.00", "Kahvi"),
+            payment(&fy, "2026-01-05", "-7.00", "Lukittu kausi"),
+        ];
+        let seen = asked(
+            store
+                .commit_statement_vouchers(batch.clone(), &unasked())
+                .unwrap(),
+        );
+        let err = store
+            .commit_statement_vouchers(batch, &choose(Skip, &seen))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::BatchVoucherValidation { index: 2, .. }
+        ));
+
+        let third = vec![payment(&fy, "2026-02-03", "-20.00", "Kahvi")];
+        let seen = asked(
+            store
+                .commit_statement_vouchers(third.clone(), &unasked())
+                .unwrap(),
+        );
+        let outcome = store
+            .commit_statement_vouchers(third, &choose(Book, &seen))
+            .unwrap();
+        assert_eq!(booked(outcome).0.len(), 1);
+        assert_eq!(count(&store), 5);
+    }
+
+    #[test]
+    fn rows_the_user_left_out_are_not_booked_when_they_no_longer_look_booked() {
+        use DuplicateAction::{Book, Skip};
+        let (mut store, fy) = test_ledger();
+        let old = || payment(&fy, "2026-01-10", "-20.00", "Kahvi");
+        let both = || vec![old(), payment(&fy, "2026-01-20", "-5.00", "Uusi")];
+        booked(
+            store
+                .commit_statement_vouchers(vec![old()], &unasked())
+                .unwrap(),
+        );
+        let seen = asked(store.commit_statement_vouchers(both(), &unasked()).unwrap());
+        assert_eq!(seen.len(), 1);
+        store
+            .reverse_voucher(
+                &seen[0].voucher_id,
+                "2026-01-10".parse().unwrap(),
+                None,
+                None,
+            )
+            .unwrap();
+        for action in [Skip, Book] {
+            let choice = choose(action, &seen);
+            let outcome = store.commit_statement_vouchers(both(), &choice).unwrap();
+            assert!(matches!(outcome, StatementOutcome::DuplicatesGone));
+        }
+        // The preview marked the row, and the user has not been asked yet.
+        let preview = choose(DuplicateAction::Ask, &seen);
+        let outcome = store.commit_statement_vouchers(both(), &preview).unwrap();
+        assert!(matches!(outcome, StatementOutcome::DuplicatesGone));
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
+        let outcome = store.commit_statement_vouchers(both(), &unasked()).unwrap();
+        assert_eq!(booked(outcome).0.len(), 2);
+    }
+
+    #[test]
+    fn an_archive_number_booked_like_a_payment_reference_does_not_hide_a_duplicate() {
+        let (mut store, fy) = test_ledger();
+        let with_reference = |text: &str, reference: &str| {
+            let mut p = payment(&fy, "2026-01-10", "20.00", text);
+            p.draft.reference = Some(reference.into());
+            p.bank_row.as_mut().unwrap().reference = Some(reference.into());
+            p
+        };
+        // An older version booked the archive number of the bank as such.
+        let old = with_reference("Asiakas", "20240015");
+        booked(
+            store
+                .commit_statement_vouchers(vec![old], &unasked())
+                .unwrap(),
+        );
+        let same = with_reference("Asiakas", "1234561");
+        let found = store.commit_statement_vouchers(vec![same.clone()], &unasked());
+        assert_eq!(asked(found.unwrap()).len(), 1);
+        // The reference of an invoice is known to be a payment reference.
+        store
+            .connection()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
+                 CREATE TEMP TABLE invoices AS SELECT '20240015' AS reference_number;",
+            )
+            .unwrap();
+        booked(
+            store
+                .commit_statement_vouchers(vec![same], &unasked())
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn changing_the_receipts_of_a_draft_changes_its_version() {
+        let (mut store, fy) = test_ledger();
+        let input = |text: &str| kirja_core::StagedVoucherInput {
+            fiscal_year_id: fy.clone(),
+            series_code: "MU".into(),
+            entry_date: "2026-01-10".parse().unwrap(),
+            description: text.into(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: None,
+            notes: None,
+            lines: payment(&fy, "2026-01-10", "-20.00", "Kahvi").draft.lines,
+        };
+        let pdf = |n: u8| {
+            let bytes = [b"%PDF-1.4 ".as_slice(), &[n]].concat();
+            (format!("{n}.pdf"), ReceiptMimeType::Pdf, bytes)
+        };
+        let draft = store
+            .create_staged_voucher_with_receipts(input("Kahvi"), &[pdf(1)])
+            .unwrap();
+        let version = |s: &LedgerStore| s.get_staged_voucher(&draft.id).unwrap().updated_at;
+        assert_eq!(version(&store), draft.updated_at);
+        let count = |s: &LedgerStore| s.list_staged_voucher_receipts(&draft.id).unwrap().len();
+        assert_eq!(count(&store), 1);
+
+        // Every version is later than the one before, also right after it or when the clock has
+        // been set back.
+        store
+            .connection()
+            .execute(
+                "UPDATE staged_vouchers SET updated_at = '2099-01-01T00:00:00+00:00'",
+                [],
+            )
+            .unwrap();
+        let mut versions = vec![version(&store)];
+        for n in 2..5 {
+            let (name, mime, bytes) = pdf(n);
+            let (_, change) = store
+                .attach_staged_receipt_versioned(&draft.id, &name, mime, &bytes)
+                .unwrap();
+            assert_eq!(Some(&change.before), versions.last());
+            assert_eq!(change.after, version(&store));
+            versions.push(change.after);
+        }
+        let receipt = store.list_staged_voucher_receipts(&draft.id).unwrap()[0].clone();
+        versions.push(store.delete_staged_receipt(&receipt.id).unwrap().after);
+        let saved = store
+            .update_staged_voucher_with_receipts(
+                &draft.id,
+                input("Tee"),
+                versions.last().copied(),
+                &[pdf(9)],
+            )
+            .unwrap();
+        assert_eq!(saved.updated_at, version(&store));
+        versions.push(saved.updated_at);
+        assert!(versions.windows(2).all(|w| w[0] < w[1]), "{versions:?}");
+        assert_eq!(count(&store), 4);
+
+        let changed = |e: StorageError| matches!(e, StorageError::StagedVoucherChanged(_));
+        for old in &versions[..versions.len() - 1] {
+            let old = Some(*old);
+            assert!(changed(
+                store
+                    .commit_staged_voucher_if_unchanged(&draft.id, old)
+                    .unwrap_err()
+            ));
+            assert!(changed(
+                store
+                    .delete_staged_voucher_if_unchanged(&draft.id, old)
+                    .unwrap_err()
+            ));
+            // Nothing is attached either.
+            assert!(changed(
+                store
+                    .update_staged_voucher_with_receipts(&draft.id, input("x"), old, &[pdf(8)])
+                    .unwrap_err()
+            ));
+        }
+        assert_eq!(count(&store), 4);
+        store
+            .commit_staged_voucher_if_unchanged(&draft.id, Some(saved.updated_at))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_duplicate_booked_by_another_program_after_the_question_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: "2026-01-01".parse().unwrap(),
+                fiscal_year_end: "2026-12-31".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let mut other = LedgerStore::open(&path).unwrap();
+        let batch = || vec![payment(&fy, "2026-01-10", "-20.00", "Kahvi")];
+        let rows: Vec<_> = batch().into_iter().filter_map(|i| i.bank_row).collect();
+        assert_eq!(other.possible_duplicates(&rows).unwrap(), []);
+        booked(
+            store
+                .commit_statement_vouchers(batch(), &unasked())
+                .unwrap(),
+        );
+        assert_eq!(
+            asked(
+                other
+                    .commit_statement_vouchers(batch(), &unasked())
+                    .unwrap()
+            )
+            .len(),
+            1
+        );
+        // A choice made when there was nothing to choose about does not count either.
+        let nothing_seen = choose(DuplicateAction::Book, &[]);
+        asked(
+            other
+                .commit_statement_vouchers(batch(), &nothing_seen)
+                .unwrap(),
+        );
+        assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn edited_vouchers_are_found_but_reversed_ones_are_not() {
+        let (mut store, fy) = test_ledger();
+        // The contra account, VAT and description were edited, and the bank line split.
+        let mut edited = statement_draft(
+            &fy,
+            "2026-01-10",
+            &[
+                ("6300", "D", "15"),
+                ("1763", "D", "5"),
+                ("1910", "C", "12"),
+                ("1910", "C", "8"),
+            ],
+        );
+        edited.description = "Edustus".into();
+        let original = store.commit_voucher(edited).unwrap();
+        let batch = || vec![payment(&fy, "2026-01-10", "-20.00", "Kahvi")];
+        let rows: Vec<_> = batch().into_iter().filter_map(|i| i.bank_row).collect();
+        let found = |s: &LedgerStore| s.possible_duplicates(&rows).unwrap();
+        assert_eq!(found(&store)[0].voucher_id, original.id);
+        assert_eq!(found(&store)[0].voucher_description, "Edustus");
+
+        // A correction that isn't a full reversal changes nothing.
+        let mut partial = statement_draft(
+            &fy,
+            "2026-01-10",
+            &[("4000", "D", "15"), ("6300", "C", "15")],
+        );
+        partial.corrects_voucher_id = Some(original.id.clone());
+        store.commit_voucher(partial).unwrap();
+        assert_eq!(found(&store).len(), 1);
+
+        let date = "2026-01-10".parse().unwrap();
+        let reversal = store
+            .reverse_voucher(&original.id, date, Some("MU"), None)
+            .unwrap();
+        assert_eq!(found(&store), []);
+        // The reversal is not an incoming payment of the same amount either.
+        let refund = payment(&fy, "2026-01-10", "20.00", "Hyvitys").bank_row;
+        assert_eq!(store.possible_duplicates(&[refund.unwrap()]).unwrap(), []);
+        // Reversing the reversal brings the original back.
+        store
+            .reverse_voucher(&reversal.id, date, Some("MU"), None)
+            .unwrap();
+        assert_eq!(found(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_reversal_with_merged_lines_makes_the_bank_row_new_again() {
+        let (mut store, fy) = test_ledger();
+        let lines = [("6300", "D", "20"), ("1910", "C", "12"), ("1910", "C", "8")];
+        let original = store
+            .commit_voucher(statement_draft(&fy, "2026-01-10", &lines))
+            .unwrap();
+        let rows = [payment(&fy, "2026-01-10", "-20.00", "Kahvi")
+            .bank_row
+            .unwrap()];
+        assert_eq!(store.possible_duplicates(&rows).unwrap().len(), 1);
+        let merged = [("6300", "C", "20"), ("1910", "D", "20")];
+        let mut reversal = statement_draft(&fy, "2026-01-10", &merged);
+        reversal.corrects_voucher_id = Some(original.id);
+        store.commit_voucher(reversal).unwrap();
+        assert_eq!(store.possible_duplicates(&rows).unwrap(), []);
     }
 
     #[test]
@@ -288,18 +705,21 @@ mod tests {
                 ),
                 invoice_id: None,
                 payroll: Some(m),
+                bank_row: None,
             }
         };
         let previewed = first_match(&store);
         // Another program books an older voucher with the same posting
         store.commit_voucher(payroll("2026-01-10")).unwrap();
         let err = store
-            .commit_statement_vouchers(vec![previewed])
+            .commit_statement_vouchers(vec![previewed], &unasked())
             .unwrap_err();
         assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
         let again = first_match(&store);
-        store.commit_statement_vouchers(vec![again]).unwrap();
+        store
+            .commit_statement_vouchers(vec![again], &unasked())
+            .unwrap();
     }
 
     #[test]
@@ -2844,6 +3264,421 @@ mod tests {
                 .unwrap_err(),
             StorageError::SeriesNotAllowed { .. }
         ));
+    }
+
+    #[test]
+    fn a_voucher_is_fully_reversed_only_once() {
+        let (mut store, fy_id) = test_ledger();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
+        let mut original = simple_draft(&fy_id, "MY", 5);
+        original.entry_date = day(5);
+        let v = store.commit_voucher(original).unwrap();
+        let count = |s: &LedgerStore| s.list_vouchers(&fy_id, None, None).unwrap().len();
+
+        // Dated before the original.
+        let err = store
+            .reverse_voucher(&v.id, day(4), None, None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::ReversalBeforeOriginal { .. }));
+        assert!(err.to_string().contains("4.3.2026"), "{err}");
+
+        // Corrections that are not full reversals can refer to the voucher any number of times.
+        let mut partial = v.build_reversal_draft(day(5), "KO", None);
+        for l in &mut partial.lines {
+            l.amount = dec("0.10");
+        }
+        store.commit_voucher(partial.clone()).unwrap();
+        store.commit_voucher(partial.clone()).unwrap();
+
+        let rev = store.reverse_voucher(&v.id, day(5), None, None).unwrap();
+        let before = count(&store);
+        let err = store
+            .reverse_voucher(&v.id, day(6), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { voucher, reversed_by, last_in_chain }
+                if *voucher == format!("{} (5.3.2026)", v.display_number())
+                    && *reversed_by == format!("{} (5.3.2026)", rev.display_number())
+                    && last_in_chain.as_ref() == Some(reversed_by)),
+            "{err}"
+        );
+
+        // The same rule in the other ways to commit, also with the lines in another order.
+        let mut again = v.build_reversal_draft(day(7), "KO", None);
+        again.lines.reverse();
+        let refused = |e: StorageError| match e {
+            StorageError::AlreadyReversed { .. } => true,
+            StorageError::BatchVoucherValidation { source, .. } => {
+                matches!(*source, StorageError::AlreadyReversed { .. })
+            }
+            _ => false,
+        };
+        assert!(refused(store.validate_voucher_draft(&again).unwrap_err()));
+        assert!(refused(
+            store
+                .commit_vouchers_batch(vec![again.clone()])
+                .unwrap_err()
+        ));
+        let staged = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: again.fiscal_year_id,
+                series_code: again.series_code,
+                entry_date: again.entry_date,
+                description: again.description,
+                reference: None,
+                corrects_voucher_id: again.corrects_voucher_id,
+                source: Some("test".into()),
+                notes: None,
+                lines: again.lines,
+            })
+            .unwrap();
+        assert!(refused(
+            store.commit_staged_voucher(&staged.id).unwrap_err()
+        ));
+        assert_eq!(count(&store), before);
+        store.commit_voucher(partial).unwrap();
+
+        // Reversing the reversal brings the original back. It still can't be reversed again
+        // itself; the newest reversal is reversed instead.
+        let restored = store.reverse_voucher(&rev.id, day(8), None, None).unwrap();
+        let err = store
+            .reverse_voucher(&v.id, day(9), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { reversed_by, last_in_chain, .. }
+                if reversed_by.starts_with(&rev.display_number())
+                    && *last_in_chain == Some(format!("{} (8.3.2026)", restored.display_number()))),
+            "{err}"
+        );
+        store
+            .reverse_voucher(&restored.id, day(9), None, None)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn reversals_move_past_locked_periods_to_the_right_fiscal_year() {
+        let (mut store, fy_id) = test_ledger();
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let mut book = |date: &str| {
+            let mut draft = simple_draft(&fy_id, "MY", 1);
+            draft.entry_date = day(date);
+            store.commit_voucher(draft).unwrap()
+        };
+        let january = book("2026-01-31");
+        let december = book("2026-12-31");
+        let march = book("2026-03-05");
+        let suggest = |s: &LedgerStore, id: &str| s.suggest_reversal_date(id).unwrap();
+
+        let open = suggest(&store, &january.id);
+        assert_eq!((open.date, open.reason), (Some(january.entry_date), None));
+
+        // January and February are locked: the first open day is 1.3.
+        for (start, end) in [
+            ("2026-01-01", "2026-01-31"),
+            ("2026-02-01", "2026-02-28"),
+            ("2026-12-01", "2026-12-31"),
+        ] {
+            store
+                .lock_vat_period(&fy_id, day(start), day(end), None)
+                .unwrap();
+        }
+        let s = suggest(&store, &january.id);
+        assert_eq!(s.date, Some(day("2026-03-01")));
+        assert!(s
+            .reason
+            .unwrap()
+            .contains("ALV-kaudella 1.1.2026–31.1.2026"));
+        let err = store
+            .reverse_voucher(&january.id, day("2026-02-10"), None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::ReversalInLockedVatPeriod { .. }
+        ));
+        let rev = store
+            .reverse_voucher(&january.id, day("2026-03-01"), None, None)
+            .unwrap();
+        assert_eq!(rev.fiscal_year_id, fy_id);
+        assert_eq!(rev.corrects_voucher_id, Some(january.id.clone()));
+        // Already reversed: no date is suggested, and that is the error for a locked date too.
+        for err in [
+            store.suggest_reversal_date(&january.id).unwrap_err(),
+            store
+                .reverse_voucher(&january.id, day("2026-02-10"), None, None)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, StorageError::AlreadyReversed { .. }), "{err}");
+        }
+
+        // No open date after the locked December, until there is a new fiscal year.
+        let s = suggest(&store, &december.id);
+        assert!(s.date.is_none() && s.reason.is_some());
+        let next_day = day("2027-01-01");
+        let err = store
+            .reverse_voucher(&december.id, next_day, None, None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::ReversalOutsideFiscalYears(_)));
+        let next = store
+            .create_fiscal_year("Tilikausi 2027", next_day, day("2027-12-31"))
+            .unwrap();
+        assert_eq!(suggest(&store, &december.id).date, Some(next_day));
+
+        // A voucher in a locked fiscal year is reversed in the open one, with that year's numbers.
+        store.lock_fiscal_year(&fy_id).unwrap();
+        let s = suggest(&store, &march.id);
+        assert_eq!(s.date, Some(next_day));
+        assert!(s.reason.unwrap().contains("tilikaudella Tilikausi 2026"));
+        let err = store
+            .reverse_voucher(&march.id, march.entry_date, None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::ReversalInLockedFiscalYear { .. }
+        ));
+        for (n, id) in [(1, &march.id), (2, &december.id)] {
+            let rev = store.reverse_voucher(id, next_day, None, None).unwrap();
+            assert_eq!(rev.fiscal_year_id, next.id);
+            assert_eq!(rev.voucher_number, n);
+        }
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 4);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+    }
+
+    #[test]
+    fn pending_drafts_are_committed_all_or_none() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut stage = |draft: VoucherDraft| {
+            let staged = store
+                .create_staged_voucher(kirja_core::StagedVoucherInput {
+                    fiscal_year_id: draft.fiscal_year_id,
+                    series_code: draft.series_code,
+                    entry_date: draft.entry_date,
+                    description: draft.description,
+                    reference: None,
+                    corrects_voucher_id: draft.corrects_voucher_id,
+                    source: Some("test".into()),
+                    notes: None,
+                    lines: draft.lines,
+                })
+                .unwrap();
+            store
+                .attach_staged_receipt(&staged.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4 a")
+                .unwrap();
+            staged.id
+        };
+        // The second reversal is refused only because the first one is booked in the same batch.
+        let reversal = v.build_reversal_draft(v.entry_date, "KO", None);
+        let sale = stage(simple_draft(&fy_id, "MY", 2));
+        let first = stage(reversal.clone());
+        let second = stage(reversal);
+
+        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        assert!(
+            matches!(&err, StorageError::BatchVoucherValidation { label, source, .. }
+                if matches!(&**source, StorageError::DraftsReverseSameVoucher { voucher, other_draft }
+                    if voucher.starts_with(&v.display_number())
+                        && ((label.contains(&first) && other_draft.contains(&second))
+                            || (label.contains(&second) && other_draft.contains(&first))))),
+            "{err}"
+        );
+        // The number the first reversal had before it was undone.
+        assert!(!err.to_string().contains("KO-0001"), "{err}");
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+        assert!(store.list_fiscal_year_receipts(&fy_id).unwrap().is_empty());
+        for id in [&sale, &first, &second] {
+            let draft = store.get_staged_voucher(id).unwrap();
+            assert_eq!(draft.status, kirja_core::StagedVoucherStatus::Pending);
+        }
+
+        store.delete_staged_voucher(&second).unwrap();
+        let done = store.commit_pending_staged_vouchers(&fy_id).unwrap();
+        assert_eq!((done.committed.len(), done.skipped.len()), (2, 0));
+        assert_eq!(store.list_fiscal_year_receipts(&fy_id).unwrap().len(), 2);
+
+        // Drafts for the original and for its booked reversal: only booked vouchers are named.
+        let booked = done
+            .committed
+            .iter()
+            .find(|(id, _)| *id == first)
+            .map(|(_, v)| v.clone())
+            .unwrap();
+        for draft in [
+            booked.build_reversal_draft(v.entry_date, "KO", None),
+            v.build_reversal_draft(v.entry_date.succ_opt().unwrap(), "KO", None),
+        ] {
+            store
+                .create_staged_voucher(kirja_core::StagedVoucherInput {
+                    fiscal_year_id: draft.fiscal_year_id,
+                    series_code: draft.series_code,
+                    entry_date: draft.entry_date,
+                    description: draft.description,
+                    reference: None,
+                    corrects_voucher_id: draft.corrects_voucher_id,
+                    source: None,
+                    notes: None,
+                    lines: draft.lines,
+                })
+                .unwrap();
+        }
+        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        assert!(
+            err.to_string().contains("viimeinen tosite KO-0001"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("KO-0002"), "{err}");
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_lock_is_not_passed_through_an_overlapping_fiscal_year() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for lock_year in [true, false] {
+            let (mut store, fy_id) = test_ledger();
+            let v = store.commit_voucher(simple_draft(&fy_id, "MY", 5)).unwrap();
+            // Older versions accepted overlapping years.
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
+                     VALUES ('fy-overlap', 'Vanha', '2026-03-01', '2027-02-28', 'open', NULL)",
+                    [],
+                )
+                .unwrap();
+            if lock_year {
+                store.lock_fiscal_year(&fy_id).unwrap();
+            } else {
+                store
+                    .lock_vat_period(&fy_id, day("2026-03-01"), day("2026-03-31"), None)
+                    .unwrap();
+            }
+            let err = store
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err();
+            assert_eq!(
+                lock_year,
+                matches!(err, StorageError::ReversalInLockedFiscalYear { .. }),
+                "{err}"
+            );
+            assert_eq!(
+                !lock_year,
+                matches!(err, StorageError::ReversalInLockedVatPeriod { .. }),
+                "{err}"
+            );
+            let (date, year) = if lock_year {
+                ("2027-01-01", "fy-overlap")
+            } else {
+                ("2026-04-01", fy_id.as_str())
+            };
+            let suggested = store.suggest_reversal_date(&v.id).unwrap().date;
+            assert_eq!(suggested, Some(day(date)));
+            let rev = store.reverse_voucher(&v.id, day(date), None, None).unwrap();
+            assert_eq!(rev.fiscal_year_id, year);
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_reversals_is_followed_to_its_end() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut last = v.clone();
+        for _ in 0..102 {
+            let mut draft = last.build_reversal_draft(v.entry_date, "KO", None);
+            draft.description = "Peruutus".into();
+            last = store.commit_voucher(draft).unwrap();
+        }
+        let err = store
+            .reverse_voucher(&v.id, v.entry_date, None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { last_in_chain, .. }
+                if last_in_chain.as_ref().unwrap().starts_with(&last.display_number())),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_reversal_with_split_lines_counts_as_the_only_one() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut split = v.build_reversal_draft(v.entry_date, "KO", None);
+        let mut part = split.lines[0].clone();
+        split.lines[0].amount = dec("6.00");
+        part.amount = dec("4.00");
+        split.lines.push(part);
+        store.commit_voucher(split.clone()).unwrap();
+        for err in [
+            store
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err(),
+            store.commit_voucher(split).unwrap_err(),
+        ] {
+            assert!(matches!(err, StorageError::AlreadyReversed { .. }), "{err}");
+        }
+    }
+
+    #[test]
+    fn two_reversals_of_a_voucher_in_one_batch_are_refused() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let rev = v.build_reversal_draft(v.entry_date, "KO", None);
+        assert!(matches!(
+            store
+                .commit_vouchers_batch(vec![rev.clone(), rev])
+                .unwrap_err(),
+            StorageError::AlreadyReversed { .. }
+        ));
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ledgers_with_repeated_reversals_still_work() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        store
+            .reverse_voucher(&v.id, v.entry_date, None, None)
+            .unwrap();
+        // What an earlier version could book.
+        store
+            .connection()
+            .execute_batch(&format!(
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at)
+                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at
+                 FROM vouchers WHERE corrects_voucher_id = '{id}';
+                 INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
+                 SELECT 'old-' || l.line_no, 'v-old', l.line_no, l.account_code, l.side, l.amount
+                 FROM voucher_lines l JOIN vouchers r ON r.id = l.voucher_id
+                 WHERE r.corrects_voucher_id = '{id}' AND r.id <> 'v-old';",
+                id = v.id
+            ))
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        // No voucher is named as the one to correct, also when one of the reversals is cancelled.
+        let refused = |s: &mut LedgerStore| {
+            let err = s
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    StorageError::AlreadyReversed {
+                        last_in_chain: None,
+                        ..
+                    }
+                ),
+                "{err}"
+            );
+            assert!(err.to_string().contains("Peruutuksia on useita"), "{err}");
+        };
+        refused(&mut store);
+        // The extra reversal can be reversed.
+        store
+            .reverse_voucher("v-old", v.entry_date, None, None)
+            .unwrap();
+        refused(&mut store);
+        assert!(store.verify_integrity().unwrap().ok);
     }
 
     fn capture(id: u128, date: &str) -> kirja_capture::Capture {

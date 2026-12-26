@@ -7,6 +7,7 @@ pub mod model;
 pub mod money;
 pub mod payroll;
 pub mod qr;
+pub mod statement;
 pub mod validation;
 
 pub use error::DomainError;
@@ -36,10 +37,14 @@ pub use money::{
     split_gross_to_net_and_vat, MAX_EUR_AMOUNT,
 };
 pub use payroll::{
-    is_full_reversal, OutgoingPayment, PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome,
-    PayrollSettlementLine,
+    is_full_reversal, lines_reverse, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
+    PayrollPaymentOutcome, PayrollSettlementLine,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
+pub use statement::{
+    find_possible_duplicates, looks_like_payment_reference, BookedTransaction, PossibleDuplicate,
+    StatementRow,
+};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 
 #[cfg(test)]

@@ -724,6 +724,7 @@
   ],
   "invoices": [],
   "next_invoice_number": 1001,
+  "opening_differences": [],
   "organization": {
     "bank_name": null,
     "bic": null,

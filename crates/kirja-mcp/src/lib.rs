@@ -31,9 +31,10 @@ use kirja_core::{
     MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
-    match_camt_drafts_with_payroll, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
-    resolve_column_spec, CamtMappingRule, CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
+    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
+    CsvImportDefaults,
 };
 use kirja_reports::{
     finalize_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -591,7 +592,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run).",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -631,7 +632,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_camt053",
-                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run).",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -1629,7 +1630,7 @@ impl McpServer {
 
         let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
-        let created = store.create_staged_voucher(StagedVoucherInput {
+        let input = StagedVoucherInput {
             fiscal_year_id: fy_id,
             series_code,
             entry_date,
@@ -1639,11 +1640,8 @@ impl McpServer {
             source,
             notes,
             lines,
-        })?;
-
-        for (filename, mime, bytes) in prepared_receipts {
-            store.attach_staged_receipt(&created.id, &filename, mime, &bytes)?;
-        }
+        };
+        let created = store.create_staged_voucher_with_receipts(input, &prepared_receipts)?;
 
         enrich_staged_voucher(&store, created)
     }
@@ -1652,6 +1650,7 @@ impl McpServer {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
         let existing = store.get_staged_voucher(id)?;
+        let version = existing.updated_at;
 
         let fiscal_year_id = opt_str(args, "fiscal_year_id").unwrap_or(existing.fiscal_year_id);
         let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
@@ -1700,7 +1699,8 @@ impl McpServer {
 
         let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
-        let updated = store.update_staged_voucher(
+        // Fields left out keep the values read above, so they must not replace a newer change.
+        let updated = store.update_staged_voucher_with_receipts(
             id,
             StagedVoucherInput {
                 fiscal_year_id,
@@ -1713,11 +1713,9 @@ impl McpServer {
                 notes,
                 lines,
             },
+            Some(version),
+            &prepared_receipts,
         )?;
-
-        for (filename, mime, bytes) in prepared_receipts {
-            store.attach_staged_receipt(&updated.id, &filename, mime, &bytes)?;
-        }
 
         enrich_staged_voucher(&store, updated)
     }
@@ -2339,6 +2337,11 @@ impl McpServer {
 
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
         let mut events = stmt.to_staging_events(&defaults);
+        let duplicates = self
+            .open_store()?
+            .possible_duplicates(&csv_statement_rows(&events, &defaults.bank_account))?;
+        let possible_duplicate_count = duplicates.len();
+        mark_csv_duplicates(&mut events, duplicates);
         let open_invoices = self
             .open_store()
             .and_then(|s| Ok(s.list_open_invoices(None)?))
@@ -2357,6 +2360,7 @@ impl McpServer {
             "event_count": events.len(),
             "matched_invoice_count": matched_invoice_count,
             "matched_payroll_count": matched_payroll_count,
+            "possible_duplicate_count": possible_duplicate_count,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2387,6 +2391,8 @@ impl McpServer {
         let default_vat_acc = store
             .default_vat_payable_account()
             .unwrap_or_else(|_| "2939".to_string());
+        let duplicates = store.possible_duplicates(&stmt.statement_rows(&bank_account))?;
+        let possible_duplicate_count = duplicates.len();
         let mut reconciled = stmt.to_voucher_drafts_with_invoices(
             &fy_id,
             &series_code,
@@ -2396,6 +2402,7 @@ impl McpServer {
             &open_invoices,
             &vat_map,
             &default_vat_acc,
+            duplicates,
         );
         let matched_payroll_count = match_camt_drafts_with_payroll(
             &mut reconciled,
@@ -2418,6 +2425,7 @@ impl McpServer {
             "suggested_draft_count": drafts.len(),
             "matched_invoice_count": matched_invoice_count,
             "matched_payroll_count": matched_payroll_count,
+            "possible_duplicate_count": possible_duplicate_count,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
         }))

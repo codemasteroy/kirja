@@ -1809,3 +1809,304 @@ fn cli_repeated_tlk_import_needs_force() {
     assert!(!ok);
     assert!(err.contains("--force"), "{err}");
 }
+
+#[test]
+fn cli_reverses_a_voucher_of_a_locked_fiscal_year_in_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lukittu.kirja");
+    let f = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let ok = |args: &[&str]| {
+        let (success, text) = run(args);
+        assert!(success, "{args:?}: {text}");
+        text
+    };
+    ok(&[
+        "init",
+        f,
+        "--org",
+        "Esimerkki Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    let added = ok(&[
+        "voucher",
+        "add",
+        f,
+        "--date",
+        "2026-01-31",
+        "--desc",
+        "Tarvikkeet",
+        "--line",
+        "4000:D:10.00",
+        "--line",
+        "1910:C:10.00",
+    ]);
+    let id = added
+        .split("id=")
+        .nth(1)
+        .unwrap()
+        .split([')', ',', ']', ' '])
+        .next()
+        .unwrap();
+    ok(&["lock-period", f]);
+    ok(&[
+        "new-period",
+        f,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]);
+
+    let (success, text) = run(&["voucher", "reverse", f, "--id", id, "--date", "2026-01-31"]);
+    assert!(!success);
+    assert!(text.contains("on lukitulla tilikaudella 2026"), "{text}");
+    // MU-0001 of 2027 is the opening voucher.
+    let text = ok(&["voucher", "reverse", f, "--id", id, "--date", "2027-01-01"]);
+    assert!(text.contains("correcting voucher MU-0002"), "{text}");
+    assert!(ok(&["voucher", "list", f]).contains("Korjaustosite"));
+
+    // `draft commit --all` books nothing when a later draft is refused.
+    for date in ["2027-03-01", "2027-01-15"] {
+        ok(&[
+            "draft",
+            "add",
+            f,
+            "--date",
+            date,
+            "--desc",
+            "Luonnos",
+            "--line",
+            "4000:D:5.00",
+            "--line",
+            "1910:C:5.00",
+        ]);
+    }
+    ok(&[
+        "lock-vat",
+        f,
+        "--start",
+        "2027-03-01",
+        "--end",
+        "2027-03-31",
+    ]);
+    let (success, text) = run(&["draft", "commit", f, "--all"]);
+    assert!(
+        !success && text.contains("no drafts were committed"),
+        "{text}"
+    );
+    assert!(!ok(&["voucher", "list", f]).contains("Luonnos"));
+    ok(&["check", f]);
+}
+
+#[test]
+fn cli_reports_opening_balances_that_no_longer_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {err}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
+    };
+    let buy = |fy: &str, date: &str| {
+        let years = kirja_storage::LedgerStore::open(db)
+            .unwrap()
+            .list_fiscal_years()
+            .unwrap();
+        let fy = &years.iter().find(|y| y.name == fy).unwrap().id;
+        run(&[
+            "voucher",
+            "add",
+            db,
+            "--fy",
+            fy,
+            "--date",
+            date,
+            "--desc",
+            "Osto",
+            "--line",
+            "4000:D:10.00",
+            "--line",
+            "1910:C:10.00",
+        ])
+        .1
+    };
+    run(&[
+        "init",
+        db,
+        "--org",
+        "Testi Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    assert_eq!(buy("2026", "2026-05-01"), "");
+    run(&[
+        "new-period",
+        db,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]);
+    assert_eq!(buy("2027", "2027-05-01"), "");
+    assert!(!run(&["check", db]).0.contains("NOTE"));
+
+    assert!(buy("2026", "2026-12-31").contains("already carried forward to '2027'"));
+    // A difference is not an integrity error.
+    let (out, _) = run(&["check", db]);
+    assert!(out.starts_with("OK:"), "{out}");
+    assert!(
+        out.contains("closing -20,00 € / opened -10,00 € / difference -10,00 €"),
+        "{out}"
+    );
+    let (json, _) = run(&["check", db, "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(
+        json["opening_differences"][0]["rows"][0]["difference"],
+        "-10.00"
+    );
+
+    // Finalizing and settling an invoice book vouchers too.
+    let years = kirja_storage::LedgerStore::open(db)
+        .unwrap()
+        .list_fiscal_years()
+        .unwrap();
+    let y26 = &years.iter().find(|y| y.name == "2026").unwrap().id;
+    let (out, _) = run(&[
+        "invoice",
+        "create",
+        db,
+        "--fy",
+        y26,
+        "--buyer",
+        "Asiakas Oy",
+        "--date",
+        "2026-12-01",
+        "--due",
+        "2026-12-15",
+        "--line",
+        "Työ|1|h|100.00|ALV255|3000",
+    ]);
+    let id = out.split("[id=").nth(1).unwrap().split(']').next().unwrap();
+    for args in [
+        &["finalize", db, "--id", id, "--booking", "commit"][..],
+        &["pay", db, "--id", id, "--date", "2026-12-31"],
+    ] {
+        let (_, err) = run(&[&["invoice"], args].concat());
+        assert!(err.contains("already carried forward to '2027'"), "{err}");
+    }
+}
+
+#[test]
+fn a_statement_is_not_booked_twice_without_a_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let vouchers = || {
+        let (ok, out, _) = run(&["check", db]);
+        assert!(ok, "{out}");
+        let (_, out, _) = run(&["voucher", "list", db]);
+        out.matches("MU-").count()
+    };
+    let (ok, _, err) = run(&["init", db, "--org", "Testi Oy", "--fy-start", "2026-01-01"]);
+    assert!(ok, "{err}");
+
+    let csv = dir.path().join("tiliote.csv");
+    let csv_path = csv.to_str().unwrap();
+    let january = "Pvm;Summa;Saaja\n10.01.2026;-20,00;Kahvila\n20.01.2026;100,00;Asiakas\n";
+    std::fs::write(&csv, january).unwrap();
+    let import = |flags: &[&str]| {
+        let mut args = vec!["import-csv", db, "--input", csv_path];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    assert!(import(&["--commit"]).0);
+    assert_eq!(vouchers(), 2);
+
+    std::fs::write(&csv, format!("{january}03.02.2026;-20,00;Kahvila\n")).unwrap();
+    let (ok, out, _) = import(&[]);
+    assert!(ok);
+    assert!(out.contains("2 possibly already booked"), "{out}");
+    assert!(
+        out.contains("[MAHDOLLISESTI JO KIRJATTU: MU-0001 (10.1.2026)]"),
+        "{out}"
+    );
+    let (ok, _, err) = import(&["--commit"]);
+    assert!(!ok);
+    assert!(
+        err.contains("2 transaction(s) may already be booked"),
+        "{err}"
+    );
+    assert!(err.contains("--skip-duplicates"), "{err}");
+    assert_eq!(vouchers(), 2);
+    assert!(!import(&["--commit", "--skip-duplicates", "--force"]).0);
+
+    let (ok, out, err) = import(&["--commit", "--skip-duplicates"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("Committed MU-0003 (2026-02-03)"), "{out}");
+    assert!(out.contains("skipped 2 transaction(s)"), "{out}");
+    assert_eq!(vouchers(), 3);
+    // Nothing new is not an error.
+    assert!(import(&["--commit", "--skip-duplicates"]).0);
+    assert_eq!(vouchers(), 3);
+    assert!(import(&["--commit", "--force"]).0);
+    assert_eq!(vouchers(), 6);
+
+    // The same transaction in a CAMT.053 statement of the bank
+    let xml = dir.path().join("tiliote.xml");
+    std::fs::write(
+        &xml,
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Ntry><NtryRef>7</NtryRef><Amt Ccy="EUR">9.90</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-03-02</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    let xml = xml.to_str().unwrap();
+    let import = |flags: &[&str]| {
+        let mut args = vec!["import-camt", db, "--input", xml];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    assert!(import(&["--commit"]).0);
+    assert_eq!(vouchers(), 7);
+    assert!(import(&[])
+        .1
+        .contains("[MAHDOLLISESTI JO KIRJATTU: MU-0007 (2.3.2026)]"));
+    let (ok, _, err) = import(&["--commit"]);
+    assert!(!ok && err.contains("may already be booked"), "{err}");
+    assert!(import(&["--commit", "--skip-duplicates"]).0);
+    assert_eq!(vouchers(), 7);
+    assert!(import(&["--commit", "--force"]).0);
+    assert_eq!(vouchers(), 8);
+}

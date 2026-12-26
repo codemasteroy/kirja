@@ -61,7 +61,7 @@ pub enum StorageError {
     )]
     ImportedDraftYear(String),
 
-    #[error("draft source '{0}' is reserved for the importer")]
+    #[error("draft source '{0}' is reserved for kirja itself")]
     ReservedDraftSource(String),
 
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
@@ -85,6 +85,58 @@ pub enum StorageError {
     #[error("Tositteen {0} palkkavelka on jo maksettu tai muuttunut, maksupäivä on liian kaukana tositteesta tai vanhempi samansuuruinen palkkavelka on vielä avoinna. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen tai valitse maksun tili itse.")]
     PayrollAlreadySettled(String),
 
+    #[error("Tosite {voucher} on jo peruttu korjaustositteella {reversed_by}. Saman tositteen voi perua vain kerran. {}", reversal_advice(.last_in_chain))]
+    AlreadyReversed {
+        voucher: String,
+        reversed_by: String,
+        /// `None` when there are several reversals and no single voucher is the one to correct.
+        last_in_chain: Option<String>,
+    },
+
+    #[error("Tositteen {voucher} peruu myös toinen luonnos ({other_draft}). Saman tositteen voi perua vain kerran, joten poista toinen luonnoksista.")]
+    DraftsReverseSameVoucher {
+        voucher: String,
+        other_draft: String,
+    },
+
+    #[error("Korjaustositteen päivä {} on ennen perutun tositteen {voucher} päivää {}. Käytä samaa tai myöhempää päivää.", reversal_date.format("%-d.%-m.%Y"), voucher_date.format("%-d.%-m.%Y"))]
+    ReversalBeforeOriginal {
+        voucher: String,
+        voucher_date: NaiveDate,
+        reversal_date: NaiveDate,
+    },
+
+    #[error("Päivä {} on lukitulla tilikaudella {fiscal_year}. Korjaustositetta ei voi kirjata sille.", date.format("%-d.%-m.%Y"))]
+    ReversalInLockedFiscalYear {
+        date: NaiveDate,
+        fiscal_year: String,
+    },
+
+    #[error("Päivä {} on lukitulla ALV-kaudella {}–{}. Korjaustositetta ei voi kirjata sille.", date.format("%-d.%-m.%Y"), start.format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"))]
+    ReversalInLockedVatPeriod {
+        date: NaiveDate,
+        start: NaiveDate,
+        end: NaiveDate,
+    },
+
+    #[error("Päivä {} ei ole millään tilikaudella. Korjaustositetta ei voi kirjata sille.", .0.format("%-d.%-m.%Y"))]
+    ReversalOutsideFiscalYears(NaiveDate),
+
+    #[error("Tilinavaus vastaa jo edellisen tilikauden loppusaldoja. Luonnosta ei tehty.")]
+    NoOpeningDifference,
+
+    #[error("{0}")]
+    OpeningDifferenceBlocked(String),
+
+    #[error("Luonnos ei vastaa tilinavauksen nykyistä erotusta. Tee luonnos uudelleen Tarkistus-näkymässä (F7). Jos haluat kirjata muuta kuin erotuksen, tee siitä oma tosite.")]
+    OpeningDifferenceChanged,
+
+    #[error("Tilinavauksen erotus kirjataan vain taseen tileille, mutta luonnoksessa on tilejä tuloslaskelmalta. Poista niiden rivit tai tee luonnos uudelleen Tarkistus-näkymässä (F7).")]
+    OpeningDifferenceIncomeAccount,
+
+    #[error("Tilinavauksessa ei ole enää erotusta, jonka tämä luonnos kirjaisi. Poista luonnos.")]
+    OpeningDifferenceGone,
+
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {
         index: usize,
@@ -92,4 +144,15 @@ pub enum StorageError {
         #[source]
         source: Box<StorageError>,
     },
+}
+
+fn reversal_advice(last_in_chain: &Option<String>) -> String {
+    match last_in_chain {
+        Some(last) => {
+            format!("Jos kirjanpito on silti väärin, korjaa ketjun viimeinen tosite {last}.")
+        }
+        None => {
+            "Peruutuksia on useita. Tarkista ne kaikki ennen kuin kirjaat uusia korjauksia.".into()
+        }
+    }
 }

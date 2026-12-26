@@ -54,6 +54,31 @@ function installFakeTauri({ snapshot, opts }) {
       throw "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.";
     }
   };
+  const opposite = (side) => (side === "debit" ? "credit" : "debit");
+  // Like the backend: a full reversal cancels the net amount of every account, however its lines
+  // are split. Vouchers that change no balance are left out here.
+  const isReversed = (voucherId) => {
+    const { vouchers } = state.snapshot;
+    const net = (lines, sign) => {
+      const sums = {};
+      for (const l of lines) {
+        const cents = Math.round(Number(l.amount) * 100) * (l.side === "debit" ? sign : -sign);
+        sums[l.account_code] = (sums[l.account_code] ?? 0) + cents;
+      }
+      return JSON.stringify(Object.entries(sums).filter(([, cents]) => cents).sort());
+    };
+    const original = net(vouchers.find((v) => v.id === voucherId).lines, 1);
+    return original !== "[]" && vouchers.some(
+      (v) => v.corrects_voucher_id === voucherId && net(v.lines, -1) === original,
+    );
+  };
+  // What a bank statement import does with `opts.duplicates`: like the backend, it books nothing
+  // before there is an answer about them.
+  const duplicateAnswer = (choice) => {
+    const found = clone(opts.duplicates ?? []);
+    const asks = found.length > 0 && (!choice || choice.action === "ask");
+    return { found, asks, skipped: choice?.action === "skip" ? found.length : 0 };
+  };
   const handlers = {
     take_pending_open_request: () => state.pendingRequests.shift() ?? null,
     open_ledger: ({ path }) => {
@@ -72,7 +97,10 @@ function installFakeTauri({ snapshot, opts }) {
       if (state.failRefresh) throw state.failRefresh;
       return clone(state.snapshot);
     },
-    select_fiscal_year: () => clone(state.snapshot),
+    select_fiscal_year: () => {
+      if (state.failSelectYear) throw state.failSelectYear;
+      return clone(state.snapshot);
+    },
     preview_tlk_file: () => clone(opts.tlkPlan),
     // Like the backend: a repeated import must send back the `repeat` it was asked to confirm.
     // A target file becomes the active ledger; without one, a ledger must be open.
@@ -154,20 +182,35 @@ function installFakeTauri({ snapshot, opts }) {
       if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
-    import_camt_file: ({ commit }) => ({
-      vouchers_committed: commit ? 1 : 0,
+    import_camt_file: ({ commit, duplicateChoice, expectedPlan }) => {
+      if (commit && duplicateChoice && expectedPlan !== "plan-1") throw "fake backend: no plan";
+      const entries = [{}, {}];
+      const { found, asks, skipped } = duplicateAnswer(duplicateChoice);
+      return {
+      statement: { entries },
+      possible_duplicates: !commit || asks ? found : [],
+      duplicates_skipped: skipped,
+      vouchers_committed: !commit || asks ? 0 : entries.length - skipped,
       invoices_matched: 0,
       invoices_reconciled: 0,
       payroll_matches: [],
       skipped_entries: [],
       plan_sha256: "plan-1",
-    }),
-    commit_csv_events: ({ req }) => ({
-      vouchers_committed: req.events.length,
-      invoices_reconciled: 0,
-      first_voucher: null,
-      last_voucher: null,
-    }),
+      };
+    },
+    commit_csv_events: ({ req }) => {
+      const choice = req.duplicate_choice;
+      if (choice && choice.action !== "ask" && state.failDuplicateChoice) throw state.failDuplicateChoice;
+      const { found, asks, skipped } = duplicateAnswer(choice);
+      return {
+        possible_duplicates: asks ? found : [],
+        duplicates_skipped: skipped,
+        vouchers_committed: asks ? 0 : req.events.length - skipped,
+        invoices_reconciled: 0,
+        first_voucher: null,
+        last_voucher: null,
+      };
+    },
     pick_open_file: () => clone(opts.pickedFile ?? null),
     pick_open_files: async () => {
       if (state.onPickOpenFiles) await state.onPickOpenFiles();
@@ -194,13 +237,130 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(opts.captureImport);
     },
     // "pending" leaves the question open.
-    ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
+    ask_confirm: async () => {
+      if (state.beforeConfirm) await state.beforeConfirm();
+      return state.confirm === "pending" ? new Promise(() => {}) : state.confirm;
+    },
+    lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. ALV-kautta ei lukittu, yritä uudelleen.";
+      }
+      const lock = {
+        id: "vat-test", fiscal_year_id: fiscalYearId, start_date: startDate, end_date: endDate,
+        status: "locked", locked_at: "2026-03-01T09:00:00Z", net_vat_payable: "0.00",
+      };
+      state.snapshot.vat_periods.push(lock);
+      return clone(lock);
+    },
+    lock_fiscal_year: ({ ledgerPath, fiscalYearId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Tilikautta ei lukittu, yritä uudelleen.";
+      }
+      const fy = state.snapshot.fiscal_years.find((f) => f.id === fiscalYearId);
+      fy.status = "locked";
+      return clone(fy);
+    },
+    draft_opening_difference: ({ ledgerPath, fiscalYearId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Luonnosta ei tehty, yritä uudelleen.";
+      }
+      state.snapshot.opening_differences.find(
+        (d) => d.to_fiscal_year_id === fiscalYearId,
+      ).pending_draft_id = "draft-opening";
+      return { id: "draft-opening" };
+    },
+    delete_staged_voucher: ({ ledgerPath, stagedVoucherId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Luonnosta ei poistettu, yritä uudelleen.";
+      }
+      const { snapshot: s } = state;
+      s.staged_vouchers = s.staged_vouchers.filter((i) => i.draft.id !== stagedVoucherId);
+      delete s.staged_voucher_receipts[stagedVoucherId];
+      return null;
+    },
+    delete_staged_receipt: ({ ledgerPath, stagedReceiptId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Kuittia ei poistettu, yritä uudelleen.";
+      }
+      const byDraft = state.snapshot.staged_voucher_receipts;
+      for (const id of Object.keys(byDraft)) {
+        byDraft[id] = byDraft[id].filter((r) => r.id !== stagedReceiptId);
+      }
+      return clone(opts.draftVersion ?? { before: "x", after: "y" });
+    },
+    attach_staged_receipt_file: () => ({
+      filename: "kuitti.pdf",
+      draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
+    }),
+    delete_invoice_draft: ({ ledgerPath, invoiceId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Laskuluonnosta ei poistettu, yritä uudelleen.";
+      }
+      state.snapshot.invoices = state.snapshot.invoices.filter((i) => i.id !== invoiceId);
+      return null;
+    },
+    delete_contact: ({ ledgerPath, contactId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Asiakasta ei poistettu, yritä uudelleen.";
+      }
+      state.snapshot.contacts = state.snapshot.contacts.filter((c) => c.id !== contactId);
+      return null;
+    },
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     save_staged_voucher: ({ draftId, input }) => ({
       ...clone(input),
       id: draftId ?? "draft-test",
       updated_at: "2026-03-02T09:00:00Z",
     }),
+    // Like the backend: a voucher is reversed only once. `opts.reversalSuggestion` stands for
+    // locked periods.
+    suggest_reversal_date: async ({ voucherId }) => {
+      if (state.beforeSuggest) await state.beforeSuggest();
+      const { vouchers } = state.snapshot;
+      if (isReversed(voucherId)) {
+        throw "Tosite on jo peruttu korjaustositteella.";
+      }
+      const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null };
+      return clone(opts.reversalSuggestion ?? own);
+    },
+    reverse_voucher: async ({ ledgerPath, voucherId, reversalDate }) => {
+      if (state.beforeReverse) await state.beforeReverse();
+      if (state.failReverse) throw state.failReverse;
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.";
+      }
+      const { vouchers } = state.snapshot;
+      if (isReversed(voucherId)) {
+        throw "Tosite on jo peruttu korjaustositteella.";
+      }
+      const original = vouchers.find((v) => v.id === voucherId);
+      const rev = {
+        ...clone(original),
+        lines: original.lines.map((l) => ({ ...clone(l), side: opposite(l.side) })),
+        id: `v-test-${state.nextNumber}`,
+        voucher_number: state.nextNumber++,
+        entry_date: reversalDate,
+        fiscal_year_id: state.snapshot.fiscal_years.find(
+          (f) => f.start_date <= reversalDate && reversalDate <= f.end_date,
+        ).id,
+        corrects_voucher_id: voucherId,
+      };
+      vouchers.push(rev);
+      return clone(rev);
+    },
+    // `state.refuseDrafts` maps a draft id to the error its approval gives.
+    commit_all_staged_vouchers: ({ drafts }) => {
+      const result = { committed: [], refused: [] };
+      state.snapshot.staged_vouchers = state.snapshot.staged_vouchers.filter(({ draft }) => {
+        if (!drafts.some((d) => d.id === draft.id && d.updated_at === draft.updated_at)) return true;
+        const error = state.refuseDrafts?.[draft.id];
+        const { entry_date, description } = draft;
+        if (error) result.refused.push({ entry_date, description, error });
+        else result.committed.push(clone(draft));
+        return Boolean(error);
+      });
+      return result;
+    },
     commit_staged_voucher: () => {
       throw "fake backend: approval refused";
     },

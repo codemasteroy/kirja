@@ -6,8 +6,8 @@ use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
     normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, OutgoingPayment,
-    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, VatCode, VatDirection,
-    VoucherDraft, VoucherLineDraft,
+    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, StatementRow,
+    VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -194,6 +194,12 @@ pub struct CsvStagingEvent {
     /// Human-readable Finnish match status note.
     #[serde(default)]
     pub match_note: Option<String>,
+    /// Payer or payee and message on the statement. A match changes `description` but not this.
+    #[serde(default)]
+    pub statement_text: String,
+    /// The committed voucher that may already have booked this transaction.
+    #[serde(default)]
+    pub possible_duplicate: Option<PossibleDuplicate>,
     /// A keyword rule chose the contra account, even if it is the default one.
     #[serde(skip)]
     pub is_account_from_rule: bool,
@@ -292,6 +298,7 @@ impl CsvStatement {
                     source_account,
                     target_account,
                     vat_account,
+                    statement_text: description.clone(),
                     description,
                     reference: entry.reference_number.clone(),
                     matched_invoice_id: None,
@@ -300,10 +307,40 @@ impl CsvStatement {
                     matched_invoice_confidence: None,
                     matched_payroll: None,
                     match_note: None,
+                    possible_duplicate: None,
                     is_account_from_rule,
                 }
             })
             .collect()
+    }
+}
+
+/// The bank transactions of `events`, in the same order, for finding the ones that are already in
+/// the ledger. Call this before matching invoices or payroll.
+pub fn csv_statement_rows(events: &[CsvStagingEvent], bank_account: &str) -> Vec<StatementRow> {
+    events
+        .iter()
+        .map(|ev| StatementRow {
+            bank_account: bank_account.trim().to_string(),
+            date: ev.entry_date,
+            amount: match ev.direction {
+                CamtDirection::Crdt => ev.gross_amount,
+                CamtDirection::Dbit => -ev.gross_amount,
+            },
+            reference: ev.reference.clone(),
+            is_archive_reference: false,
+            text: ev.statement_text.clone(),
+        })
+        .collect()
+}
+
+/// Mark the events that may already be booked: the duplicates found for [`csv_statement_rows`].
+/// Do this before matching, so that they don't take the invoice or payroll match of a new payment.
+pub fn mark_csv_duplicates(events: &mut [CsvStagingEvent], duplicates: Vec<PossibleDuplicate>) {
+    for d in duplicates {
+        if let Some(ev) = events.get_mut(d.index) {
+            ev.possible_duplicate = Some(d);
+        }
     }
 }
 
@@ -328,7 +365,11 @@ pub fn annotate_csv_events_with_open_invoices(
     let mut consumed: HashSet<String> = HashSet::new();
     let mut exact_matches = 0usize;
 
-    for ev in events.iter_mut() {
+    // A payment that may already be booked must not take the invoice of a new one.
+    let (new, booked): (Vec<_>, Vec<_>) = events
+        .iter_mut()
+        .partition(|ev| ev.possible_duplicate.is_none());
+    for ev in new.into_iter().chain(booked) {
         if ev.direction != CamtDirection::Crdt {
             continue;
         }
@@ -431,14 +472,20 @@ pub fn annotate_csv_events_with_open_invoices(
 /// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides
 /// the default account, and one payment can be split over several liability accounts. An account set
 /// by a keyword rule is kept unless the match debits it.
-/// Events with VAT are purchases and are never matched.
+/// Events with VAT are purchases and are never matched, and neither are payments that may already be
+/// booked.
 /// Returns the number of matches.
 pub fn annotate_csv_events_with_payroll(
     events: &mut [CsvStagingEvent],
     payables: &mut PayrollPayables,
 ) -> usize {
     let outgoing: Vec<usize> = (0..events.len())
-        .filter(|&i| events[i].direction == CamtDirection::Dbit && events[i].vat_rate.is_zero())
+        .filter(|&i| {
+            let ev = &events[i];
+            ev.direction == CamtDirection::Dbit
+                && ev.vat_rate.is_zero()
+                && ev.possible_duplicate.is_none()
+        })
         .collect();
     let payments: Vec<_> = outgoing
         .iter()

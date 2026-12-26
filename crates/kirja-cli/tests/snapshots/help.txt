@@ -115,6 +115,10 @@ Options:
           Mapping rule in `keyword=account_code` format (repeatable)
       --commit
           Commit parsed vouchers to the ledger (omit for dry-run preview)
+      --skip-duplicates
+          With --commit, leave out transactions that may already be booked and commit the rest
+      --force
+          With --commit, also commit transactions that may already be booked (books them again)
   -h, --help
           Print help
 
@@ -173,6 +177,10 @@ Options:
           Mapping rule in `keyword=account_code` format (repeatable)
       --commit
           Commit parsed vouchers to the ledger (omit for dry-run preview)
+      --skip-duplicates
+          With --commit, leave out transactions that may already be booked and commit the rest
+      --force
+          With --commit, also commit transactions that may already be booked (books them again)
   -h, --help
           Print help
 
@@ -335,7 +343,7 @@ Arguments:
 
 Options:
       --id <ID>  
-      --all      Commit all pending drafts in the selected fiscal year
+      --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
       --fy <FY>  
   -h, --help     Print help
 

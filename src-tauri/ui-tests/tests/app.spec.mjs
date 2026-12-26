@@ -426,6 +426,51 @@ test.describe("receipt packages", () => {
     expect(saves[2].args.draftVersion).toBe("2026-03-02T09:00:00Z");
   });
 
+  test("receipts saved by a refused approval are not attached again", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").click();
+    await page.evaluate(() => {
+      pendingReceiptPaths = ["/demo/kuitti.pdf"];
+      renderPendingReceipts();
+    });
+    await page.locator("#voucher-form").evaluate((f) => {
+      f.requestSubmit();
+      // Picked while the first one is being saved
+      pendingReceiptPaths.push("/demo/toinen.pdf");
+    });
+    await expect(page.locator("#toast")).toContainText("approval refused");
+    await page.locator("#btn-save-draft").click();
+    await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(2);
+    const paths = (await app.calls("save_staged_voucher")).map((c) => c.args.receiptPaths);
+    expect(paths).toEqual([["/demo/kuitti.pdf"], ["/demo/toinen.pdf"]]);
+  });
+
+  for (const [who, before, expected] of [
+    ["the user", "2026-03-01T09:00:00Z", "2026-03-05T09:00:00Z"],
+    ["someone else first", "2026-03-04T09:00:00Z", "2026-03-01T09:00:00Z"],
+  ]) {
+    test.describe(`receipts changed in F8 by ${who} while the draft is open in F2`, () => {
+      const draftVersion = { before, after: "2026-03-05T09:00:00Z" };
+      test.use({ backend: { pickedFile: "/demo/kuitti.pdf", draftVersion } });
+      test("decide which version the form saves over", async ({ app }) => {
+        const { page } = app;
+        await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+        await page.keyboard.press("F8");
+        await page.locator(".btn-edit-draft").click();
+        await page.keyboard.press("F8");
+        await page.locator(".btn-attach-staged-receipt").click();
+        await expect(page.locator("#toast")).toContainText("liitetty luonnokseen");
+        await page.keyboard.press("F2");
+        await page.locator("#btn-save-draft").click();
+        await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(1);
+        const [{ args }] = await app.calls("save_staged_voucher");
+        expect(args.draftVersion).toBe(expected);
+      });
+    });
+  }
+
   test("cancelling the file dialog imports nothing", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
@@ -871,6 +916,608 @@ test.describe("voucher entry", () => {
   });
 });
 
+test.describe("approving all drafts", () => {
+  const approve = async ({ page }, setUp) => {
+    await page.evaluate(() => {
+      const { staged_vouchers } = window.__kirjaTest.snapshot;
+      staged_vouchers[0].validation_error = null;
+      const second = structuredClone(staged_vouchers[0]);
+      Object.assign(second.draft, { id: "draft-2", description: "Toinen <b>luonnos</b>" });
+      staged_vouchers.push(second);
+    });
+    await page.keyboard.press("F8");
+    await expect(page.locator("#view-drafts")).toContainText("Toinen <b>luonnos</b>");
+    await page.evaluate(setUp);
+    await page.locator("#btn-commit-all-drafts").click();
+    return page.locator("#toast");
+  };
+
+  test("tells what was booked, what was refused and why", async ({ app }) => {
+    const toast = await approve(app, () => {
+      window.__kirjaTest.refuseDrafts = { "draft-2": "Tosite on jo peruttu." };
+    });
+    await expect(toast).toContainText("kirjattiin 1 luonnosta");
+    await expect(toast).toContainText("Kirjaamatta jäi 1: 20.02.2026 Toinen <b>luonnos</b>: Tosite on jo peruttu.");
+    // The booked draft is gone from the list, the refused one is not.
+    const view = app.page.locator("#view-drafts");
+    await expect(view).not.toContainText("puhelinlasku");
+    await expect(view).toContainText("Toinen <b>luonnos</b>");
+  });
+
+  test("tells what was booked when the view can't be refreshed", async ({ app }) => {
+    const toast = await approve(app, () => {
+      window.__kirjaTest.failRefresh = "levyvirhe";
+    });
+    await expect(toast).toContainText(/kirjattiin 2 luonnosta.*ei voitu päivittää: levyvirhe/);
+  });
+});
+
+test.describe("correcting voucher", () => {
+  const open = async ({ page, snapshot }) => {
+    const v = snapshot.vouchers[0];
+    const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
+    await page.keyboard.press("F3");
+    const button = page
+      .locator("tbody", { has: page.locator(".voucher-num", { hasText: num }) })
+      .getByRole("button", { name: "Korjaa" });
+    await button.click();
+    return { v, num, button, dialog: page.locator("#reverse-voucher-dialog") };
+  };
+
+  test("is booked only after confirming, and only once", async ({ app }) => {
+    const { v, num, button, dialog } = await open(app);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(num);
+    await expect(dialog).toContainText(v.description);
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(app.page.locator("#toast")).toContainText("luotu");
+    const [{ args }] = await app.calls("reverse_voucher");
+    expect(args).toEqual({
+      ledgerPath: app.snapshot.file_path,
+      voucherId: v.id,
+      reversalDate: v.entry_date,
+      customDescription: null,
+    });
+
+    // Told at once, because no date would help.
+    await button.click();
+    await expect(dialog.getByRole("alert")).toContainText("on jo peruttu");
+    await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+    await app.page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+
+  test("is not booked in a ledger opened after the dialog", async ({ app }) => {
+    const { dialog } = await open(app);
+    const submit = dialog.getByRole("button", { name: "Kirjaa korjaustosite" });
+    await expect(submit).toBeEnabled();
+    await app.page.evaluate(() => (window.__kirjaTest.snapshot.file_path = "/muu/kopio.kirja"));
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("Kirjanpito vaihtui");
+    const [{ args }] = await app.calls("reverse_voucher");
+    expect(args.ledgerPath).toBe(app.snapshot.file_path);
+  });
+
+  test("is reported as booked when the view can't be refreshed", async ({ app }) => {
+    const { dialog } = await open(app);
+    await app.page.evaluate(() => (window.__kirjaTest.failRefresh = "levyvirhe"));
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(app.page.locator("#toast")).toContainText(/luotu.*ei voitu päivittää: levyvirhe/);
+  });
+
+  for (const fails of [false, true]) {
+    test(`a late ${fails ? "refusal" : "success"} leaves another ledger's dialog alone`, async ({ app }) => {
+      const { page } = app;
+      const { dialog } = await open(app);
+      await page.evaluate((fails) => {
+        const t = window.__kirjaTest;
+        t.beforeReverse = async () => {
+          await new Promise((r) => (window.__finish = r));
+          // The backend books in the first ledger.
+          if (fails) throw "hylätty";
+          t.snapshot = window.__first;
+        };
+        window.__first = t.snapshot;
+      }, fails);
+      await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+      await expect(page.locator("#reverse-submit")).toBeDisabled();
+
+      // Another ledger is opened from the OS, and its voucher is about to be corrected.
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/toinen.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        t.snapshot.organization.name = "Toinen Oy";
+        await switchLedger(path);
+      });
+      await expect(dialog).toBeHidden();
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+      await open(app);
+      await expect(page.locator("#reverse-submit")).toBeEnabled();
+      await expect(page.locator("#reverse-cancel")).toBeEnabled();
+
+      await page.evaluate(() => window.__finish());
+      const toast = page.locator("#toast");
+      await expect(toast).toContainText(fails ? "ei kirjattu" : "luotu");
+      await expect(toast).toContainText(app.snapshot.file_path.split("/").pop());
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("alert")).toBeHidden();
+      await expect(page.locator("#reverse-submit")).toBeEnabled();
+      // Still the second ledger on screen.
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+      expect(await page.evaluate(() => snapshot.file_path)).toBe("/muu/toinen.kirja");
+    });
+  }
+
+  test("a close event from the previous dialog does not clear a reopened one", async ({ app }) => {
+    const { page } = app;
+    const { v, dialog } = await open(app);
+    // Closed and opened for another voucher in one go, so the close event comes when it is open again.
+    await page.evaluate(async () => {
+      const el = document.getElementById("reverse-voucher-dialog");
+      const closed = new Promise((r) => el.addEventListener("close", r, { once: true }));
+      el.close();
+      document.querySelectorAll(".btn-reverse")[0].click();
+      await closed;
+    });
+    await expect(dialog).toBeVisible();
+    const second = await dialog.locator("#reverse-voucher").textContent();
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    const [{ args }] = await app.calls("reverse_voucher");
+    const booked = app.snapshot.vouchers.find((it) => it.id === args.voucherId);
+    expect(booked.id).not.toBe(v.id);
+    expect(second).toContain(booked.description);
+  });
+
+  test("is still possible after a partial correction", async ({ app }) => {
+    await app.page.evaluate(() => {
+      const { vouchers } = window.__kirjaTest.snapshot;
+      const partial = structuredClone(vouchers[0]);
+      partial.lines.forEach((l) => (l.amount = "1.00"));
+      vouchers.push({ ...partial, id: "v-partial", voucher_number: 99, corrects_voucher_id: vouchers[0].id });
+    });
+    const { dialog } = await open(app);
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+  });
+
+  test("shortcuts do not reach the entry form behind a dialog", async ({ app }) => {
+    const { page } = app;
+    await page.keyboard.press("F2");
+    await page.locator("#v-desc").fill("Kesken");
+    const lines = page.locator("#v-lines-body tr");
+    const before = await lines.count();
+    const pressAll = async () => {
+      for (const key of ["Alt+n", "Alt+b", "Control+Enter", "Meta+Enter"]) await page.keyboard.press(key);
+    };
+
+    // With F2 first, from the journal.
+    const { dialog } = await open(app);
+    await page.keyboard.press("F2");
+    await expect(page.locator("#view-journal")).toHaveClass(/active/);
+    await pressAll();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Any other dialog, directly over the entry form.
+    await page.keyboard.press("F2");
+    await page.evaluate(() => document.getElementById("about-dialog").showModal());
+    await pressAll();
+    await page.keyboard.press("F3");
+    await expect(page.locator("#view-entry")).toHaveClass(/active/);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+    await expect(lines).toHaveCount(before);
+    await page.keyboard.press("Escape");
+
+    // They work again once it is closed.
+    await page.keyboard.press("Alt+n");
+    await expect(lines).toHaveCount(before + 1);
+    await page.keyboard.press("F3");
+    await expect(page.locator("#view-journal")).toHaveClass(/active/);
+  });
+
+  test("is not booked when cancelled", async ({ app }) => {
+    const { button, dialog } = await open(app);
+    await dialog.getByRole("button", { name: "Peruuta" }).click();
+    await expect(dialog).toBeHidden();
+    await button.click();
+    await app.page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+  });
+
+  test("is sent once while the booking is running", async ({ app }) => {
+    const { page } = app;
+    const { dialog } = await open(app);
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeReverse = () => new Promise((r) => (window.__finish = r));
+    });
+    const calendar = dialog.getByRole("button", { name: "Valitse päivämäärä kalenterista" });
+    await calendar.click();
+    await expect(page.locator("#fi-datepicker")).toBeVisible();
+    await dialog.getByLabel("Korjaustositteen päivä").press("Enter");
+    await expect(page.locator("#reverse-submit")).toBeDisabled();
+    await expect(calendar).toBeDisabled();
+    await expect(page.locator("#fi-datepicker")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => {
+      document.getElementById("reverse-voucher-form").dispatchEvent(new Event("submit", { cancelable: true }));
+      window.__finish();
+    });
+    await expect(dialog).toBeHidden();
+    expect(await app.calls("reverse_voucher")).toHaveLength(1);
+  });
+
+  test("gets the date the user types", async ({ app }) => {
+    const { v, dialog } = await open(app);
+    const date = dialog.getByLabel("Korjaustositteen päivä");
+    const submit = dialog.getByRole("button", { name: "Kirjaa korjaustosite" });
+    await expect(date).toHaveValue(v.entry_date.split("-").reverse().join("."));
+    await expect(dialog.getByRole("status")).toBeHidden();
+
+    await date.fill("31.2.2026");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("korjaustositteen päivä");
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+
+    // A refusal keeps the dialog and the date.
+    await app.page.evaluate(() => (window.__kirjaTest.failReverse = "Päivä on lukitulla ALV-kaudella."));
+    await date.fill("5.3.2026");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("lukitulla ALV-kaudella");
+    await expect(date).toHaveValue("05.03.2026");
+    await app.page.evaluate(() => (window.__kirjaTest.failReverse = null));
+    await date.fill("6.3.2026");
+    await date.press("Enter");
+    await expect(dialog).toBeHidden();
+    expect((await app.calls("reverse_voucher")).at(-1).args.reversalDate).toBe("2026-03-06");
+  });
+
+  test("can be cancelled before the date is known", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeSuggest = () => new Promise((r) => (window.__suggest = r));
+    });
+    const { dialog } = await open(app);
+    await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await page.evaluate(() => window.__suggest());
+    await expect(page.locator("#reverse-submit")).toBeDisabled();
+  });
+
+  test.describe("when the original's date is locked", () => {
+    const reason = "Päivä 15.1.2026 on lukitulla tilikaudella Tilikausi 2026.";
+    const year = (id, name, y, status) => ({
+      id, name, start_date: `${y}-01-01`, end_date: `${y}-12-31`, status, locked_at: null,
+    });
+    const active = "fy-00000000-0000-4000-8000-000000000001";
+
+    test.describe("and a later date is open", () => {
+      test.use({
+        backend: {
+          reversalSuggestion: { date: "2027-01-01", reason },
+          snapshot: {
+            fiscal_years: [
+              year(active, "Tilikausi 2026", 2026, "locked"),
+              year("fy-2", "Tilikausi 2027", 2027, "open"),
+            ],
+          },
+        },
+      });
+
+      test("suggests it, says why and names the other fiscal year", async ({ app }) => {
+        const { dialog } = await open(app);
+        await expect(dialog.getByRole("status")).toContainText(reason);
+        await expect(dialog.getByLabel("Korjaustositteen päivä")).toHaveValue("01.01.2027");
+        await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+        await expect(app.page.locator("#toast")).toContainText("luotu tilikaudelle Tilikausi 2027");
+        const [{ args }] = await app.calls("reverse_voucher");
+        expect(args.reversalDate).toBe("2027-01-01");
+      });
+    });
+
+    test.describe("and no later date is open", () => {
+      test.use({ backend: { reversalSuggestion: { date: null, reason } } });
+
+      test("tells to start a new fiscal year", async ({ app }) => {
+        const { dialog } = await open(app);
+        await expect(dialog.getByRole("status")).toContainText(reason);
+        await expect(dialog.getByRole("status")).toContainText("Aloita ensin uusi tilikausi");
+        await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+      });
+    });
+  });
+});
+
+test.describe("locking a period", () => {
+  const fillVat = async ({ page, snapshot }, start = "1.1.2026", end = "31.1.2026") => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F7");
+    await page.locator("#lock-vat-start").fill(start);
+    await page.locator("#lock-vat-end").fill(end);
+  };
+  const holdConfirm = (page) =>
+    page.evaluate(() => {
+      window.__kirjaTest.beforeConfirm = () => new Promise((r) => (window.__answer = r));
+    });
+
+  test("a VAT period is locked only after confirming its dates", async ({ app }) => {
+    const { page, snapshot } = app;
+    await fillVat(app);
+    await holdConfirm(page);
+    const button = page.locator("#btn-lock-vat");
+    await button.click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("01.01.2026–31.01.2026 pysyvästi");
+    expect(question.message).toContain("ei voi perua");
+    expect(question.message).toContain("ei voi päivätä yhtään tositetta");
+    expect(question.message).not.toContain("luonnoksia");
+    expect(await app.calls("lock_vat_period")).toHaveLength(0);
+
+    // The question is not repeated, and the confirmed dates are locked, not the new ones.
+    await button.click();
+    await page.locator("#lock-vat-end").fill("31.12.2026");
+    await page.evaluate(() => window.__answer());
+    await expect(page.locator("#toast")).toContainText("01.01.2026–31.01.2026 lukittu pysyvästi");
+    expect(await app.calls("ask_confirm")).toHaveLength(1);
+    const locks = await app.calls("lock_vat_period");
+    expect(locks.map((c) => c.args)).toEqual([{
+      ledgerPath: snapshot.file_path,
+      fiscalYearId: snapshot.active_fiscal_year_id,
+      startDate: "2026-01-01",
+      endDate: "2026-01-31",
+    }]);
+  });
+
+  test("the question warns about drafts dated in the VAT period", async ({ app }) => {
+    // The draft in the fixture is dated on the last day.
+    await fillVat(app, "1.2.2026", "20.2.2026");
+    await app.page.locator("#btn-lock-vat").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("hyväksymättömiä luonnoksia: 1 kpl");
+  });
+
+  test("an invalid date is refused without a question", async ({ app }) => {
+    await fillVat(app, "1.1.2026", "31.2.2026");
+    await app.page.locator("#btn-lock-vat").click();
+    await expect(app.page.locator("#toast")).toContainText("ALV-kauden loppupäivä");
+    expect(await app.calls("ask_confirm")).toHaveLength(0);
+  });
+
+  test("a lock is reported when the view can't be refreshed", async ({ app }) => {
+    await fillVat(app);
+    await app.page.evaluate(() => (window.__kirjaTest.failRefresh = "levyvirhe"));
+    await app.page.locator("#btn-lock-vat").click();
+    await expect(app.page.locator("#toast")).toContainText(/lukittu pysyvästi.*ei voitu päivittää: levyvirhe/);
+  });
+
+  for (const [button, command] of [
+    ["#btn-lock-vat", "lock_vat_period"],
+    ["#btn-lock-fy", "lock_fiscal_year"],
+  ]) {
+    test(`${command} is not called when cancelled`, async ({ app }) => {
+      const { page } = app;
+      await fillVat(app);
+      await page.evaluate(() => (window.__kirjaTest.confirm = false));
+      await page.locator(button).click();
+      // Asking again works, so the first question has been handled.
+      await expect.poll(async () => {
+        await page.locator(button).click();
+        return (await app.calls("ask_confirm")).length;
+      }).toBeGreaterThan(1);
+      expect(await app.calls(command)).toHaveLength(0);
+    });
+
+    test(`${command} does not lock a ledger opened during the question`, async ({ app }) => {
+      const { page, snapshot } = app;
+      await fillVat(app);
+      await holdConfirm(page);
+      await page.locator(button).click();
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/kopio.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        await switchLedger(path);
+        window.__answer();
+      });
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      const [{ args }] = await app.calls(command);
+      expect(args.ledgerPath).toBe(snapshot.file_path);
+    });
+  }
+});
+
+test.describe("deleting a draft", () => {
+  // The draft in the fixture gets two receipts, and an invoice draft is added.
+  const start = async ({ page, snapshot }, view = "F8") => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const receipt = (id) => ({ id, filename: `${id}.pdf`, mime_type: "application/pdf", byte_size: 9 });
+      s.staged_voucher_receipts[s.staged_vouchers[0].draft.id] = [receipt("kuitti-1"), receipt("kuitti-2")];
+      s.invoices = [{
+        id: "inv-1", invoice_number: 1001, kind: "invoice", status: "draft", buyer_name: "Asiakas Oy",
+        issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016",
+        total_gross: "10.00", lines: [],
+      }];
+      s.contacts = [{ id: "c-1", name: "Asiakas <b>Oy</b>" }, { id: "c-2", name: "Toinen Oy" }];
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await page.keyboard.press(view === "contacts" ? "F9" : view);
+    if (view === "contacts") await page.locator("#btn-open-contacts").click();
+  };
+  const holdConfirm = (page) =>
+    page.evaluate(() => {
+      window.__kirjaTest.beforeConfirm = () => new Promise((r) => (window.__answer = r));
+    });
+
+  test("deleting the contact being edited empties the form", async ({ app }) => {
+    const { page, snapshot } = app;
+    await start(app, "contacts");
+    await page.locator(".ct-edit-btn").first().click();
+    await page.locator(".ct-del-btn").first().click();
+    await expect(page.locator("#toast")).toHaveText("Asiakas 'Asiakas <b>Oy</b>' poistettu.");
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("asiakas 'Asiakas <b>Oy</b>'?");
+    expect((await app.calls("delete_contact")).map((c) => c.args)).toEqual([
+      { ledgerPath: snapshot.file_path, contactId: "c-1" },
+    ]);
+    await expect(page.locator("#ct-name")).toHaveValue("");
+    await expect(page.locator("#contacts-list-body tr")).toHaveCount(1);
+    await expect(page.locator("#contacts-list-body")).toContainText("Toinen Oy");
+  });
+
+  test("the question names the draft and what is deleted with it", async ({ app }) => {
+    const { page, snapshot } = app;
+    await start(app);
+    await holdConfirm(page);
+    const button = page.locator(".btn-delete-draft");
+    await button.click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("puhelinlasku' (20.02.2026)?");
+    expect(question.message).toContain("2 kuittia ja huomio");
+    expect(question.message).not.toContain("F2");
+    expect(await app.calls("delete_staged_voucher")).toHaveLength(0);
+
+    // A second click does nothing while the question is open.
+    await button.click();
+    await page.evaluate(() => window.__answer());
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    await expect(button).toHaveCount(0);
+    expect(await app.calls("ask_confirm")).toHaveLength(1);
+    const deletions = await app.calls("delete_staged_voucher");
+    expect(deletions.map((c) => c.args)).toEqual([{
+      ledgerPath: snapshot.file_path,
+      stagedVoucherId: snapshot.staged_vouchers[0].draft.id,
+      draftVersion: snapshot.staged_vouchers[0].draft.updated_at,
+    }]);
+  });
+
+  test("a long description is cut, and nothing else is mentioned", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const { draft } = s.staged_vouchers[0];
+      Object.assign(draft, { description: `a\n\n${"😀".repeat(100)}`, notes: null });
+      s.staged_voucher_receipts = {};
+      await refreshSnapshotIfChanged();
+    });
+    await page.locator(".btn-delete-draft").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toBe(
+      `Poistetaanko luonnos 'a ${"😀".repeat(78)}…' (20.02.2026)? Toimintoa ei voi perua.`,
+    );
+  });
+
+  test("deleting the draft open in the entry form empties the form", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.locator(".btn-edit-draft").click();
+    await expect(page.locator("#editing-draft-banner")).toBeVisible();
+    await page.keyboard.press("F8");
+    await page.locator(".btn-delete-draft").click();
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("auki Tositesyötössä (F2)");
+    await page.keyboard.press("F2");
+    await expect(page.locator("#editing-draft-banner")).toBeHidden();
+    await expect(page.locator("#v-desc")).toHaveValue("");
+    await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("");
+    await expect(page.locator("#btn-save-draft")).toHaveText("Tallenna luonnoksena");
+  });
+
+  test("deleting another draft keeps what is typed in the entry form", async ({ app }) => {
+    const { page } = app;
+    await start(app, "F2");
+    await page.locator("#v-desc").fill("Uusi tosite");
+    await page.locator("#v-lines-body .line-account").first().fill("4000");
+    await page.keyboard.press("F8");
+    await page.locator(".btn-delete-draft").click();
+    await expect(page.locator("#toast")).toHaveText("Luonnos poistettu.");
+    await expect(page.locator(".btn-delete-draft")).toHaveCount(0);
+    await expect(page.locator("#v-desc")).toHaveValue("Uusi tosite");
+    await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
+  });
+
+  test("removing a receipt from a draft names the receipt", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.locator(".btn-delete-staged-receipt").nth(1).click();
+    await expect(page.locator("#toast")).toHaveText("Kuitti poistettu luonnoksesta.");
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("kuitti 'kuitti-2.pdf' luonnoksesta 'MCP-luonnos");
+    await expect(page.locator(".btn-delete-staged-receipt")).toHaveCount(1);
+    await expect(page.locator(".receipt-row")).toContainText("kuitti-1.pdf");
+  });
+
+  test("deleting the invoice draft being edited closes its editor", async ({ app }) => {
+    const { page } = app;
+    await start(app, "F9");
+    await page.locator(".inv-act-edit").click();
+    await expect(page.locator("#invoice-editor-card")).toBeVisible();
+    await page.locator(".inv-act-delete").click();
+    await expect(page.locator("#toast")).toHaveText("Laskuluonnos #1001 poistettu.");
+    await expect(page.locator("#invoice-editor-card")).toBeHidden();
+    await expect(page.locator(".inv-act-delete")).toHaveCount(0);
+  });
+
+  for (const [view, button, command] of [
+    ["F8", ".btn-delete-draft", "delete_staged_voucher"],
+    ["F8", ".btn-delete-staged-receipt", "delete_staged_receipt"],
+    ["F9", ".inv-act-delete", "delete_invoice_draft"],
+    ["contacts", ".ct-del-btn", "delete_contact"],
+  ]) {
+    test(`${command} is not called when cancelled`, async ({ app }) => {
+      const { page } = app;
+      await start(app, view);
+      await page.evaluate(() => (window.__kirjaTest.confirm = false));
+      // Asking again works, so the first question has been handled.
+      await expect.poll(async () => {
+        await page.locator(button).first().click();
+        return (await app.calls("ask_confirm")).length;
+      }).toBeGreaterThan(1);
+      expect(await app.calls(command)).toHaveLength(0);
+    });
+
+    test(`${command} deletes nothing from a ledger opened during the question`, async ({ app }) => {
+      const { page, snapshot } = app;
+      await start(app, view);
+      await holdConfirm(page);
+      await page.locator(button).first().click();
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/kopio.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        // An open dialog makes the switch ask a question of its own, which is not held.
+        const answer = window.__answer;
+        t.beforeConfirm = null;
+        await switchLedger(path);
+        answer();
+      });
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      const [{ args }] = await app.calls(command);
+      expect(args.ledgerPath).toBe(snapshot.file_path);
+      // Opening a ledger closes the contacts dialog.
+      if (view === "contacts") await page.locator("#btn-open-contacts").click();
+      await expect(page.locator(button).first()).toBeVisible();
+    });
+  }
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",
@@ -1058,6 +1705,183 @@ test.describe("payroll payments in a CSV statement", () => {
     await editor.locator(".csv-lines-reset").click();
     await expect(row.locator(".csv-ev-target")).toHaveValue("2921");
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+  });
+
+  test.describe("that may already be booked", () => {
+    const duplicate = {
+      index: 0, date: "2026-02-12", amount: "-438.20", text: "Vero <b>x</b>",
+      voucher_id: "v-9", voucher: "MU-0004 (12.2.2026)", voucher_description: "<i>Verot</i>",
+    };
+    const marked = { ...event(1, null), match_note: null, statement_text: "Vero <b>x</b>", possible_duplicate: duplicate };
+    test.use({
+      backend: {
+        pickedFile: "/tmp/tiliote.csv",
+        duplicates: [duplicate],
+        csvInspection: {
+          delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
+          sample_rows: [["12.02.2026", "-438,20"]], total_rows: 2,
+          suggested_mapping: { date_column: 0, amount_column: 1 },
+        },
+        csvPreview: {
+          events: [marked, { ...event(2, null), match_note: null }],
+          skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0, possible_duplicate_count: 1,
+        },
+      },
+    });
+    const preview = async ({ page, snapshot }) => {
+      await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator("#btn-browse-csv").click();
+      await page.locator("#btn-csv-preview").click();
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+    };
+    const dialog = (page) => page.locator("#duplicates-dialog");
+
+    test("are marked in the table until the row is changed", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      const pill = page.locator(".csv-duplicate-pill");
+      await expect(pill).toHaveText("Ehkä jo kirjattu: MU-0004 (12.2.2026)");
+      await expect(pill).toHaveAttribute("title", "<i>Verot</i>");
+      await expect(page.locator("#csv-duplicate-notice")).toContainText("1 tapahtumaa on ehkä jo kirjattu");
+      await page.locator(".csv-ev-amount").first().fill("400,00");
+      await expect(pill).toBeHidden();
+      await expect(page.locator("#csv-duplicate-notice")).toBeHidden();
+      // The same date and amount, however they are written, are still the marked transaction.
+      await page.locator(".csv-ev-amount").first().fill("438.2");
+      await expect(pill).toBeVisible();
+      await expect(page.locator("#csv-duplicate-notice")).toBeVisible();
+      await page.locator(".csv-ev-date").first().fill("12.2.2026");
+      await expect(pill).toBeVisible();
+      await page.locator(".csv-ev-date").first().fill("13.2.2026");
+      await expect(pill).toBeHidden();
+    });
+
+    test("tell the backend which marks are still about their rows", async ({ app }) => {
+      const { page, snapshot } = app;
+      await preview(app);
+      const seen = async () => {
+        const before = (await app.calls("commit_csv_events")).length;
+        await page.locator("#btn-csv-commit").click();
+        await expect(dialog(page)).toBeVisible();
+        await page.keyboard.press("Escape");
+        const { action, seen, ledger_path } = (await app.calls("commit_csv_events"))[before].args.req.duplicate_choice;
+        expect([action, ledger_path]).toEqual(["ask", snapshot.file_path]);
+        return seen;
+      };
+      expect(await seen()).toEqual([duplicate]);
+      // Another reference, date or bank account can be another payment.
+      for (const [field, value] of [[".csv-ev-ref", "1234561"], [".csv-ev-date", "13.2.2026"], [".csv-ev-source", "1920"]]) {
+        const input = page.locator(field).first();
+        const original = await input.inputValue();
+        await input.fill(value);
+        expect(await seen()).toEqual([]);
+        await input.fill(original);
+        expect(await seen()).toEqual([duplicate]);
+      }
+    });
+
+    for (const [button, action, toast] of [
+      ["#duplicates-skip", "skip", "Kirjattiin 1 CSV-tapahtumaa · 1 ohitettiin"],
+      ["#duplicates-book", "book", "Kirjattiin 2 CSV-tapahtumaa."],
+    ]) {
+      test(`are booked only after the choice '${action}'`, async ({ app }) => {
+        const { page, snapshot } = app;
+        await preview(app);
+        await page.locator("#btn-csv-commit").click();
+        await expect(dialog(page)).toBeVisible();
+        await expect(dialog(page)).toContainText("Vero <b>x</b> · −438,20 €");
+        await expect(dialog(page)).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
+        await page.locator(button).click();
+        await expect(page.locator("#toast")).toContainText(toast);
+        const [first, second] = (await app.calls("commit_csv_events")).map((c) => c.args.req);
+        expect(first.duplicate_choice).toEqual({
+          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate],
+        });
+        expect(first.bank_account).toBe("1910");
+        expect(first.events[0].statement_text).toBe("Vero <b>x</b>");
+        expect(second.duplicate_choice).toEqual({
+          ledger_path: snapshot.file_path, action, seen: [duplicate],
+        });
+        expect(second.events).toEqual(first.events);
+        await expect(page.locator("#csv-staging-section")).toBeHidden();
+      });
+    }
+
+    test("are not booked when cancelled or when another ledger is opened", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      // The button that has the focus is the safe one.
+      await page.keyboard.press("Enter");
+      await expect(dialog(page)).toBeHidden();
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog(page)).toBeHidden();
+      await page.locator("#btn-csv-commit").click();
+      await expect(dialog(page)).toBeVisible();
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: "/muu/kopio.kirja" };
+        await switchLedger("/muu/kopio.kirja");
+      });
+      await expect(dialog(page)).toBeHidden();
+      expect(await app.calls("commit_csv_events")).toHaveLength(3);
+      expect((await app.calls("commit_csv_events")).every((c) => c.args.req.duplicate_choice.action === "ask")).toBe(true);
+    });
+
+    test("are not booked when the backend refuses the choice", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => (window.__kirjaTest.failDuplicateChoice = "Kirjanpito muuttui: <b>x</b>"));
+      await page.locator("#btn-csv-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toHaveText("Kirjanpito muuttui: <b>x</b>");
+      await expect(dialog(page)).toBeHidden();
+      // The rows stay, so that the user can try again.
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+    });
+
+    test("have a label that wraps", async ({ app }) => {
+      await preview(app);
+      await expect(app.page.locator(".csv-duplicate-pill")).toHaveCSS("white-space", "normal");
+    });
+
+    test("a CAMT choice without a preview holds for the statement it was asked about", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="camt"]').click();
+      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+      await page.locator("#btn-camt-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toContainText("1 ohitettiin");
+      const plans = (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
+      expect(plans).toEqual([null, "plan-1"]);
+    });
+
+    test("are listed in the CAMT preview and asked about", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="camt"]').click();
+      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+      await page.locator("#btn-camt-preview").click();
+      await expect(page.locator("#camt-duplicates")).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
+      expect(await app.calls("import_camt_file")).toHaveLength(1);
+      await page.locator("#btn-camt-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toContainText("1 ohitettiin, koska ne on ehkä jo kirjattu");
+      const choices = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice?.action ?? null);
+      expect(choices).toEqual([null, "ask", "skip"]);
+      const [, first] = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice);
+      expect(first).toEqual({ ledger_path: app.snapshot.file_path, action: "ask", seen: [duplicate] });
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
+      await expect(page.locator("#camt-duplicates")).toBeHidden();
+    });
   });
 
   test("a CAMT statement is booked only as previewed", async ({ app }) => {
@@ -1256,4 +2080,118 @@ test.describe("update notice", () => {
     expect(layout.midDiff).toBeLessThanOrEqual(2);
     expect(layout.metaBorderTop).toBe("0px");
   });
+});
+
+test.describe("opening balances that no longer match", () => {
+  const difference = {
+    from_fiscal_year_id: "fy-old",
+    from_fiscal_year_name: "2025 <b>x</b>",
+    to_fiscal_year_id: "fy-new",
+    to_fiscal_year_name: "2026",
+    opening_voucher_id: "v-opening",
+    rows: [
+      { account_code: "2280", account_name: "Voitto", closing: "899.50", opened: "1000.00", difference: "-100.50" },
+      { account_code: "2960", account_name: "Siirtovelat", closing: "100.50", opened: "0.00", difference: "100.50" },
+    ],
+    fix_date: "2026-01-01",
+    obstacle: null,
+    pending_draft_id: null,
+  };
+
+  test("a booking brings up the notice, and later changes bring it back", async ({ app }) => {
+    const { page } = app;
+    const banner = page.locator("#opening-banner");
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await expect(banner).toBeHidden();
+    const change = (d) =>
+      page.evaluate(async (found) => {
+        window.__kirjaTest.snapshot.opening_differences = [found];
+        await refreshSnapshotIfChanged();
+      }, d);
+    await change(difference);
+    await expect(banner).toContainText("Tilikauden '2025 <b>x</b>' saldot ovat muuttuneet");
+    await page.locator("#btn-opening-dismiss").click();
+    await expect(banner).toBeHidden();
+    // A new draft is not a new change.
+    await change({ ...difference, pending_draft_id: "draft-1" });
+    await expect(page.locator(".btn-draft-opening")).toHaveText("Päivitä ja avaa luonnos");
+    await expect(banner).toBeHidden();
+    await change({ ...difference, rows: difference.rows.slice(1) });
+    await expect(banner).toBeVisible();
+  });
+
+  test.describe("in Tarkistus", () => {
+    test.use({ backend: { snapshot: { opening_differences: [difference] } } });
+    test("lists the accounts and makes a draft", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-opening-show").click();
+      const card = page.locator("#opening-differences .card");
+      await expect(card.locator("h2")).toHaveText("Tilinavauksen erotus: 2025 <b>x</b> → 2026");
+      await expect(card.locator("tbody tr").first()).toContainText(/2280 Voitto.*899,50.*1.000,00.*-100,50/);
+      await expect(card).toContainText("01.01.2026");
+      await card.locator(".btn-draft-opening").click();
+      await expect(page.locator("#view-drafts")).toHaveClass(/active/);
+      const [call] = await app.calls("draft_opening_difference");
+      expect(call.args).toEqual({ ledgerPath: app.snapshot.file_path, fiscalYearId: "fy-new" });
+      expect((await app.calls("select_fiscal_year"))[0].args).toEqual(call.args);
+      expect(await app.calls("commit_staged_voucher")).toEqual([]);
+    });
+
+    test("tells that the draft was made even if it can't be shown", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-opening-show").click();
+      for (const [error, message] of [
+        ["Kirjanpito vaihtui. Tilikautta ei vaihdettu, yritä uudelleen.", /^Luonnos tehtiin, mutta kirjanpito vaihtui/],
+        ["Levyvirhe", /^Luonnos tehtiin \(F8\).*Levyvirhe$/],
+      ]) {
+        await page.evaluate((e) => (window.__kirjaTest.failSelectYear = e), error);
+        await page.locator(".btn-draft-opening").click();
+        await expect(page.locator("#toast")).toHaveText(message);
+        await expect(page.locator("#toast")).not.toHaveClass(/error/);
+      }
+    });
+  });
+
+  test.describe("from a year that can't be told", () => {
+    const obstacle = "Aiempia tilikausia on useita <b>x</b>";
+    const unknown = { ...difference, from_fiscal_year_id: null, rows: [], fix_date: null, obstacle };
+    test.use({ backend: { snapshot: { opening_differences: [unknown] } } });
+    test("tells so and offers no draft", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#opening-banner")).toContainText("ei ehkä enää vastaa");
+      await page.locator("#btn-opening-show").click();
+      const card = page.locator("#opening-differences .card");
+      await expect(card).toContainText(obstacle);
+      await expect(card.locator("table, .btn-draft-opening")).toHaveCount(0);
+    });
+  });
+
+  test.describe("in a locked year", () => {
+    const obstacle = "Tilikausi '2026' on lukittu";
+    test.use({
+      backend: {
+        snapshot: { opening_differences: [{ ...difference, fix_date: null, obstacle }] },
+      },
+    });
+    test("tells why there is no draft", async ({ app }) => {
+      const { page } = app;
+      await page.keyboard.press("F7");
+      await expect(page.locator("#opening-differences")).toContainText(obstacle);
+      await expect(page.locator(".btn-draft-opening")).toHaveCount(0);
+    });
+  });
+});
+
+test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ app }) => {
+  const { page } = app;
+  await page.evaluate(async () => {
+    window.__kirjaTest.snapshot.staged_vouchers[0].draft.corrects_voucher_id = "v-opening";
+    await refreshSnapshotIfChanged();
+  });
+  await page.keyboard.press("F8");
+  await page.locator(".btn-edit-draft").first().click();
+  await page.locator("#btn-save-draft").click();
+  await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(1);
+  const [call] = await app.calls("save_staged_voucher");
+  expect(call.args.input.corrects_voucher_id).toBe("v-opening");
 });

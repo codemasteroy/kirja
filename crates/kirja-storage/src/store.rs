@@ -5,21 +5,23 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
-    build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
-    generate_invoice_reference, is_full_reversal, normalize_eur, normalize_finnish_iban,
-    normalize_reference, round_eur, validate_account, Account, AccountType, Contact, ContactInput,
-    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
+    build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
+    find_possible_duplicates, format_iban, generate_invoice_reference, is_full_reversal,
+    lines_reverse, normalize_eur, normalize_finnish_iban, normalize_reference, round_eur,
+    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, DomainError,
+    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
+    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
     OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
-    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
-    VoucherSeries, MAX_RECEIPT_BYTES,
+    PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
+    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext, VatCode, VatDirection,
+    Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -27,6 +29,10 @@ use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
     harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
     INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+};
+use crate::opening::{
+    opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
+    RESULT_LINE_DESCRIPTION,
 };
 use crate::StorageError;
 
@@ -65,6 +71,24 @@ pub struct OpenNewFiscalYearParams {
     pub carry_forward_from_fy_id: Option<String>,
     /// The equity account that receives the previous fiscal year's net profit/loss.
     pub retained_earnings_account: RetainedEarningsAccount,
+}
+
+/// The result of [`LedgerStore::commit_pending_staged_vouchers`].
+#[derive(Debug, Default)]
+pub struct CommittedDrafts {
+    /// Draft ids with their vouchers, in the order they were committed.
+    pub committed: Vec<(String, Voucher)>,
+    /// Ids of phone receipt drafts without posting lines.
+    pub skipped: Vec<String>,
+}
+
+/// The date to suggest for a correcting voucher, see [`LedgerStore::suggest_reversal_date`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReversalDateSuggestion {
+    /// `None` when the ledger has no open date on or after the original's date.
+    pub date: Option<NaiveDate>,
+    /// Why the original's own date can't be used, in Finnish; `None` when it can.
+    pub reason: Option<String>,
 }
 
 /// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
@@ -523,7 +547,7 @@ impl LedgerStore {
         Ok(Self { conn })
     }
 
-    fn has_table(&self, name: &str) -> Result<bool, StorageError> {
+    pub(crate) fn has_table(&self, name: &str) -> Result<bool, StorageError> {
         let exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [name],
@@ -1486,63 +1510,33 @@ impl LedgerStore {
         self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
 
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
-        let mut source_fy_name: Option<String> = None;
+        let mut opening_text: Option<String> = None;
         let mut retained_earnings_account: Option<Account> = None;
 
         if let Some(ref prev_fy_id) = params.carry_forward_from_fy_id {
             let prev_fy = self.get_fiscal_year(prev_fy_id)?;
-            source_fy_name = Some(prev_fy.name.clone());
+            opening_text = Some(opening_description(&prev_fy, &self.list_fiscal_years()?));
 
             let accounts_vec = self.list_accounts()?;
-            let accounts_map: HashMap<String, Account> = accounts_vec
+            let types: HashMap<&str, AccountType> = accounts_vec
                 .iter()
-                .map(|a| (a.code.clone(), a.clone()))
+                .map(|a| (a.code.as_str(), a.account_type))
                 .collect();
-
-            let prev_vouchers = self.list_vouchers(prev_fy_id, None, None)?;
-
-            // Compute exact Decimal (credit - debit) per account
-            let mut net_c_minus_d: BTreeMap<String, Decimal> = BTreeMap::new();
-            for v in &prev_vouchers {
+            let mut closing = ClosingBalances::default();
+            for v in &self.list_vouchers(prev_fy_id, None, None)? {
                 for l in &v.lines {
-                    let bal = net_c_minus_d
-                        .entry(l.account_code.clone())
-                        .or_insert(Decimal::ZERO);
-                    *bal = match l.side {
-                        Side::Credit => bal
-                            .checked_add(l.amount)
-                            .ok_or(DomainError::ArithmeticOverflow)?,
-                        Side::Debit => bal
-                            .checked_sub(l.amount)
-                            .ok_or(DomainError::ArithmeticOverflow)?,
-                    };
+                    closing.add(&types, &l.account_code, l.side, l.amount)?;
+                }
+            }
+            for (code, balance) in &closing.accounts {
+                if balance.is_sign_negative() {
+                    opening_lines.push(kirja_core::VoucherLineDraft::debit(code, balance.abs()));
+                } else if !balance.is_zero() {
+                    opening_lines.push(kirja_core::VoucherLineDraft::credit(code, *balance));
                 }
             }
 
-            let mut prior_net_profit = Decimal::ZERO;
-            for (code, c_minus_d) in &net_c_minus_d {
-                let Some(acc) = accounts_map.get(code) else {
-                    continue;
-                };
-                if acc.account_type.is_income_statement() {
-                    prior_net_profit = prior_net_profit
-                        .checked_add(*c_minus_d)
-                        .ok_or(DomainError::ArithmeticOverflow)?;
-                } else if acc.account_type.is_balance_sheet() && !c_minus_d.is_zero() {
-                    if c_minus_d.is_sign_negative() {
-                        // Debit balance (Debit > Credit)
-                        opening_lines.push(kirja_core::VoucherLineDraft::debit(
-                            &acc.code,
-                            c_minus_d.abs(),
-                        ));
-                    } else {
-                        // Credit balance (Credit > Debit)
-                        opening_lines
-                            .push(kirja_core::VoucherLineDraft::credit(&acc.code, *c_minus_d));
-                    }
-                }
-            }
-
+            let prior_net_profit = closing.result;
             if !prior_net_profit.is_zero() {
                 let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
@@ -1550,10 +1544,10 @@ impl LedgerStore {
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
                     kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
-                        .with_description("Edellisen tilikauden voitto")
+                        .with_description(format!("{RESULT_LINE_DESCRIPTION}voitto"))
                 } else {
                     kirja_core::VoucherLineDraft::debit(&re_acc.code, prior_net_profit.abs())
-                        .with_description("Edellisen tilikauden tappio")
+                        .with_description(format!("{RESULT_LINE_DESCRIPTION}tappio"))
                 };
                 opening_lines.push(line);
                 retained_earnings_account = Some(re_acc);
@@ -1565,10 +1559,7 @@ impl LedgerStore {
         let opening_voucher = if opening_lines.len() >= 2 {
             let opening_series = self.default_series("TP")?;
             self.ensure_voucher_series(&opening_series, "Tilinpäätöstosite")?;
-            let desc = match source_fy_name {
-                Some(ref prev) => format!("Tilinavaus (loppusaldot kaudelta {prev})"),
-                None => "Tilinavaus".into(),
-            };
+            let desc = opening_text.unwrap_or_else(|| "Tilinavaus".into());
             let draft = self.validate_voucher_draft_internal(&VoucherDraft {
                 fiscal_year_id: new_fy.id.clone(),
                 series_code: opening_series,
@@ -1741,18 +1732,7 @@ impl LedgerStore {
             return Err(StorageError::UnknownSeries(v.series_code));
         }
 
-        if let Some(ref orig_id) = v.corrects_voucher_id {
-            let orig_exists: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-                [orig_id],
-                |r| r.get(0),
-            )?;
-            if !orig_exists {
-                return Err(StorageError::NotFound(format!(
-                    "corrects_voucher_id '{orig_id}'"
-                )));
-            }
-        }
+        check_correction(&self.conn, &v)?;
 
         Ok(v)
     }
@@ -1788,20 +1768,72 @@ impl LedgerStore {
     /// Commit the vouchers of a bank statement and settle the invoices and payroll liabilities they
     /// pay, all in one `BEGIN IMMEDIATE` transaction. If anything is no longer open, for example
     /// because another process booked it, nothing is written.
+    ///
+    /// Transactions that look already booked are never booked without asking the user: if `choice` has
+    /// no answer, or there are others than the user saw, nothing is written and they are returned.
+    /// If one that `items` were made with no longer looks booked, nothing is written either: such
+    /// rows are left out of the matching with invoices and payroll, so `items` must be made again.
+    /// They are looked for inside the transaction, so another program can't change them in between.
     pub fn commit_statement_vouchers(
         &mut self,
-        items: Vec<StatementVoucher>,
-    ) -> Result<Vec<Voucher>, StorageError> {
+        mut items: Vec<StatementVoucher>,
+        choice: &DuplicateChoice,
+    ) -> Result<StatementOutcome, StorageError> {
         let tx = begin_immediate(&self.conn)?;
+        let mut row_items = Vec::with_capacity(items.len());
+        let mut rows = Vec::with_capacity(items.len());
+        for (i, row) in items.iter().enumerate() {
+            if let Some(row) = &row.bank_row {
+                row_items.push(i);
+                rows.push(row.clone());
+            }
+        }
+        let mut duplicates = self.possible_duplicates(&rows)?;
+        for d in &mut duplicates {
+            d.index = row_items[d.index];
+        }
+        let marked: std::collections::HashSet<usize> = duplicates.iter().map(|d| d.index).collect();
+        if choice.seen.iter().any(|s| !marked.contains(&s.index)) {
+            return Ok(StatementOutcome::DuplicatesGone);
+        }
+        let is_approved = match choice.action {
+            DuplicateAction::Ask => duplicates.is_empty(),
+            DuplicateAction::Skip | DuplicateAction::Book => choice.seen == duplicates,
+        };
+        if !is_approved {
+            return Ok(StatementOutcome::PossibleDuplicates(duplicates));
+        }
+
+        let mut positions: Vec<usize> = (0..items.len()).collect();
+        let mut skipped = Vec::new();
+        if choice.action == DuplicateAction::Skip {
+            positions.retain(|i| !marked.contains(i));
+            let mut i = 0;
+            items.retain(|_| {
+                i += 1;
+                !marked.contains(&(i - 1))
+            });
+            skipped = duplicates;
+        }
+
         self.check_payroll_matches(&items)?;
         let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
             items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
         let mut committed = Vec::with_capacity(drafts.len());
-        for (draft, invoice_id) in self
-            .validate_vouchers_batch(drafts)?
-            .into_iter()
-            .zip(invoice_ids)
-        {
+        let validated = self.validate_vouchers_batch(drafts).map_err(|e| match e {
+            // Name the item by its place in the whole statement.
+            StorageError::BatchVoucherValidation {
+                index,
+                label,
+                source,
+            } => StorageError::BatchVoucherValidation {
+                index: positions[index - 1] + 1,
+                label,
+                source,
+            },
+            e => e,
+        })?;
+        for (draft, invoice_id) in validated.into_iter().zip(invoice_ids) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
             if let Some(id) = invoice_id {
                 let updated = tx.execute(
@@ -1825,7 +1857,40 @@ impl LedgerStore {
             committed.push(voucher);
         }
         tx.commit()?;
-        Ok(committed)
+        Ok(StatementOutcome::Committed {
+            vouchers: committed,
+            skipped,
+        })
+    }
+
+    /// The bank transactions in `rows` that a committed voucher of any fiscal year may already
+    /// have booked. Vouchers cancelled by a full reversal don't count.
+    pub fn possible_duplicates(
+        &self,
+        rows: &[StatementRow],
+    ) -> Result<Vec<PossibleDuplicate>, StorageError> {
+        let mut wanted: HashMap<&str, std::collections::HashSet<(NaiveDate, Decimal)>> =
+            HashMap::new();
+        for r in rows {
+            wanted
+                .entry(&r.bank_account)
+                .or_default()
+                .insert((r.date, r.amount));
+        }
+        let mut booked = Vec::new();
+        for (account, wanted) in wanted {
+            booked.extend(booked_transactions(&self.conn, account, &wanted)?);
+        }
+        if !booked.is_empty() {
+            let cancelled = cancelled_vouchers(&self.conn)?;
+            booked.retain(|b| !cancelled.contains(&b.voucher_id));
+            let invoiced = invoice_reference_keys(&self.conn)?;
+            for b in &mut booked {
+                let keys = canonical_reference_keys(b.reference.as_deref().unwrap_or_default());
+                b.is_payment_reference_known = keys.iter().any(|k| invoiced.contains(k));
+            }
+        }
+        Ok(find_possible_duplicates(rows, &booked))
     }
 
     /// Check that booking `items` settles the payroll vouchers they were matched to. The payments
@@ -1919,18 +1984,7 @@ impl LedgerStore {
             if !series_set.contains(&v.series_code) {
                 return Err(wrap(StorageError::UnknownSeries(v.series_code)));
             }
-            if let Some(ref orig_id) = v.corrects_voucher_id {
-                let orig_exists: bool = self.conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-                    [orig_id],
-                    |r| r.get(0),
-                )?;
-                if !orig_exists {
-                    return Err(wrap(StorageError::NotFound(format!(
-                        "corrects_voucher_id '{orig_id}'"
-                    ))));
-                }
-            }
+            check_correction(&self.conn, &v).map_err(wrap)?;
             validated.push(v);
         }
         Ok(validated)
@@ -1960,7 +2014,11 @@ impl LedgerStore {
         Ok((voucher, metas))
     }
 
-    /// Create and commit an explicit reversing/correcting voucher (*korjaustosite*) referencing `voucher_id`.
+    /// Build and commit an explicit reversing *korjaustosite* for `voucher_id` on `reversal_date`.
+    ///
+    /// The correcting voucher goes to the open fiscal year that contains the date, and gets the
+    /// next number there. That need not be the original's fiscal year, which may be locked.
+    /// Refused if the voucher has already been reversed or is dated after `reversal_date`.
     pub fn reverse_voucher(
         &mut self,
         voucher_id: &str,
@@ -1971,8 +2029,75 @@ impl LedgerStore {
         let original = self.get_voucher(voucher_id)?;
         let default_series = self.default_series("KO")?;
         let series = series_code.unwrap_or(&default_series);
-        let draft = original.build_reversal_draft(reversal_date, series, custom_description);
+        let mut draft = original.build_reversal_draft(reversal_date, series, custom_description);
+        let year = open_year_for_reversal(
+            &self.years_with_vat_periods()?,
+            &original.fiscal_year_id,
+            reversal_date,
+        );
+        draft.fiscal_year_id = match year {
+            Ok(id) => id,
+            Err(locked) => {
+                // No other date helps a voucher that is already reversed, so say that instead.
+                check_correction(&self.conn, &draft)?;
+                return Err(locked);
+            }
+        };
         self.commit_voucher(draft)
+    }
+
+    /// The date to suggest for reversing `voucher_id`: its own date if that is open, otherwise the
+    /// first later date in an open fiscal year and outside its locked VAT periods.
+    ///
+    /// Fails if the voucher has already been reversed.
+    pub fn suggest_reversal_date(
+        &self,
+        voucher_id: &str,
+    ) -> Result<ReversalDateSuggestion, StorageError> {
+        let original = self.get_voucher(voucher_id)?;
+        let own_date = original.entry_date;
+        check_correction(
+            &self.conn,
+            &original.build_reversal_draft(own_date, "KO", None),
+        )?;
+        let years = self.years_with_vat_periods()?;
+        let year_id = &original.fiscal_year_id;
+        let Err(reason) = open_year_for_reversal(&years, year_id, own_date) else {
+            return Ok(ReversalDateSuggestion {
+                date: Some(own_date),
+                reason: None,
+            });
+        };
+        // A date can become open only where a fiscal year starts, a locked VAT period has ended or,
+        // when fiscal years overlap, the original's own year has ended.
+        let mut candidates: Vec<NaiveDate> = years
+            .iter()
+            .flat_map(|(fy, periods)| {
+                periods
+                    .iter()
+                    .filter_map(|p| p.end_date.succ_opt())
+                    .chain([fy.start_date])
+                    .chain(fy.end_date.succ_opt())
+            })
+            .filter(|d| *d > own_date)
+            .collect();
+        candidates.sort_unstable();
+        Ok(ReversalDateSuggestion {
+            date: candidates
+                .into_iter()
+                .find(|d| open_year_for_reversal(&years, year_id, *d).is_ok()),
+            reason: Some(reason.to_string()),
+        })
+    }
+
+    fn years_with_vat_periods(&self) -> Result<Vec<(FiscalYear, Vec<PeriodLock>)>, StorageError> {
+        self.list_fiscal_years()?
+            .into_iter()
+            .map(|fy| {
+                let periods = self.list_vat_periods(&fy.id)?;
+                Ok((fy, periods))
+            })
+            .collect()
     }
 
     /// Fetch a single committed voucher with all lines.
@@ -2328,12 +2453,24 @@ impl LedgerStore {
         &mut self,
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
+        self.create_staged_voucher_with_receipts(input, &[])
+    }
+
+    /// Like [`Self::create_staged_voucher`], with receipts: all or nothing.
+    pub fn create_staged_voucher_with_receipts(
+        &mut self,
+        input: StagedVoucherInput,
+        receipts: &[(String, ReceiptMimeType, Vec<u8>)],
+    ) -> Result<StagedVoucher, StorageError> {
         let normalized = normalize_staged_input(self, input)?;
         ensure_source_not_reserved(normalized.source.as_deref())?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
+        for (filename, mime, bytes) in receipts {
+            insert_staged_receipt_in_tx(&tx, &draft.id, filename, *mime, bytes)?;
+        }
         tx.commit()?;
         Ok(draft)
     }
@@ -2401,7 +2538,9 @@ impl LedgerStore {
                 return Err(StorageError::CaptureDraftWithoutLines(draft.id.clone()));
             }
         }
-        self.validate_voucher_draft_internal(&draft.to_voucher_draft())
+        let validated = self.validate_voucher_draft_internal(&draft.to_voucher_draft())?;
+        self.check_difference_draft(draft)?;
+        Ok(validated)
     }
 
     /// Update an existing pending staging voucher draft (metadata and posting lines).
@@ -2421,21 +2560,34 @@ impl LedgerStore {
         input: StagedVoucherInput,
         opened_version: Option<DateTime<Utc>>,
     ) -> Result<StagedVoucher, StorageError> {
+        self.update_staged_voucher_with_receipts(id, input, opened_version, &[])
+    }
+
+    /// Like [`Self::update_staged_voucher_if_unchanged`], but also attaches receipts. All in one
+    /// transaction, so that the returned version has no changes by anyone else.
+    pub fn update_staged_voucher_with_receipts(
+        &mut self,
+        id: &str,
+        input: StagedVoucherInput,
+        opened_version: Option<DateTime<Utc>>,
+        receipts: &[(String, ReceiptMimeType, Vec<u8>)],
+    ) -> Result<StagedVoucher, StorageError> {
         let existing = self.get_staged_voucher(id)?;
         if existing.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
         let mut normalized = normalize_staged_input(self, input)?;
-        if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE) {
+        if existing.source.as_deref().is_some_and(is_reserved_source) {
             // A repeated import is looked for in the year the draft was imported into.
-            if normalized.fiscal_year_id != existing.fiscal_year_id {
+            if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE)
+                && normalized.fiscal_year_id != existing.fiscal_year_id
+            {
                 return Err(StorageError::ImportedDraftYear(id.to_string()));
             }
             normalized.source = existing.source;
         } else {
             ensure_source_not_reserved(normalized.source.as_deref())?;
         }
-        let now = Utc::now();
 
         let tx = self
             .conn
@@ -2449,11 +2601,11 @@ impl LedgerStore {
         if current_status != "pending" {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
-        if let Some(opened) = opened_version {
-            if parse_dt(&updated_at)? != opened {
-                return Err(StorageError::StagedVoucherChanged(id.to_string()));
-            }
+        let current_version = parse_dt(&updated_at)?;
+        if opened_version.is_some_and(|opened| opened != current_version) {
+            return Err(StorageError::StagedVoucherChanged(id.to_string()));
         }
+        let now = next_draft_version(current_version);
 
         tx.execute(
             "UPDATE staged_vouchers
@@ -2486,6 +2638,9 @@ impl LedgerStore {
             [id],
         )?;
         let lines = insert_staged_lines_in_tx(&tx, id, normalized.lines)?;
+        for (filename, mime, bytes) in receipts {
+            insert_staged_receipt_in_tx(&tx, id, filename, *mime, bytes)?;
+        }
         tx.commit()?;
 
         Ok(StagedVoucher {
@@ -2508,17 +2663,23 @@ impl LedgerStore {
 
     /// Delete a pending staging voucher draft along with its staged lines and staged receipts.
     pub fn delete_staged_voucher(&mut self, id: &str) -> Result<(), StorageError> {
-        let existing = self.get_staged_voucher(id)?;
-        if existing.status == StagedVoucherStatus::Committed {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
-        }
-        let deleted = self.conn.execute(
+        self.delete_staged_voucher_if_unchanged(id, None)
+    }
+
+    /// Like [`Self::delete_staged_voucher`], but refused if the draft's `updated_at` is no longer
+    /// `seen_version`.
+    pub fn delete_staged_voucher_if_unchanged(
+        &mut self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        self.check_draft_version(id, seen_version)?;
+        tx.execute(
             "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
             [id],
         )?;
-        if deleted == 0 {
-            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
-        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2754,36 +2915,24 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<StagedReceiptMeta, StorageError> {
+        self.attach_staged_receipt_versioned(staged_voucher_id, filename, mime_type, bytes)
+            .map(|(meta, _)| meta)
+    }
+
+    /// Like [`Self::attach_staged_receipt`], but also tells how the draft's version changed.
+    pub fn attach_staged_receipt_versioned(
+        &mut self,
+        staged_voucher_id: &str,
+        filename: &str,
+        mime_type: ReceiptMimeType,
+        bytes: &[u8],
+    ) -> Result<(StagedReceiptMeta, DraftVersionChange), StorageError> {
         mime_type.validate_content(filename, bytes)?;
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        let status: Option<String> = tx
-            .query_row(
-                "SELECT status FROM staged_vouchers WHERE id = ?1",
-                [staged_voucher_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match status.as_deref() {
-            None => {
-                return Err(StorageError::NotFound(format!(
-                    "staged voucher '{staged_voucher_id}'"
-                )));
-            }
-            Some("pending") => {}
-            Some(_) => {
-                return Err(StorageError::StagedVoucherAlreadyCommitted(
-                    staged_voucher_id.to_string(),
-                ));
-            }
-        }
-
+        let tx = begin_immediate(&self.conn)?;
+        let version = change_draft_version(&tx, staged_voucher_id)?;
         let meta = insert_staged_receipt_in_tx(&tx, staged_voucher_id, filename, mime_type, bytes)?;
         tx.commit()?;
-        Ok(meta)
+        Ok((meta, version))
     }
 
     /// List receipts attached to a specific staging voucher draft.
@@ -2942,42 +3091,140 @@ impl LedgerStore {
         })
     }
 
-    /// Delete a staged receipt from a pending staging voucher draft.
-    pub fn delete_staged_receipt(&mut self, staged_receipt_id: &str) -> Result<(), StorageError> {
-        let draft_info: Option<(String, String)> = self
-            .conn
+    /// Delete a staged receipt from a pending staging voucher draft. Tells how the draft's version
+    /// changed.
+    pub fn delete_staged_receipt(
+        &mut self,
+        staged_receipt_id: &str,
+    ) -> Result<DraftVersionChange, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let draft_id: String = tx
             .query_row(
-                "SELECT s.id, s.status
-                 FROM staged_voucher_receipts r
-                 INNER JOIN staged_vouchers s ON s.id = r.staged_voucher_id
-                 WHERE r.id = ?1",
+                "SELECT staged_voucher_id FROM staged_voucher_receipts WHERE id = ?1",
                 [staged_receipt_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
-            .optional()?;
-
-        let Some((draft_id, status)) = draft_info else {
-            return Err(StorageError::NotFound(format!(
-                "staged receipt '{staged_receipt_id}'"
-            )));
-        };
-        if status != "pending" {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(draft_id));
-        }
-
-        self.conn.execute(
+            .optional()?
+            .ok_or_else(|| {
+                StorageError::NotFound(format!("staged receipt '{staged_receipt_id}'"))
+            })?;
+        let version = change_draft_version(&tx, &draft_id)?;
+        tx.execute(
             "DELETE FROM staged_voucher_receipts WHERE id = ?1",
             [staged_receipt_id],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(version)
     }
 
     /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
     /// into an immutable committed voucher (*tosite*) in the statutory ledger.
     pub fn commit_staged_voucher(&mut self, id: &str) -> Result<Voucher, StorageError> {
+        self.commit_staged_voucher_if_unchanged(id, None)
+    }
+
+    /// Like [`Self::commit_staged_voucher`], but refused if the draft's `updated_at` is no longer
+    /// `seen_version`, so that a draft someone else changed is not booked unseen.
+    pub fn commit_staged_voucher_if_unchanged(
+        &mut self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<Voucher, StorageError> {
         // Take the write lock before reading: a draft corrected by another process between the
         // read and the lock would otherwise be booked, permanently, as it was before.
         let tx = begin_immediate(&self.conn)?;
+        self.check_draft_version(id, seen_version)?;
+        let voucher = self.commit_staged_voucher_in_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(voucher)
+    }
+
+    /// Call this inside the write transaction.
+    fn check_draft_version(
+        &self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
+        let draft = self.get_staged_voucher(id)?;
+        if draft.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+        if seen_version.is_some_and(|seen| seen != draft.updated_at) {
+            return Err(StorageError::StagedVoucherChanged(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Commit every pending draft of a fiscal year in one transaction: if one is refused, none is
+    /// committed. Phone receipts without posting lines are left as drafts.
+    pub fn commit_pending_staged_vouchers(
+        &mut self,
+        fiscal_year_id: &str,
+    ) -> Result<CommittedDrafts, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let mut result = CommittedDrafts::default();
+        let pending =
+            self.list_staged_vouchers(Some(fiscal_year_id), Some(StagedVoucherStatus::Pending))?;
+        for (idx, draft) in pending.into_iter().enumerate() {
+            match self.commit_staged_voucher_in_tx(&tx, &draft.id) {
+                Ok(voucher) => result.committed.push((draft.id, voucher)),
+                // Checked before anything is written.
+                Err(StorageError::CaptureDraftWithoutLines(id)) => result.skipped.push(id),
+                Err(err) => {
+                    // Undo the batch first: the error must not name a voucher that is not booked.
+                    drop(tx);
+                    let source = match err {
+                        StorageError::AlreadyReversed { .. } => {
+                            self.reversal_conflict(&draft, &result.committed)?
+                        }
+                        other => other,
+                    };
+                    return Err(StorageError::BatchVoucherValidation {
+                        index: idx + 1,
+                        label: draft_label(&draft),
+                        source: Box::new(source),
+                    });
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Why `draft`, a full reversal, was refused in a batch that has been rolled back: its voucher
+    /// had been reversed before, or `undone`, the vouchers of the batch, had another reversal of it.
+    fn reversal_conflict(
+        &self,
+        draft: &StagedVoucher,
+        undone: &[(String, Voucher)],
+    ) -> Result<StorageError, StorageError> {
+        if let Err(booked) = check_correction(&self.conn, &draft.to_voucher_draft()) {
+            return Ok(booked);
+        }
+        let original_id = draft.corrects_voucher_id.as_deref().unwrap_or_default();
+        let original = self.get_voucher(original_id)?;
+        let other = undone.iter().find(|(_, v)| {
+            v.corrects_voucher_id.as_deref() == Some(original_id) && is_full_reversal(v, &original)
+        });
+        Ok(match other {
+            Some((id, _)) => StorageError::DraftsReverseSameVoucher {
+                voucher: voucher_label(
+                    &original.series_code,
+                    original.voucher_number as i64,
+                    original.entry_date,
+                ),
+                other_draft: draft_label(&self.get_staged_voucher(id)?),
+            },
+            // Only if another program changed the ledger just now.
+            None => StorageError::StagedVoucherChanged(draft.id.clone()),
+        })
+    }
+
+    fn commit_staged_voucher_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+    ) -> Result<Voucher, StorageError> {
         let staged = self.get_staged_voucher(id)?;
         if staged.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
@@ -2993,11 +3240,11 @@ impl LedgerStore {
             staged_receipts.push((full.meta.filename, mime, full.content));
         }
 
-        let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
+        let voucher = commit_validated_voucher_in_tx(tx, validated)?;
 
         let mut first_receipt_id: Option<String> = None;
         for (filename, mime, bytes) in &staged_receipts {
-            let meta = store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+            let meta = store_and_attach_receipt_in_tx(tx, &voucher.id, filename, *mime, bytes)?;
             if first_receipt_id.is_none() {
                 first_receipt_id = Some(meta.id);
             }
@@ -3029,7 +3276,6 @@ impl LedgerStore {
             )?;
         }
 
-        tx.commit()?;
         Ok(voucher)
     }
 
@@ -4562,19 +4808,22 @@ impl LedgerStore {
             .map(|a| (a.code.as_str(), a.account_type))
             .collect();
         // The credits behind an opening balance are already in the earlier year, so the opening
-        // voucher and any full reversal of it are left out.
+        // voucher, later changes carried to it and any full reversal of them are left out.
+        let corrections = self.difference_vouchers()?;
         let mut carried_forward: HashMap<String, Voucher> = HashMap::new();
         for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
             let mut in_year = self.list_vouchers(&fy.id, None, None)?;
             // A correction is always committed after the voucher it corrects.
             in_year.sort_by_key(|v| (v.committed_at, v.voucher_number));
             for v in in_year {
-                let reverses_carried = v
+                let adjusts_carried = v
                     .corrects_voucher_id
                     .as_ref()
                     .and_then(|id| carried_forward.get(id))
-                    .is_some_and(|original| is_full_reversal(&v, original));
-                if reverses_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
+                    .is_some_and(|original| {
+                        is_full_reversal(&v, original) || corrections.contains(&v.id)
+                    });
+                if adjusts_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
                     carried_forward.insert(v.id.clone(), v);
                 } else {
                     vouchers.push(v);
@@ -4775,7 +5024,7 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
+pub(crate) fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
     Decimal::from_str(raw).map_err(|e| {
         StorageError::CorruptedData(format!("invalid decimal in {label} '{raw}': {e}"))
     })
@@ -4934,6 +5183,308 @@ fn ensure_series_allowed(requested: &str, required: &str) -> Result<(), StorageE
     }
 }
 
+/// The id of the open fiscal year where a reversal dated `date` can be booked, or why there is none.
+///
+/// Old ledgers may have overlapping fiscal years. On a date in the original's own year only that year
+/// counts, so that a lock on it can't be passed by booking the same date in another year.
+fn open_year_for_reversal(
+    years: &[(FiscalYear, Vec<PeriodLock>)],
+    original_year_id: &str,
+    date: NaiveDate,
+) -> Result<String, StorageError> {
+    let mut containing: Vec<_> = years
+        .iter()
+        .filter(|(fy, _)| fy.start_date <= date && date <= fy.end_date)
+        .collect();
+    if let Some(own) = containing
+        .iter()
+        .position(|(fy, _)| fy.id == original_year_id)
+    {
+        containing = vec![containing[own]];
+    }
+    let mut refusal = None;
+    for (fy, periods) in containing {
+        let locked_vat = periods.iter().find(|p| {
+            p.status == PeriodStatus::Locked && p.start_date <= date && date <= p.end_date
+        });
+        let reason = if fy.status != PeriodStatus::Open {
+            StorageError::ReversalInLockedFiscalYear {
+                date,
+                fiscal_year: fy.name.clone(),
+            }
+        } else if let Some(p) = locked_vat {
+            StorageError::ReversalInLockedVatPeriod {
+                date,
+                start: p.start_date,
+                end: p.end_date,
+            }
+        } else {
+            return Ok(fy.id.clone());
+        };
+        refusal.get_or_insert(reason);
+    }
+    Err(refusal.unwrap_or(StorageError::ReversalOutsideFiscalYears(date)))
+}
+
+/// Check the voucher that `v` corrects, if any: it must exist, and a full reversal of it must be the
+/// first one and not dated before it.
+///
+/// Only vouchers that cancel the whole original count, see [`lines_reverse`]. Any other correction,
+/// such as one that moves part of the amount to another account, may refer to the same voucher many
+/// times. A reversal counts even after it has itself been reversed: the way to cancel the original
+/// again is to reverse that second reversal, so each voucher is reversed at most once and the chain
+/// can't cancel an amount twice.
+fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageError> {
+    let Some(orig_id) = &v.corrects_voucher_id else {
+        return Ok(());
+    };
+    let original: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+            [orig_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((series, number, entry_date)) = original else {
+        return Err(StorageError::NotFound(format!(
+            "corrects_voucher_id '{orig_id}'"
+        )));
+    };
+
+    let original_lines = posting_lines(conn, orig_id)?;
+    let draft_lines = v
+        .lines
+        .iter()
+        .map(|l| (l.account_code.as_str(), l.side, l.amount));
+    if !lines_reverse(draft_lines, borrow_lines(&original_lines)) {
+        return Ok(());
+    }
+
+    let voucher_date = parse_date(&entry_date)?;
+    if v.entry_date < voucher_date {
+        return Err(StorageError::ReversalBeforeOriginal {
+            voucher: format!("{series}-{number:04}"),
+            voucher_date,
+            reversal_date: v.entry_date,
+        });
+    }
+
+    let mut reversals = find_reversals(conn, orig_id, &original_lines)?;
+    let Some(first) = reversals.first() else {
+        return Ok(());
+    };
+    let reversed_by = first.label.clone();
+    // Name the last reversal in the chain: the earlier ones can't be reversed again either.
+    // Versions before 0.16.2 could reverse a voucher many times. Then no single voucher is the
+    // right one to correct, so none is named. The same goes for a loop in a damaged file.
+    let mut visited = std::collections::HashSet::from([orig_id.clone()]);
+    let mut last_in_chain = None;
+    while let Some(next) = reversals.pop() {
+        if !reversals.is_empty() || !visited.insert(next.id.clone()) {
+            last_in_chain = None;
+            break;
+        }
+        reversals = find_reversals(conn, &next.id, &next.lines)?;
+        last_in_chain = Some(next.label);
+    }
+    Err(StorageError::AlreadyReversed {
+        voucher: voucher_label(&series, number, voucher_date),
+        reversed_by,
+        last_in_chain,
+    })
+}
+
+fn draft_label(draft: &StagedVoucher) -> String {
+    format!("{}, {} '{}'", draft.id, draft.entry_date, draft.description)
+}
+
+/// Voucher numbers start again every fiscal year, so the date tells which voucher is meant.
+fn voucher_label(series: &str, number: i64, date: NaiveDate) -> String {
+    format!("{series}-{number:04} ({})", date.format("%-d.%-m.%Y"))
+}
+
+struct Reversal {
+    id: String,
+    label: String,
+    lines: Vec<PostingLine>,
+}
+
+/// The committed full reversals of the voucher `voucher_id`, whose lines are `lines`, oldest first.
+fn find_reversals(
+    conn: &Connection,
+    voucher_id: &str,
+    lines: &[PostingLine],
+) -> Result<Vec<Reversal>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, series_code, voucher_number, entry_date FROM vouchers
+         WHERE corrects_voucher_id = ?1 ORDER BY rowid",
+    )?;
+    let mut rows = stmt.query([voucher_id])?;
+    let mut found = Vec::new();
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        let correction = posting_lines(conn, &id)?;
+        if lines_reverse(borrow_lines(&correction), borrow_lines(lines)) {
+            let (series, date): (String, String) = (r.get(1)?, r.get(3)?);
+            found.push(Reversal {
+                id,
+                label: voucher_label(&series, r.get(2)?, parse_date(&date)?),
+                lines: correction,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// What the committed vouchers change on `account`, for the dates and amounts in `wanted`.
+fn booked_transactions(
+    conn: &Connection,
+    account: &str,
+    wanted: &std::collections::HashSet<(NaiveDate, Decimal)>,
+) -> Result<Vec<BookedTransaction>, StorageError> {
+    let dates: std::collections::HashSet<NaiveDate> = wanted.iter().map(|(d, _)| *d).collect();
+    let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT v.rowid, v.id, v.series_code, v.voucher_number, v.entry_date, v.reference,
+                v.description, l.side, l.amount
+         FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id
+         WHERE l.account_code = ?1 AND v.entry_date BETWEEN ?2 AND ?3",
+    )?;
+    let mut found = stmt.query(params![
+        account,
+        first.format("%Y-%m-%d").to_string(),
+        last.format("%Y-%m-%d").to_string()
+    ])?;
+    // By rowid, so in the order they were booked.
+    let mut by_voucher: BTreeMap<i64, BookedTransaction> = BTreeMap::new();
+    while let Some(r) = found.next()? {
+        let date = parse_date(&r.get::<_, String>(4)?)?;
+        if !dates.contains(&date) {
+            continue;
+        }
+        let side: String = r.get(7)?;
+        let amount = parse_dec_col(&r.get::<_, String>(8)?, "voucher_lines.amount")?;
+        let signed = match Side::parse(&side) {
+            Some(Side::Debit) => amount,
+            Some(Side::Credit) => -amount,
+            None => {
+                return Err(StorageError::CorruptedData(format!(
+                    "invalid line side: {side}"
+                )))
+            }
+        };
+        let id: String = r.get(1)?;
+        let entry = match by_voucher.entry(r.get(0)?) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let series: String = r.get(2)?;
+                e.insert(BookedTransaction {
+                    voucher: voucher_label(&series, r.get(3)?, date),
+                    voucher_id: id,
+                    bank_account: account.to_string(),
+                    date,
+                    amount: Decimal::ZERO,
+                    reference: r.get(5)?,
+                    is_payment_reference_known: false,
+                    description: r.get(6)?,
+                })
+            }
+        };
+        entry.amount = entry.amount.checked_add(signed).ok_or_else(|| {
+            StorageError::CorruptedData(format!(
+                "amounts of voucher {} are too large",
+                entry.voucher
+            ))
+        })?;
+    }
+    Ok(by_voucher
+        .into_values()
+        .filter(|b| wanted.contains(&(b.date, b.amount)))
+        .collect())
+}
+
+/// The payment references of all invoices, as [`canonical_reference_keys`].
+fn invoice_reference_keys(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<String>, StorageError> {
+    let mut keys = std::collections::HashSet::new();
+    let has_invoices: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'invoices')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_invoices {
+        let mut stmt = conn.prepare("SELECT reference_number FROM invoices")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            keys.extend(canonical_reference_keys(&r.get::<_, String>(0)?));
+        }
+    }
+    Ok(keys)
+}
+
+/// Ids of the committed vouchers that a full reversal cancels, and of those reversals. Reversing a
+/// reversal brings the original back.
+pub(crate) fn cancelled_vouchers(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, corrects_voucher_id FROM vouchers
+         WHERE corrects_voucher_id IS NOT NULL ORDER BY rowid DESC",
+    )?;
+    let corrections = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    let mut cancelled = std::collections::HashSet::new();
+    // Newest first, like the payroll payments
+    for (id, original) in corrections {
+        if id == original || cancelled.contains(&id) || cancelled.contains(&original) {
+            continue;
+        }
+        let lines = posting_lines(conn, &original)?;
+        if lines_reverse(
+            borrow_lines(&posting_lines(conn, &id)?),
+            borrow_lines(&lines),
+        ) {
+            cancelled.insert(id);
+            cancelled.insert(original);
+        }
+    }
+    Ok(cancelled)
+}
+
+type PostingLine = (String, Side, Decimal);
+
+fn borrow_lines(lines: &[PostingLine]) -> impl Iterator<Item = (&str, Side, Decimal)> {
+    lines.iter().map(|(a, s, amount)| (a.as_str(), *s, *amount))
+}
+
+/// Account, side and amount of each line of a committed voucher.
+fn posting_lines(conn: &Connection, voucher_id: &str) -> Result<Vec<PostingLine>, StorageError> {
+    let mut stmt =
+        conn.prepare("SELECT account_code, side, amount FROM voucher_lines WHERE voucher_id = ?1")?;
+    let rows = stmt.query_map([voucher_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (account, side, amount) = row?;
+        let side = Side::parse(&side)
+            .ok_or_else(|| StorageError::CorruptedData(format!("invalid line side: {side}")))?;
+        Ok((
+            account,
+            side,
+            parse_dec_col(&amount, "voucher_lines.amount")?,
+        ))
+    })
+    .collect()
+}
+
 fn commit_validated_voucher_in_tx(
     tx: &Transaction<'_>,
     v: VoucherDraft,
@@ -4964,18 +5515,7 @@ fn commit_validated_voucher_in_tx(
         return Err(StorageError::UnknownSeries(v.series_code));
     }
 
-    if let Some(ref orig_id) = v.corrects_voucher_id {
-        let orig_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-            [orig_id],
-            |r| r.get(0),
-        )?;
-        if !orig_exists {
-            return Err(StorageError::NotFound(format!(
-                "corrects_voucher_id '{orig_id}'"
-            )));
-        }
-    }
+    check_correction(tx, &v)?;
 
     // Gapless monotonic voucher number per (fiscal_year_id, series_code)
     let next_number: i64 = tx.query_row(
@@ -5233,16 +5773,19 @@ fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Sources that kirja recognizes its own drafts by, so nobody can set or remove them.
+fn is_reserved_source(source: &str) -> bool {
+    [TAPPIO_DRAFT_SOURCE, DIFFERENCE_SOURCE].contains(&source)
+}
+
 fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> {
     match source {
-        Some(TAPPIO_DRAFT_SOURCE) => Err(StorageError::ReservedDraftSource(
-            TAPPIO_DRAFT_SOURCE.into(),
-        )),
+        Some(s) if is_reserved_source(s) => Err(StorageError::ReservedDraftSource(s.into())),
         _ => Ok(()),
     }
 }
 
-fn normalize_staged_input(
+pub(crate) fn normalize_staged_input(
     store: &LedgerStore,
     mut input: StagedVoucherInput,
 ) -> Result<StagedVoucherInput, StorageError> {
@@ -5329,7 +5872,7 @@ fn normalize_staged_input(
 /// Take the write lock while `&self` readers stay usable. Rolls back when dropped.
 ///
 /// "Unchecked" means that nesting is an SQLite error instead of a compile error.
-fn begin_immediate(conn: &Connection) -> Result<Transaction<'_>, StorageError> {
+pub(crate) fn begin_immediate(conn: &Connection) -> Result<Transaction<'_>, StorageError> {
     Ok(Transaction::new_unchecked(
         conn,
         TransactionBehavior::Immediate,
@@ -5347,7 +5890,7 @@ fn find_capture_draft(conn: &Connection, capture_id: &str) -> Result<Option<Stri
 }
 
 /// Insert a pending draft whose input went through [`normalize_staged_input`].
-fn insert_staged_voucher_in_tx(
+pub(crate) fn insert_staged_voucher_in_tx(
     tx: &Transaction<'_>,
     normalized: StagedVoucherInput,
 ) -> Result<StagedVoucher, StorageError> {
@@ -5389,6 +5932,40 @@ fn insert_staged_voucher_in_tx(
         updated_at: now,
         lines,
     })
+}
+
+/// The `updated_at` of a draft whose current one is `current`. Always later, so that no two versions
+/// of a draft have the same one, even if they are made within the resolution of the clock or the
+/// clock is set back.
+fn next_draft_version(current: DateTime<Utc>) -> DateTime<Utc> {
+    Utc::now().max(current + chrono::TimeDelta::microseconds(1))
+}
+
+/// Give a pending draft a new version, because its receipts change in `tx`.
+fn change_draft_version(
+    tx: &Transaction<'_>,
+    draft_id: &str,
+) -> Result<DraftVersionChange, StorageError> {
+    let (status, updated_at): (String, String) = tx
+        .query_row(
+            "SELECT status, updated_at FROM staged_vouchers WHERE id = ?1",
+            [draft_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(format!("staged voucher '{draft_id}'")))?;
+    if status != "pending" {
+        return Err(StorageError::StagedVoucherAlreadyCommitted(
+            draft_id.to_string(),
+        ));
+    }
+    let before = parse_dt(&updated_at)?;
+    let after = next_draft_version(before);
+    tx.execute(
+        "UPDATE staged_vouchers SET updated_at = ?1 WHERE id = ?2",
+        params![after.to_rfc3339(), draft_id],
+    )?;
+    Ok(DraftVersionChange { before, after })
 }
 
 fn insert_staged_receipt_in_tx(
@@ -5504,6 +6081,52 @@ pub struct StatementVoucher {
     pub invoice_id: Option<String>,
     /// Open payroll liabilities that `draft` debits.
     pub payroll: Option<PayrollPaymentMatch>,
+    /// The bank transaction to look for among the committed vouchers.
+    pub bank_row: Option<StatementRow>,
+}
+
+/// What to do with statement transactions that may already have been booked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateAction {
+    /// The user has not decided yet: book nothing if there are any.
+    Ask,
+    /// Leave them out and book the rest.
+    Skip,
+    /// Book them too.
+    Book,
+}
+
+/// How a draft's version, its `updated_at`, changed. Whoever had `before` open has seen everything
+/// that `after` has, apart from this change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DraftVersionChange {
+    pub before: DateTime<Utc>,
+    pub after: DateTime<Utc>,
+}
+
+/// The user's decision on transactions that may already have been booked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateChoice {
+    pub action: DuplicateAction,
+    /// The ones the vouchers were made with and the user was shown, in the preview or in the
+    /// question. The choice does not hold for any others.
+    pub seen: Vec<PossibleDuplicate>,
+}
+
+/// What [`LedgerStore::commit_statement_vouchers`] did.
+#[derive(Debug)]
+pub enum StatementOutcome {
+    Committed {
+        vouchers: Vec<Voucher>,
+        /// Transactions left out, because they may already have been booked.
+        skipped: Vec<PossibleDuplicate>,
+    },
+    /// Nothing was booked: the user must first decide what to do with these.
+    PossibleDuplicates(Vec<PossibleDuplicate>),
+    /// Nothing was booked: a transaction the user saw marked no longer looks booked, so the
+    /// statement must be matched again.
+    DuplicatesGone,
 }
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older
@@ -5518,7 +6141,7 @@ fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, Accoun
     // An overpaid liability is a debit in the opening voucher, so known openings are also
     // recognized by what kirja and the Tappio import write. A payment only credits
     // assets, whatever its description says.
-    let is_known = v.description.starts_with("Tilinavaus (loppusaldot")
+    let is_known = v.description.starts_with(OPENING_DESCRIPTION)
         || v.description.starts_with("Tilikauden avaus (")
         || matches!(v.reference.as_deref(), Some("TLK-AVAUS" | "TLK-0"));
     let has_asset = |side: Side| {

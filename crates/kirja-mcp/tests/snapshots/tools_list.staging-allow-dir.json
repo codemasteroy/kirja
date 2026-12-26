@@ -440,7 +440,7 @@
       "name": "inspect_csv_statement"
     },
     {
-      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run).",
+      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -532,7 +532,7 @@
       "name": "preview_csv_statement"
     },
     {
-      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run).",
+      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
