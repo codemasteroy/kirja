@@ -1818,6 +1818,8 @@ impl LedgerStore {
     /// Check that the payroll liabilities of `items` are open when their payments are booked in
     /// date order. Other items of the batch can pay the same accounts.
     fn check_payroll_matches(&self, items: &[StatementVoucher]) -> Result<(), StorageError> {
+        // Each recount goes through the whole ledger, and a real statement needs a few at most
+        const MAX_RECOUNTS: usize = 50;
         let matched_accounts: std::collections::HashSet<&str> = items
             .iter()
             .filter_map(|i| i.payroll.as_ref())
@@ -1832,10 +1834,20 @@ impl LedgerStore {
         let mut order: Vec<usize> = (0..items.len()).collect();
         order.sort_by_key(|&i| items[i].draft.entry_date);
         let mut is_stale = false;
+        let mut recounts = 0;
         for i in order {
             let item = &items[i];
             if let Some(m) = &item.payroll {
                 if is_stale {
+                    recounts += 1;
+                    if recounts > MAX_RECOUNTS {
+                        return Err(DomainError::InvalidPayrollMatch(
+                            "tiliotteella on liikaa palkkavelkojen maksuja kerralla kirjattavaksi. \
+                             Yhtään tapahtumaa ei kirjattu. Kirjaa tiliote pienemmissä osissa"
+                                .into(),
+                        )
+                        .into());
+                    }
                     payables = PayrollPayables::new(&vouchers, &accounts);
                     is_stale = false;
                 }

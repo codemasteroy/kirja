@@ -183,6 +183,58 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_that_needs_too_many_payroll_recounts_is_refused() {
+        use kirja_core::PayrollPaymentOutcome::Matched;
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        let (mut store, fy) = test_ledger();
+        let draft = |date: &str, debit: &str, credit: &str, amount: &str| VoucherDraft {
+            fiscal_year_id: fy.clone(),
+            series_code: "MU".into(),
+            entry_date: day(date),
+            description: "x".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit(debit, dec(amount)),
+                VoucherLineDraft::credit(credit, dec(amount)),
+            ],
+        };
+        // The small payments come out of this older debt, so every match stays open
+        store
+            .commit_voucher(draft("2026-01-02", "1910", "2921", "900.00"))
+            .unwrap();
+        for _ in 0..51 {
+            store
+                .commit_voucher(draft("2026-01-15", "5000", "2921", "100.00"))
+                .unwrap();
+        }
+        let batch = |pairs: usize| -> Vec<StatementVoucher> {
+            store
+                .payroll_payables()
+                .unwrap()
+                .match_payments(&vec![outgoing(day("2026-02-12")); pairs])
+                .into_iter()
+                .flat_map(|o| {
+                    let Matched(m) = o else {
+                        panic!("no match");
+                    };
+                    let item = |amount: &str, payroll| StatementVoucher {
+                        draft: draft("2026-02-12", "2921", "1910", amount),
+                        invoice_id: None,
+                        payroll,
+                    };
+                    [item("1.00", None), item("100.00", Some(m))]
+                })
+                .collect()
+        };
+        let (too_many, few) = (batch(51), batch(3));
+        let err = store.commit_statement_vouchers(too_many).unwrap_err();
+        assert!(err.to_string().contains("pienemmissä osissa"), "{err}");
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 52);
+        store.commit_statement_vouchers(few).unwrap();
+    }
+
+    #[test]
     fn opening_vouchers_of_any_wording_are_not_payroll_credits_but_payments_count() {
         use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
         let day = |s: &str| NaiveDate::from_str(s).unwrap();

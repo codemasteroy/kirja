@@ -1931,6 +1931,7 @@ fn import_tlk_file(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn import_camt_file(
     state: State<'_, AppState>,
     xml_path: String,
