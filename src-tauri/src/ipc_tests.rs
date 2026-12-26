@@ -633,6 +633,59 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
 }
 
 #[test]
+fn finvoice_export_says_what_is_missing_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ipc.kirja");
+    let h = Harness::new();
+    let fy = h.create_ledger(&ledger);
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy", "buyer_business_id": "2345678-9",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } }),
+    );
+    let id = &saved["invoice"]["id"];
+    let xml = dir.path().join("lasku.xml");
+    h.approve_write(&xml);
+    let check = json!({ "invoiceId": id });
+    let export = json!({ "invoiceId": id, "outputPath": xml.display().to_string() });
+    let error = h.err("check_invoice_finvoice_cmd", check.clone());
+    assert!(error.contains("Laskutustiedot") && error.contains("Asiakkaat"));
+    assert_eq!(h.err("export_invoice_finvoice_cmd", export.clone()), error);
+    assert!(!xml.exists());
+
+    let mut store = kirja_storage::LedgerStore::open(&ledger).unwrap();
+    store
+        .update_organization(&kirja_core::OrganizationBillingUpdate {
+            street_address: Some("Esimerkkikatu 10".into()),
+            postal_code: Some("00100".into()),
+            iban: Some("FI21 1234 5600 0007 85".into()),
+            einvoice_address: Some("003712345678".into()),
+            einvoice_operator: Some("003721291126".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let customer = json!({
+        "name": "Asiakas Oy", "business_id": "2345678-9",
+        "einvoice_address": "003723456789", "einvoice_operator": "NDEAFIHH"
+    });
+    store
+        .create_contact(&serde_json::from_value(customer).unwrap())
+        .unwrap();
+    h.ok("check_invoice_finvoice_cmd", check);
+    h.ok("export_invoice_finvoice_cmd", export);
+    assert!(std::fs::read_to_string(&xml)
+        .unwrap()
+        .contains("<ToIntermediator>NDEAFIHH</ToIntermediator>"));
+}
+
+#[test]
 fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

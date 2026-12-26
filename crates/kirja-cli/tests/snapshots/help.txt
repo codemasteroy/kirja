@@ -835,15 +835,23 @@ Options:
 ===== kirja invoice finvoice --help =====
 Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
 
+Needs the address, IBAN, e-invoice address and operator of the organization, and the e-invoice address and operator of the saved customer. Nothing is written if any is missing.
+
 Usage: kirja invoice finvoice --id <ID> --output <OUTPUT> <FILE>
 
 Arguments:
-  <FILE>  
+  <FILE>
+          
 
 Options:
-      --id <ID>          
-  -o, --output <OUTPUT>  
-  -h, --help             Print help
+      --id <ID>
+          
+
+  -o, --output <OUTPUT>
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 ===== kirja invoice mark-paid --help =====
 Mark an issued invoice as paid (without creating a payment voucher; see `pay` to also book PA voucher)

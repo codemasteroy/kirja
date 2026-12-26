@@ -268,7 +268,7 @@ All 5 statutory reports compute directly from committed vouchers in `LedgerStore
 - **JSON** (`generate_report_json`) — exact decimal strings for programmatic consumption.
 - **CSV** (`generate_vouchers_csv`) — *Päiväkirja* only, Excel-compatible.
 - **Audit package** (`generate_audit_package_zip`) — `.zip` with the five PDFs, JSON and CSV data, the integrity report, and all receipts with `SHA256SUMS.txt`.
-- **Finvoice 3.0 XML** (`generate_finvoice_xml`) — invoices and credit notes.
+- **Finvoice 3.0 XML** (`generate_finvoice_xml`) — invoices and credit notes. Refused with `FinvoiceMissing` when details that the file needs are missing; e-invoice addresses are never guessed. `tests/finvoice_schema.rs` checks files against the rules of the official schema.
 - **Offline PDF** (`render_*_pdf`) — generates Typst markup and compiles it in-process using embedded `typst` + `typst-pdf` with bundled `typst-assets` fonts (implementing a minimal in-memory `typst::World`).
 
 ---

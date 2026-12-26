@@ -3444,6 +3444,19 @@ fn export_invoice_pdf_cmd(
     })
 }
 
+/// Fails with what the user must add before the invoice can be exported, so that the app can say
+/// it before asking for a file name.
+#[tauri::command]
+fn check_invoice_finvoice_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+) -> Result<(), String> {
+    let (_path, store) = open_active(&state)?;
+    generate_invoice_finvoice_xml(&store, &invoice_id)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn export_invoice_finvoice_cmd(
     state: State<'_, AppState>,
@@ -3648,6 +3661,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         record_invoice_payment_cmd,
         create_credit_note_cmd,
         export_invoice_pdf_cmd,
+        check_invoice_finvoice_cmd,
         export_invoice_finvoice_cmd,
         preview_invoice_payment_codes,
     ]

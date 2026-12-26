@@ -2864,6 +2864,7 @@ dependencies = [
  "kirja-core",
  "kirja-storage",
  "kirja-templates",
+ "quick-xml 0.43.0",
  "rust_decimal",
  "serde",
  "serde_json",

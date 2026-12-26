@@ -20,4 +20,5 @@ typst-assets.workspace = true
 
 [dev-dependencies]
 kirja-templates.workspace = true
+quick-xml.workspace = true
 tempfile.workspace = true

@@ -58,7 +58,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - *Tase* (balance sheet, checked that *Vastaavaa* equals *Vastattavaa*)
   - *ALV-laskelma* (VAT summary for the OmaVero VAT return)
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
-- **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices, saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
+- **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices (exported only when the e-invoice address and operator of both parties have been saved), saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
 - **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line and `Alt+B` to balance the difference.
 - **AI assistants without giving up control:** A local MCP server lets the assistant of your choice (Claude, OpenAI Codex, Gemini CLI, Cursor or a local model in LM Studio) read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
 
@@ -150,6 +150,7 @@ kirja mcp yritys.kirja --print-config
 
 # 9. Invoicing: reference number, virtual barcode, EPC SEPA QR, PDF, Finvoice 3.0 XML and receivables
 kirja org update yritys.kirja --iban "FI21 1234 5600 0007 85" --bic NDEAFIHH --street "Esimerkkikatu 10" --postal-code 00100 --city Helsinki --einvoice-address 003712345678 --einvoice-operator 003721291126
+kirja contact add yritys.kirja --name "Asiakas Oy" --einvoice-address 003723456789 --einvoice-operator 003721291126
 kirja invoice create yritys.kirja --date 2026-02-01 --buyer "Asiakas Oy" --line "Konsultointi|10|h|95.00|ALV255|3000"
 kirja invoice finalize yritys.kirja --id inv-... --booking commit --output lasku-1001.pdf
 kirja invoice finvoice yritys.kirja --id inv-... --output lasku-1001.xml

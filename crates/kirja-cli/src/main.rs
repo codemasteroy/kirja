@@ -26,7 +26,7 @@ use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportError, ReportKind,
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
@@ -976,6 +976,9 @@ enum InvoiceCommands {
         output: PathBuf,
     },
     /// Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
+    ///
+    /// Needs the address, IBAN, e-invoice address and operator of the organization, and the
+    /// e-invoice address and operator of the saved customer. Nothing is written if any is missing.
     Finvoice {
         file: PathBuf,
         #[arg(long)]
@@ -3130,7 +3133,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             InvoiceCommands::Finvoice { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
-                let xml = generate_invoice_finvoice_xml(&store, &id)?;
+                let xml = generate_invoice_finvoice_xml(&store, &id).map_err(finvoice_hint)?;
                 write_export_file(&file, &output, xml.as_bytes(), false)?;
                 println!(
                     "Wrote offline Finvoice 3.0 XML ({} bytes) -> {}",
@@ -3504,6 +3507,21 @@ fn parse_line_spec(
     }
 
     Ok(line)
+}
+
+/// Adds the commands for what is missing to an error that names the views of the desktop app.
+fn finvoice_hint(e: ReportError) -> anyhow::Error {
+    let ReportError::FinvoiceMissing(missing) = &e else {
+        return e.into();
+    };
+    let mut hint = String::new();
+    if !missing.seller.is_empty() {
+        hint += "\nOmat tiedot: kirja org update <FILE> --street, --postal-code, --city, --iban, --bic, --einvoice-address, --einvoice-operator";
+    }
+    if missing.buyer.is_some() {
+        hint += "\nAsiakas: kirja contact update <FILE> --id <ID> (tai contact add) --einvoice-address, --einvoice-operator";
+    }
+    anyhow!("{e}{hint}")
 }
 
 /// What the credit notes of an invoice have credited, what is still open and whether its payment

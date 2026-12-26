@@ -1346,11 +1346,11 @@
       </div>
       <div class="modal-grid-2">
         <label>
-          Verkkolaskuosoite (OVT / IBAN, valinn.)
+          Verkkolaskuosoite (OVT / IBAN, Finvoicea varten)
           <input type="text" id="bill-einvoice-addr" placeholder="003712345678" autocomplete="off" />
         </label>
         <label>
-          Välittäjätunnus (BIC / OVT, valinn.)
+          Välittäjätunnus (BIC / OVT, Finvoicea varten)
           <input type="text" id="bill-einvoice-op" placeholder="003721291126 tai NDEAFIHH" autocomplete="off" />
         </label>
       </div>
@@ -1503,6 +1503,17 @@
         <button type="submit" class="btn btn-secondary" value="" autofocus>Peruuta</button>
         <button type="submit" class="btn btn-secondary" id="duplicates-book" value="book">Kirjaa kaikki silti</button>
         <button type="submit" class="btn btn-primary" id="duplicates-skip" value="skip">Kirjaa vain uudet</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: What to add before an invoice can be exported as Finvoice -->
+  <dialog id="finvoice-missing-dialog" class="modal" aria-labelledby="finvoice-missing-title">
+    <form method="dialog">
+      <h2 id="finvoice-missing-title">Verkkolaskua ei voi viedä vielä</h2>
+      <p id="finvoice-missing-text" style="white-space: pre-line;"></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">Sulje</button>
       </div>
     </form>
   </dialog>

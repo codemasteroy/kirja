@@ -1318,6 +1318,30 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
         .to_string();
 
     let xml_path = dir.path().join("lasku-1001.xml");
+    // The e-invoice address is never made up: without it nothing is written.
+    let set_operator = |operator: &str| {
+        let args = ["contact", "update", db.to_str().unwrap(), "--id"];
+        assert!(kirja_bin()
+            .args(args)
+            .args([&contact_id, "--einvoice-operator", operator])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    set_operator("");
+    let refused = kirja_bin()
+        .args(["invoice", "finvoice", db.to_str().unwrap(), "--id", &inv_id])
+        .args(["--output", xml_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(error.contains("”Asiakas Oy”") && error.contains("välittäjätunnus"));
+    assert!(error.contains("kirja contact update") && !error.contains("kirja org update"));
+    assert!(!xml_path.exists());
+    set_operator("003723327487");
+
     let finvoice_out = kirja_bin()
         .args([
             "invoice",
@@ -1337,8 +1361,8 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
     );
     let xml = std::fs::read_to_string(&xml_path).unwrap();
     assert!(xml.contains("<Finvoice Version=\"3.0\""));
-    assert!(xml.contains("<FromIdentifier SchemeID=\"0037\">003712345678</FromIdentifier>"));
-    assert!(xml.contains("<ToIdentifier SchemeID=\"0037\">003723456789</ToIdentifier>"));
+    assert!(xml.contains("<FromIdentifier>003712345678</FromIdentifier>"));
+    assert!(xml.contains("<ToIdentifier>003723456789</ToIdentifier>"));
     assert!(xml.contains("<ToIntermediator>003723327487</ToIntermediator>"));
     assert!(xml.contains("<BuyerStreetName>Uusikatu 42</BuyerStreetName>"));
     assert!(xml.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">1255,00</InvoiceTotalVatIncludedAmount>"));

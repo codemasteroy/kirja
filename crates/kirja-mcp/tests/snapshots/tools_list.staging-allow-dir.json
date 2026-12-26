@@ -1231,7 +1231,7 @@
       "name": "export_invoice_pdf"
     },
     {
-      "description": "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+      "description": "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root. Refused, with a list of what is missing, unless the organization has its address, IBAN, e-invoice address and operator, and the buyer is a saved contact with `einvoice_address` and `einvoice_operator` (see `update_contact`). Ask the user for them and never guess: an address derived from a business ID can be wrong.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -1408,6 +1408,32 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
   await expect(page.locator("#fin-inv-error")).toBeHidden();
 });
 
+test("a Finvoice export says what is missing before asking for a file name", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const t = window.__kirjaTest;
+    t.snapshot.invoices = [{
+      id: "inv-1", invoice_number: 1001, kind: "invoice", status: "issued", buyer_name: "Asiakas Oy",
+      fiscal_year_id: t.snapshot.active_fiscal_year_id, issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "10.00", lines: [],
+    }];
+    t.finvoiceMissing = "Tietoja puuttuu.\nLisää asiakkaan tietoihin: välittäjätunnus.";
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  await page.locator(".inv-act-xml").click();
+  const dialog = page.locator("#finvoice-missing-dialog");
+  await expect(dialog).toContainText("välittäjätunnus");
+  expect(await app.calls("pick_save_file")).toEqual([]);
+  await dialog.getByRole("button", { name: "Sulje" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.evaluate(() => (window.__kirjaTest.finvoiceMissing = null));
+  await page.locator(".inv-act-xml").click();
+  await expect.poll(async () => (await app.calls("pick_save_file")).length).toBe(1);
+});
+
 test("the delivery date follows the invoice date until it is changed", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

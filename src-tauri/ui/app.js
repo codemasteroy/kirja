@@ -6135,6 +6135,14 @@ async function exportInvoicePdfInteractive(inv) {
 
 async function exportInvoiceFinvoiceInteractive(inv) {
   try {
+    await invoke("check_invoice_finvoice_cmd", { invoiceId: inv.id });
+  } catch (err) {
+    // Too long for a toast, and the user needs it while adding the details.
+    $("finvoice-missing-text").textContent = String(err);
+    $("finvoice-missing-dialog").showModal();
+    return;
+  }
+  try {
     const defaultName = inv.kind === "credit_note"
       ? `hyvityslasku-${inv.invoice_number}-finvoice3.xml`
       : `lasku-${inv.invoice_number}-finvoice3.xml`;

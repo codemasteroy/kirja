@@ -809,7 +809,7 @@ impl McpServer {
                     ),
                     tool_def(
                         "export_invoice_finvoice",
-                        "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+                        "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root. Refused, with a list of what is missing, unless the organization has its address, IBAN, e-invoice address and operator, and the buyer is a saved contact with `einvoice_address` and `einvoice_operator` (see `update_contact`). Ask the user for them and never guess: an address derived from a business ID can be wrong.",
                         json!({
                             "type": "object",
                             "properties": {
@@ -3818,6 +3818,11 @@ mod tests {
                 .update_organization(&kirja_core::OrganizationBillingUpdate {
                     iban: Some("FI21 1234 5600 0007 85".into()),
                     bic: Some("NDEAFIHH".into()),
+                    street_address: Some("Esimerkkikatu 10".into()),
+                    postal_code: Some("00100".into()),
+                    city: Some("Helsinki".into()),
+                    einvoice_address: Some("003712345678".into()),
+                    einvoice_operator: Some("003721291126".into()),
                     ..Default::default()
                 })
                 .unwrap();
@@ -4076,6 +4081,34 @@ mod tests {
             allowed_dirs: vec![out_dir.clone()],
         });
         let xml_out_path = out_dir.join("lasku-1001.xml");
+        let refused = call_tool(
+            &mut export_server,
+            110,
+            "export_invoice_finvoice",
+            json!({
+                "invoice_id": inv_id,
+                "output_path": xml_out_path.to_str().unwrap()
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused.to_string().contains("verkkolaskuosoite"),
+            "{refused}"
+        );
+        assert!(!xml_out_path.exists());
+        let buyer = &got_inv["structuredContent"]["invoice"];
+        let saved = call_tool(
+            &mut export_server,
+            111,
+            "create_contact",
+            json!({
+                "name": buyer["buyer_name"],
+                "business_id": buyer["buyer_business_id"].as_str().unwrap_or(""),
+                "einvoice_address": "003723456789",
+                "einvoice_operator": "003721291126"
+            }),
+        );
+        assert_eq!(saved["isError"], false, "{saved}");
         let xml_res = call_tool(
             &mut export_server,
             11,

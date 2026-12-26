@@ -22,7 +22,7 @@ pub use error::ReportError;
 pub use export::{
     generate_audit_package_zip, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
 };
-pub use finvoice::generate_finvoice_xml;
+pub use finvoice::{generate_finvoice_xml, FinvoiceBuyer, FinvoiceMissing};
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,
@@ -41,18 +41,21 @@ pub fn generate_invoice_pdf(store: &LedgerStore, invoice_id: &str) -> Result<Vec
     render_invoice_pdf(&org, &invoice)
 }
 
-/// Generate an offline **Finvoice 3.0** XML document for a stored invoice or credit note.
+/// Generate an offline **Finvoice 3.0** XML document for a stored invoice or credit note, or tell
+/// what must be added first: see [`FinvoiceMissing`].
 pub fn generate_invoice_finvoice_xml(
     store: &LedgerStore,
     invoice_id: &str,
 ) -> Result<String, ReportError> {
     let org = store.organization()?;
     let invoice = store.get_invoice(invoice_id)?;
-    let buyer_contact = invoice
-        .contact_id
+    let buyer = FinvoiceBuyer::find(&invoice, &store.list_contacts()?);
+    let original = invoice
+        .credits_invoice_id
         .as_deref()
-        .and_then(|cid| store.get_contact(cid).ok());
-    generate_finvoice_xml(&org, &invoice, buyer_contact.as_ref())
+        .map(|id| store.get_invoice(id))
+        .transpose()?;
+    generate_finvoice_xml(&org, &invoice, &buyer, original.as_ref())
 }
 
 /// Render the finalized offline Typst PDF for a draft invoice and atomically finalize it
@@ -182,13 +185,32 @@ pub fn generate_report_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirja_core::{Side, TemplateKind, VoucherDraft, VoucherLineDraft};
+    use kirja_core::{ContactInput, Side, TemplateKind, VoucherDraft, VoucherLineDraft};
     use kirja_storage::InitLedgerParams;
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).unwrap()
+    }
+
+    /// A customer who receives e-invoices.
+    fn finvoice_contact(name: &str, business_id: Option<&str>) -> ContactInput {
+        ContactInput {
+            name: name.into(),
+            business_id: business_id.map(Into::into),
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: None,
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: Some("FI55 4234 5670 0000 81".into()),
+            einvoice_operator: Some("NDEAFIHH".into()),
+            vat_id: None,
+        }
     }
 
     fn seeded_ledger() -> (LedgerStore, String) {
@@ -472,9 +494,23 @@ mod tests {
                 bic: Some("NDEAFIHH".into()),
                 email: Some("laskutus@koodipaja.fi".into()),
                 phone: Some("+358 40 123 4567".into()),
+                einvoice_address: Some("003723456789".into()),
+                einvoice_operator: Some("003721291126".into()),
                 ..Default::default()
             })
             .unwrap();
+
+        for (name, business_id) in [
+            ("Asiakas & Kumppanit Oy", Some("1234567-8")),
+            ("Nordic Client AB", None),
+        ] {
+            store
+                .create_contact(&ContactInput {
+                    city: business_id.is_none().then(|| "Stockholm".into()),
+                    ..finvoice_contact(name, business_id)
+                })
+                .unwrap();
+        }
 
         // 1. Standard Finnish v4 invoice with hostile Typst chars in description
         let inv_fi = store
@@ -654,7 +690,7 @@ mod tests {
         assert!(xml_fi.contains(
             "<EpiAccountID IdentificationSchemeName=\"IBAN\">FI2112345600000785</EpiAccountID>"
         ));
-        assert!(xml_fi.contains("<ImplementationCode>FINVOICE3.0</ImplementationCode>"));
+        assert!(xml_fi.contains("<ToIdentifier>FI5542345670000081</ToIdentifier>"));
         assert!(xml_fi.contains("</Finvoice>"));
         // The schema wants it between the buyer and the invoice details.
         assert!(xml_fi.contains(
@@ -663,7 +699,8 @@ mod tests {
 
         let xml_rf = generate_invoice_finvoice_xml(&store, &inv_rf.id).unwrap();
         assert!(xml_rf.contains("IdentificationSchemeName=\"ISO\""));
-        assert!(xml_rf.contains("<CountryCode>SE</CountryCode>"));
+        assert!(xml_rf
+            .contains("<InvoiceFreeText>Nordic Client AB, Stockholm, Ruotsi</InvoiceFreeText>"));
         assert!(!xml_rf.contains("DeliveryDetails"));
         assert!(xml_rf.contains("500,00"));
 
@@ -682,6 +719,10 @@ mod tests {
             .contains("<InvoiceTypeCode CodeListAgencyIdentifier=\"SPY\">INV02</InvoiceTypeCode>"));
         assert!(xml_cn.contains("<InvoiceTypeText>HYVITYSLASKU</InvoiceTypeText>"));
         assert!(xml_cn.contains(">20260430</DeliveryDate>"));
+        assert!(xml_cn.contains(&format!(
+            "<OriginalInvoiceNumber>{}</OriginalInvoiceNumber>\n    <OriginalInvoiceDate Format=\"CCYYMMDD\">20260501<",
+            inv_fi.invoice_number
+        )));
         assert!(
             xml_cn.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">-")
         );
@@ -738,6 +779,20 @@ mod tests {
             InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, ReferenceFormat,
         };
         let (mut store, fy_id) = seeded_ledger();
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                street_address: Some("Esimerkkikatu 12 A".into()),
+                postal_code: Some("00100".into()),
+                iban: Some("FI21 1234 5600 0007 85".into()),
+                bic: Some("NDEAFIHH".into()),
+                einvoice_address: Some("003723456789".into()),
+                einvoice_operator: Some("003721291126".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .create_contact(&finvoice_contact("Kunde GmbH", Some("12345678")))
+            .unwrap();
         let org = store.organization().unwrap();
         let line = |account: &str, net: &str| InvoiceLineInput {
             description: "Työ".into(),

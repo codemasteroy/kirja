@@ -1,6 +1,8 @@
 use kirja_storage::StorageError;
 use thiserror::Error;
 
+use crate::finvoice::FinvoiceMissing;
+
 #[derive(Debug, Error)]
 pub enum ReportError {
     #[error(transparent)]
@@ -17,4 +19,7 @@ pub enum ReportError {
 
     #[error("audit archive limit exceeded: {0}")]
     ArchiveLimit(String),
+
+    #[error("{0}")]
+    FinvoiceMissing(FinvoiceMissing),
 }
