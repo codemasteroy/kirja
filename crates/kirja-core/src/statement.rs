@@ -89,7 +89,21 @@ pub struct BookedTransaction {
     /// Positive for incoming and negative for outgoing money.
     pub amount: Decimal,
     pub reference: Option<String>,
+    /// `reference` is known to be a payment reference. Otherwise one that only looks like it may be
+    /// the bank's archive number: a voucher does not say which one it got.
+    pub is_payment_reference_known: bool,
     pub description: String,
+}
+
+impl BookedTransaction {
+    /// Creditor references (`RF...`) are never archive numbers.
+    fn may_be_archive_reference(&self) -> bool {
+        !self.is_payment_reference_known
+            && self
+                .reference
+                .as_deref()
+                .is_some_and(|r| validate_finnish_reference(r) && !validate_rf_reference(r))
+    }
 }
 
 /// A statement row that may already have been booked with a committed voucher.
@@ -130,8 +144,12 @@ fn normalized_text(text: &str) -> String {
 /// Whether `raw` is a payment reference and not, say, a bank's own archive number, which can differ
 /// between two exports of the same transaction.
 fn is_payment_reference(raw: &Option<String>) -> bool {
-    raw.as_deref()
-        .is_some_and(|r| validate_finnish_reference(r) || validate_rf_reference(r))
+    raw.as_deref().is_some_and(looks_like_payment_reference)
+}
+
+/// Whether the check digits of `raw` are those of a Finnish or RF payment reference.
+pub fn looks_like_payment_reference(raw: &str) -> bool {
+    validate_finnish_reference(raw) || validate_rf_reference(raw)
 }
 
 /// Leading zeros never tell two references apart, but invoice matching keeps them in short ones.
@@ -152,7 +170,8 @@ fn reference_keys(raw: &Option<String>) -> Vec<String> {
 /// Pair `rows` with `booked` transactions on the same bank account, date and amount, each voucher
 /// with at most one row. So if a statement has two identical payments and one is booked, only one
 /// is a possible duplicate. Rows are paired by reference first, then by text, then in order.
-/// The result is in row order.
+/// Two different payment references are never paired, but a voucher's number that may be an archive
+/// number is, if the text is the same. The result is in row order.
 pub fn find_possible_duplicates(
     rows: &[StatementRow],
     booked: &[BookedTransaction],
@@ -203,7 +222,18 @@ fn pair(
     let mut by_reference: HashMap<String, VecDeque<usize>> = HashMap::new();
     let mut by_text: HashMap<String, Candidates> = HashMap::new();
     let mut all = Candidates::default();
-    for &v in voucher_ids {
+    let mut unclear_by_text: HashMap<String, VecDeque<usize>> = HashMap::new();
+    // Rows that can have any voucher take the unclear ones last.
+    let (unclear, clear): (Vec<usize>, Vec<usize>) = voucher_ids
+        .iter()
+        .partition(|&&v| booked[v].may_be_archive_reference());
+    for &v in &unclear {
+        unclear_by_text
+            .entry(normalized_text(&booked[v].description))
+            .or_default()
+            .push_back(v);
+    }
+    for v in clear.into_iter().chain(unclear) {
         let b = &booked[v];
         for key in reference_keys(&b.reference) {
             by_reference.entry(key).or_default().push_back(v);
@@ -292,8 +322,19 @@ fn pair(
             None => unpaired.push(row),
         }
     }
+    unpaired.retain(|&row| match take_compatible(row, &mut all) {
+        Some(v) => {
+            pairs.push((row, v));
+            false
+        }
+        None => true,
+    });
+    // Better to ask about the same payment than to book it again.
     for row in unpaired {
-        if let Some(v) = take_compatible(row, &mut all) {
+        let voucher = unclear_by_text
+            .get_mut(&normalized_text(&rows[row].text))
+            .and_then(&mut take);
+        if let Some(v) = voucher {
             pairs.push((row, v));
         }
     }
@@ -330,6 +371,7 @@ mod tests {
             date: r.date,
             amount: r.amount,
             reference: r.reference,
+            is_payment_reference_known: true,
             description: r.text,
         }
     }
@@ -410,6 +452,25 @@ mod tests {
         r.reference = Some("1234561".into());
         let rows = [row("5", None, "Asiakas"), r];
         assert_eq!(pairs(&rows, &b), [(1, "a".into())]);
+    }
+
+    #[test]
+    fn a_booked_number_that_may_be_an_archive_number_is_told_by_the_text() {
+        let mut b = [booked("a", "5", Some("20240015"), "Asiakas")];
+        let r = [row("5", Some("1234561"), "asiakas")];
+        assert_eq!(pairs(&r, &b), []);
+        b[0].is_payment_reference_known = false;
+        assert_eq!(pairs(&r, &b).len(), 1);
+        assert_eq!(pairs(&[row("5", Some("1234561"), "Toinen")], &b), []);
+        // Each voucher still counts once, and the reference decides first.
+        let rows = [r[0].clone(), row("5", Some("20240015"), "Asiakas")];
+        assert_eq!(pairs(&rows, &b), [(1, "a".into())]);
+        // Rows that can have any voucher leave it to the one that can't.
+        let two = [b[0].clone(), booked("b", "5", Some("0026"), "Muu")];
+        let rows = [row("5", None, "x"), r[0].clone()];
+        assert_eq!(pairs(&rows, &two), [(0, "b".into()), (1, "a".into())]);
+        b[0].reference = Some("RF341234561".into());
+        assert_eq!(pairs(&[row("5", Some("20240015"), "Asiakas")], &b), []);
     }
 
     #[test]

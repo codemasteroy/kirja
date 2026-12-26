@@ -1630,7 +1630,7 @@ impl McpServer {
 
         let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
-        let created = store.create_staged_voucher(StagedVoucherInput {
+        let input = StagedVoucherInput {
             fiscal_year_id: fy_id,
             series_code,
             entry_date,
@@ -1640,11 +1640,8 @@ impl McpServer {
             source,
             notes,
             lines,
-        })?;
-
-        for (filename, mime, bytes) in prepared_receipts {
-            store.attach_staged_receipt(&created.id, &filename, mime, &bytes)?;
-        }
+        };
+        let created = store.create_staged_voucher_with_receipts(input, &prepared_receipts)?;
 
         enrich_staged_voucher(&store, created)
     }
@@ -1653,6 +1650,7 @@ impl McpServer {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
         let existing = store.get_staged_voucher(id)?;
+        let version = existing.updated_at;
 
         let fiscal_year_id = opt_str(args, "fiscal_year_id").unwrap_or(existing.fiscal_year_id);
         let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
@@ -1701,7 +1699,8 @@ impl McpServer {
 
         let prepared_receipts = self.read_receipts_list_from_args(args)?;
 
-        let updated = store.update_staged_voucher(
+        // Fields left out keep the values read above, so they must not replace a newer change.
+        let updated = store.update_staged_voucher_with_receipts(
             id,
             StagedVoucherInput {
                 fiscal_year_id,
@@ -1714,11 +1713,9 @@ impl McpServer {
                 notes,
                 lines,
             },
+            Some(version),
+            &prepared_receipts,
         )?;
-
-        for (filename, mime, bytes) in prepared_receipts {
-            store.attach_staged_receipt(&updated.id, &filename, mime, &bytes)?;
-        }
 
         enrich_staged_voucher(&store, updated)
     }

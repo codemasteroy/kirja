@@ -3,10 +3,10 @@ use std::str::FromStr;
 
 use chrono::NaiveDate;
 use kirja_core::{
-    canonical_reference_keys, match_reference_to_open_invoice, normalize_eur, Invoice,
-    InvoicePaymentMatch, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
-    PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow, VatCode, VoucherDraft,
-    VoucherLineDraft, MAX_EUR_AMOUNT,
+    canonical_reference_keys, looks_like_payment_reference, match_reference_to_open_invoice,
+    normalize_eur, Invoice, InvoicePaymentMatch, MatchConfidence, OutgoingPayment, PayrollPayables,
+    PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow, VatCode,
+    VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -192,11 +192,17 @@ impl CamtEntry {
 }
 
 impl CamtEntry {
-    /// Reference of the voucher: the payment reference, or else the bank's own one.
+    /// Reference of the voucher: the payment reference, or else the bank's own one. If that one could
+    /// be taken for a payment reference, it says what it is, so that a later statement can tell.
     fn voucher_reference(&self) -> Option<String> {
-        self.reference_number
-            .clone()
-            .or_else(|| self.entry_reference.clone())
+        self.reference_number.clone().or_else(|| {
+            let own = self.entry_reference.as_deref()?;
+            Some(if looks_like_payment_reference(own) {
+                format!("Arkistointitunnus {own}")
+            } else {
+                own.to_string()
+            })
+        })
     }
 
     /// Description of the voucher: the other party and the message.

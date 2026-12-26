@@ -72,6 +72,13 @@ function installFakeTauri({ snapshot, opts }) {
       (v) => v.corrects_voucher_id === voucherId && net(v.lines, -1) === original,
     );
   };
+  // What a bank statement import does with `opts.duplicates`: like the backend, it books nothing
+  // before there is an answer about them.
+  const duplicateAnswer = (choice) => {
+    const found = clone(opts.duplicates ?? []);
+    const asks = found.length > 0 && (!choice || choice.action === "ask");
+    return { found, asks, skipped: choice?.action === "skip" ? found.length : 0 };
+  };
   const handlers = {
     take_pending_open_request: () => state.pendingRequests.shift() ?? null,
     open_ledger: ({ path }) => {
@@ -175,14 +182,15 @@ function installFakeTauri({ snapshot, opts }) {
       if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
-    // Like the backend: nothing is booked before there is a choice about `opts.duplicates`.
     import_camt_file: ({ commit, duplicateChoice, expectedPlan }) => {
       if (commit && duplicateChoice && expectedPlan !== "plan-1") throw "fake backend: no plan";
+      const entries = [{}, {}];
+      const { found, asks, skipped } = duplicateAnswer(duplicateChoice);
       return {
-      statement: { entries: [{}, {}] },
-      possible_duplicates: duplicateChoice ? [] : clone(opts.duplicates ?? []),
-      duplicates_skipped: duplicateChoice?.action === "skip" ? opts.duplicates.length : 0,
-      vouchers_committed: commit ? 1 : 0,
+      statement: { entries },
+      possible_duplicates: !commit || asks ? found : [],
+      duplicates_skipped: skipped,
+      vouchers_committed: !commit || asks ? 0 : entries.length - skipped,
       invoices_matched: 0,
       invoices_reconciled: 0,
       payroll_matches: [],
@@ -191,13 +199,11 @@ function installFakeTauri({ snapshot, opts }) {
       };
     },
     commit_csv_events: ({ req }) => {
-      const found = opts.duplicates ?? [];
       const choice = req.duplicate_choice;
-      if (choice && state.failDuplicateChoice) throw state.failDuplicateChoice;
-      const asks = found.length > 0 && !choice;
-      const skipped = choice?.action === "skip" ? found.length : 0;
+      if (choice && choice.action !== "ask" && state.failDuplicateChoice) throw state.failDuplicateChoice;
+      const { found, asks, skipped } = duplicateAnswer(choice);
       return {
-        possible_duplicates: asks ? clone(found) : [],
+        possible_duplicates: asks ? found : [],
         duplicates_skipped: skipped,
         vouchers_committed: asks ? 0 : req.events.length - skipped,
         invoices_reconciled: 0,
@@ -280,8 +286,12 @@ function installFakeTauri({ snapshot, opts }) {
       for (const id of Object.keys(byDraft)) {
         byDraft[id] = byDraft[id].filter((r) => r.id !== stagedReceiptId);
       }
-      return null;
+      return clone(opts.draftVersion ?? { before: "x", after: "y" });
     },
+    attach_staged_receipt_file: () => ({
+      filename: "kuitti.pdf",
+      draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
+    }),
     delete_invoice_draft: ({ ledgerPath, invoiceId }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. Laskuluonnosta ei poistettu, yritä uudelleen.";

@@ -5,17 +5,17 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
-    build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, find_possible_duplicates,
-    format_iban, generate_invoice_reference, is_full_reversal, lines_reverse, normalize_eur,
-    normalize_finnish_iban, normalize_reference, round_eur, validate_account, Account, AccountType,
-    BookedTransaction, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport,
-    IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables,
-    PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
-    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
-    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
-    VoucherSeries, MAX_RECEIPT_BYTES,
+    build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
+    find_possible_duplicates, format_iban, generate_invoice_reference, is_full_reversal,
+    lines_reverse, normalize_eur, normalize_finnish_iban, normalize_reference, round_eur,
+    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, DomainError,
+    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
+    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
+    OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
+    PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
+    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext, VatCode, VatDirection,
+    Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1769,14 +1769,15 @@ impl LedgerStore {
     /// pay, all in one `BEGIN IMMEDIATE` transaction. If anything is no longer open, for example
     /// because another process booked it, nothing is written.
     ///
-    /// Transactions that look already booked are never booked without `choice`: without one, or if
-    /// they are no longer the ones the user saw, nothing is written and they are returned, even if
-    /// there are none any more: the user left out rows that would now be booked. They are
-    /// looked for inside the transaction, so another import can't add one in between.
+    /// Transactions that look already booked are never booked without asking the user: if `choice` has
+    /// no answer, or there are others than the user saw, nothing is written and they are returned.
+    /// If one that `items` were made with no longer looks booked, nothing is written either: such
+    /// rows are left out of the matching with invoices and payroll, so `items` must be made again.
+    /// They are looked for inside the transaction, so another program can't change them in between.
     pub fn commit_statement_vouchers(
         &mut self,
         mut items: Vec<StatementVoucher>,
-        choice: Option<&DuplicateChoice>,
+        choice: &DuplicateChoice,
     ) -> Result<StatementOutcome, StorageError> {
         let tx = begin_immediate(&self.conn)?;
         let mut row_items = Vec::with_capacity(items.len());
@@ -1791,9 +1792,13 @@ impl LedgerStore {
         for d in &mut duplicates {
             d.index = row_items[d.index];
         }
-        let is_approved = match choice {
-            None => duplicates.is_empty(),
-            Some(c) => c.seen.as_ref().is_none_or(|s| *s == duplicates),
+        let marked: std::collections::HashSet<usize> = duplicates.iter().map(|d| d.index).collect();
+        if choice.seen.iter().any(|s| !marked.contains(&s.index)) {
+            return Ok(StatementOutcome::DuplicatesGone);
+        }
+        let is_approved = match choice.action {
+            DuplicateAction::Ask => duplicates.is_empty(),
+            DuplicateAction::Skip | DuplicateAction::Book => choice.seen == duplicates,
         };
         if !is_approved {
             return Ok(StatementOutcome::PossibleDuplicates(duplicates));
@@ -1801,14 +1806,12 @@ impl LedgerStore {
 
         let mut positions: Vec<usize> = (0..items.len()).collect();
         let mut skipped = Vec::new();
-        if choice.is_some_and(|c| c.action == DuplicateAction::Skip) {
-            let skip: std::collections::HashSet<usize> =
-                duplicates.iter().map(|d| d.index).collect();
-            positions.retain(|i| !skip.contains(i));
+        if choice.action == DuplicateAction::Skip {
+            positions.retain(|i| !marked.contains(i));
             let mut i = 0;
             items.retain(|_| {
                 i += 1;
-                !skip.contains(&(i - 1))
+                !marked.contains(&(i - 1))
             });
             skipped = duplicates;
         }
@@ -1881,6 +1884,11 @@ impl LedgerStore {
         if !booked.is_empty() {
             let cancelled = cancelled_vouchers(&self.conn)?;
             booked.retain(|b| !cancelled.contains(&b.voucher_id));
+            let invoiced = invoice_reference_keys(&self.conn)?;
+            for b in &mut booked {
+                let keys = canonical_reference_keys(b.reference.as_deref().unwrap_or_default());
+                b.is_payment_reference_known = keys.iter().any(|k| invoiced.contains(k));
+            }
         }
         Ok(find_possible_duplicates(rows, &booked))
     }
@@ -2445,12 +2453,24 @@ impl LedgerStore {
         &mut self,
         input: StagedVoucherInput,
     ) -> Result<StagedVoucher, StorageError> {
+        self.create_staged_voucher_with_receipts(input, &[])
+    }
+
+    /// Like [`Self::create_staged_voucher`], with receipts: all or nothing.
+    pub fn create_staged_voucher_with_receipts(
+        &mut self,
+        input: StagedVoucherInput,
+        receipts: &[(String, ReceiptMimeType, Vec<u8>)],
+    ) -> Result<StagedVoucher, StorageError> {
         let normalized = normalize_staged_input(self, input)?;
         ensure_source_not_reserved(normalized.source.as_deref())?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
+        for (filename, mime, bytes) in receipts {
+            insert_staged_receipt_in_tx(&tx, &draft.id, filename, *mime, bytes)?;
+        }
         tx.commit()?;
         Ok(draft)
     }
@@ -2540,6 +2560,18 @@ impl LedgerStore {
         input: StagedVoucherInput,
         opened_version: Option<DateTime<Utc>>,
     ) -> Result<StagedVoucher, StorageError> {
+        self.update_staged_voucher_with_receipts(id, input, opened_version, &[])
+    }
+
+    /// Like [`Self::update_staged_voucher_if_unchanged`], but also attaches receipts. All in one
+    /// transaction, so that the returned version has no changes by anyone else.
+    pub fn update_staged_voucher_with_receipts(
+        &mut self,
+        id: &str,
+        input: StagedVoucherInput,
+        opened_version: Option<DateTime<Utc>>,
+        receipts: &[(String, ReceiptMimeType, Vec<u8>)],
+    ) -> Result<StagedVoucher, StorageError> {
         let existing = self.get_staged_voucher(id)?;
         if existing.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
@@ -2556,7 +2588,6 @@ impl LedgerStore {
         } else {
             ensure_source_not_reserved(normalized.source.as_deref())?;
         }
-        let now = Utc::now();
 
         let tx = self
             .conn
@@ -2570,11 +2601,11 @@ impl LedgerStore {
         if current_status != "pending" {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
-        if let Some(opened) = opened_version {
-            if parse_dt(&updated_at)? != opened {
-                return Err(StorageError::StagedVoucherChanged(id.to_string()));
-            }
+        let current_version = parse_dt(&updated_at)?;
+        if opened_version.is_some_and(|opened| opened != current_version) {
+            return Err(StorageError::StagedVoucherChanged(id.to_string()));
         }
+        let now = next_draft_version(current_version);
 
         tx.execute(
             "UPDATE staged_vouchers
@@ -2607,6 +2638,9 @@ impl LedgerStore {
             [id],
         )?;
         let lines = insert_staged_lines_in_tx(&tx, id, normalized.lines)?;
+        for (filename, mime, bytes) in receipts {
+            insert_staged_receipt_in_tx(&tx, id, filename, *mime, bytes)?;
+        }
         tx.commit()?;
 
         Ok(StagedVoucher {
@@ -2881,36 +2915,24 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<StagedReceiptMeta, StorageError> {
+        self.attach_staged_receipt_versioned(staged_voucher_id, filename, mime_type, bytes)
+            .map(|(meta, _)| meta)
+    }
+
+    /// Like [`Self::attach_staged_receipt`], but also tells how the draft's version changed.
+    pub fn attach_staged_receipt_versioned(
+        &mut self,
+        staged_voucher_id: &str,
+        filename: &str,
+        mime_type: ReceiptMimeType,
+        bytes: &[u8],
+    ) -> Result<(StagedReceiptMeta, DraftVersionChange), StorageError> {
         mime_type.validate_content(filename, bytes)?;
-
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        let status: Option<String> = tx
-            .query_row(
-                "SELECT status FROM staged_vouchers WHERE id = ?1",
-                [staged_voucher_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match status.as_deref() {
-            None => {
-                return Err(StorageError::NotFound(format!(
-                    "staged voucher '{staged_voucher_id}'"
-                )));
-            }
-            Some("pending") => {}
-            Some(_) => {
-                return Err(StorageError::StagedVoucherAlreadyCommitted(
-                    staged_voucher_id.to_string(),
-                ));
-            }
-        }
-
+        let tx = begin_immediate(&self.conn)?;
+        let version = change_draft_version(&tx, staged_voucher_id)?;
         let meta = insert_staged_receipt_in_tx(&tx, staged_voucher_id, filename, mime_type, bytes)?;
         tx.commit()?;
-        Ok(meta)
+        Ok((meta, version))
     }
 
     /// List receipts attached to a specific staging voucher draft.
@@ -3069,34 +3091,30 @@ impl LedgerStore {
         })
     }
 
-    /// Delete a staged receipt from a pending staging voucher draft.
-    pub fn delete_staged_receipt(&mut self, staged_receipt_id: &str) -> Result<(), StorageError> {
-        let draft_info: Option<(String, String)> = self
-            .conn
+    /// Delete a staged receipt from a pending staging voucher draft. Tells how the draft's version
+    /// changed.
+    pub fn delete_staged_receipt(
+        &mut self,
+        staged_receipt_id: &str,
+    ) -> Result<DraftVersionChange, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let draft_id: String = tx
             .query_row(
-                "SELECT s.id, s.status
-                 FROM staged_voucher_receipts r
-                 INNER JOIN staged_vouchers s ON s.id = r.staged_voucher_id
-                 WHERE r.id = ?1",
+                "SELECT staged_voucher_id FROM staged_voucher_receipts WHERE id = ?1",
                 [staged_receipt_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
-            .optional()?;
-
-        let Some((draft_id, status)) = draft_info else {
-            return Err(StorageError::NotFound(format!(
-                "staged receipt '{staged_receipt_id}'"
-            )));
-        };
-        if status != "pending" {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(draft_id));
-        }
-
-        self.conn.execute(
+            .optional()?
+            .ok_or_else(|| {
+                StorageError::NotFound(format!("staged receipt '{staged_receipt_id}'"))
+            })?;
+        let version = change_draft_version(&tx, &draft_id)?;
+        tx.execute(
             "DELETE FROM staged_voucher_receipts WHERE id = ?1",
             [staged_receipt_id],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(version)
     }
 
     /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
@@ -5369,6 +5387,7 @@ fn booked_transactions(
                     date,
                     amount: Decimal::ZERO,
                     reference: r.get(5)?,
+                    is_payment_reference_known: false,
                     description: r.get(6)?,
                 })
             }
@@ -5384,6 +5403,26 @@ fn booked_transactions(
         .into_values()
         .filter(|b| wanted.contains(&(b.date, b.amount)))
         .collect())
+}
+
+/// The payment references of all invoices, as [`canonical_reference_keys`].
+fn invoice_reference_keys(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<String>, StorageError> {
+    let mut keys = std::collections::HashSet::new();
+    let has_invoices: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'invoices')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_invoices {
+        let mut stmt = conn.prepare("SELECT reference_number FROM invoices")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            keys.extend(canonical_reference_keys(&r.get::<_, String>(0)?));
+        }
+    }
+    Ok(keys)
 }
 
 /// Ids of the committed vouchers that a full reversal cancels, and of those reversals. Reversing a
@@ -5895,6 +5934,40 @@ pub(crate) fn insert_staged_voucher_in_tx(
     })
 }
 
+/// The `updated_at` of a draft whose current one is `current`. Always later, so that no two versions
+/// of a draft have the same one, even if they are made within the resolution of the clock or the
+/// clock is set back.
+fn next_draft_version(current: DateTime<Utc>) -> DateTime<Utc> {
+    Utc::now().max(current + chrono::TimeDelta::microseconds(1))
+}
+
+/// Give a pending draft a new version, because its receipts change in `tx`.
+fn change_draft_version(
+    tx: &Transaction<'_>,
+    draft_id: &str,
+) -> Result<DraftVersionChange, StorageError> {
+    let (status, updated_at): (String, String) = tx
+        .query_row(
+            "SELECT status, updated_at FROM staged_vouchers WHERE id = ?1",
+            [draft_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(format!("staged voucher '{draft_id}'")))?;
+    if status != "pending" {
+        return Err(StorageError::StagedVoucherAlreadyCommitted(
+            draft_id.to_string(),
+        ));
+    }
+    let before = parse_dt(&updated_at)?;
+    let after = next_draft_version(before);
+    tx.execute(
+        "UPDATE staged_vouchers SET updated_at = ?1 WHERE id = ?2",
+        params![after.to_rfc3339(), draft_id],
+    )?;
+    Ok(DraftVersionChange { before, after })
+}
+
 fn insert_staged_receipt_in_tx(
     tx: &Transaction<'_>,
     staged_voucher_id: &str,
@@ -6016,19 +6089,29 @@ pub struct StatementVoucher {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicateAction {
+    /// The user has not decided yet: book nothing if there are any.
+    Ask,
     /// Leave them out and book the rest.
     Skip,
     /// Book them too.
     Book,
 }
 
+/// How a draft's version, its `updated_at`, changed. Whoever had `before` open has seen everything
+/// that `after` has, apart from this change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DraftVersionChange {
+    pub before: DateTime<Utc>,
+    pub after: DateTime<Utc>,
+}
+
 /// The user's decision on transactions that may already have been booked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuplicateChoice {
     pub action: DuplicateAction,
-    /// The ones the user was shown. The choice does not hold for any others. `None` if the user
-    /// decided for whatever is found.
-    pub seen: Option<Vec<PossibleDuplicate>>,
+    /// The ones the vouchers were made with and the user was shown, in the preview or in the
+    /// question. The choice does not hold for any others.
+    pub seen: Vec<PossibleDuplicate>,
 }
 
 /// What [`LedgerStore::commit_statement_vouchers`] did.
@@ -6039,9 +6122,11 @@ pub enum StatementOutcome {
         /// Transactions left out, because they may already have been booked.
         skipped: Vec<PossibleDuplicate>,
     },
-    /// Nothing was booked: the user must first decide what to do with these. Empty if the ones the
-    /// user made a choice about no longer look booked.
+    /// Nothing was booked: the user must first decide what to do with these.
     PossibleDuplicates(Vec<PossibleDuplicate>),
+    /// Nothing was booked: a transaction the user saw marked no longer looks booked, so the
+    /// statement must be matched again.
+    DuplicatesGone,
 }
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older

@@ -460,18 +460,15 @@ struct DuplicateArgs {
 impl DuplicateArgs {
     /// The choice holds only for `seen`, the ones found before the payments were matched. If one
     /// has been booked since, its match must go to another payment.
-    fn choice(&self, seen: Vec<PossibleDuplicate>) -> Option<DuplicateChoice> {
+    fn choice(&self, seen: Vec<PossibleDuplicate>) -> DuplicateChoice {
         let action = if self.skip_duplicates {
             DuplicateAction::Skip
         } else if self.force {
             DuplicateAction::Book
         } else {
-            return None;
+            DuplicateAction::Ask
         };
-        Some(DuplicateChoice {
-            action,
-            seen: Some(seen),
-        })
+        DuplicateChoice { action, seen }
     }
 }
 
@@ -1038,7 +1035,10 @@ fn import_tappio_year(
             fiscal_year,
             vouchers,
             drafts,
-        } => Ok((fiscal_year, vouchers, drafts)),
+        } => {
+            warn_if_carried_forward(store, &vouchers);
+            Ok((fiscal_year, vouchers, drafts))
+        }
         TappioImportOutcome::Refused(earlier) => {
             let (name, count) = earlier
                 .map(|e| (e.fiscal_year_name, e.count))
@@ -2301,7 +2301,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     Some(s) => s,
                     None => store.default_series("MU")?,
                 };
-                let draft = store.create_staged_voucher(StagedVoucherInput {
+                let input = StagedVoucherInput {
                     fiscal_year_id: fy_id,
                     series_code: series,
                     entry_date: date,
@@ -2311,10 +2311,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     source: Some(source),
                     notes,
                     lines: parsed_lines,
-                })?;
-
-                for (filename, mime, bytes) in prepared_receipts {
-                    let meta = store.attach_staged_receipt(&draft.id, &filename, mime, &bytes)?;
+                };
+                let draft = store.create_staged_voucher_with_receipts(input, &prepared_receipts)?;
+                for meta in store.list_staged_voucher_receipts(&draft.id)? {
                     println!(
                         "  Attached staged receipt '{}' (SHA-256: {})",
                         meta.filename, meta.sha256_hex
@@ -3042,6 +3041,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
                 if let Some(ref v) = fin.voucher {
                     println!("Committed voucher {} [id={}]", v.display_number(), v.id);
+                    warn_if_carried_forward(&store, std::slice::from_ref(v));
                 } else if let Some(ref sv) = fin.staged_voucher {
                     println!(
                         "Created pending staging draft ({}) [id={}]",
@@ -3106,6 +3106,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         v.display_number(),
                         v.id
                     );
+                    warn_if_carried_forward(&store, std::slice::from_ref(v));
                 }
             }
 
@@ -3241,11 +3242,11 @@ fn commit_statement(
     store: &mut LedgerStore,
     items: Vec<StatementVoucher>,
     invoice_numbers: &[Option<i64>],
-    choice: Option<DuplicateChoice>,
+    choice: DuplicateChoice,
     entry: impl Fn(usize) -> String,
 ) -> Result<()> {
     let outcome = store
-        .commit_statement_vouchers(items, choice.as_ref())
+        .commit_statement_vouchers(items, &choice)
         .map_err(|e| match e {
             StorageError::BatchVoucherValidation { index, source, .. } => anyhow!(
                 "{} is not bookable; nothing was committed: {source}",
@@ -3255,10 +3256,7 @@ fn commit_statement(
         })?;
     let (vouchers, skipped) = match outcome {
         StatementOutcome::Committed { vouchers, skipped } => (vouchers, skipped),
-        StatementOutcome::PossibleDuplicates(_) if choice.is_some() => bail!(
-            "The ledger changed while the statement was being read, so other transactions may already be booked now. Nothing was committed. Run the command again."
-        ),
-        StatementOutcome::PossibleDuplicates(found) => {
+        StatementOutcome::PossibleDuplicates(found) if choice.action == DuplicateAction::Ask => {
             let list: Vec<String> = found.iter().map(describe_duplicate).collect();
             bail!(
                 "{} transaction(s) may already be booked, and committed vouchers cannot be deleted. Nothing was committed. Use --skip-duplicates to commit only the others, or --force to commit all of them:\n{}",
@@ -3266,6 +3264,9 @@ fn commit_statement(
                 list.join("\n")
             )
         }
+        StatementOutcome::PossibleDuplicates(_) | StatementOutcome::DuplicatesGone => bail!(
+            "The ledger changed while the statement was being read, so other transactions may already be booked now. Nothing was committed. Run the command again."
+        ),
     };
     for d in &skipped {
         println!(
@@ -3710,6 +3711,61 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_statement_matched_with_a_mark_that_is_gone_is_not_booked() {
+        let mut store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Testi Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: day("2026-01-01"),
+            fiscal_year_end: day("2026-12-31"),
+        })
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let amount = rust_decimal::Decimal::from(5);
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.clone(),
+            series_code: "MU".into(),
+            entry_date: day("2026-02-12"),
+            description: "Kahvila".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("4000", amount),
+                VoucherLineDraft::credit("1910", amount),
+            ],
+        };
+        let row = kirja_core::StatementRow::from_draft(&draft, "1910", false, "Kahvila").unwrap();
+        let booked = store.commit_voucher(draft.clone()).unwrap();
+        let found = store
+            .possible_duplicates(std::slice::from_ref(&row))
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        // Another program reverses the voucher after the statement was matched.
+        store
+            .reverse_voucher(&booked.id, day("2026-02-12"), None, None)
+            .unwrap();
+        for (skip_duplicates, force) in [(false, false), (true, false), (false, true)] {
+            let flags = DuplicateArgs {
+                skip_duplicates,
+                force,
+            };
+            let item = StatementVoucher {
+                draft: draft.clone(),
+                invoice_id: None,
+                payroll: None,
+                bank_row: Some(row.clone()),
+            };
+            let choice = flags.choice(found.clone());
+            let err = commit_statement(&mut store, vec![item], &[None], choice, |i| i.to_string());
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains("Run the command again"), "{err}");
+        }
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
     }
 
     #[test]

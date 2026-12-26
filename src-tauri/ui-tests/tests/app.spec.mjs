@@ -426,6 +426,47 @@ test.describe("receipt packages", () => {
     expect(saves[2].args.draftVersion).toBe("2026-03-02T09:00:00Z");
   });
 
+  test("receipts saved by a refused approval are not attached again", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").click();
+    await page.evaluate(() => {
+      pendingReceiptPaths = ["/demo/kuitti.pdf"];
+      renderPendingReceipts();
+    });
+    await page.locator("#voucher-form").evaluate((f) => f.requestSubmit());
+    await expect(page.locator("#toast")).toContainText("approval refused");
+    await page.locator("#btn-save-draft").click();
+    await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(2);
+    const paths = (await app.calls("save_staged_voucher")).map((c) => c.args.receiptPaths);
+    expect(paths).toEqual([["/demo/kuitti.pdf"], []]);
+  });
+
+  for (const [who, before, expected] of [
+    ["the user", "2026-03-01T09:00:00Z", "2026-03-05T09:00:00Z"],
+    ["someone else first", "2026-03-04T09:00:00Z", "2026-03-01T09:00:00Z"],
+  ]) {
+    test.describe(`receipts changed in F8 by ${who} while the draft is open in F2`, () => {
+      const draftVersion = { before, after: "2026-03-05T09:00:00Z" };
+      test.use({ backend: { pickedFile: "/demo/kuitti.pdf", draftVersion } });
+      test("decide which version the form saves over", async ({ app }) => {
+        const { page } = app;
+        await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+        await page.keyboard.press("F8");
+        await page.locator(".btn-edit-draft").click();
+        await page.keyboard.press("F8");
+        await page.locator(".btn-attach-staged-receipt").click();
+        await expect(page.locator("#toast")).toContainText("liitetty luonnokseen");
+        await page.keyboard.press("F2");
+        await page.locator("#btn-save-draft").click();
+        await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(1);
+        const [{ args }] = await app.calls("save_staged_voucher");
+        expect(args.draftVersion).toBe(expected);
+      });
+    });
+  }
+
   test("cancelling the file dialog imports nothing", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
@@ -1700,8 +1741,40 @@ test.describe("payroll payments in a CSV statement", () => {
       await expect(pill).toHaveAttribute("title", "<i>Verot</i>");
       await expect(page.locator("#csv-duplicate-notice")).toContainText("1 tapahtumaa on ehkä jo kirjattu");
       await page.locator(".csv-ev-amount").first().fill("400,00");
-      await expect(pill).toHaveCount(0);
+      await expect(pill).toBeHidden();
       await expect(page.locator("#csv-duplicate-notice")).toBeHidden();
+      // The same date and amount, however they are written, are still the marked transaction.
+      await page.locator(".csv-ev-amount").first().fill("438.2");
+      await expect(pill).toBeVisible();
+      await expect(page.locator("#csv-duplicate-notice")).toBeVisible();
+      await page.locator(".csv-ev-date").first().fill("12.2.2026");
+      await expect(pill).toBeVisible();
+      await page.locator(".csv-ev-date").first().fill("13.2.2026");
+      await expect(pill).toBeHidden();
+    });
+
+    test("tell the backend which marks are still about their rows", async ({ app }) => {
+      const { page, snapshot } = app;
+      await preview(app);
+      const seen = async () => {
+        const before = (await app.calls("commit_csv_events")).length;
+        await page.locator("#btn-csv-commit").click();
+        await expect(dialog(page)).toBeVisible();
+        await page.keyboard.press("Escape");
+        const { action, seen, ledger_path } = (await app.calls("commit_csv_events"))[before].args.req.duplicate_choice;
+        expect([action, ledger_path]).toEqual(["ask", snapshot.file_path]);
+        return seen;
+      };
+      expect(await seen()).toEqual([duplicate]);
+      // Another reference, date or bank account can be another payment.
+      for (const [field, value] of [[".csv-ev-ref", "1234561"], [".csv-ev-date", "13.2.2026"], [".csv-ev-source", "1920"]]) {
+        const input = page.locator(field).first();
+        const original = await input.inputValue();
+        await input.fill(value);
+        expect(await seen()).toEqual([]);
+        await input.fill(original);
+        expect(await seen()).toEqual([duplicate]);
+      }
     });
 
     for (const [button, action, toast] of [
@@ -1718,7 +1791,9 @@ test.describe("payroll payments in a CSV statement", () => {
         await page.locator(button).click();
         await expect(page.locator("#toast")).toContainText(toast);
         const [first, second] = (await app.calls("commit_csv_events")).map((c) => c.args.req);
-        expect(first.duplicate_choice).toBeNull();
+        expect(first.duplicate_choice).toEqual({
+          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate],
+        });
         expect(first.bank_account).toBe("1910");
         expect(first.events[0].statement_text).toBe("Vero <b>x</b>");
         expect(second.duplicate_choice).toEqual({
@@ -1751,7 +1826,7 @@ test.describe("payroll payments in a CSV statement", () => {
       });
       await expect(dialog(page)).toBeHidden();
       expect(await app.calls("commit_csv_events")).toHaveLength(3);
-      expect((await app.calls("commit_csv_events")).every((c) => !c.args.req.duplicate_choice)).toBe(true);
+      expect((await app.calls("commit_csv_events")).every((c) => c.args.req.duplicate_choice.action === "ask")).toBe(true);
     });
 
     test("are not booked when the backend refuses the choice", async ({ app }) => {
@@ -1797,7 +1872,10 @@ test.describe("payroll payments in a CSV statement", () => {
       await page.locator("#duplicates-skip").click();
       await expect(page.locator("#toast")).toContainText("1 ohitettiin, koska ne on ehkä jo kirjattu");
       const choices = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice?.action ?? null);
-      expect(choices).toEqual([null, null, "skip"]);
+      expect(choices).toEqual([null, "ask", "skip"]);
+      const [, first] = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice);
+      expect(first).toEqual({ ledger_path: app.snapshot.file_path, action: "ask", seen: [duplicate] });
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
       await expect(page.locator("#camt-duplicates")).toBeHidden();
     });
   });

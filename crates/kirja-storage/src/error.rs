@@ -131,6 +131,9 @@ pub enum StorageError {
     #[error("Luonnos ei vastaa tilinavauksen nykyistä erotusta. Tee luonnos uudelleen Tarkistus-näkymässä (F7). Jos haluat kirjata muuta kuin erotuksen, tee siitä oma tosite.")]
     OpeningDifferenceChanged,
 
+    #[error("Tilinavauksen erotus kirjataan vain taseen tileille, mutta luonnoksessa on tilejä tuloslaskelmalta. Poista niiden rivit tai tee luonnos uudelleen Tarkistus-näkymässä (F7).")]
+    OpeningDifferenceIncomeAccount,
+
     #[error("Tilinavauksessa ei ole enää erotusta, jonka tämä luonnos kirjaisi. Poista luonnos.")]
     OpeningDifferenceGone,
 

@@ -35,9 +35,10 @@ use kirja_reports::{
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
-    StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
+    ReversalDateSuggestion, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
+    TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -523,50 +524,41 @@ pub struct CommitCsvEventsRequest {
     /// The bank account the statement was previewed for.
     #[serde(default)]
     pub bank_account: Option<String>,
-    /// The answer to `possible_duplicates` of an earlier response.
-    #[serde(default)]
-    pub duplicate_choice: Option<ConfirmedDuplicateChoice>,
+    /// The marks of the preview, or the answer to `possible_duplicates` of an earlier response.
+    pub duplicate_choice: ConfirmedDuplicateChoice,
 }
 
-/// What the user decided about the transactions that may already be booked.
+/// What the user decided about the transactions that may already be booked. With `Ask`, nothing yet:
+/// they have only seen the marks of the preview.
 #[derive(Debug, Deserialize)]
 pub struct ConfirmedDuplicateChoice {
-    /// The ledger the user was asked about.
+    /// The ledger of the preview or the question.
     pub ledger_path: String,
     pub action: DuplicateAction,
-    /// The transactions the user was shown, sent back unchanged.
+    /// The transactions the user was shown, sent back as they were. In a CSV request, `index` is the
+    /// place among its events, and rows whose date, amount, bank account or reference was edited
+    /// after the preview are left out: the mark was not about them.
     pub seen: Vec<PossibleDuplicate>,
 }
 
-/// Opens the active ledger for booking a statement. If the user made a choice, it must still be the
-/// ledger they were asked about.
+/// Opens the active ledger for booking a statement. It must still be the one of the preview or the
+/// question.
 fn open_for_statement(
     state: &State<'_, AppState>,
-    choice: Option<ConfirmedDuplicateChoice>,
-) -> Result<(LedgerStore, Option<DuplicateChoice>), String> {
-    let Some(c) = choice else {
-        return open_active(state).map(|(_path, store)| (store, None));
-    };
-    let store = open_confirmed(state, &c.ledger_path, "Yhtään tapahtumaa ei kirjattu")?;
+    choice: ConfirmedDuplicateChoice,
+) -> Result<(LedgerStore, DuplicateChoice), String> {
+    let store = open_confirmed(state, &choice.ledger_path, "Yhtään tapahtumaa ei kirjattu")?;
     let choice = DuplicateChoice {
-        action: c.action,
-        seen: Some(c.seen),
+        action: choice.action,
+        seen: choice.seen,
     };
-    Ok((store, Some(choice)))
+    Ok((store, choice))
 }
 
-/// The transactions to ask the user about, when nothing was booked. If those the user made a choice
-/// about no longer look booked, there is nothing to ask, but the choice must not be used either.
-fn duplicates_to_ask(found: Vec<PossibleDuplicate>) -> Result<Vec<PossibleDuplicate>, String> {
-    if found.is_empty() {
-        return Err(
-            "Kirjanpito muuttui: yksikään tapahtuma ei enää näytä jo kirjatulta. Yhtään tapahtumaa \
-             ei kirjattu. Jos haluat kirjata ne kaikki, kirjaa tiliote uudelleen."
-                .into(),
-        );
-    }
-    Ok(found)
-}
+/// A marked row was left out of the matching with invoices and payroll, so when its mark is gone, its
+/// accounts may be wrong.
+const DUPLICATES_GONE: &str = "Kirjanpito muuttui: tapahtuma, joka näytti jo kirjatulta, ei enää \
+     näytä siltä. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen.";
 
 /// Says which entry of a statement can't be booked. `entry` names it by its index.
 fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
@@ -1341,25 +1333,20 @@ fn save_staged_voucher(
     }
 
     let (_path, mut store) = open_active(&state)?;
-    let saved = match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    // The receipts go in the same transaction, so that the returned draft can be approved: it has
+    // nothing the user has not seen.
+    match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => store
-            .update_staged_voucher_if_unchanged(id, input, draft_version)
+            .update_staged_voucher_with_receipts(id, input, draft_version, &prepared_receipts)
             .map_err(|e| match e {
                 StorageError::StagedVoucherChanged(_) => "Luonnosta on muutettu muualla sen jälkeen, kun avasit sen. Mitään ei tallennettu. Avaa luonnos uudelleen (F8), niin näet muutokset.".into(),
                 StorageError::ImportedDraftYear(_) => "Tappiosta tuotua luonnosta ei voi siirtää toiselle tilikaudelle. Vaihda takaisin luonnoksen tilikauteen, tai poista luonnos ja kirjaa tapahtuma uudelleen oikealle tilikaudelle.".into(),
                 e => e.to_string(),
-            })?,
+            }),
         None => store
-            .create_staged_voucher(input)
-            .map_err(|e| e.to_string())?,
-    };
-
-    for (filename, mime, bytes) in prepared_receipts {
-        store
-            .attach_staged_receipt(&saved.id, &filename, mime, &bytes)
-            .map_err(|e| e.to_string())?;
+            .create_staged_voucher_with_receipts(input, &prepared_receipts)
+            .map_err(|e| e.to_string()),
     }
-    Ok(saved)
 }
 
 #[tauri::command]
@@ -1493,16 +1480,27 @@ fn delete_staged_voucher(
         })
 }
 
+#[derive(Debug, Serialize)]
+pub struct AttachedReceipt {
+    #[serde(flatten)]
+    pub meta: StagedReceiptMeta,
+    pub draft_version: DraftVersionChange,
+}
+
 #[tauri::command]
 fn attach_staged_receipt_file(
     state: State<'_, AppState>,
     staged_voucher_id: String,
     file_path: String,
-) -> Result<StagedReceiptMeta, String> {
+) -> Result<AttachedReceipt, String> {
     let (_path, mut store) = open_active(&state)?;
     let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
-        .attach_staged_receipt(&staged_voucher_id, &filename, mime, &bytes)
+        .attach_staged_receipt_versioned(&staged_voucher_id, &filename, mime, &bytes)
+        .map(|(meta, draft_version)| AttachedReceipt {
+            meta,
+            draft_version,
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -1590,7 +1588,7 @@ fn delete_staged_receipt(
     state: State<'_, AppState>,
     ledger_path: String,
     staged_receipt_id: String,
-) -> Result<(), String> {
+) -> Result<DraftVersionChange, String> {
     let mut store = open_confirmed(&state, &ledger_path, "Kuittia ei poistettu")?;
     store
         .delete_staged_receipt(&staged_receipt_id)
@@ -2126,7 +2124,13 @@ fn import_camt_file(
     expected_plan: Option<String>,
     duplicate_choice: Option<ConfirmedDuplicateChoice>,
 ) -> Result<CamtPreviewSummary, String> {
-    let (mut store, choice) = open_for_statement(&state, duplicate_choice)?;
+    // There is no choice without a preview, or when making one.
+    let (mut store, choice) = match duplicate_choice {
+        Some(choice) => {
+            open_for_statement(&state, choice).map(|(store, choice)| (store, Some(choice)))?
+        }
+        None => (open_active(&state)?.1, None),
+    };
     let xml_pb = require_approved_read_path(&state, &xml_path)?;
     let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
     let xml = String::from_utf8(raw)
@@ -2236,8 +2240,13 @@ fn import_camt_into_store(
             })
             .collect();
         let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+        // The postings above were made with these marks.
+        let unasked = DuplicateChoice {
+            action: DuplicateAction::Ask,
+            seen: possible_duplicates.clone(),
+        };
         let outcome = store
-            .commit_statement_vouchers(items, choice)
+            .commit_statement_vouchers(items, choice.unwrap_or(&unasked))
             .map_err(|e| {
                 statement_error(e, |i| {
                     let date = dates.get(i).map(|d| format!(" ({d})")).unwrap_or_default();
@@ -2245,9 +2254,8 @@ fn import_camt_into_store(
                 })
             })?;
         match outcome {
-            StatementOutcome::PossibleDuplicates(found) => {
-                possible_duplicates = duplicates_to_ask(found)?;
-            }
+            StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
+            StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
             StatementOutcome::Committed { vouchers, skipped } => {
                 invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
                 vouchers_committed = vouchers.len();
@@ -2476,7 +2484,7 @@ fn commit_csv_events(
 
     let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
     let outcome = store
-        .commit_statement_vouchers(items, choice.as_ref())
+        .commit_statement_vouchers(items, &choice)
         .map_err(|e| {
             statement_error(e, |i| {
                 let row = req.events.get(i).map_or(i + 1, |ev| ev.row_number);
@@ -2485,13 +2493,14 @@ fn commit_csv_events(
         })?;
     Ok(match outcome {
         StatementOutcome::PossibleDuplicates(found) => CommitCsvEventsResponse {
-            possible_duplicates: duplicates_to_ask(found)?,
+            possible_duplicates: found,
             duplicates_skipped: 0,
             vouchers_committed: 0,
             invoices_reconciled: 0,
             first_voucher: None,
             last_voucher: None,
         },
+        StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
         StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
             possible_duplicates: Vec::new(),
             duplicates_skipped: skipped.len(),

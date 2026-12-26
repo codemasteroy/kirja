@@ -243,6 +243,20 @@ fn first_open_day(year: &FiscalYear, periods: &[PeriodLock]) -> Option<NaiveDate
         .min()
 }
 
+/// What to do about a difference between `from` and `to` when `to` has no open day.
+fn locked_year_advice(from: &FiscalYear, to: &FiscalYear) -> String {
+    let reason = if to.status == PeriodStatus::Locked {
+        format!("Tilikausi '{}' on lukittu", to.name)
+    } else {
+        format!("Tilikauden '{}' kaikki päivät on lukittu", to.name)
+    };
+    format!(
+        "{reason}, joten erotusta ei voi kirjata sille. Peru myöhässä kirjattu tosite \
+         tilikaudella '{}' ja kirjaa se avoimelle tilikaudelle.",
+        from.name
+    )
+}
+
 fn add_all(balances: &mut Balances, added: &Balances) -> Result<(), StorageError> {
     for (account, amount) in added {
         let balance = balances.entry(account.clone()).or_default();
@@ -253,7 +267,7 @@ fn add_all(balances: &mut Balances, added: &Balances) -> Result<(), StorageError
 
 /// What the year that `opening` opened should have opened with, and what it has.
 struct Comparison {
-    /// The account for a result that no opening entry names yet, so that the next one should.
+    /// The account for a result that the opening voucher does not name, so that its line is described.
     unnamed_result_account: Option<String>,
     closing: Balances,
     opened: Balances,
@@ -305,12 +319,12 @@ fn compare(
                 }))
     };
 
-    // The user may have chosen the account when the year was opened, so look there first.
+    // The user may have chosen the account when the year was opened, so look there first. Texts of
+    // other vouchers don't count: anyone can edit those before they are booked.
     let named_account = to
         .iter()
-        .filter(|v| v.id == opening_id || (is_correction(v) && !cancelled.contains(&v.id)))
-        .filter(|v| is_candidate(v))
-        .find_map(|v| v.result_account.clone());
+        .find(|v| v.id == opening_id && is_candidate(v))
+        .and_then(|v| v.result_account.clone());
     let is_result_named = named_account.is_some();
     let result_account =
         named_account.or_else(|| find_retained_earnings_account(accounts).map(|a| a.code.clone()));
@@ -482,6 +496,20 @@ impl LedgerStore {
         to: &FiscalYear,
         opening_id: &str,
     ) -> Result<OpeningDifference, StorageError> {
+        let advice = match first_open_day(to, &self.list_vat_periods(&to.id)?) {
+            Some(day) => format!(
+                "Vertaa saldoja itse ja kirjaa erotus tilikaudelle '{}' päivälle {}.{}",
+                to.name,
+                day.format("%-d.%-m.%Y"),
+                // Only a voucher on the first day is taken for an opening entry.
+                if day == to.start_date {
+                    ""
+                } else {
+                    " Tilikauden ensimmäinen päivä on lukittu, joten tämä ilmoitus ei poistu."
+                }
+            ),
+            None => locked_year_advice(from, to),
+        };
         Ok(OpeningDifference {
             from_fiscal_year_id: None,
             from_fiscal_year_name: from.name.clone(),
@@ -492,9 +520,8 @@ impl LedgerStore {
             fix_date: None,
             obstacle: Some(format!(
                 "Aiempia tilikausia nimeltä '{}' on useita, eikä tilinavauksesta näe, miltä niistä \
-                 saldot siirrettiin. Siksi erotusta ei voi laskea eikä luonnosta tehdä. Vertaa \
-                 saldoja itse ja kirjaa erotus tilikauden '{}' ensimmäiselle päivälle.",
-                from.name, to.name
+                 saldot siirrettiin. Siksi erotusta ei voi laskea eikä luonnosta tehdä. {advice}",
+                from.name
             )),
             pending_draft_id: self
                 .pending_difference_draft(&to.id, opening_id)?
@@ -533,6 +560,20 @@ impl LedgerStore {
             .ok_or(StorageError::OpeningDifferenceGone)?;
         if let Some(obstacle) = current.obstacle {
             return Err(StorageError::OpeningDifferenceBlocked(obstacle));
+        }
+        // A voucher with other accounts would not count as an opening entry once booked.
+        let accounts = self.list_accounts()?;
+        let is_on_balance_sheet = |code: &str| {
+            accounts
+                .iter()
+                .any(|a| a.code == code && a.account_type.is_balance_sheet())
+        };
+        if !draft
+            .lines
+            .iter()
+            .all(|l| is_on_balance_sheet(&l.account_code))
+        {
+            return Err(StorageError::OpeningDifferenceIncomeAccount);
         }
         let drafted = net_of(
             draft
@@ -608,16 +649,7 @@ impl LedgerStore {
                     .to_string(),
             )
         } else if open_day.is_none() {
-            let reason = if to.status == PeriodStatus::Locked {
-                format!("Tilikausi '{}' on lukittu", to.name)
-            } else {
-                format!("Tilikauden '{}' kaikki päivät on lukittu", to.name)
-            };
-            Some(format!(
-                "{reason}, joten erotusta ei voi kirjata sille. Peru myöhässä kirjattu tosite \
-                 tilikaudella '{}' ja kirjaa se avoimelle tilikaudelle.",
-                from.name
-            ))
+            Some(locked_year_advice(from, to))
         } else {
             None
         };
@@ -972,6 +1004,15 @@ mod tests {
             .reverse_voucher(&by_hand.id, day("2027-01-02"), None, None)
             .unwrap();
 
+        // Lines on income and expenses would keep the voucher from being counted, even if they
+        // cancel each other.
+        edit(&mut store, &draft.id, |i| {
+            i.lines.push(VoucherLineDraft::debit("3000", dec("1")));
+            i.lines.push(VoucherLineDraft::credit("3000", dec("1")));
+        });
+        refused(&mut store, "vain taseen tileille");
+        store.draft_opening_difference(&y27).unwrap();
+
         // The date, the texts and the split into lines are up to the user.
         edit(&mut store, &draft.id, |i| {
             i.entry_date = day("2027-03-01");
@@ -1171,7 +1212,10 @@ mod tests {
         let (y28, _) = open(&mut store, "2028", Some(&y26));
         store
             .connection()
-            .execute("UPDATE fiscal_years SET name = '2026'", [])
+            .execute(
+                "UPDATE fiscal_years SET name = '2026' WHERE name = 'Muu'",
+                [],
+            )
             .unwrap();
         assert_eq!(store.opening_differences().unwrap(), []);
 
@@ -1181,12 +1225,35 @@ mod tests {
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].from_fiscal_year_id, None);
             assert_eq!((found[0].rows.len(), found[0].fix_date), (0, None));
-            assert!(found[0].obstacle.as_ref().unwrap().contains("on useita"));
+            let obstacle = found[0].obstacle.as_ref().unwrap();
+            assert!(obstacle.contains("on useita"));
+            assert!(obstacle.ends_with("kirjaa erotus tilikaudelle '2028' päivälle 1.1.2028."));
             assert!(matches!(
                 store.draft_opening_difference(&y28),
                 Err(StorageError::OpeningDifferenceBlocked(_))
             ));
         }
+
+        // The advice is something that can be done in spite of locks.
+        let advice = |s: &LedgerStore| {
+            s.opening_differences().unwrap()[0]
+                .obstacle
+                .clone()
+                .unwrap()
+        };
+        store
+            .lock_vat_period(&y28, day("2028-01-01"), day("2028-01-31"), None)
+            .unwrap();
+        let text = advice(&store);
+        assert!(
+            text.contains("päivälle 1.2.2028. Tilikauden ensimmäinen"),
+            "{text}"
+        );
+        store.lock_fiscal_year(&y28).unwrap();
+        let text = advice(&store);
+        assert!(text.contains("Tilikausi '2028' on lukittu"), "{text}");
+        assert!(text.contains("kirjaa se avoimelle tilikaudelle"), "{text}");
+        assert!(!text.contains("päivälle"), "{text}");
     }
 
     #[test]
@@ -1247,6 +1314,50 @@ mod tests {
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
         let found = store.opening_differences().unwrap();
         assert_eq!(found[0].rows[0].account_code, "2299");
+    }
+
+    #[test]
+    fn only_the_opening_voucher_names_the_account_of_the_result() {
+        // The user can write anything on the lines of a correction before it is booked.
+        let (mut store, y26, y27, _) = carried();
+        book(&mut store, &y26, "2026-12-31", "8790", "1910", "100");
+        let draft = store.draft_opening_difference(&y27).unwrap();
+        edit(&mut store, &draft.id, |i| {
+            let bank = i.lines.iter_mut().find(|l| l.account_code == "1910");
+            bank.unwrap().description = Some("Edellisen tilikauden maksu".into());
+        });
+        store.commit_staged_voucher(&draft.id).unwrap();
+        assert_eq!(store.opening_differences().unwrap(), []);
+
+        // There was no result to name when this year was opened, so the chart of accounts decides.
+        // If it gets a better account after the correction, the result is asked to be moved there.
+        let (mut store, y26) = ledger();
+        book(&mut store, &y26, "2026-06-01", "1910", "2960", "1000");
+        let set_active = |s: &LedgerStore, code: &str, active: bool| {
+            let sql = "UPDATE accounts SET is_active = ?2 WHERE code = ?1";
+            s.connection()
+                .execute(sql, rusqlite::params![code, active])
+                .unwrap();
+        };
+        let mut own = store.get_account("2280").unwrap().unwrap();
+        own.code = "2299".into();
+        own.name = "Edellisten tilikausien tulos".into();
+        store.create_account(&own).unwrap();
+        set_active(&store, "2280", false);
+        let (y27, opening) = open(&mut store, "2027", Some(&y26));
+        assert_eq!(opening.unwrap().lines.len(), 2);
+        book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
+        approve_fix(&mut store, &y27);
+        assert_eq!(store.opening_differences().unwrap(), []);
+        set_active(&store, "2280", true);
+        let codes: Vec<_> = store.opening_differences().unwrap()[0]
+            .rows
+            .iter()
+            .map(|r| r.account_code.clone())
+            .collect();
+        assert_eq!(codes, ["2280", "2299"]);
+        approve_fix(&mut store, &y27);
+        assert_eq!(store.opening_differences().unwrap(), []);
     }
 
     #[test]

@@ -1988,6 +1988,36 @@ fn cli_reports_opening_balances_that_no_longer_match() {
         json["opening_differences"][0]["rows"][0]["difference"],
         "-10.00"
     );
+
+    // Finalizing and settling an invoice book vouchers too.
+    let years = kirja_storage::LedgerStore::open(db)
+        .unwrap()
+        .list_fiscal_years()
+        .unwrap();
+    let y26 = &years.iter().find(|y| y.name == "2026").unwrap().id;
+    let (out, _) = run(&[
+        "invoice",
+        "create",
+        db,
+        "--fy",
+        y26,
+        "--buyer",
+        "Asiakas Oy",
+        "--date",
+        "2026-12-01",
+        "--due",
+        "2026-12-15",
+        "--line",
+        "Työ|1|h|100.00|ALV255|3000",
+    ]);
+    let id = out.split("[id=").nth(1).unwrap().split(']').next().unwrap();
+    for args in [
+        &["finalize", db, "--id", id, "--booking", "commit"][..],
+        &["pay", db, "--id", id, "--date", "2026-12-31"],
+    ] {
+        let (_, err) = run(&[&["invoice"], args].concat());
+        assert!(err.contains("already carried forward to '2027'"), "{err}");
+    }
 }
 
 #[test]

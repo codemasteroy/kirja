@@ -11,10 +11,10 @@ pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use opening::{OpeningDifference, OpeningDifferenceRow};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    CommittedDrafts, DuplicateAction, DuplicateChoice, EarlierTappioImport, FinalizedInvoice,
-    InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear, ProvisionalLedger,
-    RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion, SettledInvoice,
-    StatementOutcome, StatementVoucher, TappioImportOutcome, TappioYearImport,
+    CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
+    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
+    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
+    SettledInvoice, StatementOutcome, StatementVoucher, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -145,10 +145,10 @@ mod tests {
             panic!("December's taxes are open");
         };
         store
-            .commit_statement_vouchers(vec![item("2027-01-12", &december)], None)
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)], &unasked())
             .unwrap();
         let err = other
-            .commit_statement_vouchers(vec![item("2027-01-12", &december)], None)
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)], &unasked())
             .unwrap_err();
         assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 4);
@@ -177,13 +177,18 @@ mod tests {
             vec![item("2027-02-12", &january), part("2027-02-10")],
             vec![item("2027-01-03", &january)],
         ] {
-            let err = store.commit_statement_vouchers(batch, None).unwrap_err();
+            let err = store
+                .commit_statement_vouchers(batch, &unasked())
+                .unwrap_err();
             assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         }
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), before);
         store
             // A later part payment does not touch the match
-            .commit_statement_vouchers(vec![part("2027-02-20"), item("2027-02-12", &january)], None)
+            .commit_statement_vouchers(
+                vec![part("2027-02-20"), item("2027-02-12", &january)],
+                &unasked(),
+            )
             .unwrap();
         assert_eq!(open(&store, "2027-02-12"), NoMatch);
     }
@@ -266,7 +271,10 @@ mod tests {
             bank_row: None,
         };
         store
-            .commit_statement_vouchers(vec![item("300", None), item("700", Some(m.clone()))], None)
+            .commit_statement_vouchers(
+                vec![item("300", None), item("700", Some(m.clone()))],
+                &unasked(),
+            )
             .unwrap();
     }
 
@@ -291,14 +299,16 @@ mod tests {
         }
     }
 
-    fn choose(
-        action: DuplicateAction,
-        seen: Option<&[kirja_core::PossibleDuplicate]>,
-    ) -> Option<DuplicateChoice> {
-        Some(DuplicateChoice {
+    fn choose(action: DuplicateAction, seen: &[kirja_core::PossibleDuplicate]) -> DuplicateChoice {
+        DuplicateChoice {
             action,
-            seen: seen.map(<[_]>::to_vec),
-        })
+            seen: seen.to_vec(),
+        }
+    }
+
+    /// Nothing was marked in the preview.
+    fn unasked() -> DuplicateChoice {
+        choose(DuplicateAction::Ask, &[])
     }
 
     fn booked(outcome: StatementOutcome) -> (Vec<String>, usize) {
@@ -329,10 +339,18 @@ mod tests {
             ]
         };
         let count = |s: &LedgerStore| s.list_vouchers(&fy, None, None).unwrap().len();
-        booked(store.commit_statement_vouchers(january(), None).unwrap());
+        booked(
+            store
+                .commit_statement_vouchers(january(), &unasked())
+                .unwrap(),
+        );
 
         // The same statement again
-        let seen = asked(store.commit_statement_vouchers(january(), None).unwrap());
+        let seen = asked(
+            store
+                .commit_statement_vouchers(january(), &unasked())
+                .unwrap(),
+        );
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].voucher, "MU-0001 (10.1.2026)");
         assert_eq!(count(&store), 2);
@@ -353,22 +371,16 @@ mod tests {
         let again = overlapping.clone();
         let seen = asked(
             store
-                .commit_statement_vouchers(overlapping.clone(), None)
+                .commit_statement_vouchers(overlapping.clone(), &unasked())
                 .unwrap(),
         );
         assert_eq!(seen.iter().map(|d| d.index).collect::<Vec<_>>(), [0, 1]);
-        let skip = choose(Skip, Some(&seen));
-        let outcome = store
-            .commit_statement_vouchers(overlapping, skip.as_ref())
-            .unwrap();
+        let skip = choose(Skip, &seen);
+        let outcome = store.commit_statement_vouchers(overlapping, &skip).unwrap();
         assert_eq!(booked(outcome), (vec!["Kahvi".into(), "Kahvi".into()], 2));
 
         // The user has not seen the two that were booked just now.
-        let seen = asked(
-            store
-                .commit_statement_vouchers(again, skip.as_ref())
-                .unwrap(),
-        );
+        let seen = asked(store.commit_statement_vouchers(again, &skip).unwrap());
         assert_eq!(seen.len(), 4);
         assert_eq!(count(&store), 4);
 
@@ -377,8 +389,13 @@ mod tests {
             payment(&fy, "2026-02-03", "-20.00", "Kahvi"),
             payment(&fy, "2026-01-05", "-7.00", "Lukittu kausi"),
         ];
+        let seen = asked(
+            store
+                .commit_statement_vouchers(batch.clone(), &unasked())
+                .unwrap(),
+        );
         let err = store
-            .commit_statement_vouchers(batch, choose(Skip, None).as_ref())
+            .commit_statement_vouchers(batch, &choose(Skip, &seen))
             .unwrap_err();
         assert!(matches!(
             err,
@@ -386,8 +403,13 @@ mod tests {
         ));
 
         let third = vec![payment(&fy, "2026-02-03", "-20.00", "Kahvi")];
+        let seen = asked(
+            store
+                .commit_statement_vouchers(third.clone(), &unasked())
+                .unwrap(),
+        );
         let outcome = store
-            .commit_statement_vouchers(third, choose(Book, None).as_ref())
+            .commit_statement_vouchers(third, &choose(Book, &seen))
             .unwrap();
         assert_eq!(booked(outcome).0.len(), 1);
         assert_eq!(count(&store), 5);
@@ -399,8 +421,12 @@ mod tests {
         let (mut store, fy) = test_ledger();
         let old = || payment(&fy, "2026-01-10", "-20.00", "Kahvi");
         let both = || vec![old(), payment(&fy, "2026-01-20", "-5.00", "Uusi")];
-        booked(store.commit_statement_vouchers(vec![old()], None).unwrap());
-        let seen = asked(store.commit_statement_vouchers(both(), None).unwrap());
+        booked(
+            store
+                .commit_statement_vouchers(vec![old()], &unasked())
+                .unwrap(),
+        );
+        let seen = asked(store.commit_statement_vouchers(both(), &unasked()).unwrap());
         assert_eq!(seen.len(), 1);
         store
             .reverse_voucher(
@@ -411,15 +437,137 @@ mod tests {
             )
             .unwrap();
         for action in [Skip, Book] {
-            let choice = choose(action, Some(&seen));
-            let outcome = store
-                .commit_statement_vouchers(both(), choice.as_ref())
-                .unwrap();
-            assert_eq!(asked(outcome), []);
+            let choice = choose(action, &seen);
+            let outcome = store.commit_statement_vouchers(both(), &choice).unwrap();
+            assert!(matches!(outcome, StatementOutcome::DuplicatesGone));
         }
+        // The preview marked the row, and the user has not been asked yet.
+        let preview = choose(DuplicateAction::Ask, &seen);
+        let outcome = store.commit_statement_vouchers(both(), &preview).unwrap();
+        assert!(matches!(outcome, StatementOutcome::DuplicatesGone));
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
-        let outcome = store.commit_statement_vouchers(both(), None).unwrap();
+        let outcome = store.commit_statement_vouchers(both(), &unasked()).unwrap();
         assert_eq!(booked(outcome).0.len(), 2);
+    }
+
+    #[test]
+    fn an_archive_number_booked_like_a_payment_reference_does_not_hide_a_duplicate() {
+        let (mut store, fy) = test_ledger();
+        let with_reference = |text: &str, reference: &str| {
+            let mut p = payment(&fy, "2026-01-10", "20.00", text);
+            p.draft.reference = Some(reference.into());
+            p.bank_row.as_mut().unwrap().reference = Some(reference.into());
+            p
+        };
+        // An older version booked the archive number of the bank as such.
+        let old = with_reference("Asiakas", "20240015");
+        booked(
+            store
+                .commit_statement_vouchers(vec![old], &unasked())
+                .unwrap(),
+        );
+        let same = with_reference("Asiakas", "1234561");
+        let found = store.commit_statement_vouchers(vec![same.clone()], &unasked());
+        assert_eq!(asked(found.unwrap()).len(), 1);
+        // The reference of an invoice is known to be a payment reference.
+        store
+            .connection()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
+                 CREATE TEMP TABLE invoices AS SELECT '20240015' AS reference_number;",
+            )
+            .unwrap();
+        booked(
+            store
+                .commit_statement_vouchers(vec![same], &unasked())
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn changing_the_receipts_of_a_draft_changes_its_version() {
+        let (mut store, fy) = test_ledger();
+        let input = |text: &str| kirja_core::StagedVoucherInput {
+            fiscal_year_id: fy.clone(),
+            series_code: "MU".into(),
+            entry_date: "2026-01-10".parse().unwrap(),
+            description: text.into(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: None,
+            notes: None,
+            lines: payment(&fy, "2026-01-10", "-20.00", "Kahvi").draft.lines,
+        };
+        let pdf = |n: u8| {
+            let bytes = [b"%PDF-1.4 ".as_slice(), &[n]].concat();
+            (format!("{n}.pdf"), ReceiptMimeType::Pdf, bytes)
+        };
+        let draft = store
+            .create_staged_voucher_with_receipts(input("Kahvi"), &[pdf(1)])
+            .unwrap();
+        let version = |s: &LedgerStore| s.get_staged_voucher(&draft.id).unwrap().updated_at;
+        assert_eq!(version(&store), draft.updated_at);
+        let count = |s: &LedgerStore| s.list_staged_voucher_receipts(&draft.id).unwrap().len();
+        assert_eq!(count(&store), 1);
+
+        // Every version is later than the one before, also right after it or when the clock has
+        // been set back.
+        store
+            .connection()
+            .execute(
+                "UPDATE staged_vouchers SET updated_at = '2099-01-01T00:00:00+00:00'",
+                [],
+            )
+            .unwrap();
+        let mut versions = vec![version(&store)];
+        for n in 2..5 {
+            let (name, mime, bytes) = pdf(n);
+            let (_, change) = store
+                .attach_staged_receipt_versioned(&draft.id, &name, mime, &bytes)
+                .unwrap();
+            assert_eq!(Some(&change.before), versions.last());
+            assert_eq!(change.after, version(&store));
+            versions.push(change.after);
+        }
+        let receipt = store.list_staged_voucher_receipts(&draft.id).unwrap()[0].clone();
+        versions.push(store.delete_staged_receipt(&receipt.id).unwrap().after);
+        let saved = store
+            .update_staged_voucher_with_receipts(
+                &draft.id,
+                input("Tee"),
+                versions.last().copied(),
+                &[pdf(9)],
+            )
+            .unwrap();
+        assert_eq!(saved.updated_at, version(&store));
+        versions.push(saved.updated_at);
+        assert!(versions.windows(2).all(|w| w[0] < w[1]), "{versions:?}");
+        assert_eq!(count(&store), 4);
+
+        let changed = |e: StorageError| matches!(e, StorageError::StagedVoucherChanged(_));
+        for old in &versions[..versions.len() - 1] {
+            let old = Some(*old);
+            assert!(changed(
+                store
+                    .commit_staged_voucher_if_unchanged(&draft.id, old)
+                    .unwrap_err()
+            ));
+            assert!(changed(
+                store
+                    .delete_staged_voucher_if_unchanged(&draft.id, old)
+                    .unwrap_err()
+            ));
+            // Nothing is attached either.
+            assert!(changed(
+                store
+                    .update_staged_voucher_with_receipts(&draft.id, input("x"), old, &[pdf(8)])
+                    .unwrap_err()
+            ));
+        }
+        assert_eq!(count(&store), 4);
+        store
+            .commit_staged_voucher_if_unchanged(&draft.id, Some(saved.updated_at))
+            .unwrap();
     }
 
     #[test]
@@ -444,16 +592,25 @@ mod tests {
         let batch = || vec![payment(&fy, "2026-01-10", "-20.00", "Kahvi")];
         let rows: Vec<_> = batch().into_iter().filter_map(|i| i.bank_row).collect();
         assert_eq!(other.possible_duplicates(&rows).unwrap(), []);
-        booked(store.commit_statement_vouchers(batch(), None).unwrap());
+        booked(
+            store
+                .commit_statement_vouchers(batch(), &unasked())
+                .unwrap(),
+        );
         assert_eq!(
-            asked(other.commit_statement_vouchers(batch(), None).unwrap()).len(),
+            asked(
+                other
+                    .commit_statement_vouchers(batch(), &unasked())
+                    .unwrap()
+            )
+            .len(),
             1
         );
         // A choice made when there was nothing to choose about does not count either.
-        let nothing_seen = choose(DuplicateAction::Book, Some(&[]));
+        let nothing_seen = choose(DuplicateAction::Book, &[]);
         asked(
             other
-                .commit_statement_vouchers(batch(), nothing_seen.as_ref())
+                .commit_statement_vouchers(batch(), &nothing_seen)
                 .unwrap(),
         );
         assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 1);
@@ -555,12 +712,14 @@ mod tests {
         // Another program books an older voucher with the same posting
         store.commit_voucher(payroll("2026-01-10")).unwrap();
         let err = store
-            .commit_statement_vouchers(vec![previewed], None)
+            .commit_statement_vouchers(vec![previewed], &unasked())
             .unwrap_err();
         assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
         let again = first_match(&store);
-        store.commit_statement_vouchers(vec![again], None).unwrap();
+        store
+            .commit_statement_vouchers(vec![again], &unasked())
+            .unwrap();
     }
 
     #[test]

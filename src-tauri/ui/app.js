@@ -1030,6 +1030,12 @@ function activeFiscalYear() {
   return snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
 }
 
+// The user changed the receipts of a draft in F8. If it is also open in F2, it can still be saved
+// there, unless someone else had changed it before.
+function updateEditedDraftVersion(draftId, { before, after }) {
+  if (editingDraftId === draftId && editingDraftVersion === before) editingDraftVersion = after;
+}
+
 function clearDraftEditingState() {
   editingDraftId = null;
   editingDraftSource = null;
@@ -1463,6 +1469,9 @@ async function submitVoucher(e) {
       });
       // If the approval fails, the form is still open and can be saved again.
       editingDraftVersion = saved.updated_at;
+      // They are on the draft now, and must not be attached again.
+      pendingReceiptPaths = [];
+      renderPendingReceipts();
       committed = await invoke("commit_staged_voucher", {
         ledgerPath,
         stagedVoucherId: editingDraftId,
@@ -2385,6 +2394,7 @@ function renderDrafts() {
           stagedVoucherId: d.id,
           filePath: picked,
         });
+        updateEditedDraftVersion(d.id, meta.draft_version);
         showToast(`Kuitti '${meta.filename}' liitetty luonnokseen.`);
         applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
       } catch (err) {
@@ -2425,8 +2435,11 @@ function renderDrafts() {
           title: "Poista kuitti",
           message: `Poistetaanko kuitti ${quoteBriefly(meta.filename)} luonnoksesta ${draftTitle(d)}? Toimintoa ei voi perua.`,
           confirmLabel: "Poista",
-          run: (ledgerPath) =>
-            invoke("delete_staged_receipt", { ledgerPath, stagedReceiptId: meta.id }),
+          run: async (ledgerPath) =>
+            updateEditedDraftVersion(
+              d.id,
+              await invoke("delete_staged_receipt", { ledgerPath, stagedReceiptId: meta.id }),
+            ),
           done: "Kuitti poistettu luonnoksesta",
           refreshOptions: { preserveEntryForm: true },
         });
@@ -4569,15 +4582,16 @@ function askAboutDuplicates(duplicates, total) {
 let statementBooking = false;
 
 // Books a bank statement with `commit`, which gets the user's choice about transactions that may
-// already be booked. The backend books nothing before it has the choice, and asks again if the
-// ledger has changed since. `commit` also gets the response the choice is about. Returns null if
-// nothing was booked.
-async function bookStatement(total, commit) {
+// already be booked. The backend books nothing before it has the choice, and asks again if there
+// are new ones since. `marked` has the ones the preview showed, or is null without a preview: if
+// one of them no longer looks booked, a new preview is needed. `commit` also gets the response the
+// choice is about. Returns null if nothing was booked.
+async function bookStatement(marked, total, commit) {
   if (statementBooking) return null;
   statementBooking = true;
   const ledgerPath = snapshot.file_path;
   try {
-    let res = await commit(null);
+    let res = await commit(marked && { ledger_path: ledgerPath, action: "ask", seen: marked });
     while (res.possible_duplicates.length) {
       const seen = res.possible_duplicates;
       const action = await askAboutDuplicates(seen, total(res));
@@ -4626,13 +4640,13 @@ async function runCamtImport(commit) {
         duplicateChoice,
       });
     const res = commit
-      ? await bookStatement((r) => r.statement.entries.length - r.skipped_entries.length, run)
+      ? await bookStatement(camtPreview && camtPreview.duplicates, (r) => r.statement.entries.length - r.skipped_entries.length, run)
       : await run(null);
     if (!res) return;
     const duplicates = $("camt-duplicates");
     duplicates.classList.toggle("hidden", !res.possible_duplicates.length);
     duplicates.innerHTML = `<strong>${res.possible_duplicates.length} tapahtumaa on ehkä jo kirjattu.</strong> Voit jättää ne pois, kun kirjaat tiliotteen.${duplicatesListHtml(res.possible_duplicates)}`;
-    camtPreview = commit ? null : { key, plan: res.plan_sha256 };
+    camtPreview = commit ? null : { key, plan: res.plan_sha256, duplicates: res.possible_duplicates };
     $("import-output").classList.remove("hidden");
     $("import-output").textContent = JSON.stringify(res, null, 2);
     if (commit) {
@@ -4717,10 +4731,38 @@ function csvEventRows() {
   return Array.from($("csv-events-tbody").children).filter((tr) => tr.classList.contains("csv-event-row"));
 }
 
+// The marks of the preview that are still about the rows as they are now, with the place of each row
+// in the request. An edited row is compared again when booking.
+function csvMarkedDuplicates(rows) {
+  return rows.flatMap((tr, index) =>
+    csvMarkIsAboutRow(tr) && !tr.customLines && tr.markedFields === csvMarkFields(tr)
+      ? [{ ...tr.possibleDuplicate, index }]
+      : [],
+  );
+}
+
+// Whether the row still has the date and amount of its mark, however they are written
+function csvMarkIsAboutRow(tr) {
+  const mark = tr.possibleDuplicate;
+  const cents = (raw) => String(parseEurToCentsExact(raw)).replace("-", "");
+  return (
+    Boolean(mark) &&
+    parseFiDateToIso(tr.querySelector(".csv-ev-date").value) === mark.date &&
+    cents(tr.querySelector(".csv-ev-amount").value) === cents(mark.amount)
+  );
+}
+
+// The other fields a transaction is recognized by. The bank account of an incoming one is on the
+// debit side.
+function csvMarkFields(tr) {
+  const bank = tr.dataset.direction === "CRDT" ? ".csv-ev-target" : ".csv-ev-source";
+  return JSON.stringify([".csv-ev-ref", bank].map((sel) => tr.querySelector(sel).value.trim()));
+}
+
 function updateCsvStagingSummary() {
   const rows = csvEventRows();
   const count = rows.length;
-  const duplicates = rows.filter((tr) => tr.querySelector(".csv-duplicate-pill")).length;
+  const duplicates = rows.filter((tr) => tr.querySelector(".csv-duplicate-pill:not(.hidden)")).length;
   $("csv-duplicate-notice").textContent = `${duplicates} tapahtumaa on ehkä jo kirjattu. Ne on merkitty taulukkoon, ja voit jättää ne pois, kun kirjaat.`;
   $("csv-duplicate-notice").classList.toggle("hidden", !duplicates);
   $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
@@ -5002,14 +5044,21 @@ function appendCsvEventRow(ev) {
   }
 
   if (ev.possible_duplicate) {
+    tr.possibleDuplicate = ev.possible_duplicate;
+    tr.markedFields = csvMarkFields(tr);
     // The mark is about this date and amount. Booking compares the edited row again.
-    const dropMark = () => {
-      tr.querySelector(".csv-duplicate-pill")?.remove();
+    const updateMark = () => {
+      const pill = tr.querySelector(".csv-duplicate-pill");
+      const hidden = !csvMarkIsAboutRow(tr);
+      // Leaving a field by clicking the booking button must not redraw the button: WebKit would
+      // drop the click.
+      if (pill.classList.contains("hidden") === hidden) return;
+      pill.classList.toggle("hidden", hidden);
       updateCsvStagingSummary();
     };
     for (const sel of [".csv-ev-date", ".csv-ev-amount"]) {
-      tr.querySelector(sel).addEventListener("input", dropMark);
-      tr.querySelector(sel).addEventListener("change", dropMark);
+      tr.querySelector(sel).addEventListener("input", updateMark);
+      tr.querySelector(sel).addEventListener("change", updateMark);
     }
   }
 
@@ -5186,6 +5235,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
       bank_account: csvPreviewBankAccount,
     };
     const res = await bookStatement(
+      csvMarkedDuplicates(rows),
       () => events.length,
       (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: choice } }),
     );
