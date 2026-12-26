@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Suggested Fiscal Year Follows the Calendar:** *Luo uusi kirjanpitotiedosto* suggests the current calendar year instead of always 2026, and says that the dates can't be changed later. *Aloita uusi tilikausi* does the same in a ledger without fiscal years. `kirja init` has the same default, and when only some of `--fy-name`, `--fy-start` and `--fy-end` are given, the others follow the year of the given dates.
-- **Opening Voucher Name:** *Aloita uusi tilikausi* no longer says that the opening voucher is `TP-0001`. In a ledger with a single voucher series, the default, it is `MU-0001`. The app still names the voucher once it is booked. The Tappio import option for a single series and `kirja import-tlk --help` now say that opening balances go to `TP` only in a ledger with several series.
+- **Opening Voucher Name:** *Aloita uusi tilikausi* no longer says that the opening voucher is `TP-0001`. In a ledger with the default single voucher series `MU`, it is `MU-0001`; a single series with another code uses that code. The app still names the voucher once it is booked. The Tappio import option for a single series and `kirja import-tlk --help` now say that opening balances go to `TP` only in a ledger with several series.
 - **Fiscal Years of at Most 18 Months:** The desktop app, `kirja init` and `kirja new-period` refuse a new fiscal year longer than the 18 months the Accounting Act allows, and tell the latest possible end date. Existing ledgers with a longer year work as before, and a longer year in a Tappio file is still imported, with a warning.
 
 ## [0.16.0] - 2026-12-26
