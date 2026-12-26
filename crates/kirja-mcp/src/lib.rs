@@ -538,7 +538,7 @@ impl McpServer {
             ),
             tool_def(
                 "list_invoices",
-                "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+                "List Finnish invoices and credit notes (laskut) of all fiscal years, optionally filtered by fiscal year or status. Invoices of an earlier year can still be open, so leave out fiscal_year_id to find everything that is owed.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -562,11 +562,11 @@ impl McpServer {
             ),
             tool_def(
                 "get_receivables_summary",
-                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes.",
+                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes. Covers all fiscal years unless fiscal_year_id is given; open invoices of other years are then only in excluded_open_count and excluded_open_gross.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "fiscal_year_id": { "type": "string" },
+                        "fiscal_year_id": { "type": "string", "description": "Only invoices of this fiscal year. Leave out for everything owed." },
                         "as_of": { "type": "string", "description": "Reference date YYYY-MM-DD (defaults to today)." }
                     },
                     "additionalProperties": false

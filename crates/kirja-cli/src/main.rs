@@ -920,6 +920,7 @@ enum InvoiceCommands {
     /// List invoices (optionally filtered by fiscal year or status)
     List {
         file: PathBuf,
+        /// Only invoices of this fiscal year (default: all years)
         #[arg(long)]
         fy: Option<String>,
         /// Filter by status: draft, issued, paid, credited
@@ -993,6 +994,7 @@ enum InvoiceCommands {
     /// Show open accounts receivable (Myyntireskontra) with overdue aging buckets
     Receivables {
         file: PathBuf,
+        /// Only invoices of this fiscal year (default: everything owed, from all years)
         #[arg(long)]
         fy: Option<String>,
         /// Reference date for overdue calculation (YYYY-MM-DD, defaults to today)
@@ -3182,6 +3184,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(item.open_gross),
                             item.formatted_reference,
                             item.invoice_id
+                        );
+                    }
+                    if summary.excluded_open_count > 0 {
+                        println!(
+                            "  Not included: {} open invoices of other fiscal years ({} EUR). Leave out --fy to include them.",
+                            summary.excluded_open_count,
+                            format_fi_eur(summary.excluded_open_gross)
                         );
                     }
                 }

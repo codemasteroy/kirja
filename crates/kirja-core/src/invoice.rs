@@ -2037,6 +2037,11 @@ pub struct ReceivablesSummary {
     pub total_paid_gross: Decimal,
     pub aging: ReceivablesAging,
     pub open_items: Vec<OpenReceivableItem>,
+    /// Open invoices of other fiscal years, which a summary limited to one year leaves out of
+    /// everything above. Zero if nothing owed is missing.
+    pub excluded_open_count: usize,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub excluded_open_gross: Decimal,
 }
 
 /// Round to EUR cents and rescale to canonical 2 decimal places (`"376.50"`, `"0.00"`).
@@ -2156,6 +2161,8 @@ pub fn compute_receivables_summary(
             overdue_61_plus: canon_eur(overdue_61_plus),
         },
         open_items,
+        excluded_open_count: 0,
+        excluded_open_gross: canon_eur(Decimal::ZERO),
     })
 }
 

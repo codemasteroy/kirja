@@ -916,7 +916,7 @@ fn build_snapshot(
     let account_summaries = compute_account_summaries(&accounts, &vouchers)?;
     let contacts = store.list_contacts().map_err(|e| e.to_string())?;
     let invoices = store
-        .list_invoices(active_fiscal_year_id.as_deref(), None)
+        .list_current_invoices(active_fiscal_year_id.as_deref())
         .map_err(|e| e.to_string())?;
     let receivables = kirja_core::compute_receivables_summary(&invoices, Utc::now().date_naive())
         .map_err(|e| e.to_string())?;
@@ -3258,8 +3258,13 @@ fn save_invoice_draft(
         });
     }
 
+    // The list also has drafts of other years, so the year comes from the date and not from the
+    // view: an invoice dated outside its year could not be booked.
+    let fiscal_year_id = store
+        .fiscal_year_on(req.issue_date, &req.fiscal_year_id)
+        .map_err(|e| e.to_string())?;
     let input = InvoiceInput {
-        fiscal_year_id: req.fiscal_year_id,
+        fiscal_year_id,
         invoice_number: req.invoice_number,
         kind,
         language,

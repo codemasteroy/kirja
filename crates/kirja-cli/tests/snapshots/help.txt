@@ -711,7 +711,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>          
+      --fy <FY>          Only invoices of this fiscal year (default: all years)
       --status <STATUS>  Filter by status: draft, issued, paid, credited
       --json             
   -h, --help             Print help
@@ -860,7 +860,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>        
+      --fy <FY>        Only invoices of this fiscal year (default: everything owed, from all years)
       --as-of <AS_OF>  Reference date for overdue calculation (YYYY-MM-DD, defaults to today)
       --json           
   -h, --help           Print help

@@ -1444,6 +1444,51 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   expect(args.expectedOpen).toBe("313.75");
 });
 
+test("open invoices of another year are labelled and paid today", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const today = await page.evaluate(async () => {
+    const s = window.__kirjaTest.snapshot;
+    const own = s.fiscal_years[0];
+    // The active year has ended, and today is in another open year.
+    const today = todayIsoDate();
+    Object.assign(own, { name: "Tilikausi 2020", start_date: "2020-01-01", end_date: "2020-12-31" });
+    s.fiscal_years.push({ ...own, id: "fy-new", name: "2021 <b>", start_date: "2021-01-01", end_date: "2099-12-31" });
+    const base = {
+      kind: "invoice", status: "issued", buyer_name: "Asiakas Oy", issue_date: "2020-12-15",
+      due_date: "2020-12-29", reference_number: "10016", total_gross: "10.00", open_gross: "10.00",
+      credited_gross: "0.00", receivable_account_code: "1701", lines: [],
+    };
+    s.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, fiscal_year_id: "fy-new" },
+      { ...base, id: "inv-1", invoice_number: 1001, fiscal_year_id: own.id },
+    ];
+    s.receivables = {
+      ...s.receivables, open_count: 2, total_open_gross: "20.00",
+      open_items: s.invoices.map((i) => ({ invoice_id: i.id, days_overdue: 3, is_overdue: true })),
+    };
+    await refreshSnapshotIfChanged({ force: true });
+    return today;
+  });
+  await page.keyboard.press("F9");
+  const rows = page.locator("#inv-list-body tr");
+  await expect(rows.nth(0).locator(".inv-year")).toHaveText("Tilikausi 2021 <b>");
+  await expect(rows.nth(1).locator(".inv-year")).toHaveCount(0);
+  await expect(page.locator("#rec-open-count")).toHaveText("2 avointa laskua, joista 1 muilta tilikausilta");
+  await expect(page.locator("#rec-paid-count")).toHaveText("0 maksettua laskua · Tilikausi 2020");
+  await page.locator('[data-inv-filter="overdue"]').click();
+  await expect(rows).toHaveCount(2);
+  for (const n of [0, 1]) {
+    await rows.nth(n).locator(".inv-act-paid").click();
+    await page.locator("#pay-invoice-form button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(n + 1);
+    await page.evaluate(() => document.getElementById("pay-invoice-dialog").close());
+  }
+  const calls = await app.calls("record_invoice_payment_cmd");
+  expect(calls.map((c) => c.args.invoiceId)).toEqual(["inv-2", "inv-1"]);
+  for (const { args } of calls) expect(args.paidAt).toBe(today);
+});
+
 test.describe("deleting a draft", () => {
   // The draft in the fixture gets two receipts, and an invoice draft is added.
   const start = async ({ page, snapshot }, view = "F8") => {

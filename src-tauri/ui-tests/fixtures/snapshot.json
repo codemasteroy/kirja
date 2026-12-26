@@ -759,6 +759,8 @@
     "as_of": "2026-03-01",
     "credited_count": 0,
     "draft_count": 0,
+    "excluded_open_count": 0,
+    "excluded_open_gross": "0.00",
     "open_count": 0,
     "open_items": [],
     "overdue_count": 0,

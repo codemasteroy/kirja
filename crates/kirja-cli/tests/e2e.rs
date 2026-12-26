@@ -2192,6 +2192,11 @@ fn cli_reopens_an_invoice_when_its_payment_is_reversed() {
     );
     assert!(ok(&["invoice", "list", f, "--status", "issued"]).contains("Asiakas Oy"));
     assert!(ok(&["invoice", "receivables", f]).contains("Asiakas Oy"));
+    let other_year = ok(&["invoice", "receivables", f, "--fy", "fy-other"]);
+    assert!(
+        other_year.contains("Not included: 1 open invoices of other fiscal years"),
+        "{other_year}"
+    );
     pay("2026-02-12");
     let json: serde_json::Value =
         serde_json::from_str(&ok(&["invoice", "show", f, "--id", &invoice, "--json"])).unwrap();

@@ -5285,6 +5285,130 @@ mod tests {
     }
 
     #[test]
+    fn open_invoices_and_drafts_of_other_years_are_current() {
+        let (mut store, fy) = test_ledger();
+        let sale = |store: &mut LedgerStore, fy: &str, on: &str| {
+            let mut input = sales_input(fy, vec![line("100.00", "25.5")]);
+            (input.issue_date, input.due_date) = (date(on), date(on));
+            issue(store, &input)
+        };
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        let open = sale(&mut store, &fy, "2026-12-15");
+        let paid = sale(&mut store, &fy, "2026-12-15");
+        pay(&mut store, &paid.id, "2027-01-10");
+        let reopened = sale(&mut store, &fy, "2026-12-15");
+        let payment = pay(&mut store, &reopened.id, "2027-01-10");
+        reverse(
+            &mut store,
+            &payment.payment_voucher.unwrap().id,
+            "2027-01-11",
+        );
+        let paid_again = sale(&mut store, &fy, "2026-12-15");
+        let payment = pay(&mut store, &paid_again.id, "2027-01-10");
+        reverse(
+            &mut store,
+            &payment.payment_voucher.unwrap().id,
+            "2027-01-11",
+        );
+        pay(&mut store, &paid_again.id, "2027-01-12");
+        let marked_paid = sale(&mut store, &fy, "2026-12-15");
+        store
+            .mark_invoice_paid(&marked_paid.id, date("2026-12-20"))
+            .unwrap();
+        // Marked as credited by an earlier version, although nothing or only a part is credited.
+        let partly = sale(&mut store, &fy, "2026-12-15");
+        let note = credit_drafts(&mut store, &partly, vec![vec![line("40.00", "25.5")]]);
+        book(&mut store, &note[0]).unwrap();
+        let credited = sale(&mut store, &fy, "2026-12-15");
+        let full = store
+            .create_credit_note_draft(&credited.id, date("2026-12-16"), None)
+            .unwrap();
+        book(&mut store, &full.id).unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET status = 'credited' WHERE id = ?1",
+                [&partly.id],
+            )
+            .unwrap();
+        let draft = store
+            .create_invoice(&sales_input(&fy, vec![line("1.00", "0")]))
+            .unwrap();
+        let own_paid = sale(&mut store, &next, "2027-02-01");
+        pay(&mut store, &own_paid.id, "2027-02-02");
+        let own_open = sale(&mut store, &next, "2027-02-01");
+
+        let ids = |list: Vec<Invoice>| list.into_iter().map(|i| i.id).collect::<Vec<_>>();
+        // The newest number first
+        assert_eq!(
+            ids(store.list_current_invoices(Some(&next)).unwrap()),
+            [&own_open, &own_paid, &draft, &partly, &reopened, &open].map(|i| i.id.clone())
+        );
+        // Both ways, and with the same content as in the full list.
+        let all = store.list_invoices(None, None).unwrap();
+        for year in [&fy, &next] {
+            let expected: Vec<Invoice> = all
+                .iter()
+                .filter(|i| {
+                    i.fiscal_year_id == *year
+                        || i.status == InvoiceStatus::Draft
+                        || (i.kind == InvoiceKind::Invoice && i.status == InvoiceStatus::Issued)
+                })
+                .cloned()
+                .collect();
+            assert_eq!(store.list_current_invoices(Some(year)).unwrap(), expected);
+        }
+        assert_eq!(store.list_current_invoices(None).unwrap(), all);
+
+        let on = date("2027-03-01");
+        let total = store.receivables_summary(None, on).unwrap();
+        assert_eq!(
+            (total.open_count, total.total_open_gross),
+            (4, dec("451.80"))
+        );
+        assert_eq!(total.aging.overdue_61_plus, dec("326.30"));
+        assert_eq!(total.excluded_open_count, 0);
+        let one_year = store.receivables_summary(Some(&next), on).unwrap();
+        assert_eq!((one_year.open_count, one_year.paid_count), (1, 1));
+        assert_eq!(one_year.draft_count, 0);
+        assert_eq!(one_year.total_open_gross, dec("125.50"));
+        assert_eq!(one_year.excluded_open_count, 3);
+        assert_eq!(one_year.excluded_open_gross, dec("326.30"));
+    }
+
+    #[test]
+    fn an_invoice_of_a_locked_year_is_credited_in_the_year_of_the_credit_note() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        // No year has this date yet.
+        let early = store
+            .create_credit_note_draft(&inv.id, date("2027-01-10"), None)
+            .unwrap();
+        assert_eq!(early.fiscal_year_id, fy);
+        store.delete_invoice(&early.id).unwrap();
+
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        store.lock_fiscal_year(&fy).unwrap();
+        let note = store
+            .create_credit_note_draft(&inv.id, date("2027-01-10"), None)
+            .unwrap();
+        assert_eq!(note.fiscal_year_id, next);
+        let booked = book(&mut store, &note.id).unwrap().voucher.unwrap();
+        assert_eq!(booked.fiscal_year_id, next);
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Credited
+        );
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
     fn a_statement_can_pay_a_reopened_invoice() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));

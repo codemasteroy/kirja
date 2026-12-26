@@ -5848,6 +5848,26 @@ function closeInvoiceEditor() {
   if (card) card.classList.add("hidden");
 }
 
+/// "Tilikausi 2026", also when the year is named just "2026".
+function fiscalYearLabel(id) {
+  const name = snapshot?.fiscal_years.find((f) => f.id === id)?.name || "";
+  return /tilikausi/i.test(name) ? name : `Tilikausi ${name}`.trim();
+}
+
+/// For a message about something booked in another fiscal year than the active one.
+function otherYearNote(fiscalYearId) {
+  return fiscalYearId && fiscalYearId !== activeFiscalYear()?.id
+    ? ` (${fiscalYearLabel(fiscalYearId)})`
+    : "";
+}
+
+/// The open fiscal year that a payment on this day is booked in.
+function openFiscalYearOn(iso) {
+  return snapshot.fiscal_years.find(
+    (f) => f.status === "open" && f.start_date <= iso && iso <= f.end_date
+  );
+}
+
 function renderInvoices() {
   if (!snapshot) return;
   const org = snapshot.organization;
@@ -5858,6 +5878,9 @@ function renderInvoices() {
   populateInvoiceContactDropdown();
 
   const allInvoices = snapshot.invoices || [];
+  // Open invoices and drafts of other years are listed too, see `list_current_invoices`.
+  const activeFyId = activeFiscalYear()?.id;
+  const isOtherYear = (i) => Boolean(i.fiscal_year_id) && i.fiscal_year_id !== activeFyId;
   const rec = snapshot.receivables || null;
   const openMap = new Map();
   if (rec && Array.isArray(rec.open_items)) {
@@ -5869,7 +5892,11 @@ function renderInvoices() {
   // Update Myyntireskontra KPI & aging bar
   if (rec) {
     if ($("rec-open-total")) $("rec-open-total").textContent = `${formatDecimalFi(rec.total_open_gross)} €`;
-    if ($("rec-open-count")) $("rec-open-count").textContent = `${rec.open_count} avointa laskua`;
+    const otherOpen = allInvoices.filter((i) => openMap.has(i.id) && isOtherYear(i)).length;
+    if ($("rec-open-count")) {
+      $("rec-open-count").textContent =
+        `${rec.open_count} avointa laskua${otherOpen ? `, joista ${otherOpen} muilta tilikausilta` : ""}`;
+    }
     if ($("rec-overdue-total")) $("rec-overdue-total").textContent = `${formatDecimalFi(rec.total_overdue_gross)} €`;
     const odCard = $("rec-overdue-card");
     if (odCard) odCard.classList.toggle("has-overdue", rec.overdue_count > 0);
@@ -5887,7 +5914,7 @@ function renderInvoices() {
     if ($("rec-notdue-total") && rec.aging) $("rec-notdue-total").textContent = `${formatDecimalFi(rec.aging.not_due)} €`;
     if ($("rec-draft-count")) $("rec-draft-count").textContent = `${rec.draft_count} luonnosta`;
     if ($("rec-paid-total")) $("rec-paid-total").textContent = `${formatDecimalFi(rec.total_paid_gross)} €`;
-    if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua`;
+    if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua · ${fiscalYearLabel(activeFyId)}`;
   }
 
   const openCount = allInvoices.filter((i) => i.status === "draft" || i.status === "issued").length;
@@ -5961,6 +5988,7 @@ function renderInvoices() {
       <td><span class="inv-badge inv-badge-${escapeHtml(statusBadgeClass)}">${escapeHtml(statusLabel)}</span></td>
       <td>
         <strong>${escapeHtml(inv.buyer_name)}</strong>
+        ${isOtherYear(inv) ? `<span class="entry-tag entry-tag-correction inv-year" title="Kuuluu toiseen tilikauteen">${escapeHtml(fiscalYearLabel(inv.fiscal_year_id))}</span>` : ""}
         ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Myyntitosite kirjattu kirjanpitoon">MY</span>' : ""}
         ${!inv.voucher_id && inv.staged_voucher_id ? '<span class="entry-tag entry-tag-correction" title="Odottaa hyväksyntää F8 Luonnoksissa">F8</span>' : ""}
         ${inv.payment_voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Maksusuoritus kirjattu pankkitositteeksi">PA</span>' : ""}
@@ -6090,7 +6118,8 @@ function openPayInvoiceModal(inv) {
   const bankAcc = (snapshot && snapshot.default_bank_account) || "1910";
   const fy = activeFiscalYear();
   let payIso = todayIsoDate();
-  if (fy && (payIso < fy.start_date || payIso > fy.end_date)) {
+  // The payment goes to the year of its date, which need not be the active one.
+  if (fy && !openFiscalYearOn(payIso)) {
     payIso = inv.due_date || fy.start_date;
   }
   const credited = Number(inv.credited_gross) > 0
@@ -6265,7 +6294,7 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
     pendingPayInvoiceId = null;
     applySnapshot(res.snapshot, { preserveEntryForm: true });
     if (res.payment_voucher_number) {
-      showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}${otherYearNote(openFiscalYearOn(paidIso)?.id)}.`);
     } else {
       showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
     }
@@ -6342,7 +6371,8 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     const res = await invoke("save_invoice_draft", {
       req: {
         invoice_id: editingInvoiceId,
-        fiscal_year_id: fy.id,
+        // Used only if the date is in no fiscal year.
+        fiscal_year_id: snapshot.invoices.find((i) => i.id === editingInvoiceId)?.fiscal_year_id || fy.id,
         invoice_number: Number($("inv-number").value) || null,
         kind: editingInvoiceKind,
         language: $("inv-language") ? $("inv-language").value || "fi" : "fi",
@@ -6461,9 +6491,9 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
     if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
     applySnapshot(res.snapshot, { preserveEntryForm: true });
     if (res.voucher_number) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}${otherYearNote(res.invoice.fiscal_year_id)}.`);
     } else if (res.staged_voucher_id) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin${otherYearNote(res.invoice.fiscal_year_id)}.`);
     } else {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
     }

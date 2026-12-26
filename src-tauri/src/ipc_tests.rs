@@ -695,6 +695,98 @@ fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
 }
 
 #[test]
+fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("ipc.kirja");
+    let old = h.create_ledger(&path);
+    let save = |fy: &Value, id: &Value, date: &str| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": id, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": date, "due_date": date, "payment_terms_days": 0,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                }]
+            } }),
+        )["invoice"]
+            .clone()
+    };
+    let finalize = |id: &Value| {
+        h.ok(
+            "finalize_invoice_cmd",
+            json!({ "invoiceId": id, "bookingMode": "commit" }),
+        )
+    };
+    let ids: Vec<Value> = (0..2)
+        .map(|_| {
+            let id = save(&json!(old), &Value::Null, "2026-12-15")["id"].clone();
+            finalize(&id);
+            id
+        })
+        .collect();
+    let new = {
+        let store = kirja_storage::LedgerStore::open(&path).unwrap();
+        let id = store
+            .create_fiscal_year(
+                "2027",
+                "2027-01-01".parse().unwrap(),
+                "2027-12-31".parse().unwrap(),
+            )
+            .unwrap()
+            .id;
+        store.lock_fiscal_year(&old).unwrap();
+        json!(id)
+    };
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let select = |fy: &Value| {
+        h.ok(
+            "select_fiscal_year",
+            json!({ "ledgerPath": ledger, "fiscalYearId": fy }),
+        )
+    };
+    for year in [&json!(old), &new] {
+        let snapshot = select(year);
+        assert_eq!(snapshot["active_fiscal_year_id"], *year);
+        assert_eq!(snapshot["invoices"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["receivables"]["open_count"], 2);
+        assert_eq!(snapshot["receivables"]["total_open_gross"], "20.00");
+    }
+
+    let paid = h.ok(
+        "record_invoice_payment_cmd",
+        json!({
+            "invoiceId": ids[0], "paidAt": "2027-01-10", "bankAccount": "1910",
+            "createVoucher": true, "expectedOpen": "10.00"
+        }),
+    );
+    let after = &paid["snapshot"];
+    assert_eq!(after["vouchers"].as_array().unwrap().len(), 1);
+    assert_eq!(after["receivables"]["total_open_gross"], "10.00");
+    // Paid in another year's list: neither shown nor counted here.
+    assert_eq!(after["receivables"]["paid_count"], 0);
+    assert_eq!(after["invoices"].as_array().unwrap().len(), 1);
+
+    // The credit note belongs to its own year, whichever year is active while it is edited.
+    select(&json!(old));
+    let note = h.ok(
+        "create_credit_note_cmd",
+        json!({ "invoiceId": ids[1], "issueDate": "2027-01-10", "notes": null }),
+    );
+    assert_eq!(note["invoice"]["fiscal_year_id"], new);
+    let shown = note["snapshot"]["invoices"].as_array().unwrap();
+    assert!(shown.iter().any(|i| i["id"] == note["invoice"]["id"]));
+    let edited = save(&json!(old), &note["invoice"]["id"], "2027-01-11");
+    assert_eq!(edited["fiscal_year_id"], new);
+    // An edited date can also move a draft to another year.
+    let moved = save(&json!(old), &note["invoice"]["id"], "2026-12-20");
+    assert_eq!(moved["fiscal_year_id"], json!(old));
+}
+
+#[test]
 fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

@@ -4042,9 +4042,58 @@ impl LedgerStore {
             Some(InvoiceStatus::Paid) => " AND status IN ('paid', 'credited')",
             Some(InvoiceStatus::Credited) => " AND status = 'credited'",
         };
+        let mut invoices = self.query_derived_invoices(
+            &format!("(?1 IS NULL OR fiscal_year_id = ?1){stored}"),
+            fiscal_year_id,
+        )?;
+        invoices.retain(|i| status.is_none_or(|s| i.status == s));
+        Ok(invoices)
+    }
+
+    /// The invoices to show while `fiscal_year_id` is active: all of that year, and from the other
+    /// years, earlier or later, those that still need something: open invoices and drafts.
+    pub fn list_current_invoices(
+        &self,
+        fiscal_year_id: Option<&str>,
+    ) -> Result<Vec<Invoice>, StorageError> {
+        if !self.has_table("invoices")? {
+            return Ok(Vec::new());
+        }
+        // The desktop app calls this every few seconds, so the paid invoices of other years are not
+        // read. An invoice with a payment is open only if the voucher of its first payment has
+        // been corrected; `derive_status` then decides.
+        let payment_corrected = if has_column(&self.conn, "invoices", "payment_voucher_id")? {
+            "payment_voucher_id IN (SELECT corrects_voucher_id FROM vouchers
+                                    WHERE corrects_voucher_id IS NOT NULL)"
+        } else {
+            "0"
+        };
+        let mut invoices = self.query_derived_invoices(
+            &format!(
+                "(?1 IS NULL OR fiscal_year_id = ?1 OR status = 'draft'
+                  OR (kind = 'invoice'
+                      AND ((status != 'paid' AND paid_at IS NULL) OR {payment_corrected})))"
+            ),
+            fiscal_year_id,
+        )?;
+        invoices.retain(|i| {
+            fiscal_year_id.is_none_or(|fy| i.fiscal_year_id == fy)
+                || i.status == InvoiceStatus::Draft
+                || (i.kind == InvoiceKind::Invoice && i.status == InvoiceStatus::Issued)
+        });
+        Ok(invoices)
+    }
+
+    /// Invoices with their status and open amount, newest number first. `filter` is a fixed SQL
+    /// condition where `?1` is `fiscal_year_id`.
+    fn query_derived_invoices(
+        &self,
+        filter: &str,
+        fiscal_year_id: Option<&str>,
+    ) -> Result<Vec<Invoice>, StorageError> {
         let mut invoices = query_invoices(
             &self.conn,
-            &format!("(?1 IS NULL OR fiscal_year_id = ?1){stored} ORDER BY invoice_number DESC"),
+            &format!("{filter} ORDER BY invoice_number DESC"),
             &[&fiscal_year_id],
         )?;
         let mut notes: HashMap<String, Vec<Invoice>> = HashMap::new();
@@ -4058,7 +4107,6 @@ impl LedgerStore {
             inv.derive_status(notes.remove(&inv.id).unwrap_or_default())?;
             fit_draft_credit_note(&self.conn, inv)?;
         }
-        invoices.retain(|i| status.is_none_or(|s| i.status == s));
         Ok(invoices)
     }
 
@@ -4753,14 +4801,23 @@ impl LedgerStore {
     }
 
     /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`. `fiscal_year_id` limits
-    /// the invoices, not the credit notes that reduce them.
+    /// the invoices, not the credit notes that reduce them. The open invoices it leaves out are in
+    /// `excluded_open_count` and `excluded_open_gross`.
     pub fn receivables_summary(
         &self,
         fiscal_year_id: Option<&str>,
         as_of: NaiveDate,
     ) -> Result<ReceivablesSummary, StorageError> {
-        let invoices = self.list_invoices(fiscal_year_id, None)?;
-        Ok(compute_receivables_summary(&invoices, as_of)?)
+        let (included, excluded): (Vec<_>, Vec<_>) = self
+            .list_current_invoices(fiscal_year_id)?
+            .into_iter()
+            .partition(|i| fiscal_year_id.is_none_or(|fy| i.fiscal_year_id == fy));
+        let excluded = compute_receivables_summary(&excluded, as_of)?;
+        Ok(ReceivablesSummary {
+            excluded_open_count: excluded.open_count,
+            excluded_open_gross: excluded.total_open_gross,
+            ..compute_receivables_summary(&included, as_of)?
+        })
     }
 
     /// List all open (`Issued`, non-credit-note) sales invoices across the ledger (or one fiscal year)
@@ -4936,8 +4993,24 @@ impl LedgerStore {
             ))
             .into());
         }
-        let input = orig.build_credit_note_input(issue_date, notes);
+        let mut input = orig.build_credit_note_input(issue_date, notes);
+        // An invoice of an earlier year is credited in the year of the credit note, or the credit
+        // note could not be booked.
+        input.fiscal_year_id = self.fiscal_year_on(issue_date, &orig.fiscal_year_id)?;
         self.create_invoice(&input)
+    }
+
+    /// The id of the fiscal year that `date` is in, preferably an open one, or else `fallback`.
+    pub fn fiscal_year_on(&self, date: NaiveDate, fallback: &str) -> Result<String, StorageError> {
+        let years = self.list_fiscal_years()?;
+        let mut on_date = years
+            .iter()
+            .filter(|fy| (fy.start_date..=fy.end_date).contains(&date));
+        let found = on_date
+            .clone()
+            .find(|fy| fy.status == PeriodStatus::Open)
+            .or_else(|| on_date.next());
+        Ok(found.map_or_else(|| fallback.to_string(), |fy| fy.id.clone()))
     }
 }
 
