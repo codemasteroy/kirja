@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! capture_<uuid>.jpg          written by the camera app
-//! capture_<uuid>.jpg.receipt  id of the draft receipt it is being stored as
+//! capture_<uuid>.jpg.receipt  "<receipt_id> <sha256>" while being stored, or "done" once stored
 //! ```
 //!
 //! A capture may be the only copy of a receipt. It is deleted only when the receipt is in the
@@ -12,6 +12,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use kirja_capture::sha256_hex;
 
 use crate::store::{write_atomically, Store};
 
@@ -65,10 +67,19 @@ fn is_attached(store: &Store, dir: &Path, id: &str) -> Result<bool> {
     if note == NOTE_DONE {
         return Ok(true);
     }
-    let Some(receipt_id) = note.parse::<u64>().ok() else {
+    let Some((raw_id, expected_sha256)) = note.split_once(' ') else {
         return Ok(false);
     };
-    Ok(store.draft_receipts()?.iter().any(|r| r.id == receipt_id))
+    let Ok(receipt_id) = raw_id.parse::<u64>() else {
+        return Ok(false);
+    };
+    if !store.draft_receipts()?.iter().any(|r| r.id == receipt_id) {
+        return Ok(false);
+    }
+    match store.draft_receipt_content(receipt_id) {
+        Ok(bytes) => Ok(sha256_hex(&bytes) == expected_sha256),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Remove an already-attached capture; if removal fails, durably mark its note as `done` so
@@ -134,8 +145,9 @@ pub fn attach(store: &Store, dir: &Path, id: &str, content: Vec<u8>) -> Result<O
         return Ok(None);
     }
     let note = note_path(dir, id);
+    let digest = sha256_hex(&content);
     let added = store.add_draft_receipt_noting("kuitti.jpg", content, |receipt_id| {
-        write_atomically(&note, receipt_id.to_string().as_bytes())
+        write_atomically(&note, format!("{receipt_id} {digest}").as_bytes())
     });
     match added {
         Ok(receipt_id) => {
@@ -281,10 +293,11 @@ mod tests {
         let (_root, store, dir) = setup();
         fs::write(dir.join(A), JPEG).unwrap();
         let receipt_id = attach(&store, &dir, A, JPEG.to_vec()).unwrap().unwrap();
+        let digest = sha256_hex(JPEG);
         // As if the app had been closed before the capture was deleted.
         let interrupted = || {
             fs::write(dir.join(A), JPEG).unwrap();
-            fs::write(note_path(&dir, A), receipt_id.to_string()).unwrap();
+            fs::write(note_path(&dir, A), format!("{receipt_id} {digest}")).unwrap();
         };
         interrupted();
         assert_eq!(attach(&store, &dir, A, JPEG.to_vec()).unwrap(), None);
@@ -295,8 +308,16 @@ mod tests {
 
         // Closed after the note but before the receipt: the photo is still pending.
         fs::write(dir.join(B), JPEG).unwrap();
-        fs::write(note_path(&dir, B), (receipt_id + 1).to_string()).unwrap();
+        fs::write(note_path(&dir, B), format!("{} {digest}", receipt_id + 1)).unwrap();
         assert_eq!(pending(&store, &dir).unwrap(), [B]);
+
+        // Even if a later unrelated receipt reuses the exact numeric ID reserved by an
+        // interrupted attachment (e.g. after a clock jump), digest mismatch keeps the photo safe.
+        let other_digest = sha256_hex(b"\xFF\xD8\xFF\xE0 different photo");
+        fs::write(note_path(&dir, B), format!("{receipt_id} {other_digest}")).unwrap();
+        assert_eq!(pending(&store, &dir).unwrap(), [B]);
+        reconcile_attached(&store, &dir);
+        assert!(dir.join(B).exists());
     }
 
     #[test]
@@ -304,10 +325,11 @@ mod tests {
         let (_root, store, dir) = setup();
         fs::write(dir.join(A), JPEG).unwrap();
         let receipt_id = attach(&store, &dir, A, JPEG.to_vec()).unwrap().unwrap();
+        let digest = sha256_hex(JPEG);
 
         // Simulate a capture whose deletion failed before the package was saved.
         fs::write(dir.join(A), JPEG).unwrap();
-        fs::write(note_path(&dir, A), receipt_id.to_string()).unwrap();
+        fs::write(note_path(&dir, A), format!("{receipt_id} {digest}")).unwrap();
         reconcile_attached(&store, &dir);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 

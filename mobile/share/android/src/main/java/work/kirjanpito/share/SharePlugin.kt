@@ -33,6 +33,7 @@ import app.tauri.plugin.PluginManager
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -114,10 +115,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
         private fun persistActiveCapture(context: Context, filename: String) {
             // commit() synchronously so the capture identity is on disk before the camera opens.
-            context.getSharedPreferences(CAMERA_PREFS, Context.MODE_PRIVATE)
+            val saved = context.getSharedPreferences(CAMERA_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_ACTIVE_CAPTURE, filename)
                 .commit()
+            if (!saved) {
+                throw IOException("unable to persist active camera capture")
+            }
         }
 
         private fun takePersistedActiveCapture(context: Context): String? {
