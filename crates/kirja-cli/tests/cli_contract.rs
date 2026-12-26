@@ -425,7 +425,7 @@ fn cli_security_hardening_regression_checks() {
         "--line",
         "Konsultointi:1:kpl:100.00:25.5:3000",
     ]);
-    assert_clean_failure(&out, &["payment terms"]);
+    assert_clean_failure(&out, &["Maksuehdon"]);
 
     // 2. export-audit refuses to overwrite the active ledger itself.
     let overwrite_self = run(&["export-audit", f, "--output", f]);

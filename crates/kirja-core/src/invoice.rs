@@ -63,6 +63,16 @@ impl InvoiceStatus {
         }
     }
 
+    /// The name of the status in the desktop app.
+    pub fn fi_label(&self) -> &'static str {
+        match self {
+            Self::Draft => "Luonnos",
+            Self::Issued => "Lähetetty",
+            Self::Paid => "Maksettu",
+            Self::Credited => "Hyvitetty",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "draft" | "luonnos" => Some(Self::Draft),
@@ -178,14 +188,10 @@ pub fn compute_finnish_reference(base: &str) -> Result<String, DomainError> {
     } else if digits.len() >= 3 {
         digits
     } else {
-        return Err(DomainError::InvalidFinnishReference(format!(
-            "base '{base}' must be at least 3 digits (e.g. 1001)"
-        )));
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
     };
     if normalized.len() > 19 {
-        return Err(DomainError::InvalidFinnishReference(format!(
-            "base '{base}' exceeds 19 digits"
-        )));
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
     }
 
     let check = finnish_ref_check_digit(&normalized);
@@ -350,7 +356,7 @@ pub fn generate_invoice_reference(
 ) -> Result<String, DomainError> {
     if invoice_number <= 0 {
         return Err(DomainError::InvalidInvoice(
-            "invoice number must be positive".into(),
+            "Laskun numeron on oltava vähintään 1.".into(),
         ));
     }
     let base = if invoice_number < 100 {
@@ -397,13 +403,13 @@ pub fn normalize_finnish_iban(raw: &str) -> Result<String, DomainError> {
         || !cleaned.starts_with("FI")
         || !cleaned.as_bytes()[2..].iter().all(|b| b.is_ascii_digit())
     {
-        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+        return Err(DomainError::InvalidFinnishIban(shown_input(raw)));
     }
     let rearranged = format!("{}{}", &cleaned[4..], &cleaned[0..4]);
     let rem = iso7064_mod97(&rearranged)
-        .ok_or_else(|| DomainError::InvalidFinnishIban(raw.to_string()))?;
+        .ok_or_else(|| DomainError::InvalidFinnishIban(shown_input(raw)))?;
     if rem != 1 {
-        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+        return Err(DomainError::InvalidFinnishIban(shown_input(raw)));
     }
     Ok(cleaned)
 }
@@ -851,7 +857,7 @@ fn format_barcode_amount(amount: Decimal) -> Result<(String, String), DomainErro
     let rounded = round_eur(amount);
     if rounded.is_sign_negative() {
         return Err(DomainError::InvalidVirtualBarcode(
-            "virtual barcode amount cannot be negative".into(),
+            "summa on negatiivinen.".into(),
         ));
     }
     let max_supported = Decimal::new(99_999_999, 2); // 999 999.99 EUR
@@ -864,7 +870,7 @@ fn format_barcode_amount(amount: Decimal) -> Result<(String, String), DomainErro
         .trunc()
         .to_string()
         .parse()
-        .map_err(|_| DomainError::InvalidVirtualBarcode("invalid EUR cents".into()))?;
+        .map_err(|_| DomainError::InvalidVirtualBarcode("summa ei kelpaa.".into()))?;
     let euros = total_cents / 100;
     let cents = total_cents % 100;
     Ok((format!("{euros:06}"), format!("{cents:02}")))
@@ -927,12 +933,12 @@ pub fn build_virtual_barcode_v5(
     let rf_body = &norm_rf[4..];
     if !rf_body.bytes().all(|b| b.is_ascii_digit()) {
         return Err(DomainError::InvalidVirtualBarcode(
-            "Version 5 virtual barcode requires an all-numeric RF reference body".into(),
+            "RF-viitteessä saa olla vain numeroita RF-tunnuksen jälkeen.".into(),
         ));
     }
     if rf_body.len() > 21 {
         return Err(DomainError::InvalidVirtualBarcode(
-            "RF reference body exceeds 21 digits".into(),
+            "RF-viitteessä on yli 21 numeroa.".into(),
         ));
     }
     let (euros, cents) = format_barcode_amount(amount)?;
@@ -988,7 +994,7 @@ pub fn build_epc_sepa_qr_payload(
     let name = sanitize_epc_text(beneficiary_name, 70);
     if name.is_empty() {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR requires a non-empty beneficiary name".into(),
+            "QR-koodia ei voi tehdä, koska saajan nimi puuttuu.".into(),
         ));
     }
 
@@ -1005,20 +1011,20 @@ pub fn build_epc_sepa_qr_payload(
             || !bic_clean.bytes().all(|b| b.is_ascii_alphanumeric()))
     {
         return Err(DomainError::InvalidInvoice(format!(
-            "invalid BIC '{bic_clean}' for EPC SEPA QR"
+            "QR-koodia ei voi tehdä, koska BIC-koodi '{bic_clean}' ei kelpaa."
         )));
     }
 
     let rounded = round_eur(amount);
     if rounded.is_sign_negative() {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR amount cannot be negative".into(),
+            "QR-koodia ei voi tehdä, koska summa on negatiivinen.".into(),
         ));
     }
     let max_epc = Decimal::new(99_999_999_999, 2); // 999 999 999.99 EUR
     if rounded > max_epc {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR amount exceeds 999 999 999.99 EUR".into(),
+            "QR-koodia ei voi tehdä, koska summa on yli 999 999 999,99 €.".into(),
         ));
     }
     let amount_line = if rounded.is_zero() {
@@ -1075,7 +1081,7 @@ pub fn build_epc_sepa_qr_payload(
     let payload = lines.join("\n");
     if payload.len() > 331 {
         return Err(DomainError::InvalidInvoice(format!(
-            "EPC SEPA QR payload exceeds 331 bytes ({} bytes)",
+            "QR-koodia ei voi tehdä, koska siihen tulisi {} tavua (enintään 331).",
             payload.len()
         )));
     }
@@ -1197,7 +1203,7 @@ pub fn encode_code128c(digits: &str) -> Result<Code128Barcode, DomainError> {
         || !bytes.iter().all(u8::is_ascii_digit)
     {
         return Err(DomainError::InvalidBarcodeData(format!(
-            "Code 128C requires a non-empty even-length string of at most {MAX_CODE128C_DIGITS} ASCII digits"
+            "siinä on oltava parillinen määrä numeroita, enintään {MAX_CODE128C_DIGITS}."
         )));
     }
 
@@ -1361,30 +1367,30 @@ impl InvoiceLineInput {
     pub fn compute_amounts(&self) -> Result<(Decimal, Decimal, Decimal), DomainError> {
         if self.description.trim().is_empty() {
             return Err(DomainError::InvalidInvoice(
-                "invoice line description cannot be empty".into(),
+                "Laskurivin kuvaus puuttuu.".into(),
             ));
         }
         if self.quantity <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' quantity must be > 0",
+                "Rivin '{}' määrän on oltava suurempi kuin nolla.",
                 self.description
             )));
         }
         if self.unit_price_net < Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' unit price cannot be negative",
+                "Rivin '{}' yksikköhinta ei voi olla negatiivinen.",
                 self.description
             )));
         }
         if self.vat_rate < Decimal::ZERO || self.vat_rate > Decimal::from(100) {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' has invalid VAT rate {}",
+                "Rivin '{}' ALV-kanta {} ei kelpaa. Sen on oltava 0–100 %.",
                 self.description, self.vat_rate
             )));
         }
         if self.account_code.trim().is_empty() {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' must specify a revenue account code",
+                "Rivin '{}' myyntitili puuttuu.",
                 self.description
             )));
         }
@@ -1891,7 +1897,7 @@ impl Invoice {
     ) -> Result<VoucherDraft, DomainError> {
         if self.total_gross <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(
-                "cannot build sales voucher for a zero-total invoice".into(),
+                "Laskusta ei voi tehdä myyntitositetta, koska sen summa on 0 €.".into(),
             ));
         }
 
@@ -1963,7 +1969,8 @@ impl Invoice {
 
         if lines.len() < 2 {
             return Err(DomainError::InvalidInvoice(
-                "invoice has no positive lines to book".into(),
+                "Laskusta ei voi tehdä myyntitositetta, koska siinä ei ole kirjattavia rivejä."
+                    .into(),
             ));
         }
 
@@ -2128,19 +2135,19 @@ impl Invoice {
     ) -> Result<VoucherDraft, DomainError> {
         if self.kind != InvoiceKind::Invoice {
             return Err(DomainError::InvalidInvoice(
-                "cannot record customer payment against a credit note".into(),
+                "Hyvityslaskulle ei voi kirjata maksua.".into(),
             ));
         }
         if self.open_gross <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(
-                "cannot record payment for an invoice with nothing open".into(),
+                "Laskulla ei ole avointa summaa, joten sille ei voi kirjata maksua.".into(),
             ));
         }
 
         let bank = bank_account.trim();
         if bank.is_empty() {
             return Err(DomainError::InvalidInvoice(
-                "bank account code cannot be empty".into(),
+                "Pankkitilin tilinumero puuttuu.".into(),
             ));
         }
 

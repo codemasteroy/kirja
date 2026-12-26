@@ -1673,7 +1673,7 @@ fn cli_refuses_new_fiscal_years_over_18_months_but_imports_old_ones() {
         ])
     };
     let (ok, _, err) = init("2028-01-01");
-    assert!(!ok && err.contains("2027-12-31"), "{err}");
+    assert!(!ok && err.contains("31.12.2027"), "{err}");
     assert!(!std::path::Path::new(&db).exists());
     let (ok, _, err) = init("2027-12-31");
     assert!(ok, "{err}");
@@ -1690,7 +1690,7 @@ fn cli_refuses_new_fiscal_years_over_18_months_but_imports_old_ones() {
         ])
     };
     let (ok, _, err) = new_period("2029-07-01");
-    assert!(!ok && err.contains("18 months"), "{err}");
+    assert!(!ok && err.contains("enintään 18 kuukautta"), "{err}");
     let (ok, _, err) = new_period("2029-06-30");
     assert!(ok, "{err}");
 
@@ -2379,11 +2379,15 @@ fn invalid_business_details_are_refused_and_old_ones_are_named() {
     for (flag, value, message) in [
         ("--late-interest", "abc", "Viivästyskorko 'abc'"),
         ("--bic", "??", "BIC-koodi '??'"),
+        ("--iban", "foo", "IBAN-tilinumero 'foo' ei kelpaa."),
         ("--business-id", "1234567-8", "Y-tunnuksen '1234567-8'"),
         ("--vat-id", "xx", "ALV-tunnus 'xx'"),
     ] {
         let (ok, _, err) = run(&["org", "update", db, flag, value]);
         assert!(!ok && err.contains(message), "{err}");
+        // Only the message for the user, once.
+        assert!(!err.contains("validation"), "{err}");
+        assert_eq!(err.matches(message).count(), 1, "{err}");
     }
     let add = ["contact", "add", db, "--name", "Asiakas", "--business-id"];
     let (ok, _, err) = run(&[&add[..], &["foo"]].concat());

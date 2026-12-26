@@ -756,10 +756,7 @@ impl LedgerStore {
         if let Some(ref name) = update.name {
             let trimmed = name.trim();
             if trimmed.is_empty() {
-                return Err(DomainError::InvalidInvoice(
-                    "organization name cannot be empty".into(),
-                )
-                .into());
+                return Err(DomainError::InvalidInvoice("Yrityksen nimi puuttuu.".into()).into());
             }
             org.name = trimmed.to_string();
         }
@@ -810,7 +807,7 @@ impl LedgerStore {
         if let Some(days) = update.default_payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
-                    "default payment terms must be between 0 and 365 days".into(),
+                    "Oletusmaksuehdon on oltava 0–365 päivää.".into(),
                 )
                 .into());
             }
@@ -3866,12 +3863,12 @@ impl LedgerStore {
     pub fn create_contact(&mut self, input: &ContactInput) -> Result<Contact, StorageError> {
         let name = input.name.trim();
         if name.is_empty() {
-            return Err(DomainError::InvalidInvoice("contact name cannot be empty".into()).into());
+            return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
-                    "payment terms must be between 0 and 365 days".into(),
+                    "Maksuehdon on oltava 0–365 päivää.".into(),
                 )
                 .into());
             }
@@ -3923,12 +3920,12 @@ impl LedgerStore {
         let existing = self.get_contact(id)?;
         let name = input.name.trim();
         if name.is_empty() {
-            return Err(DomainError::InvalidInvoice("contact name cannot be empty".into()).into());
+            return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
-                    "payment terms must be between 0 and 365 days".into(),
+                    "Maksuehdon on oltava 0–365 päivää.".into(),
                 )
                 .into());
             }
@@ -4168,26 +4165,26 @@ impl LedgerStore {
     ) -> Result<PreparedInvoice, StorageError> {
         let buyer_name = input.buyer_name.trim();
         if buyer_name.is_empty() {
-            return Err(DomainError::InvalidInvoice("buyer name cannot be empty".into()).into());
+            return Err(DomainError::InvalidInvoice("Ostajan nimi puuttuu.".into()).into());
         }
         if input.lines.is_empty() {
             return Err(DomainError::InvalidInvoice(
-                "invoice must contain at least 1 line item".into(),
+                "Laskulla on oltava vähintään yksi rivi.".into(),
             )
             .into());
         }
         if input.due_date < input.issue_date {
-            return Err(DomainError::InvalidDateRange {
-                start_date: input.issue_date,
-                end_date: input.due_date,
-            }
+            return Err(DomainError::InvalidInvoice(format!(
+                "Eräpäivä {} on ennen laskun päiväystä {}.",
+                input.due_date.format("%-d.%-m.%Y"),
+                input.issue_date.format("%-d.%-m.%Y")
+            ))
             .into());
         }
         if !(0..=365).contains(&input.payment_terms_days) {
-            return Err(DomainError::InvalidInvoice(
-                "payment terms must be between 0 and 365 days".into(),
-            )
-            .into());
+            return Err(
+                DomainError::InvalidInvoice("Maksuehdon on oltava 0–365 päivää.".into()).into(),
+            );
         }
 
         // Verify fiscal year exists
@@ -4358,9 +4355,10 @@ impl LedgerStore {
         let invoice_number = match input.invoice_number {
             Some(n) if n >= 1 => n,
             Some(_) => {
-                return Err(
-                    DomainError::InvalidInvoice("invoice number must be >= 1".into()).into(),
+                return Err(DomainError::InvalidInvoice(
+                    "Laskun numeron on oltava vähintään 1.".into(),
                 )
+                .into())
             }
             None => self.next_invoice_number()?,
         };
@@ -4473,9 +4471,10 @@ impl LedgerStore {
         let invoice_number = match input.invoice_number {
             Some(n) if n >= 1 => n,
             Some(_) => {
-                return Err(
-                    DomainError::InvalidInvoice("invoice number must be >= 1".into()).into(),
+                return Err(DomainError::InvalidInvoice(
+                    "Laskun numeron on oltava vähintään 1.".into(),
                 )
+                .into())
             }
             None => existing.invoice_number,
         };
@@ -5083,15 +5082,14 @@ impl LedgerStore {
     ) -> Result<Invoice, StorageError> {
         let orig = self.get_invoice(original_invoice_id)?;
         if orig.kind != InvoiceKind::Invoice {
-            return Err(DomainError::InvalidInvoice(
-                "cannot create a credit note for another credit note".into(),
-            )
-            .into());
+            return Err(
+                DomainError::InvalidInvoice("Hyvityslaskua ei voi hyvittää.".into()).into(),
+            );
         }
         if !matches!(orig.status, InvoiceStatus::Issued | InvoiceStatus::Paid) {
             return Err(DomainError::InvalidInvoice(format!(
-                "only issued or paid invoices can be credited (current status: {})",
-                orig.status.as_str()
+                "Vain lähetetyn tai maksetun laskun voi hyvittää. Tämän laskun tila on {}.",
+                orig.status.fi_label()
             ))
             .into());
         }
@@ -5460,13 +5458,13 @@ fn settle_invoice_in_tx(
 fn ensure_open(inv: &Invoice) -> Result<(), StorageError> {
     if inv.kind != InvoiceKind::Invoice {
         return Err(
-            DomainError::InvalidInvoice("credit notes cannot be marked paid".into()).into(),
+            DomainError::InvalidInvoice("Hyvityslaskua ei voi merkitä maksetuksi.".into()).into(),
         );
     }
     if inv.status != InvoiceStatus::Issued {
         return Err(DomainError::InvalidInvoice(format!(
-            "only issued invoices can be settled as paid (current status: {})",
-            inv.status.as_str()
+            "Vain lähetetyn laskun voi merkitä maksetuksi. Tämän laskun tila on {}.",
+            inv.status.fi_label()
         ))
         .into());
     }

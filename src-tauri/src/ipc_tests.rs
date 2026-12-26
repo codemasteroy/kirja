@@ -631,7 +631,11 @@ fn late_interest_is_set_per_invoice_over_ipc() {
         assert_eq!(res["invoice"]["late_interest_pct"], finalized);
     }
     let err = h.err("save_invoice_draft", draft(json!("abc")));
-    assert!(err.contains("Viivästyskorko 'abc' ei kelpaa"));
+    assert!(err.starts_with("Viivästyskorko 'abc' ei kelpaa."), "{err}");
+    let mut late = draft(Value::Null);
+    late["req"]["due_date"] = json!("2020-01-01");
+    let err = h.err("save_invoice_draft", late);
+    assert!(err.starts_with("Eräpäivä 1.1.2020 on ennen"), "{err}");
 }
 
 #[test]

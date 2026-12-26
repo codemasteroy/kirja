@@ -6,7 +6,7 @@ use thiserror::Error;
 /// Storage, SQLite, and receipt vault errors.
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("domain validation failed: {0}")]
+    #[error(transparent)]
     Domain(#[from] DomainError),
 
     #[error("SQLite error: {0}")]
@@ -135,7 +135,7 @@ pub enum StorageError {
         open: Decimal,
     },
 
-    #[error("invoice number {0} already exists")]
+    #[error("Laskun numero {0} on jo käytössä. Valitse toinen numero.")]
     DuplicateInvoiceNumber(i64),
 
     #[error("Tositteen {0} palkkavelka on jo maksettu tai muuttunut, maksupäivä on liian kaukana tositteesta tai vanhempi samansuuruinen palkkavelka on vielä avoinna. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen tai valitse maksun tili itse.")]
@@ -200,7 +200,7 @@ pub enum StorageError {
     #[error("Tilinavauksessa ei ole enää erotusta, jonka tämä luonnos kirjaisi. Poista luonnos.")]
     OpeningDifferenceGone,
 
-    #[error("batch voucher #{index} ({label}) failed validation: {source}")]
+    #[error("Tositetta {index} ({label}) ei voi kirjata. {source}")]
     BatchVoucherValidation {
         index: usize,
         label: String,

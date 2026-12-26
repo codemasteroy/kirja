@@ -1989,7 +1989,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let store = LedgerStore::open(&file)?;
                 let existing = store
                     .get_account(code.trim())?
-                    .ok_or_else(|| anyhow!("unknown account code '{code}'"))?;
+                    .ok_or_else(|| kirja_core::DomainError::UnknownAccount(code.clone()))?;
                 let next_type = match account_type {
                     Some(t) => AccountType::parse(&t).ok_or_else(|| {
                         anyhow!(
@@ -3006,9 +3006,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .or_else(|| loaded_contact.as_ref().and_then(|c| c.payment_terms_days))
                     .unwrap_or(org.default_payment_terms_days);
                 if !(0..=365).contains(&payment_terms_days) {
-                    bail!(
-                        "payment terms must be between 0 and 365 days (got {payment_terms_days})"
-                    );
+                    bail!("Maksuehdon on oltava 0–365 päivää.");
                 }
                 let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
                 let due_date = match due {
