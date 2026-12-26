@@ -3168,7 +3168,21 @@ fn run_cli(cli: Cli) -> Result<()> {
             } => {
                 let mut store = LedgerStore::open(&file)?;
                 let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let existing = store
+                    .list_invoices(None, Some(InvoiceStatus::Draft))?
+                    .into_iter()
+                    .find(|i| {
+                        i.kind == InvoiceKind::CreditNote
+                            && i.credits_invoice_id.as_deref() == Some(id.as_str())
+                    });
                 let cn = store.create_credit_note_draft(&id, issue_date, notes)?;
+                if let Some(other) = existing {
+                    eprintln!(
+                        "Note: the invoice already has a draft {} [id={}]. Its credit notes cannot exceed its total.",
+                        other.display_title(),
+                        other.id
+                    );
+                }
                 println!(
                     "Created draft {} reversing '{}' [id={}]",
                     cn.display_title(),

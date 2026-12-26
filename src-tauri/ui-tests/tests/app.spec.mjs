@@ -1337,6 +1337,39 @@ test.describe("locking a period", () => {
   }
 });
 
+test("a second credit note is warned about, and a refusal is shown in the dialog", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const t = window.__kirjaTest;
+    const base = {
+      buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "10.00", lines: [],
+    };
+    t.snapshot.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", status: "draft", credits_invoice_id: "inv-1" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", status: "issued" },
+    ];
+    t.confirm = false;
+    t.failFinalize = "Lasku #1001 on jo hyvitetty kokonaan.";
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  await page.locator(".inv-act-credit").click();
+  await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+  const [{ args: question }] = await app.calls("ask_confirm");
+  expect(question.message).toContain("Laskulla on jo hyvityslaskun luonnos #1002.");
+  expect(await app.calls("create_credit_note_cmd")).toEqual([]);
+
+  await page.locator(".inv-act-finalize").click();
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#fin-inv-error")).toHaveText("Lasku #1001 on jo hyvitetty kokonaan.");
+  await expect(page.locator("#finalize-invoice-dialog")).toBeVisible();
+  await page.locator("#fin-inv-cancel").click();
+  await page.locator(".inv-act-finalize").click();
+  await expect(page.locator("#fin-inv-error")).toBeHidden();
+});
+
 test.describe("deleting a draft", () => {
   // The draft in the fixture gets two receipts, and an invoice draft is added.
   const start = async ({ page, snapshot }, view = "F8") => {

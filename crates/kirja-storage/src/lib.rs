@@ -21,7 +21,10 @@ pub use store::{
 mod tests {
     use super::*;
     use chrono::NaiveDate;
-    use kirja_core::{ReceiptMimeType, TemplateKind, VoucherDraft, VoucherLineDraft};
+    use kirja_core::{
+        Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceStatus, ReceiptMimeType,
+        TemplateKind, VoucherDraft, VoucherLineDraft,
+    };
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
@@ -4410,5 +4413,301 @@ mod tests {
                 kirja_core::DomainError::ArithmeticOverflow
             ))
         ));
+    }
+
+    fn line(net: &str, vat_rate: &str) -> kirja_core::InvoiceLineInput {
+        kirja_core::InvoiceLineInput {
+            description: "Työ".into(),
+            quantity: dec("1"),
+            unit: "kpl".into(),
+            unit_price_net: dec(net),
+            vat_code: None,
+            vat_rate: dec(vat_rate),
+            account_code: "3000".into(),
+        }
+    }
+
+    fn sales_input(fy_id: &str, lines: Vec<kirja_core::InvoiceLineInput>) -> InvoiceInput {
+        let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        InvoiceInput {
+            fiscal_year_id: fy_id.into(),
+            invoice_number: None,
+            kind: InvoiceKind::Invoice,
+            language: kirja_core::InvoiceLanguage::Fi,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Asiakas Oy".into(),
+            buyer_business_id: None,
+            buyer_address: None,
+            buyer_postal_code: None,
+            buyer_city: None,
+            buyer_country: None,
+            buyer_email: None,
+            issue_date: date,
+            due_date: date,
+            delivery_date: None,
+            payment_terms_days: 0,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: kirja_core::ReferenceFormat::Finnish,
+            reference_number: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            lines,
+        }
+    }
+
+    fn issue(store: &mut LedgerStore, input: &InvoiceInput) -> Invoice {
+        let id = store.create_invoice(input).unwrap().id;
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap()
+            .invoice
+    }
+
+    /// Credit note drafts of `original`, all made before any of them is finalized.
+    fn credit_drafts(
+        store: &mut LedgerStore,
+        original: &Invoice,
+        drafts: Vec<Vec<kirja_core::InvoiceLineInput>>,
+    ) -> Vec<String> {
+        drafts
+            .into_iter()
+            .map(|lines| {
+                let mut input = original.build_credit_note_input(original.issue_date, None);
+                input.lines = lines;
+                store.create_invoice(&input).unwrap().id
+            })
+            .collect()
+    }
+
+    fn book(store: &mut LedgerStore, id: &str) -> Result<FinalizedInvoice, StorageError> {
+        store.finalize_invoice(id, InvoiceBookingMode::CommitVoucher, None)
+    }
+
+    #[test]
+    fn invoice_is_credited_only_once() {
+        let (mut store, fy) = test_ledger();
+        // A paid invoice has the same limit as an open one.
+        for pay in [false, true] {
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("2000.00", "25.5")]));
+            if pay {
+                store.mark_invoice_paid(&inv.id, inv.issue_date).unwrap();
+            }
+            let first = store
+                .create_credit_note_draft(&inv.id, inv.issue_date, None)
+                .unwrap();
+            let second = store
+                .create_credit_note_draft(&inv.id, inv.issue_date, None)
+                .unwrap();
+            assert_eq!(
+                store.invoice_credits(&inv.id).unwrap().left_gross,
+                dec("2510.00")
+            );
+            book(&mut store, &first.id).unwrap();
+            let vouchers = store.list_vouchers(&fy, None, None).unwrap().len();
+            for mode in [
+                InvoiceBookingMode::CommitVoucher,
+                InvoiceBookingMode::StageVoucher,
+                InvoiceBookingMode::None,
+            ] {
+                let err = store.finalize_invoice(&second.id, mode, None).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "Lasku #{} on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos.",
+                        inv.invoice_number
+                    )
+                );
+            }
+            // Nothing was booked, and the draft can still be edited or deleted.
+            assert_eq!(
+                store.list_vouchers(&fy, None, None).unwrap().len(),
+                vouchers
+            );
+            assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
+            assert_eq!(
+                store.get_invoice(&second.id).unwrap().status,
+                InvoiceStatus::Draft
+            );
+            store.delete_invoice(&second.id).unwrap();
+            let credits = store.invoice_credits(&inv.id).unwrap();
+            assert_eq!(credits.credited_gross, dec("2510.00"));
+            assert_eq!(credits.left_gross, dec("0.00"));
+        }
+    }
+
+    #[test]
+    fn partial_credits_fit_in_what_is_left_of_the_invoice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("750.00", "25.5")]));
+        let ids = credit_drafts(
+            &mut store,
+            &inv,
+            vec![
+                vec![line("99999.00", "25.5")],
+                vec![line("500.00", "25.5")],
+                vec![line("250.01", "25.5")],
+            ],
+        );
+        assert!(matches!(
+            book(&mut store, &ids[0]),
+            Err(StorageError::CreditExceedsInvoice { .. })
+        ));
+        book(&mut store, &ids[1]).unwrap();
+        assert_eq!(
+            book(&mut store, &ids[2]).unwrap_err().to_string(),
+            "Laskusta #1001 voi hyvittää enää 313,75 €, mutta hyvityslaskun summa on 313,76 € \
+             (sis. ALV). Muokkaa hyvityslaskun luonnosta."
+        );
+        // The draft is corrected to exactly what is left.
+        let mut input = inv.build_credit_note_input(inv.issue_date, None);
+        input.lines = vec![line("250.00", "25.5")];
+        store.update_invoice(&ids[2], &input).unwrap();
+        book(&mut store, &ids[2]).unwrap();
+        assert!(store.invoice_credits(&inv.id).unwrap().left_gross.is_zero());
+    }
+
+    #[test]
+    fn credit_note_cannot_move_the_credit_to_another_vat_rate() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(
+            &mut store,
+            &sales_input(&fy, vec![line("100.00", "25.5"), line("100.00", "0")]),
+        );
+        let ids = credit_drafts(
+            &mut store,
+            &inv,
+            vec![
+                vec![line("150.00", "25.5")],
+                vec![line("10.00", "13.5")],
+                vec![line("150.00", "0")],
+                vec![line("40.00", "25.5"), line("100.00", "0")],
+            ],
+        );
+        assert_eq!(
+            book(&mut store, &ids[0]).unwrap_err().to_string(),
+            "Laskusta #1001 voi hyvittää verokannalla 25,5 % enää 100,00 € + ALV 25,50 €, mutta \
+             hyvityslaskulla on 150,00 € + ALV 38,25 €. Muokkaa hyvityslaskun luonnosta."
+        );
+        for id in &ids[1..3] {
+            assert!(matches!(
+                book(&mut store, id),
+                Err(StorageError::CreditExceedsVatRate { .. })
+            ));
+        }
+        book(&mut store, &ids[3]).unwrap();
+        let credits = store.invoice_credits(&inv.id).unwrap();
+        assert_eq!(credits.left_gross, dec("75.30"));
+        let left: Vec<_> = credits
+            .by_rate
+            .iter()
+            .map(|r| (r.left_net, r.left_vat))
+            .collect();
+        assert_eq!(
+            left,
+            [(dec("0.00"), dec("0.00")), (dec("60.00"), dec("15.30"))]
+        );
+    }
+
+    #[test]
+    fn credit_limit_handles_rounding_zero_totals_and_missing_links() {
+        let (mut store, fy) = test_ledger();
+        // VAT is rounded per line, so 3 x 0.02 has 0.03 of VAT, and 0.06 only 0.02.
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("0.06", "25.5")]));
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("0.02", "25.5")]; 3]);
+        book(&mut store, &ids[0]).unwrap();
+        book(&mut store, &ids[1]).unwrap();
+        assert!(matches!(
+            book(&mut store, &ids[2]),
+            Err(StorageError::CreditExceedsInvoice { .. })
+        ));
+
+        // A zero-total invoice can be credited with zero only.
+        let id = store
+            .create_invoice(&sales_input(&fy, vec![line("0.00", "25.5")]))
+            .unwrap()
+            .id;
+        let free = store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .unwrap()
+            .invoice;
+        let ids = credit_drafts(
+            &mut store,
+            &free,
+            vec![vec![line("1.00", "25.5")], vec![line("0.00", "25.5")]],
+        );
+        assert!(book(&mut store, &ids[0]).is_err());
+        store
+            .finalize_invoice(&ids[1], InvoiceBookingMode::None, None)
+            .unwrap();
+
+        // Without a link there is nothing to compare with, such as an invoice of another program.
+        let mut unlinked = sales_input(&fy, vec![line("500.00", "25.5")]);
+        unlinked.kind = InvoiceKind::CreditNote;
+        issue(&mut store, &unlinked);
+
+        // A draft has not been invoiced, and a credit note cannot be credited.
+        let draft = store
+            .create_invoice(&sales_input(&fy, vec![line("5.00", "25.5")]))
+            .unwrap();
+        let note = issue(&mut store, &unlinked);
+        for target in [draft, note] {
+            let ids = credit_drafts(&mut store, &target, vec![vec![line("1.00", "25.5")]]);
+            assert!(matches!(
+                book(&mut store, &ids[0]),
+                Err(StorageError::CreditsUnfinishedInvoice)
+            ));
+        }
+    }
+
+    #[test]
+    fn ledger_with_too_large_credits_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let ids = credit_drafts(
+            &mut store,
+            &inv,
+            vec![vec![line("300.00", "0")], vec![line("1.00", "25.5")]],
+        );
+        // As finalized by an earlier version, which had no limit.
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET status = 'issued' WHERE id = ?1",
+                [&ids[0]],
+            )
+            .unwrap();
+        drop(store);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        store.receivables_summary(None, date).unwrap();
+        let credits = store.invoice_credits(&inv.id).unwrap();
+        assert_eq!(credits.credited_gross, dec("300.00"));
+        assert_eq!(credits.left_gross, dec("0.00"));
+        // 25.5 % has not been credited, but the total of the invoice has.
+        assert!(matches!(
+            book(&mut store, &ids[1]),
+            Err(StorageError::InvoiceFullyCredited(1001))
+        ));
+        issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
     }
 }

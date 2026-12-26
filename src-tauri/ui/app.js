@@ -5970,10 +5970,16 @@ function renderInvoices() {
     );
     tr.querySelector(".inv-act-paid")?.addEventListener("click", () => openPayInvoiceModal(inv));
     tr.querySelector(".inv-act-credit")?.addEventListener("click", async () => {
+      const draft = allInvoices.find(
+        (i) => i.kind === "credit_note" && i.status === "draft" && i.credits_invoice_id === inv.id
+      );
+      const existing = draft
+        ? `Laskulla on jo hyvityslaskun luonnos #${draft.invoice_number}. Laskua ei voi hyvittää yli sen summan. `
+        : "";
       try {
         const ok = await invoke("ask_confirm", {
           title: "Luo hyvityslasku",
-          message: `Luodaanko hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
+          message: `${existing}Luodaanko ${draft ? "toinen " : ""}hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
           confirmLabel: "Luo hyvityslasku",
         });
         if (!ok) return;
@@ -6044,6 +6050,7 @@ function openFinalizeInvoiceModal(inv) {
   $("fin-inv-title").textContent = `Viimeistele ${label}`;
   $("fin-inv-desc").textContent =
     `${inv.buyer_name} — ${formatDecimalFi(inv.total_gross)} €, viite ${formatRefDisplayJs(inv.reference_number)}. Viimeistelyn jälkeen laskun tiedot lukitaan muuttumattomiksi.`;
+  $("fin-inv-error").classList.add("hidden");
   $("finalize-invoice-dialog").showModal();
 }
 
@@ -6406,6 +6413,7 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
 $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!pendingFinalizeInvoiceId) return;
+  $("fin-inv-error").classList.add("hidden");
   const selected = document.querySelector('input[name="fin-booking"]:checked');
   const bookingMode = selected ? selected.value : "stage";
   try {
@@ -6425,7 +6433,13 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
     }
   } catch (err) {
-    showToast(String(err), true);
+    // A toast would be behind the dialog.
+    if ($("finalize-invoice-dialog").open) {
+      $("fin-inv-error").textContent = String(err);
+      $("fin-inv-error").classList.remove("hidden");
+    } else {
+      showToast(String(err), true);
+    }
   }
 });
 

@@ -1138,6 +1138,130 @@ pub struct InvoiceVatBreakdown {
     pub gross_amount: Decimal,
 }
 
+/// What the finalized credit notes of an invoice have credited at one VAT rate, and what is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceCreditRate {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_vat: Decimal,
+    /// Never negative, also when an old ledger has credited too much.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_vat: Decimal,
+}
+
+/// How much of an invoice its finalized credit notes have credited, and what is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceCredits {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_gross: Decimal,
+    /// Never negative, also when an old ledger has credited too much.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_gross: Decimal,
+    pub by_rate: Vec<InvoiceCreditRate>,
+}
+
+/// Why a credit note does not fit in what is left of its invoice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreditExcess {
+    /// The total is larger than [`InvoiceCredits::left_gross`].
+    Total,
+    /// The total fits, but the net amount or VAT at one rate does not.
+    Rate {
+        credit: InvoiceVatBreakdown,
+        left_net: Decimal,
+        left_vat: Decimal,
+    },
+}
+
+impl InvoiceCredits {
+    /// `candidates` may be any invoices: only finalized credit notes of `original` are counted.
+    pub fn new<'a>(
+        original: &Invoice,
+        candidates: impl IntoIterator<Item = &'a Invoice>,
+    ) -> Result<Self, DomainError> {
+        let add = |sum: &mut Decimal, amount: Decimal| {
+            *sum = sum
+                .checked_add(amount)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            Ok::<(), DomainError>(())
+        };
+        let left = |invoiced: Decimal, credited: Decimal| {
+            invoiced
+                .checked_sub(credited)
+                .map(|left| canon_eur(left.max(Decimal::ZERO)))
+                .ok_or(DomainError::ArithmeticOverflow)
+        };
+
+        let mut credited_gross = Decimal::ZERO;
+        // VAT rate -> invoiced net and VAT, credited net and VAT
+        let mut rates: BTreeMap<Decimal, [Decimal; 4]> = BTreeMap::new();
+        for row in original.vat_breakdown()? {
+            rates.insert(
+                row.vat_rate,
+                [row.net_amount, row.vat_amount, Decimal::ZERO, Decimal::ZERO],
+            );
+        }
+        for note in candidates {
+            if note.kind != InvoiceKind::CreditNote
+                || note.status == InvoiceStatus::Draft
+                || note.credits_invoice_id.as_deref() != Some(original.id.as_str())
+            {
+                continue;
+            }
+            add(&mut credited_gross, note.total_gross)?;
+            for row in note.vat_breakdown()? {
+                let sums = rates.entry(row.vat_rate).or_default();
+                add(&mut sums[2], row.net_amount)?;
+                add(&mut sums[3], row.vat_amount)?;
+            }
+        }
+        Ok(Self {
+            credited_gross: canon_eur(credited_gross),
+            left_gross: left(original.total_gross, credited_gross)?,
+            by_rate: rates
+                .into_iter()
+                .map(|(vat_rate, [net, vat, credited_net, credited_vat])| {
+                    Ok(InvoiceCreditRate {
+                        vat_rate,
+                        credited_net: canon_eur(credited_net),
+                        credited_vat: canon_eur(credited_vat),
+                        left_net: left(net, credited_net)?,
+                        left_vat: left(vat, credited_vat)?,
+                    })
+                })
+                .collect::<Result<_, DomainError>>()?,
+        })
+    }
+
+    /// Check a credit note that is not yet counted in `self`. `None` means that it fits: neither
+    /// its total nor its net amount or VAT at any rate is more than what is left.
+    pub fn excess(&self, credit_note: &Invoice) -> Result<Option<CreditExcess>, DomainError> {
+        if credit_note.total_gross > self.left_gross {
+            return Ok(Some(CreditExcess::Total));
+        }
+        for credit in credit_note.vat_breakdown()? {
+            let (left_net, left_vat) = self
+                .by_rate
+                .iter()
+                .find(|r| r.vat_rate == credit.vat_rate)
+                .map_or((Decimal::ZERO, Decimal::ZERO), |r| (r.left_net, r.left_vat));
+            if credit.net_amount > left_net || credit.vat_amount > left_vat {
+                return Ok(Some(CreditExcess::Rate {
+                    credit,
+                    left_net,
+                    left_vat,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Persisted Finnish sales invoice or credit note (*lasku* / *hyvityslasku*).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invoice {

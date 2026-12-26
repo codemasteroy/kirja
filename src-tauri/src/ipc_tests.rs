@@ -595,6 +595,43 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
+fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } }),
+    );
+    let finalize = |id: &Value| json!({ "invoiceId": id, "bookingMode": "commit" });
+    let id = &saved["invoice"]["id"];
+    h.ok("finalize_invoice_cmd", finalize(id));
+    let credit = || {
+        h.ok(
+            "create_credit_note_cmd",
+            json!({ "invoiceId": id, "issueDate": "2026-02-02", "notes": null }),
+        )["invoice"]["id"]
+            .clone()
+    };
+    let (first, second) = (credit(), credit());
+    h.ok("finalize_invoice_cmd", finalize(&first));
+    let before = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(
+        h.err("finalize_invoice_cmd", finalize(&second)),
+        "Lasku #1001 on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos."
+    );
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+}
+
+#[test]
 fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

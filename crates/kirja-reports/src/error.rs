@@ -3,7 +3,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ReportError {
-    #[error("storage error: {0}")]
+    #[error(transparent)]
     Storage(#[from] StorageError),
 
     #[error("Typst compilation failed: {0}")]

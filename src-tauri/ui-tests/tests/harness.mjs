@@ -292,6 +292,9 @@ function installFakeTauri({ snapshot, opts }) {
       filename: "kuitti.pdf",
       draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
     }),
+    finalize_invoice_cmd: () => {
+      throw state.failFinalize;
+    },
     delete_invoice_draft: ({ ledgerPath, invoiceId }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. Laskuluonnosta ei poistettu, yritä uudelleen.";

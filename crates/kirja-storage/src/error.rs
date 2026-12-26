@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
-use kirja_core::DomainError;
+use kirja_core::{format_fi_eur, DomainError};
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 /// Storage, SQLite, and receipt vault errors.
@@ -78,6 +79,32 @@ pub enum StorageError {
 
     #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
     InvoiceAlreadyFinalized(String),
+
+    #[error("Laskuluonnos #{0} muuttui viimeistelyn aikana. Tarkista se ja yritä uudelleen.")]
+    InvoiceDraftChanged(i64),
+
+    #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
+    CreditsUnfinishedInvoice,
+
+    #[error("Lasku #{0} on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos.")]
+    InvoiceFullyCredited(i64),
+
+    #[error("Laskusta #{invoice_number} voi hyvittää enää {} €, mutta hyvityslaskun summa on {} € (sis. ALV). Muokkaa hyvityslaskun luonnosta.", format_fi_eur(*.left), format_fi_eur(*.credit))]
+    CreditExceedsInvoice {
+        invoice_number: i64,
+        credit: Decimal,
+        left: Decimal,
+    },
+
+    #[error("Laskusta #{invoice_number} voi hyvittää verokannalla {} % enää {} € + ALV {} €, mutta hyvityslaskulla on {} € + ALV {} €. Muokkaa hyvityslaskun luonnosta.", vat_rate.normalize().to_string().replace('.', ","), format_fi_eur(*.left_net), format_fi_eur(*.left_vat), format_fi_eur(*.credit_net), format_fi_eur(*.credit_vat))]
+    CreditExceedsVatRate {
+        invoice_number: i64,
+        vat_rate: Decimal,
+        credit_net: Decimal,
+        credit_vat: Decimal,
+        left_net: Decimal,
+        left_vat: Decimal,
+    },
 
     #[error("invoice number {0} already exists")]
     DuplicateInvoiceNumber(i64),

@@ -8,14 +8,14 @@ use kirja_core::{
     build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
     find_possible_duplicates, format_iban, generate_invoice_reference, is_full_reversal,
     lines_reverse, normalize_eur, normalize_finnish_iban, normalize_reference, round_eur,
-    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, DomainError,
-    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
-    OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
-    PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
-    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext, VatCode, VatDirection,
-    Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess,
+    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
+    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus,
+    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
+    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -557,11 +557,7 @@ impl LedgerStore {
     }
 
     fn has_column(&self, table: &str, col: &str) -> Result<bool, StorageError> {
-        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
-        let cols: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(cols.iter().any(|c| c == col))
+        has_column(&self.conn, table, col)
     }
 
     /// Read organization metadata (compatible with both v9 and read-only legacy v1–v8 `.kirja` files).
@@ -4033,7 +4029,7 @@ impl LedgerStore {
         let mut invoices = Vec::with_capacity(headers.len());
         for header in headers {
             let mut inv = header?;
-            inv.lines = self.load_invoice_lines(&inv.id)?;
+            inv.lines = load_invoice_lines(&self.conn, &inv.id)?;
             invoices.push(inv);
         }
         Ok(invoices)
@@ -4041,95 +4037,12 @@ impl LedgerStore {
 
     /// Fetch a single invoice with all posting lines.
     pub fn get_invoice(&self, id: &str) -> Result<Invoice, StorageError> {
-        let pay_col = if self.has_column("invoices", "payment_voucher_id")? {
-            "payment_voucher_id"
-        } else {
-            "NULL AS payment_voucher_id"
-        };
-        let lang_col = if self.has_column("invoices", "language")? {
-            "language"
-        } else {
-            "'fi' AS language"
-        };
-        let sql = format!(
-            "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
-                    contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
-                    buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
-                    payment_terms_days, late_interest_pct, our_reference, your_reference,
-                    reference_format, reference_number, virtual_barcode, receivable_account_code,
-                    notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
-                    total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
-             FROM invoices WHERE id = ?1"
-        );
-        let header = self
-            .conn
-            .query_row(&sql, [id], map_invoice_header_row)
-            .optional()?
-            .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
-        let mut inv = header?;
-        inv.lines = self.load_invoice_lines(&inv.id)?;
-        Ok(inv)
+        load_invoice(&self.conn, id)
     }
 
-    fn load_invoice_lines(&self, invoice_id: &str) -> Result<Vec<InvoiceLine>, StorageError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, line_no, description, quantity, unit, unit_price_net,
-                    vat_code, vat_rate, account_code, line_net, line_vat, line_gross
-             FROM invoice_lines
-             WHERE invoice_id = ?1
-             ORDER BY line_no ASC",
-        )?;
-        let rows = stmt
-            .query_map([invoice_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut lines = Vec::with_capacity(rows.len());
-        for (
-            id,
-            line_no,
-            description,
-            qty_s,
-            unit,
-            price_s,
-            vat_code,
-            vat_rate_s,
-            account_code,
-            net_s,
-            vat_s,
-            gross_s,
-        ) in rows
-        {
-            lines.push(InvoiceLine {
-                id,
-                line_no,
-                description,
-                quantity: parse_dec_col(&qty_s, "quantity")?,
-                unit,
-                unit_price_net: parse_dec_col(&price_s, "unit_price_net")?,
-                vat_code,
-                vat_rate: parse_dec_col(&vat_rate_s, "vat_rate")?,
-                account_code,
-                line_net: parse_dec_col(&net_s, "line_net")?,
-                line_vat: parse_dec_col(&vat_s, "line_vat")?,
-                line_gross: parse_dec_col(&gross_s, "line_gross")?,
-            });
-        }
-        Ok(lines)
+    /// How much of an invoice its finalized credit notes have credited, and what is left.
+    pub fn invoice_credits(&self, id: &str) -> Result<InvoiceCredits, StorageError> {
+        load_invoice_credits(&self.conn, &load_invoice(&self.conn, id)?)
     }
 
     fn prepare_invoice_fields(
@@ -4608,6 +4521,18 @@ impl LedgerStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+        // The draft was read before the write lock, so another program may have changed it.
+        let current = load_invoice(&tx, id)?;
+        if current.status != InvoiceStatus::Draft {
+            return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
+        }
+        if current.updated_at != inv.updated_at {
+            return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
+        }
+        if inv.kind == InvoiceKind::CreditNote {
+            check_credit_limit(&tx, &inv)?;
+        }
+
         let mut committed_voucher: Option<Voucher> = None;
         let mut created_staged_id: Option<String> = None;
         let mut stored_receipt: Option<ReceiptMeta> = None;
@@ -5004,6 +4929,164 @@ impl LedgerStore {
         }
         let input = orig.build_credit_note_input(issue_date, notes);
         self.create_invoice(&input)
+    }
+}
+
+fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(cols.iter().any(|c| c == col))
+}
+
+/// Fetch a single invoice with all posting lines.
+fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
+    let pay_col = if has_column(conn, "invoices", "payment_voucher_id")? {
+        "payment_voucher_id"
+    } else {
+        "NULL AS payment_voucher_id"
+    };
+    let lang_col = if has_column(conn, "invoices", "language")? {
+        "language"
+    } else {
+        "'fi' AS language"
+    };
+    let sql = format!(
+        "SELECT id, fiscal_year_id, invoice_number, status, kind, credits_invoice_id,
+                contact_id, buyer_name, buyer_business_id, buyer_address, buyer_postal_code,
+                buyer_city, buyer_country, buyer_email, issue_date, due_date, delivery_date,
+                payment_terms_days, late_interest_pct, our_reference, your_reference,
+                reference_format, reference_number, virtual_barcode, receivable_account_code,
+                notes, voucher_id, staged_voucher_id, receipt_id, subtotal_net, total_vat,
+                total_gross, issued_at, paid_at, created_at, updated_at, {pay_col}, {lang_col}
+         FROM invoices WHERE id = ?1"
+    );
+    let header = conn
+        .query_row(&sql, [id], map_invoice_header_row)
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
+    let mut inv = header?;
+    inv.lines = load_invoice_lines(conn, &inv.id)?;
+    Ok(inv)
+}
+
+fn load_invoice_lines(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<Vec<InvoiceLine>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, line_no, description, quantity, unit, unit_price_net,
+                vat_code, vat_rate, account_code, line_net, line_vat, line_gross
+         FROM invoice_lines
+         WHERE invoice_id = ?1
+         ORDER BY line_no ASC",
+    )?;
+    let rows = stmt
+        .query_map([invoice_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut lines = Vec::with_capacity(rows.len());
+    for (
+        id,
+        line_no,
+        description,
+        qty_s,
+        unit,
+        price_s,
+        vat_code,
+        vat_rate_s,
+        account_code,
+        net_s,
+        vat_s,
+        gross_s,
+    ) in rows
+    {
+        lines.push(InvoiceLine {
+            id,
+            line_no,
+            description,
+            quantity: parse_dec_col(&qty_s, "quantity")?,
+            unit,
+            unit_price_net: parse_dec_col(&price_s, "unit_price_net")?,
+            vat_code,
+            vat_rate: parse_dec_col(&vat_rate_s, "vat_rate")?,
+            account_code,
+            line_net: parse_dec_col(&net_s, "line_net")?,
+            line_vat: parse_dec_col(&vat_s, "line_vat")?,
+            line_gross: parse_dec_col(&gross_s, "line_gross")?,
+        });
+    }
+    Ok(lines)
+}
+
+fn load_invoice_credits(
+    conn: &Connection,
+    original: &Invoice,
+) -> Result<InvoiceCredits, StorageError> {
+    let ids = conn
+        .prepare(
+            "SELECT id FROM invoices
+             WHERE credits_invoice_id = ?1 AND kind = 'credit_note' AND status != 'draft'",
+        )?
+        .query_map([&original.id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let notes = ids
+        .iter()
+        .map(|id| load_invoice(conn, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(InvoiceCredits::new(original, &notes)?)
+}
+
+/// Refuse a credit note that would credit more than what is left of its invoice. A credit note
+/// without a link to an invoice has nothing to compare with.
+fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), StorageError> {
+    let Some(original_id) = credit_note.credits_invoice_id.as_deref() else {
+        return Ok(());
+    };
+    let original = load_invoice(conn, original_id)?;
+    if original.kind != InvoiceKind::Invoice || original.status == InvoiceStatus::Draft {
+        return Err(StorageError::CreditsUnfinishedInvoice);
+    }
+    let credits = load_invoice_credits(conn, &original)?;
+    let invoice_number = original.invoice_number;
+    match credits.excess(credit_note)? {
+        None => Ok(()),
+        Some(CreditExcess::Total) if credits.left_gross.is_zero() => {
+            Err(StorageError::InvoiceFullyCredited(invoice_number))
+        }
+        Some(CreditExcess::Total) => Err(StorageError::CreditExceedsInvoice {
+            invoice_number,
+            credit: credit_note.total_gross,
+            left: credits.left_gross,
+        }),
+        Some(CreditExcess::Rate {
+            credit,
+            left_net,
+            left_vat,
+        }) => Err(StorageError::CreditExceedsVatRate {
+            invoice_number,
+            vat_rate: credit.vat_rate,
+            credit_net: credit.net_amount,
+            credit_vat: credit.vat_amount,
+            left_net,
+            left_vat,
+        }),
     }
 }
 

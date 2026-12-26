@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-26
+
+### Fixed
+- **Credit Notes Can't Exceed the Invoice:** The finalized credit notes of an invoice together never exceed its total, nor its net amount or VAT at any VAT rate. The desktop app, `kirja invoice finalize` and the MCP server refuse to finalize a larger credit note and tell how much can still be credited. Nothing is booked, and the draft stays so that it can be corrected or deleted. *Hyvitä* in *Laskutus* (`F9`) and `kirja invoice credit` say if the invoice already has a credit note draft. Ledgers with too large credits work as before. An invoice draft that another program changes or finalizes at the same moment is not finalized a second time.
+- **Refused Invoices Say Why:** When an invoice can't be finalized, the reason is shown in the *Viimeistele* window instead of behind it.
+
 ## [0.16.2] - 2026-12-26
 
 ### Fixed

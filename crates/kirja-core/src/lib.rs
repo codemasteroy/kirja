@@ -20,10 +20,10 @@ pub use invoice::{
     match_reference_to_open_invoice, normalize_finnish_iban, normalize_finnish_reference,
     normalize_reference, normalize_rf_reference, references_match, resolve_bank_name,
     validate_finnish_iban, validate_finnish_reference, validate_rf_reference, BarcodeBar,
-    Code128Barcode, Contact, ContactInput, Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind,
-    InvoiceLanguage, InvoiceLine, InvoiceLineInput, InvoicePaymentMatch, InvoiceStatus,
-    InvoiceVatBreakdown, MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary,
-    ReferenceFormat,
+    Code128Barcode, Contact, ContactInput, CreditExcess, Invoice, InvoiceBookingMode,
+    InvoiceCreditRate, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
+    InvoiceLineInput, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown, MatchConfidence,
+    OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
 };
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,
