@@ -1499,14 +1499,20 @@ fn suggest_reversal_date(
         .map_err(|e| e.to_string())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the reversal. A copy of it, with the same
+/// voucher ids, can be opened from the OS while the dialog is up, and must not be booked to.
 #[tauri::command]
 fn reverse_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     voucher_id: String,
     reversal_date: NaiveDate,
     custom_description: Option<String>,
 ) -> Result<Voucher, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let (path, mut store) = open_active(&state)?;
+    if path.display().to_string() != ledger_path {
+        return Err("Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.".into());
+    }
     reverse_voucher_in_store(&mut store, &voucher_id, reversal_date, custom_description)
 }
 

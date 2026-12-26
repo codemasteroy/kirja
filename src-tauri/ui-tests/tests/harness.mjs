@@ -54,6 +54,18 @@ function installFakeTauri({ snapshot, opts }) {
       throw "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.";
     }
   };
+  const opposite = (side) => (side === "debit" ? "credit" : "debit");
+  // Like the backend: only a correction with every line of the original swapped is a full reversal,
+  // and a voucher without lines has nothing to reverse.
+  const isReversed = (voucherId) => {
+    const { vouchers } = state.snapshot;
+    const key = (lines, side) =>
+      lines.map((l) => [l.account_code, side(l.side), l.amount].join("|")).sort().join("\n");
+    const { lines } = vouchers.find((v) => v.id === voucherId);
+    return lines.length > 0 && vouchers.some(
+      (v) => v.corrects_voucher_id === voucherId && key(v.lines, opposite) === key(lines, (s) => s),
+    );
+  };
   const handlers = {
     take_pending_open_request: () => state.pendingRequests.shift() ?? null,
     open_ledger: ({ path }) => {
@@ -206,21 +218,26 @@ function installFakeTauri({ snapshot, opts }) {
     suggest_reversal_date: async ({ voucherId }) => {
       if (state.beforeSuggest) await state.beforeSuggest();
       const { vouchers } = state.snapshot;
-      if (vouchers.some((v) => v.corrects_voucher_id === voucherId)) {
+      if (isReversed(voucherId)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
       const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null };
       return clone(opts.reversalSuggestion ?? own);
     },
-    reverse_voucher: async ({ voucherId, reversalDate }) => {
+    reverse_voucher: async ({ ledgerPath, voucherId, reversalDate }) => {
       if (state.beforeReverse) await state.beforeReverse();
       if (state.failReverse) throw state.failReverse;
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.";
+      }
       const { vouchers } = state.snapshot;
-      if (vouchers.some((v) => v.corrects_voucher_id === voucherId)) {
+      if (isReversed(voucherId)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
+      const original = vouchers.find((v) => v.id === voucherId);
       const rev = {
-        ...clone(vouchers.find((v) => v.id === voucherId)),
+        ...clone(original),
+        lines: original.lines.map((l) => ({ ...clone(l), side: opposite(l.side) })),
         id: `v-test-${state.nextNumber}`,
         voucher_number: state.nextNumber++,
         entry_date: reversalDate,

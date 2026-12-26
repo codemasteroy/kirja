@@ -335,7 +335,7 @@ Arguments:
 
 Options:
       --id <ID>  
-      --all      Commit all pending drafts in the selected fiscal year
+      --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
       --fy <FY>  
   -h, --help     Print help
 

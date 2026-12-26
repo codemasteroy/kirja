@@ -9,10 +9,10 @@ pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, SettledInvoice, StatementVoucher, TappioImportOutcome,
-    TappioYearImport,
+    CommittedDrafts, EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore,
+    OpenNewFiscalYearParams, OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport,
+    RetainedEarningsAccount, ReversalDateSuggestion, SettledInvoice, StatementVoucher,
+    TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -2878,9 +2878,9 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, StorageError::AlreadyReversed { voucher, reversed_by, last_in_chain }
-                if *voucher == v.display_number()
-                    && *reversed_by == rev.display_number()
-                    && last_in_chain == reversed_by),
+                if *voucher == format!("{} (5.3.2026)", v.display_number())
+                    && *reversed_by == format!("{} (5.3.2026)", rev.display_number())
+                    && last_in_chain.as_ref() == Some(reversed_by)),
             "{err}"
         );
 
@@ -2927,8 +2927,8 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, StorageError::AlreadyReversed { reversed_by, last_in_chain, .. }
-                if *reversed_by == rev.display_number()
-                    && *last_in_chain == restored.display_number()),
+                if reversed_by.starts_with(&rev.display_number())
+                    && *last_in_chain == Some(format!("{} (8.3.2026)", restored.display_number()))),
             "{err}"
         );
         store
@@ -3028,6 +3028,56 @@ mod tests {
     }
 
     #[test]
+    fn pending_drafts_are_committed_all_or_none() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut stage = |draft: VoucherDraft| {
+            let staged = store
+                .create_staged_voucher(kirja_core::StagedVoucherInput {
+                    fiscal_year_id: draft.fiscal_year_id,
+                    series_code: draft.series_code,
+                    entry_date: draft.entry_date,
+                    description: draft.description,
+                    reference: None,
+                    corrects_voucher_id: draft.corrects_voucher_id,
+                    source: Some("test".into()),
+                    notes: None,
+                    lines: draft.lines,
+                })
+                .unwrap();
+            store
+                .attach_staged_receipt(&staged.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4 a")
+                .unwrap();
+            staged.id
+        };
+        // The second reversal is refused only because the first one is booked in the same batch.
+        let reversal = v.build_reversal_draft(v.entry_date, "KO", None);
+        let sale = stage(simple_draft(&fy_id, "MY", 2));
+        let first = stage(reversal.clone());
+        let second = stage(reversal);
+
+        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        assert!(
+            matches!(&err, StorageError::BatchVoucherValidation { label, source, .. }
+                if (label.contains(&first) || label.contains(&second))
+                    && matches!(**source, StorageError::AlreadyReversed { .. })),
+            "{err}"
+        );
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+        assert!(store.list_fiscal_year_receipts(&fy_id).unwrap().is_empty());
+        for id in [&sale, &first, &second] {
+            let draft = store.get_staged_voucher(id).unwrap();
+            assert_eq!(draft.status, kirja_core::StagedVoucherStatus::Pending);
+        }
+
+        store.delete_staged_voucher(&second).unwrap();
+        let done = store.commit_pending_staged_vouchers(&fy_id).unwrap();
+        assert_eq!((done.committed.len(), done.skipped.len()), (2, 0));
+        assert_eq!(store.list_fiscal_year_receipts(&fy_id).unwrap().len(), 2);
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
     fn a_long_chain_of_reversals_is_followed_to_its_end() {
         let (mut store, fy_id) = test_ledger();
         let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
@@ -3042,7 +3092,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, StorageError::AlreadyReversed { last_in_chain, .. }
-                if *last_in_chain == last.display_number()),
+                if last_in_chain.as_ref().unwrap().starts_with(&last.display_number())),
             "{err}"
         );
     }
@@ -3083,13 +3133,29 @@ mod tests {
             ))
             .unwrap();
         assert!(store.verify_integrity().unwrap().ok);
-        assert!(store
-            .reverse_voucher(&v.id, v.entry_date, None, None)
-            .is_err());
+        // No voucher is named as the one to correct, also when one of the reversals is cancelled.
+        let refused = |s: &mut LedgerStore| {
+            let err = s
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    StorageError::AlreadyReversed {
+                        last_in_chain: None,
+                        ..
+                    }
+                ),
+                "{err}"
+            );
+            assert!(err.to_string().contains("Peruutuksia on useita"), "{err}");
+        };
+        refused(&mut store);
         // The extra reversal can be reversed.
         store
             .reverse_voucher("v-old", v.entry_date, None, None)
             .unwrap();
+        refused(&mut store);
         assert!(store.verify_integrity().unwrap().ok);
     }
 

@@ -67,6 +67,15 @@ pub struct OpenNewFiscalYearParams {
     pub retained_earnings_account: RetainedEarningsAccount,
 }
 
+/// The result of [`LedgerStore::commit_pending_staged_vouchers`].
+#[derive(Debug, Default)]
+pub struct CommittedDrafts {
+    /// Draft ids with their vouchers, in the order they were committed.
+    pub committed: Vec<(String, Voucher)>,
+    /// Ids of phone receipt drafts without posting lines.
+    pub skipped: Vec<String>,
+}
+
 /// The date to suggest for a correcting voucher, see [`LedgerStore::suggest_reversal_date`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReversalDateSuggestion {
@@ -3034,6 +3043,47 @@ impl LedgerStore {
         // Take the write lock before reading: a draft corrected by another process between the
         // read and the lock would otherwise be booked, permanently, as it was before.
         let tx = begin_immediate(&self.conn)?;
+        let voucher = self.commit_staged_voucher_in_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(voucher)
+    }
+
+    /// Commit every pending draft of a fiscal year in one transaction: if one is refused, none is
+    /// committed. Phone receipts without posting lines are left as drafts.
+    pub fn commit_pending_staged_vouchers(
+        &mut self,
+        fiscal_year_id: &str,
+    ) -> Result<CommittedDrafts, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        let mut result = CommittedDrafts::default();
+        let pending =
+            self.list_staged_vouchers(Some(fiscal_year_id), Some(StagedVoucherStatus::Pending))?;
+        for (idx, draft) in pending.into_iter().enumerate() {
+            match self.commit_staged_voucher_in_tx(&tx, &draft.id) {
+                Ok(voucher) => result.committed.push((draft.id, voucher)),
+                // Checked before anything is written.
+                Err(StorageError::CaptureDraftWithoutLines(id)) => result.skipped.push(id),
+                Err(err) => {
+                    return Err(StorageError::BatchVoucherValidation {
+                        index: idx + 1,
+                        label: format!(
+                            "{}, {} '{}'",
+                            draft.id, draft.entry_date, draft.description
+                        ),
+                        source: Box::new(err),
+                    })
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn commit_staged_voucher_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+    ) -> Result<Voucher, StorageError> {
         let staged = self.get_staged_voucher(id)?;
         if staged.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
@@ -3049,11 +3099,11 @@ impl LedgerStore {
             staged_receipts.push((full.meta.filename, mime, full.content));
         }
 
-        let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
+        let voucher = commit_validated_voucher_in_tx(tx, validated)?;
 
         let mut first_receipt_id: Option<String> = None;
         for (filename, mime, bytes) in &staged_receipts {
-            let meta = store_and_attach_receipt_in_tx(&tx, &voucher.id, filename, *mime, bytes)?;
+            let meta = store_and_attach_receipt_in_tx(tx, &voucher.id, filename, *mime, bytes)?;
             if first_receipt_id.is_none() {
                 first_receipt_id = Some(meta.id);
             }
@@ -3085,7 +3135,6 @@ impl LedgerStore {
             )?;
         }
 
-        tx.commit()?;
         Ok(voucher)
     }
 
@@ -5062,66 +5111,76 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
         return Ok(());
     }
 
-    let voucher = format!("{series}-{number:04}");
     let voucher_date = parse_date(&entry_date)?;
     if v.entry_date < voucher_date {
         return Err(StorageError::ReversalBeforeOriginal {
-            voucher,
+            voucher: format!("{series}-{number:04}"),
             voucher_date,
             reversal_date: v.entry_date,
         });
     }
 
-    let Some(first) = find_reversal(conn, orig_id, &original_lines)? else {
+    let mut reversals = find_reversals(conn, orig_id, &original_lines)?;
+    let Some(first) = reversals.first() else {
         return Ok(());
     };
-    let reversed_by = first.number.clone();
+    let reversed_by = first.label.clone();
     // Name the last reversal in the chain: the earlier ones can't be reversed again either.
-    // A damaged file could have a loop, so each voucher is visited once.
-    let mut last = first;
-    let mut visited = std::collections::HashSet::from([orig_id.clone(), last.id.clone()]);
-    while let Some(next) = find_reversal(conn, &last.id, &last.lines)? {
-        if !visited.insert(next.id.clone()) {
+    // Versions before 0.16.2 could reverse a voucher many times. Then no single voucher is the
+    // right one to correct, so none is named. The same goes for a loop in a damaged file.
+    let mut visited = std::collections::HashSet::from([orig_id.clone()]);
+    let mut last_in_chain = None;
+    while let Some(next) = reversals.pop() {
+        if !reversals.is_empty() || !visited.insert(next.id.clone()) {
+            last_in_chain = None;
             break;
         }
-        last = next;
+        reversals = find_reversals(conn, &next.id, &next.lines)?;
+        last_in_chain = Some(next.label);
     }
     Err(StorageError::AlreadyReversed {
-        voucher,
+        voucher: voucher_label(&series, number, voucher_date),
         reversed_by,
-        last_in_chain: last.number,
+        last_in_chain,
     })
+}
+
+/// Voucher numbers start again every fiscal year, so the date tells which voucher is meant.
+fn voucher_label(series: &str, number: i64, date: NaiveDate) -> String {
+    format!("{series}-{number:04} ({})", date.format("%-d.%-m.%Y"))
 }
 
 struct Reversal {
     id: String,
-    number: String,
+    label: String,
     lines: Vec<PostingLine>,
 }
 
-/// The first committed full reversal of the voucher `voucher_id`, whose lines are `lines`.
-fn find_reversal(
+/// The committed full reversals of the voucher `voucher_id`, whose lines are `lines`, oldest first.
+fn find_reversals(
     conn: &Connection,
     voucher_id: &str,
     lines: &[PostingLine],
-) -> Result<Option<Reversal>, StorageError> {
+) -> Result<Vec<Reversal>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT id, series_code, voucher_number FROM vouchers
+        "SELECT id, series_code, voucher_number, entry_date FROM vouchers
          WHERE corrects_voucher_id = ?1 ORDER BY rowid",
     )?;
     let mut rows = stmt.query([voucher_id])?;
+    let mut found = Vec::new();
     while let Some(r) = rows.next()? {
-        let (id, series, number): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let id: String = r.get(0)?;
         let correction = posting_lines(conn, &id)?;
         if lines_reverse(borrow_lines(&correction), borrow_lines(lines)) {
-            return Ok(Some(Reversal {
+            let (series, date): (String, String) = (r.get(1)?, r.get(3)?);
+            found.push(Reversal {
                 id,
-                number: format!("{series}-{number:04}"),
+                label: voucher_label(&series, r.get(2)?, parse_date(&date)?),
                 lines: correction,
-            }));
+            });
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 type PostingLine = (String, Side, Decimal);

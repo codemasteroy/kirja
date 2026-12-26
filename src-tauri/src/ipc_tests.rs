@@ -530,17 +530,28 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
         json!({ "stagedVoucherId": staged_id }),
     );
 
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    // Another ledger was opened after the user confirmed.
+    let err = h.err(
+        "reverse_voucher",
+        json!({ "ledgerPath": "/muu/kopio.kirja", "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
+    );
+    assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+    assert_eq!(voucher_count(&h), 2);
     let reversal = h.ok(
         "reverse_voucher",
-        json!({ "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
+        json!({ "ledgerPath": ledger, "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
     );
     assert_eq!(reversal["voucher_number"], 3);
     assert_eq!(reversal["corrects_voucher_id"], v["id"]);
     let err = h.err(
         "reverse_voucher",
-        json!({ "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
+        json!({ "ledgerPath": ledger, "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
     );
-    assert!(err.contains("MU-0001 on jo peruttu"), "{err}");
+    assert!(
+        err.contains("MU-0001 (1.2.2026) on jo peruttu korjaustositteella MU-0003 (3.2.2026)"),
+        "{err}"
+    );
 
     assert_eq!(voucher_count(&h), 3);
     let integrity = h.ok("check_integrity", json!({}));
@@ -576,7 +587,8 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
         } }),
     );
     assert_eq!(suggest()["date"], "2027-01-01");
-    let reverse = |date: &str| json!({ "voucherId": v["id"], "reversalDate": date, "customDescription": null });
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let reverse = |date: &str| json!({ "ledgerPath": ledger, "voucherId": v["id"], "reversalDate": date, "customDescription": null });
     let err = h.err("reverse_voucher", reverse("2026-01-31"));
     assert!(err.contains("on lukitulla tilikaudella"), "{err}");
     let rev = h.ok("reverse_voucher", reverse("2027-01-01"));

@@ -894,7 +894,12 @@ test.describe("correcting voucher", () => {
     await expect(dialog).toBeHidden();
     await expect(app.page.locator("#toast")).toContainText("luotu");
     const [{ args }] = await app.calls("reverse_voucher");
-    expect(args).toEqual({ voucherId: v.id, reversalDate: v.entry_date, customDescription: null });
+    expect(args).toEqual({
+      ledgerPath: app.snapshot.file_path,
+      voucherId: v.id,
+      reversalDate: v.entry_date,
+      customDescription: null,
+    });
 
     // Told at once, because no date would help.
     await button.click();
@@ -902,6 +907,64 @@ test.describe("correcting voucher", () => {
     await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
     await app.page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+  });
+
+  test("is not booked in a ledger opened after the dialog", async ({ app }) => {
+    const { dialog } = await open(app);
+    const submit = dialog.getByRole("button", { name: "Kirjaa korjaustosite" });
+    await expect(submit).toBeEnabled();
+    await app.page.evaluate(() => (window.__kirjaTest.snapshot.file_path = "/muu/kopio.kirja"));
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("Kirjanpito vaihtui");
+    const [{ args }] = await app.calls("reverse_voucher");
+    expect(args.ledgerPath).toBe(app.snapshot.file_path);
+  });
+
+  test("is still possible after a partial correction", async ({ app }) => {
+    await app.page.evaluate(() => {
+      const { vouchers } = window.__kirjaTest.snapshot;
+      const partial = structuredClone(vouchers[0]);
+      partial.lines.forEach((l) => (l.amount = "1.00"));
+      vouchers.push({ ...partial, id: "v-partial", voucher_number: 99, corrects_voucher_id: vouchers[0].id });
+    });
+    const { dialog } = await open(app);
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+  });
+
+  test("shortcuts do not reach the entry form behind a dialog", async ({ app }) => {
+    const { page } = app;
+    await page.keyboard.press("F2");
+    await page.locator("#v-desc").fill("Kesken");
+    const lines = page.locator("#v-lines-body tr");
+    const before = await lines.count();
+    const pressAll = async () => {
+      for (const key of ["Alt+n", "Alt+b", "Control+Enter", "Meta+Enter"]) await page.keyboard.press(key);
+    };
+
+    // With F2 first, from the journal.
+    const { dialog } = await open(app);
+    await page.keyboard.press("F2");
+    await expect(page.locator("#view-journal")).toHaveClass(/active/);
+    await pressAll();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Any other dialog, directly over the entry form.
+    await page.keyboard.press("F2");
+    await page.evaluate(() => document.getElementById("about-dialog").showModal());
+    await pressAll();
+    await page.keyboard.press("F3");
+    await expect(page.locator("#view-entry")).toHaveClass(/active/);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+    await expect(lines).toHaveCount(before);
+    await page.keyboard.press("Escape");
+
+    // They work again once it is closed.
+    await page.keyboard.press("Alt+n");
+    await expect(lines).toHaveCount(before + 1);
+    await page.keyboard.press("F3");
+    await expect(page.locator("#view-journal")).toHaveClass(/active/);
   });
 
   test("is not booked when cancelled", async ({ app }) => {

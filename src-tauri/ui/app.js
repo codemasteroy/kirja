@@ -2049,7 +2049,8 @@ function renderJournal() {
 let pendingReversal = null;
 
 async function openReverseVoucherDialog(v, num) {
-  const reversal = { voucherId: v.id };
+  // The ledger the user confirms the reversal in; another one can be opened from the OS meanwhile.
+  const reversal = { voucherId: v.id, ledgerPath: snapshot.file_path };
   pendingReversal = reversal;
   $("reverse-title").textContent = `Korjaa tosite ${num}`;
   $("reverse-voucher").textContent = `${num} · ${formatDateFi(v.entry_date)} · ${v.description}`;
@@ -2116,6 +2117,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
   setReversalBusy(true);
   try {
     const rev = await invoke("reverse_voucher", {
+      ledgerPath: pendingReversal.ledgerPath,
       voucherId: pendingReversal.voucherId,
       reversalDate,
       customDescription: null,
@@ -5070,27 +5072,37 @@ $("btn-lock-fy").addEventListener("click", async () => {
 });
 
 // Global keyboard shortcuts (Tappio-style rapid bookkeeping)
+const VIEW_SHORTCUTS = {
+  F2: "entry",
+  F3: "journal",
+  F4: "accounts",
+  F5: "reports",
+  F6: "import",
+  F7: "audit",
+  F8: "drafts",
+  F9: "invoices",
+};
+
 window.addEventListener("keydown", (e) => {
-  if (e.key === "F2") { e.preventDefault(); switchView("entry"); }
-  else if (e.key === "F3") { e.preventDefault(); switchView("journal"); }
-  else if (e.key === "F4") { e.preventDefault(); switchView("accounts"); }
-  else if (e.key === "F5") { e.preventDefault(); switchView("reports"); }
-  else if (e.key === "F6") { e.preventDefault(); switchView("import"); }
-  else if (e.key === "F7") { e.preventDefault(); switchView("audit"); }
-  else if (e.key === "F8") { e.preventDefault(); switchView("drafts"); }
-  else if (e.key === "F9") { e.preventDefault(); switchView("invoices"); }
-  else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+  // An open dialog is about something else than the view behind it, so shortcuts must not switch
+  // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
+  const dialogOpen = Boolean(document.querySelector("dialog[open]"));
+  if (Object.hasOwn(VIEW_SHORTCUTS, e.key)) {
+    // Always, so that F5 does not reload the page.
+    e.preventDefault();
+    if (!dialogOpen) switchView(VIEW_SHORTCUTS[e.key]);
+  } else if (!dialogOpen && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
       submitVoucher();
     }
-  } else if (e.altKey && e.key.toLowerCase() === "n") {
+  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
     addEntryLine();
-  } else if (e.altKey && e.key.toLowerCase() === "b") {
+  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !document.querySelector("dialog[open]")) {
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
   } else if (e.key === "Escape" && document.querySelector("[data-dropdown-panel]:not(.hidden)")) {
@@ -5114,7 +5126,7 @@ window.addEventListener("keydown", (e) => {
     e.key === "Escape" &&
     selectedAccountCode &&
     $("view-accounts").classList.contains("active") &&
-    !document.querySelector("dialog[open]")
+    !dialogOpen
   ) {
     e.preventDefault();
     closeAccountDetail();

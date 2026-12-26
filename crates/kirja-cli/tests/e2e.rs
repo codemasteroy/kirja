@@ -1879,5 +1879,36 @@ fn cli_reverses_a_voucher_of_a_locked_fiscal_year_in_the_next_one() {
     let text = ok(&["voucher", "reverse", f, "--id", id, "--date", "2027-01-01"]);
     assert!(text.contains("correcting voucher MU-0002"), "{text}");
     assert!(ok(&["voucher", "list", f]).contains("Korjaustosite"));
+
+    // `draft commit --all` books nothing when a later draft is refused.
+    for date in ["2027-03-01", "2027-01-15"] {
+        ok(&[
+            "draft",
+            "add",
+            f,
+            "--date",
+            date,
+            "--desc",
+            "Luonnos",
+            "--line",
+            "4000:D:5.00",
+            "--line",
+            "1910:C:5.00",
+        ]);
+    }
+    ok(&[
+        "lock-vat",
+        f,
+        "--start",
+        "2027-03-01",
+        "--end",
+        "2027-03-31",
+    ]);
+    let (success, text) = run(&["draft", "commit", f, "--all"]);
+    assert!(
+        !success && text.contains("no drafts were committed"),
+        "{text}"
+    );
+    assert!(!ok(&["voucher", "list", f]).contains("Luonnos"));
     ok(&["check", f]);
 }

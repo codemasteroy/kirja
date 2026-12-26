@@ -559,7 +559,7 @@ enum DraftCommands {
         file: PathBuf,
         #[arg(long, required_unless_present = "all")]
         id: Option<String>,
-        /// Commit all pending drafts in the selected fiscal year
+        /// Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
         #[arg(long, conflicts_with = "id")]
         all: bool,
         #[arg(long)]
@@ -2450,32 +2450,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let mut store = LedgerStore::open(&file)?;
                 if all {
                     let fy_id = resolve_fy_id(&store, fy.as_deref())?;
-                    let pending = store
-                        .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
-                    if pending.is_empty() {
+                    let result = store
+                        .commit_pending_staged_vouchers(&fy_id)
+                        .context("no drafts were committed")?;
+                    if result.committed.is_empty() && result.skipped.is_empty() {
                         println!("No pending staging drafts to commit.");
-                    } else {
-                        for d in pending {
-                            let v = match store.commit_staged_voucher(&d.id) {
-                                Ok(v) => v,
-                                Err(StorageError::CaptureDraftWithoutLines(_)) => {
-                                    println!(
-                                        "Skipped {}: phone receipt without posting lines",
-                                        d.id
-                                    );
-                                    continue;
-                                }
-                                Err(e) => return Err(e.into()),
-                            };
-                            println!(
-                                "Committed draft {} -> {} ({}) {} — {} €",
-                                d.id,
-                                v.display_number(),
-                                v.entry_date,
-                                v.description,
-                                format_fi_eur(v.total_debit())
-                            );
-                        }
+                    }
+                    for id in result.skipped {
+                        println!("Skipped {id}: phone receipt without posting lines");
+                    }
+                    for (id, v) in result.committed {
+                        println!(
+                            "Committed draft {id} -> {} ({}) {} — {} €",
+                            v.display_number(),
+                            v.entry_date,
+                            v.description,
+                            format_fi_eur(v.total_debit())
+                        );
                     }
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
