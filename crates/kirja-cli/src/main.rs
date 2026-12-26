@@ -14,14 +14,13 @@ use kirja_core::{
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, PossibleDuplicate,
     ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, StatementRow, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
+    StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
     inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtDirection, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
-    TlkSortOrder,
+    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -459,7 +458,9 @@ struct DuplicateArgs {
 }
 
 impl DuplicateArgs {
-    fn choice(&self) -> Option<DuplicateChoice> {
+    /// The choice holds only for `seen`, the ones found before the payments were matched. If one
+    /// has been booked since, its match must go to another payment.
+    fn choice(&self, seen: Vec<PossibleDuplicate>) -> Option<DuplicateChoice> {
         let action = if self.skip_duplicates {
             DuplicateAction::Skip
         } else if self.force {
@@ -467,7 +468,10 @@ impl DuplicateArgs {
         } else {
             return None;
         };
-        Some(DuplicateChoice { action, seen: None })
+        Some(DuplicateChoice {
+            action,
+            seen: Some(seen),
+        })
     }
 }
 
@@ -1387,7 +1391,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 &open_invoices,
                 &vat_map,
                 &default_vat_acc,
-                found,
+                found.clone(),
             );
             let payroll_match_count = match_camt_drafts_with_payroll(
                 &mut reconciled,
@@ -1450,9 +1454,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                         bank_row: item.statement_row,
                     })
                     .collect();
-                commit_statement(&mut store, items, &invoice_numbers, &duplicates, |i| {
-                    format!("statement entry {} ({})", i + 1, dates[i])
-                })?;
+                commit_statement(
+                    &mut store,
+                    items,
+                    &invoice_numbers,
+                    duplicates.choice(found),
+                    |i| format!("statement entry {} ({})", i + 1, dates[i]),
+                )?;
             } else {
                 for item in &reconciled {
                     let d = &item.draft;
@@ -1631,9 +1639,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
-            let found = store.possible_duplicates(&csv_statement_rows(&events, &bank_account))?;
+            let bank_rows = csv_statement_rows(&events, &bank_account);
+            let found = store.possible_duplicates(&bank_rows)?;
             let found_count = found.len();
-            mark_csv_duplicates(&mut events, found);
+            mark_csv_duplicates(&mut events, found.clone());
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
             let payroll_count =
@@ -1681,21 +1690,21 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let items = events
                     .into_iter()
                     .zip(drafts)
-                    .map(|(ev, draft)| StatementVoucher {
-                        bank_row: StatementRow::from_draft(
-                            &draft,
-                            &bank_account,
-                            ev.direction == CamtDirection::Crdt,
-                            &ev.statement_text,
-                        ),
+                    .zip(bank_rows)
+                    .map(|((ev, draft), bank_row)| StatementVoucher {
+                        bank_row: Some(bank_row),
                         draft,
                         invoice_id: ev.matched_invoice_id,
                         payroll: ev.matched_payroll,
                     })
                     .collect();
-                commit_statement(&mut store, items, &invoice_numbers, &duplicates, |i| {
-                    format!("CSV row {}", rows[i])
-                })?;
+                commit_statement(
+                    &mut store,
+                    items,
+                    &invoice_numbers,
+                    duplicates.choice(found),
+                    |i| format!("CSV row {}", rows[i]),
+                )?;
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
                     let sum: rust_decimal::Decimal = d
@@ -3232,11 +3241,11 @@ fn commit_statement(
     store: &mut LedgerStore,
     items: Vec<StatementVoucher>,
     invoice_numbers: &[Option<i64>],
-    duplicates: &DuplicateArgs,
+    choice: Option<DuplicateChoice>,
     entry: impl Fn(usize) -> String,
 ) -> Result<()> {
     let outcome = store
-        .commit_statement_vouchers(items, duplicates.choice().as_ref())
+        .commit_statement_vouchers(items, choice.as_ref())
         .map_err(|e| match e {
             StorageError::BatchVoucherValidation { index, source, .. } => anyhow!(
                 "{} is not bookable; nothing was committed: {source}",
@@ -3246,6 +3255,9 @@ fn commit_statement(
         })?;
     let (vouchers, skipped) = match outcome {
         StatementOutcome::Committed { vouchers, skipped } => (vouchers, skipped),
+        StatementOutcome::PossibleDuplicates(_) if choice.is_some() => bail!(
+            "The ledger changed while the statement was being read, so other transactions may already be booked now. Nothing was committed. Run the command again."
+        ),
         StatementOutcome::PossibleDuplicates(found) => {
             let list: Vec<String> = found.iter().map(describe_duplicate).collect();
             bail!(

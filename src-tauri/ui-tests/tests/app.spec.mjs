@@ -2020,7 +2020,7 @@ test.describe("opening balances that no longer match", () => {
       await expect(page.locator("#view-drafts")).toHaveClass(/active/);
       const [call] = await app.calls("draft_opening_difference");
       expect(call.args).toEqual({ ledgerPath: app.snapshot.file_path, fiscalYearId: "fy-new" });
-      expect((await app.calls("select_fiscal_year"))[0].args.fiscalYearId).toBe("fy-new");
+      expect((await app.calls("select_fiscal_year"))[0].args).toEqual(call.args);
       expect(await app.calls("commit_staged_voucher")).toEqual([]);
     });
   });

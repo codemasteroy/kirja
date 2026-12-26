@@ -31,7 +31,8 @@ use crate::migrations::{
     INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::opening::{
-    ClosingBalances, DIFFERENCE_DESCRIPTION, OPENING_DESCRIPTION, RESULT_LINE_DESCRIPTION,
+    opening_description, ClosingBalances, DIFFERENCE_DESCRIPTION, OPENING_DESCRIPTION,
+    RESULT_LINE_DESCRIPTION,
 };
 use crate::StorageError;
 
@@ -1509,12 +1510,12 @@ impl LedgerStore {
         self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
 
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
-        let mut source_fy_name: Option<String> = None;
+        let mut opening_text: Option<String> = None;
         let mut retained_earnings_account: Option<Account> = None;
 
         if let Some(ref prev_fy_id) = params.carry_forward_from_fy_id {
             let prev_fy = self.get_fiscal_year(prev_fy_id)?;
-            source_fy_name = Some(prev_fy.name.clone());
+            opening_text = Some(opening_description(&prev_fy, &self.list_fiscal_years()?));
 
             let accounts_vec = self.list_accounts()?;
             let types: HashMap<&str, AccountType> = accounts_vec
@@ -1558,10 +1559,7 @@ impl LedgerStore {
         let opening_voucher = if opening_lines.len() >= 2 {
             let opening_series = self.default_series("TP")?;
             self.ensure_voucher_series(&opening_series, "Tilinpäätöstosite")?;
-            let desc = match source_fy_name {
-                Some(ref prev) => format!("{OPENING_DESCRIPTION}{prev})"),
-                None => "Tilinavaus".into(),
-            };
+            let desc = opening_text.unwrap_or_else(|| "Tilinavaus".into());
             let draft = self.validate_voucher_draft_internal(&VoucherDraft {
                 fiscal_year_id: new_fy.id.clone(),
                 series_code: opening_series,
@@ -5704,7 +5702,7 @@ fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> 
     }
 }
 
-fn normalize_staged_input(
+pub(crate) fn normalize_staged_input(
     store: &LedgerStore,
     mut input: StagedVoucherInput,
 ) -> Result<StagedVoucherInput, StorageError> {
@@ -5791,7 +5789,7 @@ fn normalize_staged_input(
 /// Take the write lock while `&self` readers stay usable. Rolls back when dropped.
 ///
 /// "Unchecked" means that nesting is an SQLite error instead of a compile error.
-fn begin_immediate(conn: &Connection) -> Result<Transaction<'_>, StorageError> {
+pub(crate) fn begin_immediate(conn: &Connection) -> Result<Transaction<'_>, StorageError> {
     Ok(Transaction::new_unchecked(
         conn,
         TransactionBehavior::Immediate,
@@ -5809,7 +5807,7 @@ fn find_capture_draft(conn: &Connection, capture_id: &str) -> Result<Option<Stri
 }
 
 /// Insert a pending draft whose input went through [`normalize_staged_input`].
-fn insert_staged_voucher_in_tx(
+pub(crate) fn insert_staged_voucher_in_tx(
     tx: &Transaction<'_>,
     normalized: StagedVoucherInput,
 ) -> Result<StagedVoucher, StorageError> {

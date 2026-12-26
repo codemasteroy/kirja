@@ -2724,7 +2724,10 @@ $("fy-select").addEventListener("change", async (e) => {
   const fyId = e.target.value;
   if (!fyId) return;
   try {
-    const snap = await invoke("select_fiscal_year", { fiscalYearId: fyId });
+    const snap = await invoke("select_fiscal_year", {
+      ledgerPath: snapshot.file_path,
+      fiscalYearId: fyId,
+    });
     applySnapshot(snap);
   } catch (err) {
     showToast(String(err), true);
@@ -5258,7 +5261,7 @@ async function draftOpeningDifference(d) {
   try {
     await invoke("draft_opening_difference", { ledgerPath, fiscalYearId: d.to_fiscal_year_id });
     // The draft is in the new year, which need not be the one on screen.
-    const fresh = await invoke("select_fiscal_year", { fiscalYearId: d.to_fiscal_year_id });
+    const fresh = await invoke("select_fiscal_year", { ledgerPath, fiscalYearId: d.to_fiscal_year_id });
     if (snapshot.file_path !== ledgerPath || fresh.file_path !== ledgerPath) return;
     applySnapshot(fresh, { preserveEntryForm: true });
     switchView("drafts");

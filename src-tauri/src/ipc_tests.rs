@@ -946,6 +946,18 @@ fn an_opening_difference_becomes_a_draft_and_is_gone_once_approved() {
         json!({ "ledgerPath": "/muu.kirja", "fiscalYearId": new }),
     );
     assert!(err.contains("Luonnosta ei tehty"), "{err}");
+    // A copy opened meanwhile has the same years, so its selection must not change.
+    let err = h.err(
+        "select_fiscal_year",
+        json!({ "ledgerPath": "/muu.kirja", "fiscalYearId": old }),
+    );
+    assert!(err.contains("Tilikautta ei vaihdettu"), "{err}");
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["active_fiscal_year_id"], new);
+    h.ok(
+        "select_fiscal_year",
+        json!({ "ledgerPath": snap["file_path"], "fiscalYearId": new }),
+    );
     let made = h.ok(
         "draft_opening_difference",
         json!({ "ledgerPath": snap["file_path"], "fiscalYearId": new }),

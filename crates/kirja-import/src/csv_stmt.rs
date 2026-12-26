@@ -328,6 +328,7 @@ pub fn csv_statement_rows(events: &[CsvStagingEvent], bank_account: &str) -> Vec
                 CamtDirection::Dbit => -ev.gross_amount,
             },
             reference: ev.reference.clone(),
+            is_archive_reference: false,
             text: ev.statement_text.clone(),
         })
         .collect()

@@ -1046,9 +1046,11 @@ fn get_ledger_snapshot(state: State<'_, AppState>) -> Result<LedgerSnapshot, Str
 #[tauri::command]
 fn select_fiscal_year(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tilikautta ei vaihdettu")?;
+    let path = PathBuf::from(ledger_path);
     store
         .get_fiscal_year(&fiscal_year_id)
         .map_err(|e| e.to_string())?;

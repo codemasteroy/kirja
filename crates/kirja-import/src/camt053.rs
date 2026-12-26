@@ -244,6 +244,7 @@ impl CamtStatement {
                         CamtDirection::Dbit => -amount,
                     },
                     reference: e.voucher_reference(),
+                    is_archive_reference: e.reference_number.is_none(),
                     text: e.voucher_description(),
                 })
             })

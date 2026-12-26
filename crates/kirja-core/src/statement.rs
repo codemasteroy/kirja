@@ -27,6 +27,9 @@ pub struct StatementRow {
     /// Positive for incoming and negative for outgoing money.
     pub amount: Decimal,
     pub reference: Option<String>,
+    /// `reference` is the bank's own archive number, even if it happens to look like a payment
+    /// reference. The number can differ between two exports of the same transaction.
+    pub is_archive_reference: bool,
     /// Payer or payee and message, as on the statement.
     pub text: String,
 }
@@ -69,6 +72,7 @@ impl StatementRow {
             date: draft.entry_date,
             amount,
             reference: draft.reference.clone(),
+            is_archive_reference: false,
             text: text.to_string(),
         })
     }
@@ -101,6 +105,12 @@ pub struct PossibleDuplicate {
     /// Voucher number and date, such as `MU-0004 (5.2.2026)`.
     pub voucher: String,
     pub voucher_description: String,
+}
+
+impl StatementRow {
+    fn has_payment_reference(&self) -> bool {
+        !self.is_archive_reference && is_payment_reference(&self.reference)
+    }
 }
 
 /// Vouchers that one key can still pair with a row, split by whether they have a payment reference.
@@ -220,13 +230,48 @@ fn pair(
         }
     }
 
-    // A row with a payment reference can't be a voucher with another one.
-    let mut take_compatible = |row: usize, candidates: &mut Candidates| {
-        if is_payment_reference(&rows[row].reference) {
-            take(&mut candidates.without_reference)
+    // A row with a payment reference can't be a voucher with another one. So another row leaves it
+    // a voucher without one, if taking that would make the number of pairs smaller.
+    let taken: HashSet<usize> = pairs.iter().map(|&(_, v)| v).collect();
+    let (mut with_reference, mut without_reference) = (0, 0);
+    for &v in voucher_ids.iter().filter(|v| !taken.contains(v)) {
+        if is_payment_reference(&booked[v].reference) {
+            with_reference += 1;
         } else {
-            take(&mut candidates.with_reference).or_else(|| take(&mut candidates.without_reference))
+            without_reference += 1;
         }
+    }
+    let mut strict_rows = left
+        .iter()
+        .filter(|&&row| rows[row].has_payment_reference())
+        .count();
+    let mut other_rows = left.len() - strict_rows;
+    let mut take_compatible = |row: usize, candidates: &mut Candidates| {
+        if rows[row].has_payment_reference() {
+            let v = take(&mut candidates.without_reference)?;
+            strict_rows -= 1;
+            without_reference -= 1;
+            return Some(v);
+        }
+        if let Some(v) = take(&mut candidates.with_reference) {
+            other_rows -= 1;
+            with_reference -= 1;
+            return Some(v);
+        }
+        let most_pairs = |others: usize, without: usize| {
+            let strict = strict_rows.min(without);
+            strict + others.min(with_reference + without - strict)
+        };
+        if without_reference == 0
+            || 1 + most_pairs(other_rows - 1, without_reference - 1)
+                < most_pairs(other_rows, without_reference)
+        {
+            return None;
+        }
+        let v = take(&mut candidates.without_reference)?;
+        other_rows -= 1;
+        without_reference -= 1;
+        Some(v)
     };
     let mut unpaired = Vec::new();
     for row in left {
@@ -262,6 +307,7 @@ mod tests {
             date: day("2026-02-05"),
             amount: Decimal::from_str(amount).unwrap(),
             reference: reference.map(Into::into),
+            is_archive_reference: false,
             text: text.into(),
         }
     }
@@ -337,6 +383,30 @@ mod tests {
         let b = [b[0].clone(), booked("b", "5", None, "Muu")];
         let rows = [row("5", None, "x"), row("5", Some("20240015"), "y")];
         assert_eq!(pairs(&rows, &b), [(0, "a".into()), (1, "b".into())]);
+    }
+
+    #[test]
+    fn an_archive_number_that_looks_like_a_payment_reference_says_nothing() {
+        let b = [booked("a", "5", Some("1234561"), "Asiakas")];
+        let mut r = row("5", Some("20240015"), "Asiakas");
+        r.is_archive_reference = true;
+        assert_eq!(pairs(&[r.clone()], &b).len(), 1);
+        // The same number still decides before the text.
+        r.reference = Some("1234561".into());
+        let rows = [row("5", None, "Asiakas"), r];
+        assert_eq!(pairs(&rows, &b), [(1, "a".into())]);
+    }
+
+    #[test]
+    fn a_row_does_not_take_by_text_the_only_voucher_another_row_can_have() {
+        let b = [
+            booked("a", "5", Some("1234561"), "Vanha"),
+            booked("b", "5", None, "Asiakas"),
+        ];
+        let rows = [row("5", None, "Asiakas"), row("5", Some("20240015"), "Muu")];
+        assert_eq!(pairs(&rows, &b), [(0, "a".into()), (1, "b".into())]);
+        // The text decides when only one of them can have a voucher anyway.
+        assert_eq!(pairs(&rows, &b[1..]), [(0, "b".into())]);
     }
 
     #[test]
