@@ -896,7 +896,7 @@
               </label>
               <label>
                 Ostajan Y-tunnus
-                <input type="text" id="inv-buyer-bid" placeholder="1234567-8" />
+                <input type="text" id="inv-buyer-bid" placeholder="1234567-1" />
               </label>
               <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">
                 Ostajan ALV-tunnus
@@ -1120,7 +1120,7 @@
         <div class="modal-grid-2">
           <label>
             <span>Y-tunnus <span class="label-opt">(valinnainen)</span></span>
-            <input type="text" id="nl-bid" placeholder="1234567-8" />
+            <input type="text" id="nl-bid" placeholder="1234567-1" />
           </label>
           <label>
             <span>Kotipaikka <span class="label-opt">(valinnainen)</span></span>
@@ -1271,6 +1271,7 @@
     <form method="dialog" id="billing-form">
       <h2>Yrityksen laskutustiedot (IBAN &amp; osoite)</h2>
       <p class="muted">Tiedot tulostetaan laskujen myyjäosioon ja tilisiirtolomakkeelle. Suomalaisella IBANilla laskuun tulee myös virtuaaliviivakoodi.</p>
+      <p id="bill-issues" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="modal-grid-2">
         <label>
           Yrityksen / organisaation nimi
@@ -1278,7 +1279,7 @@
         </label>
         <label>
           Y-tunnus
-          <input type="text" id="bill-bid" placeholder="1234567-8" />
+          <input type="text" id="bill-bid" placeholder="1234567-1" />
         </label>
       </div>
       <div class="modal-grid-3">
@@ -1311,8 +1312,8 @@
       </div>
       <div class="modal-grid-2">
         <label>
-          ALV-tunnus (esim. FI12345678)
-          <input type="text" id="bill-vat-id" placeholder="FI12345678" />
+          ALV-tunnus (esim. FI12345671)
+          <input type="text" id="bill-vat-id" placeholder="FI12345671" />
         </label>
         <label class="checkbox-row" style="align-self: end; padding-bottom: 8px;">
           <input type="checkbox" id="bill-vat-reg" checked />
@@ -1389,7 +1390,7 @@
       </div>
       <div class="form-row">
         <label class="grow">Asiakkaan nimi <input type="text" id="ct-name" required placeholder="Asiakas Oy" /></label>
-        <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-8" /></label>
+        <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-1" /></label>
         <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">ALV-tunnus <input type="text" id="ct-vat-id" placeholder="esim. SE556677889901" autocomplete="off" /></label>
         <label>Maksuehto (pv) <input type="number" id="ct-terms" min="0" max="365" placeholder="14" style="width: 90px;" /></label>
       </div>

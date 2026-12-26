@@ -216,7 +216,7 @@ mod tests {
     fn seeded_ledger() -> (LedgerStore, String) {
         let mut store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Koodipaja Oy".into(),
-            business_id: Some("2345678-9".into()),
+            business_id: Some("2345678-0".into()),
             domicile: Some("Helsinki".into()),
             template: TemplateKind::Liikekirjuri,
             fiscal_year_name: "Tilikausi 2026".into(),
@@ -501,7 +501,7 @@ mod tests {
             .unwrap();
 
         for (name, business_id) in [
-            ("Asiakas & Kumppanit Oy", Some("1234567-8")),
+            ("Asiakas & Kumppanit Oy", Some("1234567-1")),
             ("Nordic Client AB", None),
         ] {
             store
@@ -522,7 +522,7 @@ mod tests {
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_name: "Asiakas & Kumppanit Oy".into(),
-                buyer_business_id: Some("1234567-8".into()),
+                buyer_business_id: Some("1234567-1".into()),
                 buyer_vat_id: None,
                 buyer_address: Some("Keskuskatu 5".into()),
                 buyer_postal_code: Some("33100".into()),
@@ -835,7 +835,10 @@ mod tests {
             })
             .unwrap();
         store
-            .create_contact(&finvoice_contact("Kunde GmbH", Some("12345678")))
+            .create_contact(&ContactInput {
+                country: Some("DE".into()),
+                ..finvoice_contact("Kunde GmbH", Some("12345671"))
+            })
             .unwrap();
         let org = store.organization().unwrap();
         let line = |account: &str, net: &str| InvoiceLineInput {
@@ -855,7 +858,7 @@ mod tests {
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: "Kunde GmbH".into(),
-            buyer_business_id: Some("12345678".into()),
+            buyer_business_id: Some("12345671".into()),
             buyer_vat_id: Some("DE123456789".into()),
             buyer_address: Some("Hauptstr. 1".into()),
             buyer_postal_code: Some("10115".into()),

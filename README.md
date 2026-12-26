@@ -98,7 +98,7 @@ From a source checkout, use `cargo run -p kirja-cli --` instead of `kirja`. The 
 # 1. Create a ledger for a Finnish company
 kirja init yritys.kirja \
   --org "Koodipaja Oy" \
-  --business-id "1234567-8" \
+  --business-id "1234567-1" \
   --domicile "Helsinki" \
   --template liikekirjuri \
   --fy-name "Tilikausi 2026" \

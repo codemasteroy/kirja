@@ -5,9 +5,10 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
-    build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
-    find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
-    is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_eur,
+    build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
+    canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id, find_country,
+    find_possible_duplicates, format_iban, generate_invoice_reference, is_eu_service_sales_account,
+    is_full_reversal, lines_reverse, normalize_bic, normalize_business_id, normalize_eur,
     normalize_finnish_iban, normalize_reference, normalize_vat_id, parse_late_interest, round_eur,
     validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess,
     DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
@@ -475,6 +476,10 @@ impl LedgerStore {
         init: InitLedgerParams,
     ) -> Result<Self, StorageError> {
         init.check_dates()?;
+        let business_id = clean_opt(init.business_id.as_deref())
+            .map(|id| normalize_business_id(&id))
+            .transpose()
+            .map_err(StorageError::BillingDetails)?;
 
         apply_migrations(&conn)?;
         let now = Utc::now().to_rfc3339();
@@ -482,7 +487,7 @@ impl LedgerStore {
 
         let vat_registered = matches!(init.template, TemplateKind::Liikekirjuri);
         let derived_vat_id = if vat_registered {
-            init.business_id.as_deref().and_then(derive_fi_vat_id)
+            business_id.as_deref().and_then(derive_fi_vat_id)
         } else {
             None
         };
@@ -496,7 +501,7 @@ impl LedgerStore {
              VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, NULL, 'MU')",
             params![
                 init.org_name.trim(),
-                init.business_id.as_deref(),
+                business_id.as_deref(),
                 init.domicile.as_deref(),
                 init.template.as_str(),
                 now,
@@ -740,6 +745,9 @@ impl LedgerStore {
     }
 
     /// Update organization profile and seller billing details (address, IBAN, BIC, VAT ID, payment terms).
+    ///
+    /// An earlier version may have saved an invalid business ID, BIC, VAT ID or late interest. It
+    /// is kept if it is not changed, see [`Organization::billing_issues`].
     pub fn update_organization(
         &mut self,
         update: &OrganizationBillingUpdate,
@@ -756,7 +764,8 @@ impl LedgerStore {
             org.name = trimmed.to_string();
         }
         if let Some(ref v) = update.business_id {
-            org.business_id = clean_opt(Some(v.as_str()));
+            org.business_id = keep_or_check(v, org.business_id.as_deref(), normalize_business_id)
+                .map_err(StorageError::BillingDetails)?;
         }
         if let Some(ref v) = update.domicile {
             org.domicile = clean_opt(Some(v.as_str()));
@@ -779,13 +788,15 @@ impl LedgerStore {
             }
         }
         if let Some(ref v) = update.bic {
-            org.bic = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+            org.bic = keep_or_check(v, org.bic.as_deref(), normalize_bic)
+                .map_err(StorageError::BillingDetails)?;
         }
         if let Some(ref v) = update.bank_name {
             org.bank_name = clean_opt(Some(v.as_str()));
         }
         if let Some(ref v) = update.vat_id {
-            org.vat_id = clean_opt(Some(v.as_str())).map(|s| s.to_ascii_uppercase());
+            org.vat_id = keep_or_check(v, org.vat_id.as_deref(), normalize_vat_id)
+                .map_err(StorageError::BillingDetails)?;
         }
         if let Some(v) = update.vat_registered {
             org.vat_registered = v;
@@ -806,7 +817,13 @@ impl LedgerStore {
             org.default_payment_terms_days = days;
         }
         if let Some(ref v) = update.default_late_interest_pct {
-            org.default_late_interest_pct = clean_opt(Some(v.as_str()));
+            // Nothing is saved for the statutory interest.
+            org.default_late_interest_pct =
+                keep_or_check(v, org.default_late_interest_pct.as_deref(), |raw| {
+                    Ok(parse_late_interest(raw)?.map_or_else(String::new, |rate| rate.to_string()))
+                })
+                .map_err(StorageError::BillingDetails)?
+                .filter(|rate| !rate.is_empty());
         }
         if let Some(ref v) = update.invoice_footer {
             org.invoice_footer = clean_opt(Some(v.as_str()));
@@ -3863,6 +3880,12 @@ impl LedgerStore {
         let now = Utc::now().to_rfc3339();
         let country = clean_country(input.country.as_deref()).unwrap_or_else(|| "FI".into());
         let vat_id = clean_vat_id(input.vat_id.as_deref())?;
+        let business_id = clean_business_id(
+            input.business_id.as_deref(),
+            Some(&country),
+            vat_id.as_deref(),
+            None,
+        )?;
         self.conn.execute(
             "INSERT INTO contacts (
                 id, name, business_id, street_address, postal_code, city, country,
@@ -3872,7 +3895,7 @@ impl LedgerStore {
             params![
                 id,
                 name,
-                clean_opt(input.business_id.as_deref()),
+                business_id,
                 clean_opt(input.street_address.as_deref()),
                 clean_opt(input.postal_code.as_deref()),
                 clean_opt(input.city.as_deref()),
@@ -3897,7 +3920,7 @@ impl LedgerStore {
         id: &str,
         input: &ContactInput,
     ) -> Result<Contact, StorageError> {
-        let _ = self.get_contact(id)?;
+        let existing = self.get_contact(id)?;
         let name = input.name.trim();
         if name.is_empty() {
             return Err(DomainError::InvalidInvoice("contact name cannot be empty".into()).into());
@@ -3913,6 +3936,16 @@ impl LedgerStore {
         let now = Utc::now().to_rfc3339();
         let country = clean_country(input.country.as_deref()).unwrap_or_else(|| "FI".into());
         let vat_id = clean_vat_id(input.vat_id.as_deref())?;
+        let old_id = existing
+            .business_id
+            .as_deref()
+            .filter(|_| existing.business_id_issue().is_some());
+        let business_id = clean_business_id(
+            input.business_id.as_deref(),
+            Some(&country),
+            vat_id.as_deref(),
+            old_id,
+        )?;
         self.conn.execute(
             "UPDATE contacts SET
                 name = ?1, business_id = ?2, street_address = ?3, postal_code = ?4,
@@ -3922,7 +3955,7 @@ impl LedgerStore {
              WHERE id = ?15",
             params![
                 name,
-                clean_opt(input.business_id.as_deref()),
+                business_id,
                 clean_opt(input.street_address.as_deref()),
                 clean_opt(input.postal_code.as_deref()),
                 clean_opt(input.city.as_deref()),
@@ -4131,6 +4164,7 @@ impl LedgerStore {
         &self,
         input: &InvoiceInput,
         invoice_number: i64,
+        existing: Option<&Invoice>,
     ) -> Result<PreparedInvoice, StorageError> {
         let buyer_name = input.buyer_name.trim();
         if buyer_name.is_empty() {
@@ -4279,9 +4313,31 @@ impl LedgerStore {
             None
         };
 
+        let buyer_vat_id = clean_vat_id(input.buyer_vat_id.as_deref())?;
+        let credited_buyer_id = match credited_id.as_deref() {
+            Some(id) => credited_buyer_business_id(&self.conn, id)?,
+            None => None,
+        };
+        let old_buyer_id = existing.and_then(|inv| {
+            invoice_business_id_issue(inv)?;
+            inv.buyer_business_id.clone()
+        });
+        let typed_id = clean_opt(input.buyer_business_id.as_deref());
+        let buyer_business_id = clean_business_id(
+            typed_id.as_deref(),
+            input.buyer_country.as_deref(),
+            buyer_vat_id.as_deref(),
+            [credited_buyer_id, old_buyer_id]
+                .iter()
+                .flatten()
+                .map(|id| id.trim())
+                .find(|id| Some(*id) == typed_id.as_deref()),
+        )?;
+
         Ok(PreparedInvoice {
             buyer_name: buyer_name.to_string(),
-            buyer_vat_id: clean_vat_id(input.buyer_vat_id.as_deref())?,
+            buyer_business_id,
+            buyer_vat_id,
             // Nothing is paid on a credit note.
             late_interest_pct: match input.kind {
                 InvoiceKind::Invoice => clean_late_interest(input.late_interest_pct.as_deref())?,
@@ -4317,7 +4373,7 @@ impl LedgerStore {
             return Err(StorageError::DuplicateInvoiceNumber(invoice_number));
         }
 
-        let prep = self.prepare_invoice_fields(input, invoice_number)?;
+        let prep = self.prepare_invoice_fields(input, invoice_number, None)?;
         let id = format!("inv-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
 
@@ -4347,7 +4403,7 @@ impl LedgerStore {
                 clean_opt(input.credits_invoice_id.as_deref()),
                 clean_opt(input.contact_id.as_deref()),
                 prep.buyer_name,
-                clean_opt(input.buyer_business_id.as_deref()),
+                prep.buyer_business_id,
                 clean_opt(input.buyer_address.as_deref()),
                 clean_opt(input.buyer_postal_code.as_deref()),
                 clean_opt(input.buyer_city.as_deref()),
@@ -4434,7 +4490,7 @@ impl LedgerStore {
             }
         }
 
-        let prep = self.prepare_invoice_fields(input, invoice_number)?;
+        let prep = self.prepare_invoice_fields(input, invoice_number, Some(&existing))?;
         let now = Utc::now().to_rfc3339();
 
         let tx = self
@@ -4460,7 +4516,7 @@ impl LedgerStore {
                 clean_opt(input.credits_invoice_id.as_deref()),
                 clean_opt(input.contact_id.as_deref()),
                 prep.buyer_name,
-                clean_opt(input.buyer_business_id.as_deref()),
+                prep.buyer_business_id,
                 clean_opt(input.buyer_address.as_deref()),
                 clean_opt(input.buyer_postal_code.as_deref()),
                 clean_opt(input.buyer_city.as_deref()),
@@ -4547,6 +4603,7 @@ impl LedgerStore {
                 }
             }
             settle_late_interest(&mut inv)?;
+            check_printed_details(&self.conn, &org, &inv)?;
             inv.status = InvoiceStatus::Issued;
         }
         Ok(inv)
@@ -4568,6 +4625,7 @@ impl LedgerStore {
             return Err(StorageError::ReverseCharge(issue));
         }
         settle_late_interest(&mut inv)?;
+        check_printed_details(&self.conn, &self.organization()?, &inv)?;
         let vat_codes: HashMap<String, VatCode> = self
             .list_vat_codes()?
             .into_iter()
@@ -5610,6 +5668,7 @@ fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), St
 
 struct PreparedInvoice {
     buyer_name: String,
+    buyer_business_id: Option<String>,
     buyer_vat_id: Option<String>,
     late_interest_pct: Option<String>,
     receivable_account_code: String,
@@ -5625,6 +5684,82 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
     s.map(str::trim)
         .filter(|t| !t.is_empty())
         .map(ToString::to_string)
+}
+
+/// Normalize a text with `check`, or keep `old` if it is invalid but not changed. An earlier
+/// version may have saved anything, and that must not prevent changing the other details.
+fn keep_or_check(
+    new: &str,
+    old: Option<&str>,
+    check: impl Fn(&str) -> Result<String, DomainError>,
+) -> Result<Option<String>, DomainError> {
+    let Some(text) = clean_opt(Some(new)) else {
+        return Ok(None);
+    };
+    match check(&text) {
+        Err(_) if old.map(str::trim) == Some(text.as_str()) => Ok(Some(text)),
+        checked => checked.map(Some),
+    }
+}
+
+/// The business ID of a buyer. Its format is checked only if the buyer is Finnish. `old` is an
+/// invalid ID that may be kept.
+fn clean_business_id(
+    id: Option<&str>,
+    country: Option<&str>,
+    vat_id: Option<&str>,
+    old: Option<&str>,
+) -> Result<Option<String>, StorageError> {
+    if !buyer_has_finnish_business_id(country, vat_id) {
+        return Ok(clean_opt(id));
+    }
+    keep_or_check(id.unwrap_or(""), old, normalize_business_id)
+        .map_err(StorageError::BuyerBusinessId)
+}
+
+fn invoice_business_id_issue(inv: &Invoice) -> Option<DomainError> {
+    buyer_business_id_issue(
+        inv.buyer_business_id.as_deref(),
+        inv.buyer_country.as_deref(),
+        inv.buyer_vat_id.as_deref(),
+    )
+}
+
+/// The buyer's business ID on the invoice that a credit note credits. The credit note may repeat
+/// it even if it is invalid, because the finalized invoice can't be corrected.
+fn credited_buyer_business_id(conn: &Connection, id: &str) -> Result<Option<String>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT buyer_business_id FROM invoices WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Refuse to finalize an invoice with an invalid business ID, BIC or VAT number, because it can't
+/// be corrected afterwards. An earlier version may have saved them.
+fn check_printed_details(
+    conn: &Connection,
+    org: &Organization,
+    inv: &Invoice,
+) -> Result<(), StorageError> {
+    if let Some(issue) = org.seller_issues().into_iter().next() {
+        return Err(StorageError::SellerDetails(issue));
+    }
+    if let Some(issue) = invoice_business_id_issue(inv) {
+        let credited = match inv.credits_invoice_id.as_deref() {
+            Some(id) if inv.kind == InvoiceKind::CreditNote => {
+                credited_buyer_business_id(conn, id)?
+            }
+            _ => None,
+        };
+        if clean_opt(credited.as_deref()) != clean_opt(inv.buyer_business_id.as_deref()) {
+            return Err(StorageError::BuyerBusinessId(issue));
+        }
+    }
+    Ok(())
 }
 
 /// The ISO code of a known country. Another text is kept as it is.

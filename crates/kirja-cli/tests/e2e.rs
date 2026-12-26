@@ -20,7 +20,7 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
             "--org",
             "Koodipaja Oy",
             "--business-id",
-            "2345678-9",
+            "2345678-0",
             "--domicile",
             "Helsinki",
             "--template",
@@ -505,7 +505,7 @@ fn cli_draft_commands_and_mcp_stdio_roundtrip() {
             "--org",
             "MCP E2E Oy",
             "--business-id",
-            "9876543-2",
+            "9876543-0",
             "--template",
             "liikekirjuri",
             "--fy-start",
@@ -828,7 +828,7 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
             "--org",
             "Laskutus Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--domicile",
             "Helsinki",
             "--template",
@@ -877,7 +877,7 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
             "--buyer",
             "Asiakas Oy",
             "--buyer-id",
-            "2345678-9",
+            "2345678-0",
             "--date",
             "2026-05-01",
             "--due",
@@ -1001,7 +1001,7 @@ fn e2e_phase2_receivables_and_bank_csv_camt_auto_reconciliation() {
             "--org",
             "Täsmäytys Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--template",
             "liikekirjuri",
             "--fy-name",
@@ -1185,7 +1185,7 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
             "--org",
             "Koodipaja Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--domicile",
             "Helsinki",
             "--template",
@@ -1237,7 +1237,7 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
             "--name",
             "Asiakas Oy",
             "--business-id",
-            "2345678-9",
+            "2345678-0",
             "--street",
             "Vanha tie 1",
             "--postal-code",
@@ -2351,6 +2351,80 @@ fn invoice_create_refuses_a_purchase_vat_code() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && err.contains("Rivin 1 ALV-koodi OSTO255 on ostoille"),
+        "{err}"
+    );
+}
+
+#[test]
+fn invalid_business_details_are_refused_and_old_ones_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("tiedot.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    let init = |id: &str| {
+        let years = ["--fy-start", "2026-01-01", "--fy-end", "2026-12-31"];
+        let org = ["init", db, "--org", "Esimerkki Oy", "--business-id", id];
+        run(&[&org[..], &years[..]].concat())
+    };
+    let (ok, _, err) = init("foo");
+    assert!(!ok && err.contains("Y-tunnus 'foo'"), "{err}");
+    assert!(!std::path::Path::new(db).exists());
+    let (ok, _, err) = init("1234567-1");
+    assert!(ok, "{err}");
+
+    for (flag, value, message) in [
+        ("--late-interest", "abc", "Viivästyskorko 'abc'"),
+        ("--bic", "??", "BIC-koodi '??'"),
+        ("--business-id", "1234567-8", "Y-tunnuksen '1234567-8'"),
+        ("--vat-id", "xx", "ALV-tunnus 'xx'"),
+    ] {
+        let (ok, _, err) = run(&["org", "update", db, flag, value]);
+        assert!(!ok && err.contains(message), "{err}");
+    }
+    let add = ["contact", "add", db, "--name", "Asiakas", "--business-id"];
+    let (ok, _, err) = run(&[&add[..], &["foo"]].concat());
+    assert!(!ok && err.contains("Y-tunnus 'foo'"), "{err}");
+    let (ok, _, err) = run(&[&add[..], &["HRB 123", "--country", "DE"]].concat());
+    assert!(ok, "{err}");
+
+    // As version 0.16 saved it.
+    let store = kirja_storage::LedgerStore::open(db).unwrap();
+    store
+        .connection()
+        .execute("UPDATE organization SET bic = '??'", [])
+        .unwrap();
+    drop(store);
+    // 0 days is a value like any other, and gives the invoice date as the due date.
+    let (ok, _, err) = run(&["org", "update", db, "--payment-terms", "0"]);
+    assert!(ok && err.contains("Note: BIC-koodi '??'"), "{err}");
+    let (ok, out, err) = run(&["org", "show", db]);
+    assert!(
+        ok && out.contains("0 days") && err.contains("'??'"),
+        "{err}"
+    );
+    let (ok, _, err) = run(&[
+        "invoice",
+        "create",
+        db,
+        "--buyer",
+        "Asiakas",
+        "--date",
+        "2026-03-31",
+        "--line",
+        "Työ|1|h|100",
+    ]);
+    assert!(ok, "{err}");
+    let (_, out, _) = run(&["invoice", "list", db, "--json"]);
+    let invoices: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(invoices[0]["due_date"], "2026-03-31");
+    let id = invoices[0]["id"].as_str().unwrap();
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", id]);
+    assert!(
+        !ok && err.contains("'??'") && err.contains("Laskutustiedot"),
         "{err}"
     );
 }

@@ -6277,7 +6277,11 @@ function openBillingDialog() {
   $("bill-email").value = org.email || "";
   $("bill-phone").value = org.phone || "";
   $("bill-terms").value = org.default_payment_terms_days ?? 14;
-  $("bill-interest").value = org.default_late_interest_pct || "";
+  // An invalid rate from an earlier version is shown as it is.
+  $("bill-interest").value = (org.default_late_interest_pct || "").replace(/^(\d+)\.(\d+)$/, "$1,$2");
+  const issues = snapshot.billing_issues || [];
+  $("bill-issues").textContent = issues.join(" ");
+  $("bill-issues").classList.toggle("hidden", !issues.length);
   if ($("bill-einvoice-addr")) $("bill-einvoice-addr").value = org.einvoice_address || "";
   if ($("bill-einvoice-op")) $("bill-einvoice-op").value = org.einvoice_operator || "";
   $("bill-footer").value = org.invoice_footer || "";
@@ -6330,6 +6334,7 @@ function renderContactsModalList() {
     const addr = [c.street_address, [c.postal_code, c.city].filter(Boolean).join(" ")]
       .filter(Boolean)
       .join(", ");
+    const issue = snapshot.contact_issues?.[c.id];
     const contactInfoParts = [];
     if (c.email) contactInfoParts.push(escapeHtml(c.email));
     if (c.einvoice_address) {
@@ -6340,7 +6345,7 @@ function renderContactsModalList() {
     if (editingContactId === c.id) tr.classList.add("ct-row-editing");
     tr.innerHTML = `
       <td><strong>${escapeHtml(c.name)}</strong>${Number.isInteger(c.payment_terms_days) ? `<div class="muted" style="font-size: 11.5px;">${c.payment_terms_days} pv netto</div>` : ""}</td>
-      <td style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</td>
+      <td><span style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</span>${issue ? `<div style="color: var(--err); font-size: 11.5px;">${escapeHtml(issue)}</div>` : ""}</td>
       <td>${escapeHtml(addr || "—")}</td>
       <td>${contactInfoParts.length ? contactInfoParts.join("<br>") : "—"}</td>
       <td style="text-align: right; white-space: nowrap;">
@@ -6577,7 +6582,8 @@ $("billing-form")?.addEventListener("submit", async (e) => {
     $("billing-dialog").close();
     applySnapshot(snap, { preserveEntryForm: true });
     recalcInvoiceTotals();
-    showToast("Yrityksen laskutustiedot tallennettu.");
+    const issues = snap.billing_issues || [];
+    showToast(["Yrityksen laskutustiedot tallennettu.", ...issues].join(" "), issues.length > 0);
   } catch (err) {
     showToast(String(err), true);
   }

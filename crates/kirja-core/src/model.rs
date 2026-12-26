@@ -49,7 +49,7 @@ impl TemplateKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Organization {
     pub name: String,
-    /// Finnish Business ID (*Y-tunnus*), e.g. `1234567-8`. Optional for unregistered associations.
+    /// Finnish Business ID (*Y-tunnus*), e.g. `1234567-1`. Optional for unregistered associations.
     pub business_id: Option<String>,
     /// Municipality of domicile (*Kotipaikka*).
     pub domicile: Option<String>,
@@ -76,7 +76,7 @@ pub struct Organization {
     /// When omitted, automatically detected from Finnish BIC/IBAN when recognized.
     #[serde(default)]
     pub bank_name: Option<String>,
-    /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345678`.
+    /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345671`.
     #[serde(default)]
     pub vat_id: Option<String>,
     /// Whether the organization is VAT-registered (*ALV-rekisterissä*).

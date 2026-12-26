@@ -45,7 +45,7 @@ mod tests {
     fn test_ledger() -> (LedgerStore, String) {
         let store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Esimerkki Oy".into(),
-            business_id: Some("1234567-8".into()),
+            business_id: Some("1234567-1".into()),
             domicile: Some("Helsinki".into()),
             template: TemplateKind::Liikekirjuri,
             fiscal_year_name: "Tilikausi 2026".into(),
@@ -2336,7 +2336,7 @@ mod tests {
                 &db_path,
                 InitLedgerParams {
                     org_name: "Vanha Oy".into(),
-                    business_id: Some("1111111-1".into()),
+                    business_id: Some("1111112-8".into()),
                     domicile: Some("Turku".into()),
                     template: TemplateKind::Liikekirjuri,
                     fiscal_year_name: "2026".into(),
@@ -2663,7 +2663,7 @@ mod tests {
         assert_eq!(org.iban.as_deref(), Some("FI21 1234 5600 0007 85"));
         assert_eq!(org.bic.as_deref(), Some("NDEAFIHH"));
         assert_eq!(org.bank_name.as_deref(), Some("Nordea Bank"));
-        assert_eq!(org.vat_id.as_deref(), Some("FI12345678"));
+        assert_eq!(org.vat_id.as_deref(), Some("FI12345671"));
         assert_eq!(org.einvoice_address.as_deref(), Some("003712345678"));
         assert_eq!(org.einvoice_operator.as_deref(), Some("003721291126"));
 
@@ -2671,7 +2671,7 @@ mod tests {
         let contact = store
             .create_contact(&ContactInput {
                 name: "Asiakas Oy".into(),
-                business_id: Some("2345678-9".into()),
+                business_id: Some("2345678-0".into()),
                 street_address: Some("Mannerheimintie 1".into()),
                 postal_code: Some("00100".into()),
                 city: Some("Helsinki".into()),
@@ -2691,7 +2691,7 @@ mod tests {
                 &contact.id,
                 &ContactInput {
                     name: "Asiakas Oy".into(),
-                    business_id: Some("2345678-9".into()),
+                    business_id: Some("2345678-0".into()),
                     street_address: Some("Mannerheimintie 10".into()),
                     postal_code: Some("00100".into()),
                     city: Some("Helsinki".into()),
@@ -3969,7 +3969,7 @@ mod tests {
             &path,
             InitLedgerParams {
                 org_name: "Esimerkki Oy".into(),
-                business_id: Some("1234567-8".into()),
+                business_id: Some("1234567-1".into()),
                 domicile: Some("Helsinki".into()),
                 template: TemplateKind::Liikekirjuri,
                 fiscal_year_name: "2026".into(),
@@ -5707,7 +5707,7 @@ mod tests {
         for (vat_id, country, expected) in [
             (None, Some("SE"), Issue::NoVatId),
             (
-                Some("FI12345678"),
+                Some("FI12345671"),
                 Some("SE"),
                 Issue::VatIdNotFromOtherEuCountry,
             ),
@@ -5831,7 +5831,7 @@ mod tests {
         }
 
         let mut input = sales_input(&fy, vec![line("10.00", "25.5")]);
-        input.buyer_vat_id = Some("1234567-8".into());
+        input.buyer_vat_id = Some("1234567-1".into());
         assert!(matches!(
             store.create_invoice(&input),
             Err(StorageError::BuyerVatId(_))
@@ -6287,5 +6287,296 @@ mod tests {
             store.get_invoice(&draft).unwrap().late_interest(),
             Some(LateInterest::Rate("11.5"))
         );
+    }
+
+    use kirja_core::{ContactInput, OrganizationBillingUpdate};
+
+    fn contact_input(business_id: &str, country: &str) -> ContactInput {
+        ContactInput {
+            name: "Asiakas Oy".into(),
+            business_id: Some(business_id.into()),
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: Some(country.into()),
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: None,
+            einvoice_operator: None,
+            vat_id: None,
+        }
+    }
+
+    /// What earlier versions let users save.
+    const OLD_BILLING: &str = "UPDATE organization SET business_id = '1234567-8',
+        vat_id = 'FI12345678', bic = '??', default_late_interest_pct = 'abc'";
+
+    #[test]
+    fn invalid_billing_details_are_not_saved() {
+        let (mut store, _) = test_ledger();
+        let before = store.organization().unwrap();
+        type Set = fn(&mut OrganizationBillingUpdate, String);
+        let fields: [(Set, &str, &str); 5] = [
+            (
+                |u, v| u.default_late_interest_pct = Some(v),
+                "abc",
+                "Viivästyskorko 'abc'",
+            ),
+            (|u, v| u.bic = Some(v), "??", "BIC-koodi '??'"),
+            (|u, v| u.business_id = Some(v), "foo", "Y-tunnus 'foo'"),
+            (
+                |u, v| u.business_id = Some(v),
+                "1234567-8",
+                "Y-tunnuksen '1234567-8'",
+            ),
+            (|u, v| u.vat_id = Some(v), "xx", "ALV-tunnus 'xx'"),
+        ];
+        for (set, value, message) in fields {
+            let mut update = OrganizationBillingUpdate {
+                name: Some("Toinen Oy".into()),
+                ..Default::default()
+            };
+            set(&mut update, value.into());
+            let err = store.update_organization(&update).unwrap_err().to_string();
+            assert!(err.starts_with(message), "{err}");
+            assert_eq!(store.organization().unwrap(), before);
+        }
+
+        let org = store
+            .update_organization(&OrganizationBillingUpdate {
+                default_late_interest_pct: Some("10,5 %".into()),
+                bic: Some("ndeafihh xxx".into()),
+                business_id: Some("123456-2".into()),
+                vat_id: Some("fi 0123456-2".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(org.default_late_interest_pct.as_deref(), Some("10.5"));
+        assert_eq!(org.bic.as_deref(), Some("NDEAFIHHXXX"));
+        assert_eq!(org.business_id.as_deref(), Some("0123456-2"));
+        assert_eq!(org.vat_id.as_deref(), Some("FI01234562"));
+        assert!(org.billing_issues().is_empty());
+
+        // Everything can be left empty.
+        let org = store
+            .update_organization(&OrganizationBillingUpdate {
+                default_late_interest_pct: Some("statutory".into()),
+                bic: Some(" ".into()),
+                business_id: Some(String::new()),
+                vat_id: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            (
+                org.default_late_interest_pct,
+                org.bic,
+                org.business_id,
+                org.vat_id
+            ),
+            (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn new_ledger_needs_a_valid_business_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uusi.kirja");
+        let params = |id: &str| InitLedgerParams {
+            org_name: "Esimerkki Oy".into(),
+            business_id: Some(id.into()),
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: date("2026-01-01"),
+            fiscal_year_end: date("2026-12-31"),
+        };
+        let err = LedgerStore::create(&path, params("foo")).err().unwrap();
+        assert!(err.to_string().starts_with("Y-tunnus 'foo'"), "{err}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let org = LedgerStore::create(&path, params("123456-2"))
+            .unwrap()
+            .organization()
+            .unwrap();
+        assert_eq!(org.business_id.as_deref(), Some("0123456-2"));
+        assert_eq!(org.vat_id.as_deref(), Some("FI01234562"));
+    }
+
+    #[test]
+    fn old_invalid_billing_details_only_prevent_finalizing() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        input.lines[0].account_code = "3000".into();
+        let issued = store.create_invoice(&input).unwrap().id;
+        let issued = book(&mut store, &issued).unwrap().invoice;
+        store.connection().execute_batch(OLD_BILLING).unwrap();
+
+        // The desktop app sends every field, also those that were not changed.
+        let all = OrganizationBillingUpdate {
+            business_id: Some("1234567-8".into()),
+            vat_id: Some("FI12345678".into()),
+            bic: Some("??".into()),
+            default_late_interest_pct: Some("abc".into()),
+            phone: Some("040 123 4567".into()),
+            ..Default::default()
+        };
+        let org = store.update_organization(&all).unwrap();
+        assert_eq!(org.phone.as_deref(), Some("040 123 4567"));
+        assert_eq!(org.business_id.as_deref(), Some("1234567-8"));
+        let issues: Vec<String> = org.billing_issues().iter().map(|i| i.to_string()).collect();
+        assert_eq!(issues.len(), 4, "{issues:?}");
+        for value in ["'1234567-8'", "'FI12345678'", "'??'", "'abc'"] {
+            assert!(issues.iter().any(|i| i.contains(value)), "{issues:?}");
+        }
+        // Another invalid value is refused.
+        let changed = OrganizationBillingUpdate {
+            bic: Some("???".into()),
+            ..all
+        };
+        assert!(store.update_organization(&changed).is_err());
+
+        // Drafts can be saved, but each invalid value must be corrected before finalizing.
+        let draft = store.create_invoice(&input).unwrap().id;
+        let fixes = [
+            ("1234567-8", "business_id = '1234567-1'"),
+            ("??", "bic = 'NDEAFIHH'"),
+            ("FI12345678", "vat_id = 'FI12345671'"),
+        ];
+        for (value, fix) in fixes {
+            let err = book(&mut store, &draft).unwrap_err();
+            assert!(matches!(err, StorageError::SellerDetails(_)), "{err}");
+            assert!(err.to_string().contains(&format!("'{value}'")), "{err}");
+            assert!(store.prepare_invoice_for_pdf(&draft).is_err());
+            store
+                .connection()
+                .execute(&format!("UPDATE organization SET {fix}"), [])
+                .unwrap();
+        }
+        // The default late interest is not on this invoice.
+        book(&mut store, &draft).unwrap();
+        // The earlier invoice did not change, and can still be exported.
+        assert_eq!(store.prepare_invoice_for_pdf(&issued.id).unwrap(), issued);
+    }
+
+    #[test]
+    fn vat_id_of_an_unregistered_seller_is_not_printed_or_checked() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        input.lines[0].account_code = "3000".into();
+        let draft = store.create_invoice(&input).unwrap().id;
+        store
+            .connection()
+            .execute(
+                "UPDATE organization SET vat_id = 'xx', vat_registered = 0",
+                [],
+            )
+            .unwrap();
+        assert!(store.organization().unwrap().billing_issues().is_empty());
+        book(&mut store, &draft).unwrap();
+    }
+
+    #[test]
+    fn customers_business_id_is_checked_if_finnish() {
+        let (mut store, _) = test_ledger();
+        for id in ["foo", "1234567-8"] {
+            let err = store.create_contact(&contact_input(id, "FI")).unwrap_err();
+            assert!(matches!(err, StorageError::BuyerBusinessId(_)), "{err}");
+            assert!(err.to_string().contains(id), "{err}");
+        }
+        assert_eq!(
+            store
+                .create_contact(&contact_input("123456-2", "Suomi"))
+                .unwrap()
+                .business_id
+                .as_deref(),
+            Some("0123456-2")
+        );
+        // No country is saved as Finland, but the VAT number tells that the customer is not.
+        let mut swedish = contact_input("556677-8899", "");
+        swedish.vat_id = Some("SE556677889901".into());
+        let saved = store.create_contact(&swedish).unwrap();
+        assert_eq!(saved.business_id.as_deref(), Some("556677-8899"));
+        assert_eq!(saved.business_id_issue(), None);
+
+        // Finland as the new country makes the same ID invalid.
+        let id = store
+            .create_contact(&contact_input("556677-8899", "SE"))
+            .unwrap()
+            .id;
+        assert!(store
+            .update_contact(&id, &contact_input("556677-8899", "FI"))
+            .is_err());
+
+        // An old invalid ID stays until it is changed.
+        store
+            .connection()
+            .execute(
+                "UPDATE contacts SET business_id = '1234567-8', country = 'FI' WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+        let mut input = contact_input("1234567-8", "FI");
+        input.phone = Some("040 123 4567".into());
+        let saved = store.update_contact(&id, &input).unwrap();
+        assert_eq!(saved.phone, input.phone);
+        assert!(saved.business_id_issue().is_some());
+        input.business_id = Some("1234567-9".into());
+        assert!(store.update_contact(&id, &input).is_err());
+        input.business_id = None;
+        assert_eq!(store.update_contact(&id, &input).unwrap().business_id, None);
+    }
+
+    #[test]
+    fn buyers_business_id_on_invoices() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        input.lines[0].account_code = "3000".into();
+        input.buyer_country = Some("FI".into());
+        input.buyer_vat_id = None;
+        input.buyer_business_id = Some("123456-2".into());
+        let draft = store.create_invoice(&input).unwrap();
+        assert_eq!(draft.buyer_business_id.as_deref(), Some("0123456-2"));
+        input.buyer_business_id = Some("1234567-8".into());
+        assert!(store.create_invoice(&input).is_err());
+        assert!(store.update_invoice(&draft.id, &input).is_err());
+        input.buyer_country = Some("SE".into());
+        store.create_invoice(&input).unwrap();
+
+        // A draft from an earlier version can be edited, but not finalized.
+        input.buyer_country = Some("FI".into());
+        let old = "UPDATE invoices SET buyer_business_id = '1234567-8' WHERE id = ?1";
+        store.connection().execute(old, [&draft.id]).unwrap();
+        input.notes = Some("Kiitos".into());
+        let saved = store.update_invoice(&draft.id, &input).unwrap();
+        assert_eq!(saved.notes.as_deref(), Some("Kiitos"));
+        let err = book(&mut store, &draft.id).unwrap_err();
+        assert!(matches!(err, StorageError::BuyerBusinessId(_)), "{err}");
+        assert_eq!(
+            store.get_invoice(&draft.id).unwrap().status,
+            InvoiceStatus::Draft
+        );
+
+        // An invoice that was finalized with it can be credited, but not with another invalid ID.
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET status = 'issued', issued_at = created_at WHERE id = ?1",
+                [&draft.id],
+            )
+            .unwrap();
+        let note = store
+            .create_credit_note_draft(&draft.id, input.issue_date, None)
+            .unwrap();
+        assert_eq!(note.buyer_business_id.as_deref(), Some("1234567-8"));
+        input.kind = InvoiceKind::CreditNote;
+        input.credits_invoice_id = Some(draft.id.clone());
+        input.buyer_business_id = Some("1234567-9".into());
+        assert!(store.update_invoice(&note.id, &input).is_err());
+        input.buyer_business_id = Some("1234567-8".into());
+        store.update_invoice(&note.id, &input).unwrap();
+        book(&mut store, &note.id).unwrap();
     }
 }

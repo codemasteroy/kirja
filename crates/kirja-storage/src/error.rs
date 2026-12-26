@@ -86,6 +86,16 @@ pub enum StorageError {
     #[error("{0}")]
     BuyerVatId(DomainError),
 
+    /// Invalid details of the ledger's own organization.
+    #[error("{0}")]
+    BillingDetails(DomainError),
+
+    #[error("Asiakkaan tiedot: {0} Jos asiakas on ulkomainen, valitse oikea maa.")]
+    BuyerBusinessId(DomainError),
+
+    #[error("Laskua ei voi viimeistellä, koska yrityksen laskutustiedoissa on virhe. {0} Korjaa se kohdassa Laskutus → Laskutustiedot tai komennolla kirja org update.")]
+    SellerDetails(DomainError),
+
     #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
     ReverseCharge(ReverseChargeIssue),
 

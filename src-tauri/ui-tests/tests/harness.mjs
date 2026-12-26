@@ -302,6 +302,7 @@ function installFakeTauri({ snapshot, opts }) {
     finalize_invoice_cmd: () => {
       throw state.failFinalize;
     },
+    update_organization_billing: () => clone(state.snapshot),
     check_invoice_finvoice_cmd: () => {
       if (state.finvoiceMissing) throw state.finvoiceMissing;
     },

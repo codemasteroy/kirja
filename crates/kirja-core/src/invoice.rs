@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     compute_vat_from_net, find_country, normalize_eur, round_eur, AccountType, DomainError,
-    VatCode, VoucherDraft, VoucherLineDraft,
+    Organization, VatCode, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -423,7 +423,148 @@ pub fn format_iban(raw: &str) -> String {
     group_left(&cleaned, 4)
 }
 
-/// Derive a Finnish EU VAT ID (`FI12345678`) from a standard Finnish Business ID (*Y-tunnus*, e.g. `1234567-8`).
+/// The start of a text typed by the user, for an error message.
+fn shown_input(raw: &str) -> String {
+    raw.trim().chars().take(40).collect()
+}
+
+/// Whether 8 digits are a Finnish business ID: the last one is the check digit of the others.
+fn business_id_check_digit_ok(digits: &str) -> bool {
+    let digits: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
+    let [number @ .., check] = digits.as_slice() else {
+        return false;
+    };
+    let sum: u32 = number
+        .iter()
+        .zip([7, 9, 10, 5, 8, 4, 2])
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    // A remainder of 1 would need the check digit 10, so such numbers are not in use.
+    number.len() == 7
+        && match sum % 11 {
+            0 => *check == 0,
+            1 => false,
+            rest => *check == 11 - rest,
+        }
+}
+
+/// Normalize a Finnish business ID (*Y-tunnus*) to the form `1234567-1` and check its check digit.
+///
+/// IDs of old companies are often written with 6 digits, so the leading zero is added. The hyphen
+/// may be missing from an ID of 8 digits.
+pub fn normalize_business_id(raw: &str) -> Result<String, DomainError> {
+    let id: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let invalid = || DomainError::InvalidBusinessId(shown_input(raw));
+    if !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err(invalid());
+    }
+    let (number, check) = match id.split_once('-') {
+        Some(parts) => parts,
+        None if id.len() == 8 => id.split_at(7),
+        None => return Err(invalid()),
+    };
+    if !matches!(number.len(), 6 | 7) || check.len() != 1 || check == "-" {
+        return Err(invalid());
+    }
+    if !business_id_check_digit_ok(&format!("{number:0>7}{check}")) {
+        return Err(DomainError::BusinessIdCheckDigit(shown_input(raw)));
+    }
+    Ok(format!("{number:0>7}-{check}"))
+}
+
+/// Normalize a BIC (ISO 9362) to capital letters without spaces, and check its format: 8 or 11
+/// characters with a country code as the fifth and sixth. Whether the bank exists is not checked.
+pub fn normalize_bic(raw: &str) -> Result<String, DomainError> {
+    let bic: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let valid = matches!(bic.len(), 8 | 11)
+        && bic
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        // Kosovo has a code in BICs but not in ISO 3166.
+        && (&bic[4..6] == "XK" || find_country(&bic[4..6]).is_some_and(|c| c.code == &bic[4..6]));
+    if valid {
+        Ok(bic)
+    } else {
+        Err(DomainError::InvalidBic(shown_input(raw)))
+    }
+}
+
+/// Whether the business ID of a buyer must be a Finnish one: the country is Finland or missing,
+/// and there is no foreign VAT number. Foreign business IDs have no common format.
+pub fn buyer_has_finnish_business_id(country: Option<&str>, vat_id: Option<&str>) -> bool {
+    let given = |text: Option<&'_ str>| {
+        text.map(|t| t.trim().to_uppercase())
+            .filter(|t| !t.is_empty())
+    };
+    given(country).is_none_or(|c| find_country(&c).is_some_and(|c| c.code == "FI"))
+        && given(vat_id).is_none_or(|id| id.starts_with("FI"))
+}
+
+/// What is wrong with the business ID of a buyer, if it should be a Finnish one.
+pub fn buyer_business_id_issue(
+    business_id: Option<&str>,
+    country: Option<&str>,
+    vat_id: Option<&str>,
+) -> Option<DomainError> {
+    let id = business_id.filter(|id| !id.trim().is_empty())?;
+    if !buyer_has_finnish_business_id(country, vat_id) {
+        return None;
+    }
+    normalize_business_id(id).err()
+}
+
+impl Contact {
+    /// What is wrong with the saved business ID, which a version before 0.17 did not check.
+    pub fn business_id_issue(&self) -> Option<DomainError> {
+        buyer_business_id_issue(
+            self.business_id.as_deref(),
+            Some(&self.country),
+            self.vat_id.as_deref(),
+        )
+    }
+}
+
+impl Organization {
+    /// What is wrong with the seller details printed on invoices. A version before 0.17 saved
+    /// them unchecked.
+    pub fn seller_issues(&self) -> Vec<DomainError> {
+        fn issue<T>(
+            value: Option<&str>,
+            check: impl Fn(&str) -> Result<T, DomainError>,
+        ) -> Option<DomainError> {
+            check(value.filter(|v| !v.trim().is_empty())?).err()
+        }
+        [
+            issue(self.business_id.as_deref(), normalize_business_id),
+            issue(self.bic.as_deref(), normalize_bic),
+            // Not printed if the seller is not registered for VAT.
+            issue(
+                self.vat_id.as_deref().filter(|_| self.vat_registered),
+                normalize_vat_id,
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Everything that is wrong in the billing details, including the default for new invoices.
+    pub fn billing_issues(&self) -> Vec<DomainError> {
+        let mut issues = self.seller_issues();
+        issues.extend(
+            self.default_late_interest_pct
+                .as_deref()
+                .and_then(|rate| parse_late_interest(rate).err()),
+        );
+        issues
+    }
+}
+
+/// Derive a Finnish EU VAT ID (`FI12345671`) from a standard Finnish Business ID (*Y-tunnus*, e.g. `1234567-1`).
 pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
     let digits: String = business_id.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() == 8 {
@@ -520,7 +661,8 @@ pub enum LateInterest<'a> {
 /// format. The Greek ISO code `GR` becomes the VAT prefix `EL`.
 ///
 /// Numbers of EU countries and Northern Ireland are checked by country. For others, only the
-/// country code and length are. Nothing is asked from VIES, so the number may still be invalid.
+/// country code and length are. A Finnish number is a business ID, so its check digit is checked,
+/// too. Nothing is asked from VIES, so the number may still be invalid.
 pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
     let mut id: String = raw
         .chars()
@@ -569,6 +711,9 @@ pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
             vat_id: shown(),
             expected,
         });
+    }
+    if prefix == "FI" && !business_id_check_digit_ok(number) {
+        return Err(DomainError::VatIdCheckDigit(shown()));
     }
     Ok(id)
 }
@@ -2457,7 +2602,7 @@ mod tests {
         assert!(!validate_finnish_iban("DE89 3704 0044 0532 0130 00")); // not FI
 
         assert_eq!(format_iban("FI2112345600000785"), "FI21 1234 5600 0007 85");
-        assert_eq!(derive_fi_vat_id("1234567-8").as_deref(), Some("FI12345678"));
+        assert_eq!(derive_fi_vat_id("1234567-1").as_deref(), Some("FI12345671"));
     }
 
     #[test]
@@ -2565,7 +2710,7 @@ mod tests {
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
-            buyer_business_id: Some("2345678-9".into()),
+            buyer_business_id: Some("2345678-0".into()),
             buyer_vat_id: None,
             buyer_address: Some("Esimerkkikatu 1".into()),
             buyer_postal_code: Some("00100".into()),
@@ -3156,6 +3301,124 @@ mod tests {
     }
 
     #[test]
+    fn business_id_format_and_check_digit() {
+        for (raw, expected) in [
+            ("1234567-1", "1234567-1"),
+            (" 1234567 - 1 ", "1234567-1"),
+            ("12345671", "1234567-1"),
+            // Remainder 0.
+            ("2345678-0", "2345678-0"),
+            // Written without the leading zero.
+            ("123456-2", "0123456-2"),
+            ("0123456-2", "0123456-2"),
+        ] {
+            assert_eq!(normalize_business_id(raw).unwrap(), expected, "{raw}");
+        }
+        // The remainder of 1111111 is 1, so it has no check digit.
+        for raw in [
+            "1234567-8",
+            "2345678-9",
+            "12345678",
+            "1111111-1",
+            "1111111-0",
+        ] {
+            assert_eq!(
+                normalize_business_id(raw),
+                Err(DomainError::BusinessIdCheckDigit(raw.into()))
+            );
+        }
+        let long = "1".repeat(10_000);
+        for raw in [
+            "",
+            "-",
+            "foo",
+            "1234567",
+            "1234567-",
+            "1234567--",
+            "-1234567",
+            "12345-6",
+            "1234567-11",
+            "12345678-1",
+            "123-4567-1",
+            "FI12345671",
+            "１234567-1",
+            "€",
+            &long,
+        ] {
+            assert!(
+                matches!(
+                    normalize_business_id(raw),
+                    Err(DomainError::InvalidBusinessId(_))
+                ),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn bic_format() {
+        for (raw, expected) in [
+            ("ndeafihh", "NDEAFIHH"),
+            ("NDEA FI HH XXX", "NDEAFIHHXXX"),
+            ("OKOYFIHH", "OKOYFIHH"),
+            ("NCBVXKPR", "NCBVXKPR"),
+        ] {
+            assert_eq!(normalize_bic(raw).unwrap(), expected);
+        }
+        for raw in [
+            "",
+            "??",
+            "NDEAFIH",
+            "NDEAFIHHX",
+            "NDEAZZHH",
+            "NDEA12HH",
+            "NDEAFIH-",
+            "NDEAFIÄÄ",
+            "€€€",
+        ] {
+            assert!(
+                matches!(normalize_bic(raw), Err(DomainError::InvalidBic(_))),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_finnish_buyers_need_a_finnish_business_id() {
+        for (country, vat_id, finnish) in [
+            (Some("FI"), None, true),
+            (Some("suomi"), Some("FI12345671"), true),
+            (None, None, true),
+            (Some(" "), Some(""), true),
+            (None, Some("SE556677889901"), false),
+            // Customers saved without a country get Finland.
+            (Some("FI"), Some("SE556677889901"), false),
+            (Some("SE"), None, false),
+            (Some("Atlantis"), None, false),
+        ] {
+            assert_eq!(
+                buyer_has_finnish_business_id(country, vat_id),
+                finnish,
+                "{country:?} {vat_id:?}"
+            );
+            assert_eq!(
+                buyer_business_id_issue(Some("foo"), country, vat_id).is_some(),
+                finnish
+            );
+        }
+        assert_eq!(buyer_business_id_issue(None, None, None), None);
+        assert_eq!(buyer_business_id_issue(Some(" "), None, None), None);
+    }
+
+    #[test]
+    fn finnish_vat_id_has_the_check_digit_of_the_business_id() {
+        assert_eq!(
+            normalize_vat_id("FI1234567-8"),
+            Err(DomainError::VatIdCheckDigit("FI1234567-8".into()))
+        );
+    }
+
+    #[test]
     fn vat_id_formats() {
         for (raw, expected) in [
             ("se 5566778899-01", "SE556677889901"),
@@ -3170,7 +3433,7 @@ mod tests {
             ("EL123456789", "EL123456789"),
             ("GR123456789", "EL123456789"),
             ("XI123456789", "XI123456789"),
-            ("FI12345678", "FI12345678"),
+            ("FI12345671", "FI12345671"),
             ("CHE-123.456.789 MWST", "CHE123456789MWST"),
             ("NO123456789MVA", "NO123456789MVA"),
         ] {
@@ -3192,7 +3455,7 @@ mod tests {
                 "{raw}"
             );
         }
-        for raw in ["", "1234567-8", "XX123456789", "Ä", "ÄÖ123456", "€€€€", "S"] {
+        for raw in ["", "1234567-1", "XX123456789", "Ä", "ÄÖ123456", "€€€€", "S"] {
             assert!(
                 matches!(
                     normalize_vat_id(raw),

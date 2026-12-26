@@ -85,10 +85,10 @@ export function buildDemoLedger(dir) {
     idOf(
       kirja("contact", "add", "--name", name, "--business-id", id, "--street", street, "--postal-code", postal, "--city", city, "--email", email),
     );
-  const pohjola = contact("Pohjola Digitaalipalvelut Oy", "1928374-8", "Kaivokatu 8", "00100", "Helsinki", "ostolaskut@pohjoladigi.example");
-  const abo = contact("Asiakas Åbo Oy", "2345678-9", "Aurakatu 12", "20100", "Turku", "laskut@asiakasabo.example");
-  const aurajoki = contact("Aurajoki Design Oy", "3456789-0", "Linnankatu 3", "20100", "Turku", "talous@aurajoki.example");
-  const tammer = contact("Tammer Teollisuus Oy", "4567890-1", "Hämeenkatu 20", "33200", "Tampere", "ostot@tammer.example");
+  const pohjola = contact("Pohjola Digitaalipalvelut Oy", "1928374-1", "Kaivokatu 8", "00100", "Helsinki", "ostolaskut@pohjoladigi.example");
+  const abo = contact("Asiakas Åbo Oy", "2345678-0", "Aurakatu 12", "20100", "Turku", "laskut@asiakasabo.example");
+  const aurajoki = contact("Aurajoki Design Oy", "3456780-6", "Linnankatu 3", "20100", "Turku", "talous@aurajoki.example");
+  const tammer = contact("Tammer Teollisuus Oy", "4567890-7", "Hämeenkatu 20", "33200", "Tampere", "ostot@tammer.example");
 
   const invoice = (contactId, date, terms, lines, extra = []) =>
     idOf(

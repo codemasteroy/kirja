@@ -1954,7 +1954,12 @@ impl McpServer {
             vat_id: opt_field("vat_id", existing.vat_id),
         };
         let contact = store.update_contact(id, &input)?;
-        Ok(serde_json::to_value(contact)?)
+        let mut result = serde_json::to_value(&contact)?;
+        // Kept because it was not changed.
+        if let Some(issue) = contact.business_id_issue() {
+            result["note"] = json!(issue.to_string());
+        }
+        Ok(result)
     }
 
     fn tool_list_invoices(&self, args: &Value) -> Result<Value> {
@@ -3155,7 +3160,7 @@ mod tests {
             &db,
             InitLedgerParams {
                 org_name: "MCP Testi Oy".into(),
-                business_id: Some("1234567-8".into()),
+                business_id: Some("1234567-1".into()),
                 domicile: Some("Helsinki".into()),
                 template: TemplateKind::Liikekirjuri,
                 fiscal_year_name: "Tilikausi 2026".into(),
@@ -4022,6 +4027,15 @@ mod tests {
         );
         assert_eq!(again["structuredContent"]["invoice"]["status"], "paid");
 
+        let invalid = call_tool(
+            &mut commit_server,
+            80,
+            "create_contact",
+            json!({ "name": "Verkkolasku Oy", "business_id": "2345678-9" }),
+        );
+        assert_eq!(invalid["isError"], true);
+        assert!(invalid.to_string().contains("Y-tunnuksen '2345678-9'"));
+
         // Phase 3: Contact create + in-place update + get_invoice EPC QR + Finvoice 3.0 XML export
         let created_ct = call_tool(
             &mut commit_server,
@@ -4029,7 +4043,7 @@ mod tests {
             "create_contact",
             json!({
                 "name": "Verkkolasku Oy",
-                "business_id": "2345678-9",
+                "business_id": "2345678-0",
                 "city": "Helsinki",
                 "payment_terms_days": 14
             }),

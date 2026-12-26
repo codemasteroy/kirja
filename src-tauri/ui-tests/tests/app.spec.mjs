@@ -1687,6 +1687,40 @@ test("late interest is set per invoice and may be empty", async ({ app }) => {
   expect(await saved(6)).toBeNull();
 });
 
+test("old invalid billing details and customer IDs are named", async ({ app }) => {
+  const { page } = app;
+  const issues = page.locator("#bill-issues");
+  const interest = page.locator("#bill-interest");
+  const setUp = (org, issues) => page.evaluate(async ([org, issues]) => {
+    const s = window.__kirjaTest.snapshot;
+    Object.assign(s.organization, org);
+    s.billing_issues = issues;
+    s.contacts = [{ id: "c-1", name: "Asiakas Oy", business_id: "1234567-8", country: "FI" }];
+    s.contact_issues = { "c-1": "Y-tunnuksen <b>'1234567-8'</b> tarkistusnumero on väärä." };
+    await refreshSnapshotIfChanged({ force: true });
+  }, [org, issues]);
+  await page.keyboard.press("F9");
+
+  await setUp({ bic: "??", default_late_interest_pct: "abc.d" }, ["BIC-koodi '??' ei kelpaa."]);
+  await page.locator("#btn-open-billing").click();
+  await expect(issues).toHaveText("BIC-koodi '??' ei kelpaa.");
+  // Sent back as it was, so that the backend sees that it was not changed.
+  await page.locator("#billing-form button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("update_organization_billing")).length).toBe(1);
+  expect((await app.calls("update_organization_billing"))[0].args.update)
+    .toMatchObject({ bic: "??", default_late_interest_pct: "abc.d" });
+  await expect(page.locator("#toast")).toContainText("tallennettu. BIC-koodi '??' ei kelpaa.");
+
+  await setUp({ bic: "NDEAFIHH", default_late_interest_pct: "10.5" }, []);
+  await page.locator("#btn-open-billing").click();
+  await expect(issues).toBeHidden();
+  await expect(interest).toHaveValue("10,5");
+  await page.locator("#bill-cancel").click();
+
+  await page.locator("#btn-open-contacts").click();
+  await expect(page.locator("#contacts-list-body")).toContainText("<b>'1234567-8'</b> tarkistusnumero");
+});
+
 for (const width of [1280, 960]) {
   test(`the invoice and customer forms fit in ${width} px`, async ({ app }) => {
     const { page, snapshot } = app;

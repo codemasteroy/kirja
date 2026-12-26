@@ -706,6 +706,8 @@
     }
   ],
   "active_fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
+  "billing_issues": [],
+  "contact_issues": {},
   "contacts": [],
   "default_bank_account": "1910",
   "default_receivable_account": "1701",
@@ -728,7 +730,7 @@
   "organization": {
     "bank_name": null,
     "bic": null,
-    "business_id": "1234567-8",
+    "business_id": "1234567-1",
     "city": null,
     "created_at": "2026-03-01T09:00:00Z",
     "currency": "EUR",
@@ -746,7 +748,7 @@
     "single_series_code": "MU",
     "street_address": null,
     "template_kind": "liikekirjuri",
-    "vat_id": "FI12345678",
+    "vat_id": "FI12345671",
     "vat_registered": true
   },
   "receivables": {

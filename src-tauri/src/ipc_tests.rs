@@ -91,7 +91,7 @@ impl Harness {
             json!({ "req": {
                 "path": path.display().to_string(),
                 "org_name": "IPC Testi Oy",
-                "business_id": "1234567-8",
+                "business_id": "1234567-1",
                 "domicile": "Helsinki",
                 "template": "liikekirjuri",
                 "fy_name": "Tilikausi 2026",
@@ -680,7 +680,7 @@ fn finvoice_export_says_what_is_missing_over_ipc() {
     let saved = h.ok(
         "save_invoice_draft",
         json!({ "req": {
-            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy", "buyer_business_id": "2345678-9",
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy", "buyer_business_id": "2345678-0",
             "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
@@ -711,7 +711,7 @@ fn finvoice_export_says_what_is_missing_over_ipc() {
         })
         .unwrap();
     let customer = json!({
-        "name": "Asiakas Oy", "business_id": "2345678-9",
+        "name": "Asiakas Oy", "business_id": "2345678-0",
         "einvoice_address": "003723456789", "einvoice_operator": "NDEAFIHH"
     });
     store

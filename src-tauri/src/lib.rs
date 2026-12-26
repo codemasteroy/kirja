@@ -335,6 +335,10 @@ pub struct LedgerSnapshot {
     pub default_retained_earnings_account: Option<String>,
     /// Years whose opening balances no longer match the year before, over the whole ledger.
     pub opening_differences: Vec<OpeningDifference>,
+    /// What is wrong in billing details that an earlier version saved unchecked.
+    pub billing_issues: Vec<String>,
+    /// What is wrong in the business IDs of saved customers, by customer id.
+    pub contact_issues: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -932,6 +936,16 @@ fn build_snapshot(
     // reports it.
     let opening_differences = store.opening_differences().unwrap_or_default();
 
+    let billing_issues = organization
+        .billing_issues()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let contact_issues = contacts
+        .iter()
+        .filter_map(|c| Some((c.id.clone(), c.business_id_issue()?.to_string())))
+        .collect();
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
@@ -955,6 +969,8 @@ fn build_snapshot(
         default_bank_account,
         default_retained_earnings_account,
         opening_differences,
+        billing_issues,
+        contact_issues,
     })
 }
 

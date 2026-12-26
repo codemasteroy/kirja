@@ -15,11 +15,12 @@ pub use country::{find_country, Country, COUNTRIES};
 pub use error::DomainError;
 pub use invoice::{
     build_epc_sepa_qr_payload, build_virtual_barcode, build_virtual_barcode_v4,
-    build_virtual_barcode_v5, canonical_reference_keys, compute_finnish_reference,
-    compute_receivables_summary, compute_rf_reference, derive_fi_vat_id, detect_finnish_bank_name,
-    encode_code128c, finnish_to_rf_reference, format_finnish_reference, format_iban,
-    format_reference_display, format_rf_reference, generate_invoice_reference,
-    is_eu_service_sales_account, match_reference_to_open_invoice, normalize_finnish_iban,
+    build_virtual_barcode_v5, buyer_business_id_issue, buyer_has_finnish_business_id,
+    canonical_reference_keys, compute_finnish_reference, compute_receivables_summary,
+    compute_rf_reference, derive_fi_vat_id, detect_finnish_bank_name, encode_code128c,
+    finnish_to_rf_reference, format_finnish_reference, format_iban, format_reference_display,
+    format_rf_reference, generate_invoice_reference, is_eu_service_sales_account,
+    match_reference_to_open_invoice, normalize_bic, normalize_business_id, normalize_finnish_iban,
     normalize_finnish_reference, normalize_reference, normalize_rf_reference, normalize_vat_id,
     parse_late_interest, references_match, resolve_bank_name, validate_finnish_iban,
     validate_finnish_reference, validate_rf_reference, BarcodeBar, Code128Barcode, Contact,

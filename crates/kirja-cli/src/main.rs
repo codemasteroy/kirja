@@ -107,7 +107,7 @@ enum Commands {
         /// Organization name
         #[arg(long)]
         org: String,
-        /// Finnish Business ID (Y-tunnus), e.g. 1234567-8
+        /// Finnish Business ID (Y-tunnus), e.g. 1234567-1
         #[arg(long)]
         business_id: Option<String>,
         /// Domicile (Kotipaikka), e.g. Helsinki
@@ -1098,6 +1098,13 @@ fn first_fiscal_year(
     let end = end.map_or_else(|| day(12, 31), Ok)?;
     let name = name.unwrap_or_else(|| format!("Tilikausi {year}"));
     Ok((name, start, end))
+}
+
+/// Name the invalid billing details that an earlier version saved.
+fn warn_billing_issues(org: &kirja_core::Organization) {
+    for issue in org.billing_issues() {
+        eprintln!("Note: {issue}");
+    }
 }
 
 fn run_cli(cli: Cli) -> Result<()> {
@@ -2662,6 +2669,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     if let Some(ref eo) = org.einvoice_operator {
                         println!("Operator:     {eo}");
                     }
+                    warn_billing_issues(&org);
                 }
             }
             OrgCommands::Update(args) => {
@@ -2720,6 +2728,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     updated.iban.as_deref().unwrap_or("—"),
                     updated.default_payment_terms_days
                 );
+                warn_billing_issues(&updated);
             }
         },
 
@@ -2817,6 +2826,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     },
                 )?;
                 println!("Updated contact '{}' [id={}]", c.name, c.id);
+                if let Some(issue) = c.business_id_issue() {
+                    eprintln!("Note: {issue}");
+                }
             }
             ContactCommands::Delete { file, id } => {
                 let mut store = LedgerStore::open(&file)?;

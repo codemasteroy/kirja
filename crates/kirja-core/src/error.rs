@@ -142,11 +142,23 @@ pub enum DomainError {
     #[error("palkkamaksun täsmäytys: {0}")]
     InvalidPayrollMatch(String),
 
-    #[error("ALV-tunnus '{0}' ei ala tunnetulla maatunnuksella. Kirjoita se maatunnuksen kanssa, esim. FI12345678.")]
+    #[error("ALV-tunnus '{0}' ei ala tunnetulla maatunnuksella. Kirjoita se maatunnuksen kanssa, esim. FI12345671.")]
     UnknownVatIdCountry(String),
 
     #[error("ALV-tunnus '{vat_id}' ei ole oikeaa muotoa. Oikea muoto: {expected}.")]
     InvalidVatId { vat_id: String, expected: String },
+
+    #[error("ALV-tunnuksen '{0}' tarkistusnumero on väärä. Suomalaisessa ALV-tunnuksessa on FI ja Y-tunnuksen numerot, esim. FI12345671.")]
+    VatIdCheckDigit(String),
+
+    #[error("Y-tunnus '{0}' ei ole oikeaa muotoa. Oikea muoto on seitsemän numeroa, väliviiva ja tarkistusnumero, esim. 1234567-1.")]
+    InvalidBusinessId(String),
+
+    #[error("Y-tunnuksen '{0}' tarkistusnumero on väärä. Tarkista numerot.")]
+    BusinessIdCheckDigit(String),
+
+    #[error("BIC-koodi '{0}' ei kelpaa. Siinä on 8 tai 11 merkkiä ja maatunnus, esim. NDEAFIHH.")]
+    InvalidBic(String),
 
     #[error("Viivästyskorko '{0}' ei kelpaa. Kirjoita korko prosentteina väliltä 0–100, esim. 10 tai 10,5. Jos jätät sen tyhjäksi, laskussa lukee, että viivästyskorko on korkolain mukainen.")]
     InvalidLateInterest(String),

@@ -287,7 +287,7 @@ impl Ledger {
     fn empty() -> Self {
         let store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Koodipaja Oy".into(),
-            business_id: Some("2345678-9".into()),
+            business_id: Some("2345678-0".into()),
             domicile: None,
             template: TemplateKind::Liikekirjuri,
             fiscal_year_name: "2026".into(),
@@ -424,8 +424,8 @@ fn minimal_and_full_invoices_in_every_language() {
         ];
         let input = InvoiceInput {
             language,
-            buyer_business_id: Some("1234567-8".into()),
-            buyer_vat_id: Some("FI12345678".into()),
+            buyer_business_id: Some("1234567-1".into()),
+            buyer_vat_id: Some("FI12345671".into()),
             buyer_address: Some("Keskuskatu 5".into()),
             buyer_postal_code: Some("33100".into()),
             buyer_city: Some("Tampere".into()),
@@ -440,9 +440,9 @@ fn minimal_and_full_invoices_in_every_language() {
         };
         let id = l.store.create_invoice(&input).unwrap().id;
         let missing = l.missing(&id).buyer.unwrap();
-        assert!(missing.contains("samalla Y-tunnuksella 1234567-8"));
+        assert!(missing.contains("samalla Y-tunnuksella 1234567-1"));
         let saved = ContactInput {
-            business_id: Some("1234567-8".into()),
+            business_id: Some("1234567-1".into()),
             ..contact("Asiakas Oy")
         };
         let saved = l.store.create_contact(&saved).unwrap().id;
@@ -589,7 +589,7 @@ fn long_and_special_texts_fit_and_nothing_is_lost() {
 fn nothing_is_made_up_and_finalized_invoices_can_be_exported_later() {
     let mut l = Ledger::empty();
     let input = InvoiceInput {
-        buyer_business_id: Some("1234567-8".into()),
+        buyer_business_id: Some("1234567-1".into()),
         ..l.input("Asiakas Oy", vec![line("Työ", "1", "10", "25.5")])
     };
     let id = l.store.create_invoice(&input).unwrap().id;
@@ -601,7 +601,7 @@ fn nothing_is_made_up_and_finalized_invoices_can_be_exported_later() {
 
     // A customer saved after finalizing, first without the operator.
     let mut saved = ContactInput {
-        business_id: Some("12345678".into()),
+        business_id: Some("12345671".into()),
         einvoice_operator: None,
         ..contact("Asiakas Oy (uusi nimi)")
     };
