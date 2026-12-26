@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
@@ -922,7 +922,7 @@ fn build_snapshot(
     let invoices = store
         .list_current_invoices(active_fiscal_year_id.as_deref())
         .map_err(|e| e.to_string())?;
-    let receivables = kirja_core::compute_receivables_summary(&invoices, Utc::now().date_naive())
+    let receivables = kirja_core::compute_receivables_summary(&invoices, Local::now().date_naive())
         .map_err(|e| e.to_string())?;
     let next_invoice_number = store.next_invoice_number().unwrap_or(1001);
     let default_receivable_account = store.default_receivable_account().ok();

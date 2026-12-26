@@ -183,3 +183,41 @@ fn startup_fails_loudly_on_a_bad_ledger_path() {
         "kirja mcp created a ledger that did not exist"
     );
 }
+
+/// Two time zones 26 hours apart never have the same date, so with the UTC date at least one of
+/// them would be wrong. On Windows the time zone can't be set for one process.
+#[cfg(unix)]
+#[test]
+fn today_is_the_local_date_in_the_cli_and_over_mcp() {
+    use chrono::{Duration, NaiveDate, Utc};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let db = db.to_str().unwrap();
+    // The sign of a POSIX zone is the opposite of the usual one.
+    for (zone, hours) in [("EAST-14", 14), ("WEST+12", -12)] {
+        let local_date = || (Utc::now() + Duration::hours(hours)).date_naive();
+        let run = |args: &[&str], input: &[u8]| -> Value {
+            let mut child = kirja()
+                .args(args)
+                .env("TZ", zone)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+        };
+        let before = local_date();
+        let cli = run(&["invoice", "receivables", db, "--json"], b"");
+        let request = line(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "get_receivables_summary", "arguments": {} } }));
+        let mcp = run(&["mcp", db], &request);
+        // Midnight may pass during the test.
+        let expected = [before, local_date()];
+        for as_of in [&cli["as_of"], &mcp["result"]["structuredContent"]["as_of"]] {
+            let as_of: NaiveDate = as_of.as_str().unwrap().parse().unwrap();
+            assert!(expected.contains(&as_of), "{zone}: {as_of}");
+        }
+    }
+}

@@ -21,7 +21,7 @@ use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, Local, NaiveDate};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
@@ -2045,7 +2045,7 @@ impl McpServer {
             bail!("payment_terms_days must be between 0 and 365 (got {payment_terms_days})");
         }
         let issue_date =
-            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Utc::now().date_naive());
+            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
         let due_date = match parse_opt_date(args, "due_date")? {
             Some(d) => d,
             None => Duration::try_days(payment_terms_days)
@@ -2265,14 +2265,14 @@ impl McpServer {
     fn tool_get_receivables_summary(&self, args: &Value) -> Result<Value> {
         let store = self.open_store()?;
         let fy_id = opt_str(args, "fiscal_year_id");
-        let as_of = parse_opt_date(args, "as_of")?.unwrap_or_else(|| Utc::now().date_naive());
+        let as_of = parse_opt_date(args, "as_of")?.unwrap_or_else(|| Local::now().date_naive());
         let summary = store.receivables_summary(fy_id.as_deref(), as_of)?;
         Ok(serde_json::to_value(summary)?)
     }
 
     fn tool_record_invoice_payment(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "invoice_id")?;
-        let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Utc::now().date_naive());
+        let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Local::now().date_naive());
         let bank_account = opt_str(args, "bank_account");
         let create_voucher = args
             .get("create_voucher")

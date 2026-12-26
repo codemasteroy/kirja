@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::sync::OnceLock;
 
-use chrono::{Datelike, Utc};
+use chrono::{Datelike, Local};
 use kirja_core::format_fi_eur;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
@@ -87,7 +87,7 @@ impl World for KirjaTypstWorld {
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        let now = Utc::now().date_naive();
+        let now = Local::now().date_naive();
         Datetime::from_ymd(now.year(), now.month() as u8, now.day() as u8)
     }
 }

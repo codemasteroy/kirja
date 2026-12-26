@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
@@ -3008,7 +3008,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if !(0..=365).contains(&payment_terms_days) {
                     bail!("Maksuehdon on oltava 0–365 päivää.");
                 }
-                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
                 let due_date = match due {
                     Some(d) => d,
                     None => Duration::try_days(payment_terms_days)
@@ -3170,7 +3170,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             InvoiceCommands::MarkPaid { file, id, date } => {
                 let mut store = LedgerStore::open(&file)?;
-                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let paid_at = date.unwrap_or_else(|| Local::now().date_naive());
                 let inv = store.mark_invoice_paid(&id, paid_at)?;
                 println!("Marked {} paid on {}.", inv.display_title(), paid_at);
             }
@@ -3183,7 +3183,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 no_voucher,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let paid_at = date.unwrap_or_else(|| Local::now().date_naive());
                 let settled = store.record_invoice_payment(
                     &id,
                     paid_at,
@@ -3219,7 +3219,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 json,
             } => {
                 let store = LedgerStore::open(&file)?;
-                let date = as_of.unwrap_or_else(|| Utc::now().date_naive());
+                let date = as_of.unwrap_or_else(|| Local::now().date_naive());
                 let summary = store.receivables_summary(fy.as_deref(), date)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -3276,7 +3276,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 notes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
                 let existing = store
                     .list_invoices(None, Some(InvoiceStatus::Draft))?
                     .into_iter()

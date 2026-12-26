@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use chrono::{Datelike, NaiveDate, Timelike, Utc};
+use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
 use kirja_core::{format_fi_eur, Side};
 use kirja_storage::LedgerStore;
 use rust_decimal::Decimal;
@@ -475,8 +475,9 @@ impl ZipWriter {
     }
 }
 
+/// Zip files store local time.
 fn current_dos_datetime() -> (u16, u16) {
-    let now = Utc::now();
+    let now = Local::now();
     let year = (now.year().clamp(1980, 2107) - 1980) as u16;
     let month = now.month() as u16;
     let day = now.day() as u16;
