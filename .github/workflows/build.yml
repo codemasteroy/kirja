@@ -79,9 +79,12 @@ jobs:
           fi
           echo "version=$cargo_ver" >> "$GITHUB_OUTPUT"
 
+  # Heavy build jobs and macOS/iOS jobs use org-hosted larger runners in the `kirja` runner group
+  # (GitHub Team plan and an Actions budget above zero), falling back to free standard runners in
+  # forks. Lightweight Linux/Windows jobs stay on free standard runners.
   build-linux:
     needs: [verify-version]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-linux-8core' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     outputs:
@@ -146,6 +149,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kirja-linux-x86_64
+          retention-days: 1
           path: |
             dist/kirja-linux-x86_64.tar.gz
             dist/kirja-linux-x86_64.deb
@@ -238,6 +242,7 @@ jobs:
         with:
           name: kirja-linux-x86_64-signatures
           if-no-files-found: error
+          retention-days: 1
           path: |
             dist/kirja-linux-x86_64.deb.asc
             dist/kirja-linux-x86_64.tar.gz.asc
@@ -245,7 +250,7 @@ jobs:
 
   build-windows:
     needs: [verify-version]
-    runs-on: windows-latest
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-windows-8core' || 'windows-latest' }}
     permissions:
       contents: read
     outputs:
@@ -468,18 +473,20 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kirja-windows-x86_64
+          retention-days: 1
           path: |
             dist/kirja-windows-x86_64.zip
             dist/kirja-windows-x86_64-setup.exe
             dist/kirja-windows-x86_64.msi
 
-  # The macOS jobs use paid larger runners (GitHub Team plan and an Actions budget above zero):
-  # the free ones are often in short supply, and a release then fails without starting.
-  # Split into build-macos and sign-macos (like Windows/Android/iOS) so dependency build.rs and
-  # proc-macros never run in a job with access to Apple signing or notarization credentials.
+  # All macOS and iOS jobs use the org-hosted `kirja-macos-xlarge` runner (falling back to
+  # `macos-26` in forks): free macOS runners are often in short supply, and a release then fails
+  # without starting. Split into build-macos and sign-macos (like Windows/Android/iOS) so
+  # dependency build.rs and proc-macros never run in a job with access to Apple signing or
+  # notarization credentials.
   build-macos:
     needs: [verify-version]
-    runs-on: macos-26-xlarge
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-macos-xlarge' || 'macos-26' }}
     permissions:
       contents: read
     outputs:
@@ -514,7 +521,7 @@ jobs:
   # Fresh runner in the `release` environment: nothing is compiled here.
   sign-macos:
     needs: [build-macos]
-    runs-on: macos-26-xlarge
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-macos-xlarge' || 'macos-26' }}
     environment: release
     permissions:
       contents: read
@@ -738,13 +745,14 @@ jobs:
         with:
           name: kirja-macos-arm64
           if-no-files-found: error
+          retention-days: 1
           path: |
             dist/kirja-macos-arm64.dmg
             dist/kirja-macos-arm64.tar.gz
 
   build-android:
     needs: [verify-version]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-linux-8core' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     defaults:
@@ -891,12 +899,12 @@ jobs:
         with:
           name: android-signed
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
           path: dist/kirja-kuitti.aab
 
   build-ios:
     needs: [verify-version]
-    runs-on: macos-26-xlarge
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-macos-xlarge' || 'macos-26' }}
     permissions:
       contents: read
     defaults:
@@ -943,7 +951,7 @@ jobs:
 
   sign-ios:
     needs: [verify-version, build-ios]
-    runs-on: macos-26-xlarge
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-macos-xlarge' || 'macos-26' }}
     environment: release
     permissions:
       contents: read
@@ -1105,7 +1113,7 @@ jobs:
         with:
           name: ios-signed
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           path: ios/signed/kirja-kuitti.ipa
 
   release:
@@ -1219,7 +1227,7 @@ jobs:
   publish-testflight:
     name: Upload to TestFlight
     needs: [release, sign-ios]
-    runs-on: macos-26-xlarge
+    runs-on: ${{ github.repository == 'codemasteroy/kirja' && 'kirja-macos-xlarge' || 'macos-26' }}
     environment: release
     permissions:
       contents: read
