@@ -72,7 +72,7 @@ export function buildDemoLedger(dir) {
   // Attached to the voucher typed in the voucher entry screenshot.
   file("konsultointilasku.pdf", pdf(["Koodipaja Oy", "Konsultointi joulukuu 1 000,00", "ALV 25,5 % 255,00", "Yhteensa 1 255,00 EUR"]));
 
-  execFileSync(bin, ["init", "--org", "Koodipaja Oy", "--business-id", "1234567-1", "--domicile", "Helsinki", ledger]);
+  execFileSync(bin, ["init", "--org", "Koodipaja Oy", "--business-id", "1234567-1", "--domicile", "Helsinki", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", ledger]);
   kirja(
     "org", "update",
     "--street", "Ohjelmoijankatu 4 B", "--postal-code", "00100", "--city", "Helsinki",
