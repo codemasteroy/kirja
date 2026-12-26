@@ -1625,6 +1625,68 @@ test("invoice lines offer only VAT codes for sales and show a wrong one on a dra
   expect(await saved(3)).toEqual(["OSTO255"]);
 });
 
+test("late interest is set per invoice and may be empty", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const setUp = (rate) => page.evaluate(async (rate) => {
+    const s = window.__kirjaTest.snapshot;
+    s.organization.default_late_interest_pct = rate;
+    const base = {
+      fiscal_year_id: s.active_fiscal_year_id, buyer_name: "Asiakas Oy", issue_date: "2026-02-01",
+      due_date: "2026-02-15", payment_terms_days: 14, reference_number: "10016", total_gross: "10.00",
+      status: "draft", lines: [{ description: "Työ", quantity: "1", unit_price_net: "10.00", account_code: "3000" }],
+    };
+    s.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, kind: "credit_note", credits_invoice_id: "inv-0" },
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "invoice", late_interest_pct: "11.5" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", late_interest_pct: null },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, rate);
+  await setUp(null);
+  await page.keyboard.press("F9");
+  const interest = page.locator("#inv-interest");
+  const rows = page.locator("#inv-list-body tr");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req.late_interest_pct;
+  };
+  const fillNew = async () => {
+    await page.locator("#btn-new-invoice").click();
+    await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+    await page.locator(".inv-l-desc").fill("Työ");
+  };
+
+  // Billing details don't suggest a rate.
+  await page.locator("#btn-open-billing").click();
+  await expect(page.locator("#bill-interest")).toHaveValue("");
+  await page.locator("#bill-cancel").click();
+
+  await fillNew();
+  await expect(interest).toHaveValue("");
+  expect(await saved(1)).toBeNull();
+  await fillNew();
+  await interest.fill("0");
+  expect(await saved(2)).toBe("0");
+
+  // A new invoice gets the organization's rate, and drafts keep their own.
+  await setUp("9.5");
+  await fillNew();
+  await expect(interest).toHaveValue("9,5");
+  expect(await saved(3)).toBe("9,5");
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(interest).toHaveValue("11,5");
+  expect(await saved(4)).toBe("11,5");
+  await rows.nth(2).locator(".inv-act-edit").click();
+  await expect(page.locator("#inv-interest-note")).toBeVisible();
+  expect(await saved(5)).toBeNull();
+  await rows.nth(0).locator(".inv-act-edit").click();
+  await expect(interest).toBeHidden();
+  await expect(page.locator("#inv-interest-note")).toBeHidden();
+  expect(await saved(6)).toBeNull();
+});
+
 for (const width of [1280, 960]) {
   test(`the invoice and customer forms fit in ${width} px`, async ({ app }) => {
     const { page, snapshot } = app;

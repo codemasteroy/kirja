@@ -911,6 +911,7 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     assert!(show(&inv_id).contains("Delivery:   2026-05-01"));
+    assert!(show(&inv_id).contains("Late int.:  statutory (Interest Act)"));
     let late = kirja_bin()
         .args([
             "invoice",
@@ -922,6 +923,8 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
             "2026-01-05",
             "--delivery-date",
             "2025-12-15",
+            "--late-interest",
+            "10,5",
             "--line",
             "Konsultointi|1|h|100.00|ALV255|3000",
         ])
@@ -931,7 +934,9 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
     assert!(String::from_utf8_lossy(&late.stderr).contains("Note: the delivery date 2025-12-15"));
     let late_out = String::from_utf8_lossy(&late.stdout);
     let late_id = late_out.split("[id=").nth(1).unwrap();
-    assert!(show(late_id.split(']').next().unwrap()).contains("Delivery:   2025-12-15"));
+    let late_shown = show(late_id.split(']').next().unwrap());
+    assert!(late_shown.contains("Delivery:   2025-12-15"));
+    assert!(late_shown.contains("Late int.:  10.5 %"));
 
     // 4. Finalize invoice -> commit MY voucher + export offline PDF with barcode
     let pdf_path = dir.path().join("lasku-1001.pdf");

@@ -565,7 +565,6 @@ fn long_and_special_texts_fit_and_nothing_is_lost() {
     ];
     lines.extend((0..500).map(|n| line(&format!("Rivi {n}"), "1", "1", "25.5")));
     let input = InvoiceInput {
-        late_interest_pct: Some(long("korkolain mukainen viivästyskorko", 20)),
         our_reference: Some("o".repeat(100)),
         your_reference: Some("y".repeat(70)),
         notes: Some("n".repeat(2000)),
@@ -633,4 +632,44 @@ fn a_linked_customer_is_not_used_for_another_buyer() {
     let id = l.store.create_invoice(&input).unwrap().id;
     let buyer = l.missing(&id).buyer.unwrap();
     assert!(buyer.contains("Tallenna ”Toinen Oy” asiakkaaksi"));
+}
+
+#[test]
+fn late_interest_is_a_rate_or_a_reference_to_the_interest_act() {
+    let mut l = Ledger::new();
+    l.store.create_contact(&contact("Asiakas Oy")).unwrap();
+    let cases = [
+        (
+            InvoiceLanguage::Fi,
+            None,
+            "Korkolain mukainen viivästyskorko",
+        ),
+        (
+            InvoiceLanguage::En,
+            None,
+            "Late payment interest under the Finnish Interest Act",
+        ),
+        (
+            InvoiceLanguage::Sv,
+            None,
+            "Dröjsmålsränta enligt räntelagen",
+        ),
+        (InvoiceLanguage::Fi, Some("0"), "Viivästyskorko 0 %"),
+        (InvoiceLanguage::Fi, Some("10.5"), "Viivästyskorko 10,5 %"),
+    ];
+    for (n, (language, rate, text)) in cases.into_iter().enumerate() {
+        let input = InvoiceInput {
+            language,
+            late_interest_pct: rate.map(Into::into),
+            ..l.input("Asiakas Oy", vec![line("Työ", "1", "10", "25.5")])
+        };
+        let id = l.store.create_invoice(&input).unwrap().id;
+        l.finalize(&id);
+        let xml = l.export(&format!("late-interest-{n}"), &id);
+        assert_eq!(xml.all("PaymentOverDueFineFreeText"), [text]);
+        assert_eq!(
+            xml.all("PaymentOverDueFinePercent").len(),
+            rate.iter().len()
+        );
+    }
 }

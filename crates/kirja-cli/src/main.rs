@@ -12,9 +12,9 @@ use kirja_core::{
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, parse_eur, Account, AccountType, ContactInput, FiscalYear,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, PossibleDuplicate,
-    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
+    InvoiceStatus, LateInterest, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
+    PossibleDuplicate, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
@@ -743,6 +743,8 @@ struct OrgUpdateArgs {
     phone: Option<String>,
     #[arg(long)]
     payment_terms: Option<i64>,
+    /// Late payment interest of new invoices in percent. Empty ("") = the invoice says that the
+    /// interest follows the Interest Act; 0 = none is charged
     #[arg(long)]
     late_interest: Option<String>,
     #[arg(long)]
@@ -905,6 +907,11 @@ struct InvoiceCreateArgs {
     /// Payment terms in days (defaults to organization default, e.g. 14)
     #[arg(long)]
     terms: Option<i64>,
+    /// Late payment interest in percent (defaults to organization default). "statutory" = the
+    /// invoice says that the interest follows the Interest Act; 0 = none is charged. Consumers
+    /// can't be charged more than the statutory rate, and their invoice should state the rate
+    #[arg(long)]
+    late_interest: Option<String>,
     /// Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode)
     #[arg(long, default_value = "finnish")]
     ref_format: String,
@@ -2645,8 +2652,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         }
                     );
                     println!("Terms:        {} days", org.default_payment_terms_days);
-                    if let Some(ref li) = org.default_late_interest_pct {
-                        println!("Late int.:    {li} %");
+                    match org.default_late_interest_pct {
+                        Some(ref li) => println!("Late int.:    {li} %"),
+                        None => println!("Late int.:    statutory (Interest Act)"),
                     }
                     if let Some(ref ea) = org.einvoice_address {
                         println!("E-invoice:    {ea}");
@@ -2894,6 +2902,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     if let Some(date) = inv.delivery_date {
                         println!("Delivery:   {date}");
                     }
+                    match inv.late_interest() {
+                        Some(LateInterest::Statutory) => {
+                            println!("Late int.:  statutory (Interest Act)");
+                        }
+                        Some(LateInterest::Rate(rate)) => println!("Late int.:  {rate} %"),
+                        None => {}
+                    }
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
                         println!("Barcode:    {bc}");
@@ -2952,6 +2967,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     due,
                     delivery_date,
                     terms,
+                    late_interest,
                     ref_format,
                     language,
                     reference,
@@ -3049,7 +3065,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     due_date,
                     delivery_date: Some(delivery_date.unwrap_or(issue_date)),
                     payment_terms_days,
-                    late_interest_pct: org.default_late_interest_pct.clone(),
+                    late_interest_pct: late_interest.or(org.default_late_interest_pct),
                     our_reference: our_ref,
                     your_reference: your_ref.or_else(|| {
                         loaded_contact

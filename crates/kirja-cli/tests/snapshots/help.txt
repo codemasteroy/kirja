@@ -567,7 +567,7 @@ Options:
       --payment-terms <PAYMENT_TERMS>
           
       --late-interest <LATE_INTEREST>
-          
+          Late payment interest of new invoices in percent. Empty ("") = the invoice says that the interest follows the Interest Act; 0 = none is charged
       --invoice-footer <INVOICE_FOOTER>
           
       --einvoice-address <EINVOICE_ADDRESS>
@@ -784,6 +784,8 @@ Options:
           Delivery or completion date (YYYY-MM-DD, defaults to the issue date)
       --terms <TERMS>
           Payment terms in days (defaults to organization default, e.g. 14)
+      --late-interest <LATE_INTEREST>
+          Late payment interest in percent (defaults to organization default). "statutory" = the invoice says that the interest follows the Interest Act; 0 = none is charged. Consumers can't be charged more than the statutory rate, and their invoice should state the rate
       --ref-format <REF_FORMAT>
           Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode) [default: finnish]
       --language <LANGUAGE>

@@ -8,15 +8,16 @@ use kirja_core::{
     build_virtual_barcode, canonical_reference_keys, compute_receivables_summary, derive_fi_vat_id,
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
     is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_eur,
-    normalize_finnish_iban, normalize_reference, normalize_vat_id, round_eur, validate_account,
-    Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess, DomainError,
-    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
-    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
-    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    normalize_finnish_iban, normalize_reference, normalize_vat_id, parse_late_interest, round_eur,
+    validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess,
+    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
+    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment,
+    InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch,
+    PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType,
+    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind,
+    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -492,7 +493,7 @@ impl LedgerStore {
                  vat_id, vat_registered, default_payment_terms_days, default_late_interest_pct,
                  single_series_code
              )
-             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, '11.5', 'MU')",
+             VALUES (1, ?1, ?2, ?3, ?4, 'EUR', ?5, ?6, ?7, 14, NULL, 'MU')",
             params![
                 init.org_name.trim(),
                 init.business_id.as_deref(),
@@ -728,7 +729,7 @@ impl LedgerStore {
                         email: None,
                         phone: None,
                         default_payment_terms_days: 14,
-                        default_late_interest_pct: Some("11.5".into()),
+                        default_late_interest_pct: None,
                         invoice_footer: None,
                         einvoice_address: None,
                         einvoice_operator: None,
@@ -4281,6 +4282,11 @@ impl LedgerStore {
         Ok(PreparedInvoice {
             buyer_name: buyer_name.to_string(),
             buyer_vat_id: clean_vat_id(input.buyer_vat_id.as_deref())?,
+            // Nothing is paid on a credit note.
+            late_interest_pct: match input.kind {
+                InvoiceKind::Invoice => clean_late_interest(input.late_interest_pct.as_deref())?,
+                InvoiceKind::CreditNote => None,
+            },
             receivable_account_code: rec_code.to_string(),
             reference_number,
             virtual_barcode,
@@ -4353,7 +4359,7 @@ impl LedgerStore {
                     .delivery_date
                     .map(|d| d.format("%Y-%m-%d").to_string()),
                 input.payment_terms_days,
-                clean_opt(input.late_interest_pct.as_deref()),
+                prep.late_interest_pct,
                 clean_opt(input.our_reference.as_deref()),
                 clean_opt(input.your_reference.as_deref()),
                 input.reference_format.as_str(),
@@ -4466,7 +4472,7 @@ impl LedgerStore {
                     .delivery_date
                     .map(|d| d.format("%Y-%m-%d").to_string()),
                 input.payment_terms_days,
-                clean_opt(input.late_interest_pct.as_deref()),
+                prep.late_interest_pct,
                 clean_opt(input.our_reference.as_deref()),
                 clean_opt(input.your_reference.as_deref()),
                 input.reference_format.as_str(),
@@ -4559,6 +4565,13 @@ impl LedgerStore {
         }
         if let Some(issue) = inv.reverse_charge_issue() {
             return Err(StorageError::ReverseCharge(issue));
+        }
+        // An earlier version may have saved the draft with any text as the rate. An empty rate is
+        // written down as statutory, to tell it from earlier invoices that say nothing.
+        if inv.kind == InvoiceKind::Invoice
+            && clean_late_interest(inv.late_interest_pct.as_deref())?.is_none()
+        {
+            inv.late_interest_pct = Some(STATUTORY_LATE_INTEREST.into());
         }
         let vat_codes: HashMap<String, VatCode> = self
             .list_vat_codes()?
@@ -4766,8 +4779,9 @@ impl LedgerStore {
                 staged_voucher_id = ?3,
                 receipt_id = ?4,
                 issued_at = ?5,
-                updated_at = ?6
-             WHERE id = ?7",
+                updated_at = ?6,
+                late_interest_pct = ?7
+             WHERE id = ?8",
             params![
                 inv.virtual_barcode,
                 committed_voucher.as_ref().map(|v| v.id.as_str()),
@@ -4775,6 +4789,7 @@ impl LedgerStore {
                 stored_receipt.as_ref().map(|r| r.id.as_str()),
                 now_str,
                 now_str,
+                inv.late_interest_pct,
                 id,
             ],
         )?;
@@ -5601,6 +5616,7 @@ fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), St
 struct PreparedInvoice {
     buyer_name: String,
     buyer_vat_id: Option<String>,
+    late_interest_pct: Option<String>,
     receivable_account_code: String,
     reference_number: String,
     virtual_barcode: Option<String>,
@@ -5622,6 +5638,11 @@ fn clean_country(s: Option<&str>) -> Option<String> {
         Some(country) => country.code.to_string(),
         None => text,
     })
+}
+
+/// The rate as canonical decimal text, or `None` for the statutory interest.
+fn clean_late_interest(s: Option<&str>) -> Result<Option<String>, StorageError> {
+    Ok(parse_late_interest(s.unwrap_or(""))?.map(|rate| rate.to_string()))
 }
 
 fn clean_vat_id(s: Option<&str>) -> Result<Option<String>, StorageError> {

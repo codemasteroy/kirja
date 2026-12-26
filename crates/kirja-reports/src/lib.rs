@@ -676,6 +676,37 @@ mod tests {
         assert!(!src_en.contains("Delivery date"));
         let src_fi = build_invoice_typst_source(&org, &finalized.invoice).unwrap();
         assert!(src_fi.contains("[*Toimituspäivä:*], [30.04.2026]"));
+        // The rate, or the Interest Act when there is none.
+        assert!(src_fi.contains("[*Viivästyskorko:*], [11,5 %]"));
+        assert!(src_en.contains("[*Late payment interest:*], [under the Finnish Interest Act]"));
+        assert!(src_sv.contains("[*Dröjsmålsränta:*], [enligt räntelagen]"));
+        let late_interest_row = |status, rate: Option<&str>| {
+            let mut inv = inv_fi.clone();
+            inv.status = status;
+            inv.late_interest_pct = rate.map(Into::into);
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            src.lines()
+                .find(|l| l.contains("Viivästyskorko"))
+                .map(|l| l.trim().to_string())
+        };
+        let statutory = Some("[*Viivästyskorko:*], [korkolain mukainen],".to_string());
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Draft, None),
+            statutory
+        );
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, Some("statutory")),
+            statutory
+        );
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, Some("0")).unwrap(),
+            "[*Viivästyskorko:*], [0 %],"
+        );
+        // An invoice finalized by an earlier version without a rate still says nothing.
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, None),
+            None
+        );
         let pdf_sv = generate_invoice_pdf(&store, &inv_sv.id).unwrap();
         assert!(pdf_sv.starts_with(b"%PDF-"));
         assert!(pdf_sv.len() > 3000);

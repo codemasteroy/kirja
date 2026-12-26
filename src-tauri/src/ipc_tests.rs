@@ -596,6 +596,45 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
+fn late_interest_is_set_per_invoice_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(
+        snapshot["organization"]["default_late_interest_pct"],
+        Value::Null
+    );
+    let draft = |rate: Value| {
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "late_interest_pct": rate,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } })
+    };
+    for (typed, saved, finalized) in [
+        (json!("10,5"), json!("10.5"), json!("10.5")),
+        (json!("0"), json!("0"), json!("0")),
+        (Value::Null, Value::Null, json!("statutory")),
+    ] {
+        let res = h.ok("save_invoice_draft", draft(typed));
+        assert_eq!(res["invoice"]["late_interest_pct"], saved);
+        let res = h.ok(
+            "finalize_invoice_cmd",
+            json!({ "invoiceId": res["invoice"]["id"], "bookingMode": "commit" }),
+        );
+        assert_eq!(res["invoice"]["late_interest_pct"], finalized);
+    }
+    let err = h.err("save_invoice_draft", draft(json!("abc")));
+    assert!(err.contains("Viivästyskorko 'abc' ei kelpaa"));
+}
+
+#[test]
 fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

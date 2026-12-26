@@ -898,6 +898,7 @@
             "type": "string"
           },
           "late_interest_pct": {
+            "description": "Late payment interest in percent, 0-100 (e.g. \"10.5\"). \"0\": the invoice says 0 %, so none is charged. \"statutory\": the invoice says that the interest follows the Finnish Interest Act; saved as null in a draft. Defaults to the organization's rate, or statutory if it has none. Consumers can't be charged more than the statutory rate, and their invoice should state the rate in force.",
             "type": "string"
           },
           "lines": {

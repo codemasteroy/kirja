@@ -91,7 +91,8 @@ pub struct Organization {
     /// Default invoice payment terms in days (*Maksuehto*), e.g. `14`.
     #[serde(default = "default_payment_terms_days")]
     pub default_payment_terms_days: i64,
-    /// Default late payment interest percentage (*Viivästyskorko %*), e.g. `"11.5"`.
+    /// Default late payment interest percentage (*Viivästyskorko %*) of new invoices, e.g.
+    /// `"10"`. `None` means the statutory interest; see [`crate::parse_late_interest`].
     #[serde(default)]
     pub default_late_interest_pct: Option<String>,
     /// Optional default footer note printed on invoices.

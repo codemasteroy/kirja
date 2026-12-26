@@ -6178,4 +6178,114 @@ mod tests {
         assert_eq!(net, Decimal::ZERO);
         assert!(store.verify_integrity().unwrap().ok);
     }
+
+    #[test]
+    fn late_interest_is_statutory_unless_a_rate_is_given() {
+        use kirja_core::{LateInterest, STATUTORY_LATE_INTEREST};
+        let (mut store, fy) = test_ledger();
+        assert_eq!(
+            store.organization().unwrap().default_late_interest_pct,
+            None
+        );
+        let mut input = sales_input(&fy, vec![eu_service("500.00")]);
+        input.lines[0].account_code = "3000".into();
+
+        // A draft without a rate says the same as the finalized invoice.
+        let id = store.create_invoice(&input).unwrap().id;
+        let draft = store.get_invoice(&id).unwrap();
+        assert_eq!(draft.late_interest_pct, None);
+        assert_eq!(draft.late_interest(), Some(LateInterest::Statutory));
+        let issued = book(&mut store, &id).unwrap().invoice;
+        assert_eq!(
+            issued.late_interest_pct.as_deref(),
+            Some(STATUTORY_LATE_INTEREST)
+        );
+        assert_eq!(issued.late_interest(), Some(LateInterest::Statutory));
+        assert!(store.verify_integrity().unwrap().ok);
+        // A credit note says nothing about interest.
+        let note = store
+            .create_credit_note_draft(&id, input.issue_date, None)
+            .unwrap();
+        assert_eq!(note.late_interest(), None);
+        let note = book(&mut store, &note.id).unwrap().invoice;
+        assert_eq!(
+            (note.late_interest_pct.as_deref(), note.late_interest()),
+            (None, None)
+        );
+
+        // Zero is a rate, and the comma is stored as a point.
+        for (typed, stored) in [("0", "0"), ("10,5 %", "10.5")] {
+            input.late_interest_pct = Some(typed.into());
+            let id = store.create_invoice(&input).unwrap().id;
+            let issued = book(&mut store, &id).unwrap().invoice;
+            assert_eq!(issued.late_interest(), Some(LateInterest::Rate(stored)));
+        }
+
+        // Anything else is refused, also in a draft that an earlier version saved.
+        let id = store.create_invoice(&input).unwrap().id;
+        input.late_interest_pct = Some("abc".into());
+        assert!(store.create_invoice(&input).is_err());
+        assert!(store.update_invoice(&id, &input).is_err());
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET late_interest_pct = 'abc' WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+        let err = book(&mut store, &id).unwrap_err().to_string();
+        assert!(err.contains("Viivästyskorko 'abc'"), "{err}");
+        assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Draft);
+    }
+
+    #[test]
+    fn existing_rates_and_silent_invoices_stay_as_they_are() {
+        use kirja_core::LateInterest;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let input = sales_input(&fy, vec![eu_service("500.00")]);
+        let silent = store.create_invoice(&input).unwrap().id;
+        let draft = store.create_invoice(&input).unwrap().id;
+        // As version 0.16 left them.
+        let conn = store.connection();
+        conn.execute(
+            "UPDATE organization SET default_late_interest_pct = '11.5'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE invoices SET late_interest_pct = '11.5' WHERE id = ?1",
+            [&draft],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE invoices SET status = 'issued', issued_at = created_at WHERE id = ?1",
+            [&silent],
+        )
+        .unwrap();
+        drop(store);
+
+        let store = LedgerStore::open(&path).unwrap();
+        let org = store.organization().unwrap();
+        assert_eq!(org.default_late_interest_pct.as_deref(), Some("11.5"));
+        assert_eq!(store.get_invoice(&silent).unwrap().late_interest(), None);
+        assert_eq!(
+            store.get_invoice(&draft).unwrap().late_interest(),
+            Some(LateInterest::Rate("11.5"))
+        );
+    }
 }

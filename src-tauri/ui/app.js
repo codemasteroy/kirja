@@ -5853,6 +5853,7 @@ function openInvoiceEditor(existingInvoice = null) {
     setDateInputIso($("inv-delivery-date"), existingInvoice.delivery_date);
     invDeliveryFollowsIssue = false;
     $("inv-terms").value = existingInvoice.payment_terms_days;
+    $("inv-interest").value = (existingInvoice.late_interest_pct || "").replace(".", ",");
     setDateInputIso($("inv-due-date"), existingInvoice.due_date);
     $("inv-ref-format").value = existingInvoice.reference_format || "finnish";
     if ($("inv-language")) $("inv-language").value = existingInvoice.language || "fi";
@@ -5896,6 +5897,7 @@ function openInvoiceEditor(existingInvoice = null) {
     setDateInputIso($("inv-delivery-date"), issueIso);
     invDeliveryFollowsIssue = true;
     $("inv-terms").value = terms;
+    $("inv-interest").value = (org?.default_late_interest_pct || "").replace(".", ",");
     setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
     $("inv-ref-format").value = "finnish";
     if ($("inv-language")) $("inv-language").value = "fi";
@@ -5907,6 +5909,10 @@ function openInvoiceEditor(existingInvoice = null) {
     addInvoiceLineRow();
   }
 
+  // Nothing is paid on a credit note.
+  for (const id of ["inv-interest-label", "inv-interest-note"]) {
+    $(id).classList.toggle("hidden", editingInvoiceKind === "credit_note");
+  }
   $("inv-buyer-name").focus();
   card.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -6271,7 +6277,7 @@ function openBillingDialog() {
   $("bill-email").value = org.email || "";
   $("bill-phone").value = org.phone || "";
   $("bill-terms").value = org.default_payment_terms_days ?? 14;
-  $("bill-interest").value = org.default_late_interest_pct || "11.5";
+  $("bill-interest").value = org.default_late_interest_pct || "";
   if ($("bill-einvoice-addr")) $("bill-einvoice-addr").value = org.einvoice_address || "";
   if ($("bill-einvoice-op")) $("bill-einvoice-op").value = org.einvoice_operator || "";
   $("bill-footer").value = org.invoice_footer || "";
@@ -6521,7 +6527,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         due_date: dueIso,
         delivery_date: deliveryIso,
         payment_terms_days: Number($("inv-terms").value) || 0,
-        late_interest_pct: snapshot.organization.default_late_interest_pct || null,
+        late_interest_pct: $("inv-interest").value.trim() || null,
         our_reference: $("inv-our-ref").value.trim() || null,
         your_reference: $("inv-your-ref").value.trim() || null,
         reference_format: $("inv-ref-format").value || "finnish",

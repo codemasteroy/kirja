@@ -2750,7 +2750,7 @@ fn invoice_input_schema() -> Value {
             "due_date": { "type": "string", "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days)." },
             "delivery_date": { "type": "string", "description": "YYYY-MM-DD, when the goods were delivered or the service was completed (defaults to issue_date). Shown on the invoice." },
             "payment_terms_days": { "type": "integer" },
-            "late_interest_pct": { "type": "string" },
+            "late_interest_pct": { "type": "string", "description": "Late payment interest in percent, 0-100 (e.g. \"10.5\"). \"0\": the invoice says 0 %, so none is charged. \"statutory\": the invoice says that the interest follows the Finnish Interest Act; saved as null in a draft. Defaults to the organization's rate, or statutory if it has none. Consumers can't be charged more than the statutory rate, and their invoice should state the rate in force." },
             "our_reference": { "type": "string" },
             "your_reference": { "type": "string" },
             "reference_format": { "type": "string", "enum": ["finnish", "rf"], "description": "Default: finnish (v4 virtual barcode); rf uses ISO 11649 (v5)." },
@@ -3907,11 +3907,18 @@ mod tests {
                 "buyer_name": "MCP Asiakas Oy",
                 "issue_date": "2026-01-05",
                 "delivery_date": "2025-12-15",
+                "late_interest_pct": "10,5",
                 "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
             }),
         );
         let earlier = &earlier["structuredContent"];
         assert_eq!(earlier["invoice"]["delivery_date"], "2025-12-15");
+        // The rate is the organization's unless the call has one.
+        assert_eq!(
+            created["structuredContent"]["invoice"]["late_interest_pct"],
+            Value::Null
+        );
+        assert_eq!(earlier["invoice"]["late_interest_pct"], "10.5");
         assert!(earlier["note"].as_str().unwrap().contains("2025-12-15"));
         let inv_id = created["structuredContent"]["invoice"]["id"]
             .as_str()

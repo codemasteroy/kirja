@@ -148,6 +148,9 @@ pub enum DomainError {
     #[error("ALV-tunnus '{vat_id}' ei ole oikeaa muotoa. Oikea muoto: {expected}.")]
     InvalidVatId { vat_id: String, expected: String },
 
+    #[error("Viivästyskorko '{0}' ei kelpaa. Kirjoita korko prosentteina väliltä 0–100, esim. 10 tai 10,5. Jos jätät sen tyhjäksi, laskussa lukee, että viivästyskorko on korkolain mukainen.")]
+    InvalidLateInterest(String),
+
     #[error("invoice validation failed: {0}")]
     InvalidInvoice(String),
 }

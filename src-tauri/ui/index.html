@@ -982,11 +982,18 @@
                 Viitteenne
                 <input type="text" id="inv-your-ref" placeholder="Valinnainen" />
               </label>
+              <label id="inv-interest-label" style="width: 160px;">
+                Viivästyskorko (%)
+                <input type="text" id="inv-interest" placeholder="Korkolain mukainen" autocomplete="off" aria-describedby="inv-interest-note" />
+              </label>
               <label class="grow">
                 Lisätiedot laskulle
                 <input type="text" id="inv-notes" placeholder="esim. Kiitos tilauksesta!" />
               </label>
             </div>
+            <p id="inv-interest-note" class="muted" style="margin: -4px 0 8px; font-size: 12.5px;">
+              Viivästyskorko: tyhjä = korkolain mukainen, 0 = korkoa ei peritä. Kuluttajan laskuun kirjoita voimassa oleva korko, enintään korkolain mukainen.
+            </p>
 
             <table class="entry-table" style="margin-top: 8px;">
               <thead>
@@ -1342,9 +1349,12 @@
         </label>
         <label>
           Viivästyskorko (%)
-          <input type="text" id="bill-interest" placeholder="11.5" />
+          <input type="text" id="bill-interest" placeholder="Korkolain mukainen" autocomplete="off" />
         </label>
       </div>
+      <p class="muted" style="margin: -4px 0 8px; font-size: 12.5px;">
+        Oletus uusille laskuille. Jos jätät viivästyskoron tyhjäksi, laskussa lukee, että se on korkolain mukainen. 0 = korkoa ei peritä. Kuluttajalta voi periä enintään korkolain mukaisen koron. Se voi muuttua puolivuosittain, joten tarkista korko Suomen Pankin sivuilta.
+      </p>
       <div class="modal-grid-2">
         <label>
           Verkkolaskuosoite (OVT / IBAN, Finvoicea varten)

@@ -15,11 +15,11 @@ use std::fmt::{self, Write as _};
 
 use kirja_core::{
     derive_fi_vat_id, find_country, normalize_finnish_iban, Contact, Invoice, InvoiceKind,
-    InvoiceLine, Organization, ReferenceFormat,
+    InvoiceLine, LateInterest, Organization, ReferenceFormat,
 };
 use rust_decimal::Decimal;
 
-use crate::typst_engine::reverse_charge_text;
+use crate::typst_engine::{reverse_charge_text, statutory_interest_text};
 use crate::ReportError;
 
 /// Not allowed in XML 1.0, or a control character that has no place in an invoice.
@@ -818,18 +818,23 @@ pub fn generate_finvoice_xml(
         xml,
         "      <InvoiceDueDate Format=\"CCYYMMDD\">{due_ymd}</InvoiceDueDate>"
     );
-    if let Some(late) = clean(invoice.late_interest_pct.as_deref()) {
-        let late = late.trim_end_matches('%').trim_end().replace('.', ",");
+    if let Some(late) = invoice.late_interest() {
+        let (text, percent) = match late {
+            LateInterest::Statutory => (statutory_interest_text(invoice.language).into(), None),
+            LateInterest::Rate(rate) => (
+                format!("Viivästyskorko {} %", rate.replace('.', ",")),
+                // An earlier version accepted any text, so only a number is also written as one.
+                rate.replace(',', ".").parse::<Decimal>().ok(),
+            ),
+        };
         let _ = writeln!(xml, "      <PaymentOverDueFineDetails>");
-        for row in rows(&format!("Viivästyskorko {late} %"), 70).iter().take(3) {
+        for row in rows(&text, 70).iter().take(3) {
             let _ = writeln!(
                 xml,
                 "        <PaymentOverDueFineFreeText>{}</PaymentOverDueFineFreeText>",
                 xml_esc(row)
             );
         }
-        // The field is free text, so only a number is also written as one.
-        let percent = late.replace(',', ".").parse::<Decimal>().ok();
         if let Some(percent) = percent
             .filter(|p| !p.is_sign_negative() && *p < Decimal::from(1000))
             .and_then(|p| fmt_limited(p, 0, 3, 7))

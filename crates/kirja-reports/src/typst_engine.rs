@@ -732,6 +732,7 @@ struct InvoiceLabels {
     our_reference: &'static str,
     your_reference: &'static str,
     late_interest: &'static str,
+    statutory_interest: &'static str,
     billing_address: &'static str,
     col_description: &'static str,
     col_qty: &'static str,
@@ -790,6 +791,7 @@ impl InvoiceLabels {
                 our_reference: "Viitteemme:",
                 your_reference: "Viitteenne:",
                 late_interest: "Viivästyskorko:",
+                statutory_interest: "korkolain mukainen",
                 billing_address: "LASKUTUSOSOITE",
                 col_description: "Kuvaus",
                 col_qty: "Määrä",
@@ -843,6 +845,7 @@ impl InvoiceLabels {
                 our_reference: "Our reference:",
                 your_reference: "Your reference:",
                 late_interest: "Late payment interest:",
+                statutory_interest: "under the Finnish Interest Act",
                 billing_address: "BILLING ADDRESS",
                 col_description: "Description",
                 col_qty: "Qty",
@@ -896,6 +899,7 @@ impl InvoiceLabels {
                 our_reference: "Vår referens:",
                 your_reference: "Er referens:",
                 late_interest: "Dröjsmålsränta:",
+                statutory_interest: "enligt räntelagen",
                 billing_address: "FAKTURERINGSADRESS",
                 col_description: "Beskrivning",
                 col_qty: "Antal",
@@ -927,6 +931,15 @@ impl InvoiceLabels {
                 slip_disclaimer: "Betalningen förmedlas till mottagaren enligt de allmänna villkoren för betalningsförmedling och endast på basis av det kontonummer som betalaren uppgett.",
             },
         }
+    }
+}
+
+/// Late payment interest of an invoice without a rate, as one text for a Finvoice file.
+pub(crate) fn statutory_interest_text(language: kirja_core::InvoiceLanguage) -> &'static str {
+    match language {
+        kirja_core::InvoiceLanguage::Fi => "Korkolain mukainen viivästyskorko",
+        kirja_core::InvoiceLanguage::En => "Late payment interest under the Finnish Interest Act",
+        kirja_core::InvoiceLanguage::Sv => "Dröjsmålsränta enligt räntelagen",
     }
 }
 
@@ -1163,24 +1176,17 @@ pub fn build_invoice_typst_source(
     if let Some(ref your_ref) = invoice.your_reference {
         let _ = writeln!(doc, "      [*{}*], [{}],", l.your_reference, esc(your_ref));
     }
-    if let Some(ref rate) = invoice.late_interest_pct {
-        if !is_credit {
-            let formatted_rate = match lang {
-                InvoiceLanguage::En => rate.replace(',', "."),
-                InvoiceLanguage::Fi | InvoiceLanguage::Sv => rate.replace('.', ","),
-            };
-            let pct_suffix = match lang {
-                InvoiceLanguage::En => "%",
-                InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
-            };
-            let _ = writeln!(
-                doc,
-                "      [*{}*], [{}{}],",
-                l.late_interest,
-                esc(&formatted_rate),
-                pct_suffix
-            );
-        }
+    if let Some(late) = invoice.late_interest().filter(|_| !is_credit) {
+        let text = match (late, lang) {
+            (kirja_core::LateInterest::Statutory, _) => l.statutory_interest.to_string(),
+            (kirja_core::LateInterest::Rate(rate), InvoiceLanguage::En) => {
+                format!("{}%", rate.replace(',', "."))
+            }
+            (kirja_core::LateInterest::Rate(rate), InvoiceLanguage::Fi | InvoiceLanguage::Sv) => {
+                format!("{} %", rate.replace('.', ","))
+            }
+        };
+        let _ = writeln!(doc, "      [*{}*], [{}],", l.late_interest, esc(&text));
     }
 
     let _ = writeln!(

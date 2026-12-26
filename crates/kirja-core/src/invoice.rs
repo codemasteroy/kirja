@@ -482,6 +482,40 @@ const EU_VAT_FORMATS: &[(&str, &[&str])] = &[
     ("XI", &["999999999", "999999999999", "GD999", "HA999"]),
 ];
 
+/// Stored in `late_interest_pct` of a finalized invoice that says that the late payment interest
+/// follows the Interest Act (*korkolaki 633/1982*). Accepted as input, too.
+pub const STATUTORY_LATE_INTEREST: &str = "statutory";
+
+/// Parse a late payment interest typed by the user, e.g. `10`, `10,5` or `10.5 %`.
+///
+/// `None` means the statutory interest: nothing was typed, or [`STATUTORY_LATE_INTEREST`]. Zero is
+/// a rate like any other: the invoice says 0 %, so no interest is charged.
+pub fn parse_late_interest(raw: &str) -> Result<Option<Decimal>, DomainError> {
+    let text = raw.trim();
+    if text.is_empty() || text == STATUTORY_LATE_INTEREST {
+        return Ok(None);
+    }
+    let number = text.strip_suffix('%').unwrap_or(text).trim_end();
+    let (whole, decimals) = number.split_once([',', '.']).unwrap_or((number, "0"));
+    let digits =
+        |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    Some(())
+        .filter(|()| digits(whole, 3) && digits(decimals, 2))
+        .and_then(|()| number.replace(',', ".").parse::<Decimal>().ok())
+        .filter(|rate| *rate <= Decimal::ONE_HUNDRED)
+        .map(Some)
+        .ok_or_else(|| DomainError::InvalidLateInterest(text.chars().take(40).collect()))
+}
+
+/// What an invoice says about late payment interest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateInterest<'a> {
+    /// The interest follows the Interest Act.
+    Statutory,
+    /// A percentage as it was stored, without the percent sign.
+    Rate(&'a str),
+}
+
 /// Normalize a VAT number (*ALV-tunnus*) to capital letters without separators, and check its
 /// format. The Greek ISO code `GR` becomes the VAT prefix `EL`.
 ///
@@ -1250,6 +1284,7 @@ pub struct InvoiceInput {
     pub due_date: NaiveDate,
     pub delivery_date: Option<NaiveDate>,
     pub payment_terms_days: i64,
+    /// Percentage, or `None` for the statutory interest. See [`parse_late_interest`].
     pub late_interest_pct: Option<String>,
     pub our_reference: Option<String>,
     pub your_reference: Option<String>,
@@ -1504,6 +1539,7 @@ pub struct Invoice {
     pub due_date: NaiveDate,
     pub delivery_date: Option<NaiveDate>,
     pub payment_terms_days: i64,
+    /// As stored. Use [`Invoice::late_interest`] for what the invoice says.
     pub late_interest_pct: Option<String>,
     pub our_reference: Option<String>,
     pub your_reference: Option<String>,
@@ -1852,6 +1888,23 @@ impl Invoice {
                 }
             })
             .collect()
+    }
+
+    /// What the invoice says about late payment interest.
+    ///
+    /// An empty rate in a draft means the statutory interest, and finalizing writes that down as
+    /// [`STATUTORY_LATE_INTEREST`]. A finalized invoice without a rate is from a version before
+    /// 0.17, which printed nothing, so nothing is said about it now either.
+    pub fn late_interest(&self) -> Option<LateInterest<'_>> {
+        let stored = self.late_interest_pct.as_deref().unwrap_or("").trim();
+        let statutory = stored == STATUTORY_LATE_INTEREST
+            || (stored.is_empty() && self.status == InvoiceStatus::Draft);
+        if statutory {
+            (self.kind == InvoiceKind::Invoice).then_some(LateInterest::Statutory)
+        } else {
+            let rate = stored.trim_end_matches('%').trim_end();
+            (!rate.is_empty()).then_some(LateInterest::Rate(rate))
+        }
     }
 
     /// Build a draft [`InvoiceInput`] for a credit note (*hyvityslasku*) of all that is left to
@@ -3160,5 +3213,49 @@ mod tests {
         assert!(all
             .iter()
             .all(|p| EU_VAT_FORMATS.iter().any(|(q, _)| p == q)));
+    }
+
+    #[test]
+    fn late_interest_is_a_percentage_or_statutory() {
+        for raw in ["", "  ", "statutory"] {
+            assert_eq!(parse_late_interest(raw).unwrap(), None, "{raw:?}");
+        }
+        for (raw, rate) in [
+            ("0", "0"),
+            (" 10 ", "10"),
+            ("11,5", "11.5"),
+            ("11.50 %", "11.50"),
+            ("100%", "100"),
+        ] {
+            let parsed = parse_late_interest(raw).unwrap().unwrap();
+            assert_eq!(parsed.to_string(), rate, "{raw:?}");
+        }
+        for raw in [
+            "abc",
+            "-1",
+            "+1",
+            "100,01",
+            "1000",
+            "1e1",
+            "1_0",
+            "1.234",
+            "1,2,3",
+            ",5",
+            "5,",
+            "%",
+            "10 %%",
+            "korkolain mukainen",
+        ] {
+            assert!(
+                matches!(
+                    parse_late_interest(raw),
+                    Err(DomainError::InvalidLateInterest(_))
+                ),
+                "{raw:?}"
+            );
+        }
+        // The message doesn't repeat a whole pasted text.
+        let long = parse_late_interest(&"ä".repeat(5000)).unwrap_err();
+        assert!(long.to_string().len() < 400);
     }
 }
