@@ -134,10 +134,19 @@ fn is_payment_reference(raw: &Option<String>) -> bool {
         .is_some_and(|r| validate_finnish_reference(r) || validate_rf_reference(r))
 }
 
+/// Leading zeros never tell two references apart, but invoice matching keeps them in short ones.
 fn reference_keys(raw: &Option<String>) -> Vec<String> {
-    raw.as_deref()
+    let mut keys = raw
+        .as_deref()
         .map(canonical_reference_keys)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for key in &mut keys {
+        let digits = key.trim_start_matches('0');
+        if !digits.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
+            *key = digits.to_string();
+        }
+    }
+    keys
 }
 
 /// Pair `rows` with `booked` transactions on the same bank account, date and amount, each voucher
@@ -379,6 +388,12 @@ mod tests {
         for reference in [Some("2602051234ABCD"), None] {
             assert_eq!(pairs(&[row("5", reference, "Asiakas")], &b).len(), 1);
         }
+        // Leading zeros don't matter, not in a short reference either.
+        let short = [booked("a", "5", Some("0013"), "Asiakas")];
+        for same in ["000013", "0013", "00 0013"] {
+            assert_eq!(pairs(&[row("5", Some(same), "Muu")], &short).len(), 1);
+        }
+        assert_eq!(pairs(&[row("5", Some("0026"), "Asiakas")], &short), []);
         // Each row gets a voucher it can be paired with
         let b = [b[0].clone(), booked("b", "5", None, "Muu")];
         let rows = [row("5", None, "x"), row("5", Some("20240015"), "y")];

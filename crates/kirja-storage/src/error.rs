@@ -61,7 +61,7 @@ pub enum StorageError {
     )]
     ImportedDraftYear(String),
 
-    #[error("draft source '{0}' is reserved for the importer")]
+    #[error("draft source '{0}' is reserved for kirja itself")]
     ReservedDraftSource(String),
 
     #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
@@ -127,6 +127,12 @@ pub enum StorageError {
 
     #[error("{0}")]
     OpeningDifferenceBlocked(String),
+
+    #[error("Luonnos ei vastaa tilinavauksen nykyistä erotusta. Tee luonnos uudelleen Tarkistus-näkymässä (F7). Jos haluat kirjata muuta kuin erotuksen, tee siitä oma tosite.")]
+    OpeningDifferenceChanged,
+
+    #[error("Tilinavauksessa ei ole enää erotusta, jonka tämä luonnos kirjaisi. Poista luonnos.")]
+    OpeningDifferenceGone,
 
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {

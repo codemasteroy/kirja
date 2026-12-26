@@ -176,7 +176,9 @@ function installFakeTauri({ snapshot, opts }) {
       return [...debits, line(event.source_account, "credit", amount)];
     },
     // Like the backend: nothing is booked before there is a choice about `opts.duplicates`.
-    import_camt_file: ({ commit, duplicateChoice }) => ({
+    import_camt_file: ({ commit, duplicateChoice, expectedPlan }) => {
+      if (commit && duplicateChoice && expectedPlan !== "plan-1") throw "fake backend: no plan";
+      return {
       statement: { entries: [{}, {}] },
       possible_duplicates: duplicateChoice ? [] : clone(opts.duplicates ?? []),
       duplicates_skipped: duplicateChoice?.action === "skip" ? opts.duplicates.length : 0,
@@ -186,10 +188,12 @@ function installFakeTauri({ snapshot, opts }) {
       payroll_matches: [],
       skipped_entries: [],
       plan_sha256: "plan-1",
-    }),
+      };
+    },
     commit_csv_events: ({ req }) => {
       const found = opts.duplicates ?? [];
       const choice = req.duplicate_choice;
+      if (choice && state.failDuplicateChoice) throw state.failDuplicateChoice;
       const asks = found.length > 0 && !choice;
       const skipped = choice?.action === "skip" ? found.length : 0;
       return {
@@ -335,10 +339,10 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(rev);
     },
     // `state.refuseDrafts` maps a draft id to the error its approval gives.
-    commit_all_staged_vouchers: ({ stagedVoucherIds }) => {
+    commit_all_staged_vouchers: ({ drafts }) => {
       const result = { committed: [], refused: [] };
       state.snapshot.staged_vouchers = state.snapshot.staged_vouchers.filter(({ draft }) => {
-        if (!stagedVoucherIds.includes(draft.id)) return true;
+        if (!drafts.some((d) => d.id === draft.id && d.updated_at === draft.updated_at)) return true;
         const error = state.refuseDrafts?.[draft.id];
         const { entry_date, description } = draft;
         if (error) result.refused.push({ entry_date, description, error });

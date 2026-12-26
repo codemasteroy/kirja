@@ -3305,10 +3305,17 @@ fn commit_statement(
 /// Not an integrity error: the books of both years are sound, but the later one opened with other
 /// balances than the earlier one now ends with.
 fn print_opening_difference(d: &OpeningDifference) {
-    println!(
-        "NOTE: the opening balances of '{}' differ from the closing balances of '{}':",
-        d.to_fiscal_year_name, d.from_fiscal_year_name
-    );
+    if d.from_fiscal_year_id.is_some() {
+        println!(
+            "NOTE: the opening balances of '{}' differ from the closing balances of '{}':",
+            d.to_fiscal_year_name, d.from_fiscal_year_name
+        );
+    } else {
+        println!(
+            "NOTE: the opening balances of '{}' may differ from the closing balances of '{}':",
+            d.to_fiscal_year_name, d.from_fiscal_year_name
+        );
+    }
     for r in &d.rows {
         println!(
             "  {} {}: closing {} € / opened {} € / difference {} €",
@@ -3331,10 +3338,14 @@ fn print_opening_difference(d: &OpeningDifference) {
 /// Tell the user if a year they booked in has been carried forward and no longer matches.
 fn warn_if_carried_forward(store: &LedgerStore, booked: &[Voucher]) {
     for d in store.opening_differences().unwrap_or_default() {
-        if booked
-            .iter()
-            .any(|v| v.fiscal_year_id == d.from_fiscal_year_id)
-        {
+        let Some(from) = &d.from_fiscal_year_id else {
+            eprintln!(
+                "Note: the opening balances of '{}' may no longer match '{}'. Run `kirja check` to see why.",
+                d.to_fiscal_year_name, d.from_fiscal_year_name
+            );
+            continue;
+        };
+        if booked.iter().any(|v| v.fiscal_year_id == *from) {
             eprintln!(
                 "Note: the balances of '{}' were already carried forward to '{}', which no longer matches. Run `kirja check` to see the difference.",
                 d.from_fiscal_year_name, d.to_fiscal_year_name

@@ -31,7 +31,7 @@ use crate::migrations::{
     INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::opening::{
-    opening_description, ClosingBalances, DIFFERENCE_DESCRIPTION, OPENING_DESCRIPTION,
+    opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
     RESULT_LINE_DESCRIPTION,
 };
 use crate::StorageError;
@@ -1770,7 +1770,8 @@ impl LedgerStore {
     /// because another process booked it, nothing is written.
     ///
     /// Transactions that look already booked are never booked without `choice`: without one, or if
-    /// they are no longer the ones the user saw, nothing is written and they are returned. They are
+    /// they are no longer the ones the user saw, nothing is written and they are returned, even if
+    /// there are none any more: the user left out rows that would now be booked. They are
     /// looked for inside the transaction, so another import can't add one in between.
     pub fn commit_statement_vouchers(
         &mut self,
@@ -1790,8 +1791,11 @@ impl LedgerStore {
         for d in &mut duplicates {
             d.index = row_items[d.index];
         }
-        let is_approved = choice.is_some_and(|c| c.seen.as_ref().is_none_or(|s| *s == duplicates));
-        if !duplicates.is_empty() && !is_approved {
+        let is_approved = match choice {
+            None => duplicates.is_empty(),
+            Some(c) => c.seen.as_ref().is_none_or(|s| *s == duplicates),
+        };
+        if !is_approved {
             return Ok(StatementOutcome::PossibleDuplicates(duplicates));
         }
 
@@ -2514,7 +2518,9 @@ impl LedgerStore {
                 return Err(StorageError::CaptureDraftWithoutLines(draft.id.clone()));
             }
         }
-        self.validate_voucher_draft_internal(&draft.to_voucher_draft())
+        let validated = self.validate_voucher_draft_internal(&draft.to_voucher_draft())?;
+        self.check_difference_draft(draft)?;
+        Ok(validated)
     }
 
     /// Update an existing pending staging voucher draft (metadata and posting lines).
@@ -2539,9 +2545,11 @@ impl LedgerStore {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
         let mut normalized = normalize_staged_input(self, input)?;
-        if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE) {
+        if existing.source.as_deref().is_some_and(is_reserved_source) {
             // A repeated import is looked for in the year the draft was imported into.
-            if normalized.fiscal_year_id != existing.fiscal_year_id {
+            if existing.source.as_deref() == Some(TAPPIO_DRAFT_SOURCE)
+                && normalized.fiscal_year_id != existing.fiscal_year_id
+            {
                 return Err(StorageError::ImportedDraftYear(id.to_string()));
             }
             normalized.source = existing.source;
@@ -2621,17 +2629,23 @@ impl LedgerStore {
 
     /// Delete a pending staging voucher draft along with its staged lines and staged receipts.
     pub fn delete_staged_voucher(&mut self, id: &str) -> Result<(), StorageError> {
-        let existing = self.get_staged_voucher(id)?;
-        if existing.status == StagedVoucherStatus::Committed {
-            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
-        }
-        let deleted = self.conn.execute(
+        self.delete_staged_voucher_if_unchanged(id, None)
+    }
+
+    /// Like [`Self::delete_staged_voucher`], but refused if the draft's `updated_at` is no longer
+    /// `seen_version`.
+    pub fn delete_staged_voucher_if_unchanged(
+        &mut self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        self.check_draft_version(id, seen_version)?;
+        tx.execute(
             "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
             [id],
         )?;
-        if deleted == 0 {
-            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
-        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -3088,12 +3102,39 @@ impl LedgerStore {
     /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
     /// into an immutable committed voucher (*tosite*) in the statutory ledger.
     pub fn commit_staged_voucher(&mut self, id: &str) -> Result<Voucher, StorageError> {
+        self.commit_staged_voucher_if_unchanged(id, None)
+    }
+
+    /// Like [`Self::commit_staged_voucher`], but refused if the draft's `updated_at` is no longer
+    /// `seen_version`, so that a draft someone else changed is not booked unseen.
+    pub fn commit_staged_voucher_if_unchanged(
+        &mut self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<Voucher, StorageError> {
         // Take the write lock before reading: a draft corrected by another process between the
         // read and the lock would otherwise be booked, permanently, as it was before.
         let tx = begin_immediate(&self.conn)?;
+        self.check_draft_version(id, seen_version)?;
         let voucher = self.commit_staged_voucher_in_tx(&tx, id)?;
         tx.commit()?;
         Ok(voucher)
+    }
+
+    /// Call this inside the write transaction.
+    fn check_draft_version(
+        &self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
+        let draft = self.get_staged_voucher(id)?;
+        if draft.status == StagedVoucherStatus::Committed {
+            return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
+        }
+        if seen_version.is_some_and(|seen| seen != draft.updated_at) {
+            return Err(StorageError::StagedVoucherChanged(id.to_string()));
+        }
+        Ok(())
     }
 
     /// Commit every pending draft of a fiscal year in one transaction: if one is refused, none is
@@ -4750,6 +4791,7 @@ impl LedgerStore {
             .collect();
         // The credits behind an opening balance are already in the earlier year, so the opening
         // voucher, later changes carried to it and any full reversal of them are left out.
+        let corrections = self.difference_vouchers()?;
         let mut carried_forward: HashMap<String, Voucher> = HashMap::new();
         for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
             let mut in_year = self.list_vouchers(&fy.id, None, None)?;
@@ -4761,8 +4803,7 @@ impl LedgerStore {
                     .as_ref()
                     .and_then(|id| carried_forward.get(id))
                     .is_some_and(|original| {
-                        is_full_reversal(&v, original)
-                            || v.description.starts_with(DIFFERENCE_DESCRIPTION)
+                        is_full_reversal(&v, original) || corrections.contains(&v.id)
                     });
                 if adjusts_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
                     carried_forward.insert(v.id.clone(), v);
@@ -5693,11 +5734,14 @@ fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Sources that kirja recognizes its own drafts by, so nobody can set or remove them.
+fn is_reserved_source(source: &str) -> bool {
+    [TAPPIO_DRAFT_SOURCE, DIFFERENCE_SOURCE].contains(&source)
+}
+
 fn ensure_source_not_reserved(source: Option<&str>) -> Result<(), StorageError> {
     match source {
-        Some(TAPPIO_DRAFT_SOURCE) => Err(StorageError::ReservedDraftSource(
-            TAPPIO_DRAFT_SOURCE.into(),
-        )),
+        Some(s) if is_reserved_source(s) => Err(StorageError::ReservedDraftSource(s.into())),
         _ => Ok(()),
     }
 }
@@ -5995,7 +6039,8 @@ pub enum StatementOutcome {
         /// Transactions left out, because they may already have been booked.
         skipped: Vec<PossibleDuplicate>,
     },
-    /// Nothing was booked: the user must first decide what to do with these.
+    /// Nothing was booked: the user must first decide what to do with these. Empty if the ones the
+    /// user made a choice about no longer look booked.
     PossibleDuplicates(Vec<PossibleDuplicate>),
 }
 

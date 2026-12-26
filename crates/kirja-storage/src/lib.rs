@@ -394,6 +394,35 @@ mod tests {
     }
 
     #[test]
+    fn rows_the_user_left_out_are_not_booked_when_they_no_longer_look_booked() {
+        use DuplicateAction::{Book, Skip};
+        let (mut store, fy) = test_ledger();
+        let old = || payment(&fy, "2026-01-10", "-20.00", "Kahvi");
+        let both = || vec![old(), payment(&fy, "2026-01-20", "-5.00", "Uusi")];
+        booked(store.commit_statement_vouchers(vec![old()], None).unwrap());
+        let seen = asked(store.commit_statement_vouchers(both(), None).unwrap());
+        assert_eq!(seen.len(), 1);
+        store
+            .reverse_voucher(
+                &seen[0].voucher_id,
+                "2026-01-10".parse().unwrap(),
+                None,
+                None,
+            )
+            .unwrap();
+        for action in [Skip, Book] {
+            let choice = choose(action, Some(&seen));
+            let outcome = store
+                .commit_statement_vouchers(both(), choice.as_ref())
+                .unwrap();
+            assert_eq!(asked(outcome), []);
+        }
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
+        let outcome = store.commit_statement_vouchers(both(), None).unwrap();
+        assert_eq!(booked(outcome).0.len(), 2);
+    }
+
+    #[test]
     fn a_duplicate_booked_by_another_program_after_the_question_is_found() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.kirja");

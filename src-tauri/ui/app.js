@@ -1441,6 +1441,7 @@ async function submitVoucher(e) {
   try {
     const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
     const receiptPaths = pendingReceiptPaths.slice();
+    const ledgerPath = snapshot.file_path;
     let committed;
     if (editingDraftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
@@ -1462,7 +1463,11 @@ async function submitVoucher(e) {
       });
       // If the approval fails, the form is still open and can be saved again.
       editingDraftVersion = saved.updated_at;
-      committed = await invoke("commit_staged_voucher", { stagedVoucherId: editingDraftId });
+      committed = await invoke("commit_staged_voucher", {
+        ledgerPath,
+        stagedVoucherId: editingDraftId,
+        draftVersion: saved.updated_at,
+      });
     } else {
       const draft = {
         fiscal_year_id: fy.id,
@@ -2348,13 +2353,19 @@ function renderDrafts() {
 
     card.querySelector(".btn-commit-draft").addEventListener("click", async () => {
       try {
-        const committed = await invoke("commit_staged_voucher", { stagedVoucherId: d.id });
+        const committed = await invoke("commit_staged_voucher", {
+          ledgerPath: snapshot.file_path,
+          stagedVoucherId: d.id,
+          draftVersion: d.updated_at,
+        });
         showToast(
           `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.`
         );
         applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
       } catch (err) {
         showToast(String(err), true);
+        // Someone else may have changed the draft: show it as it is now.
+        refreshSnapshotIfChanged();
       }
     });
 
@@ -2387,7 +2398,11 @@ function renderDrafts() {
         message: deleteDraftQuestion(d, receipts.length),
         confirmLabel: "Poista",
         run: (ledgerPath) =>
-          invoke("delete_staged_voucher", { ledgerPath, stagedVoucherId: d.id }),
+          invoke("delete_staged_voucher", {
+            ledgerPath,
+            stagedVoucherId: d.id,
+            draftVersion: d.updated_at,
+          }),
         done: "Luonnos poistettu",
         afterRun: () => {
           if (editingDraftId === d.id) cancelDraftEdit();
@@ -2579,13 +2594,13 @@ $("btn-import-captures").addEventListener("click", async () => {
 });
 $("btn-commit-all-drafts").addEventListener("click", async () => {
   if (!snapshot) return;
-  const readyIds = ((snapshot && snapshot.staged_vouchers) || [])
+  const drafts = (snapshot.staged_vouchers || [])
     .filter((it) => !it.validation_error)
-    .map((it) => it.draft.id);
-  if (!readyIds.length) return;
+    .map(({ draft }) => ({ id: draft.id, updated_at: draft.updated_at }));
+  if (!drafts.length) return;
   let result;
   try {
-    result = await invoke("commit_all_staged_vouchers", { stagedVoucherIds: readyIds });
+    result = await invoke("commit_all_staged_vouchers", { ledgerPath: snapshot.file_path, drafts });
   } catch (err) {
     showToast(String(err), true);
     return;
@@ -4555,7 +4570,8 @@ let statementBooking = false;
 
 // Books a bank statement with `commit`, which gets the user's choice about transactions that may
 // already be booked. The backend books nothing before it has the choice, and asks again if the
-// ledger has changed since. Returns null if nothing was booked.
+// ledger has changed since. `commit` also gets the response the choice is about. Returns null if
+// nothing was booked.
 async function bookStatement(total, commit) {
   if (statementBooking) return null;
   statementBooking = true;
@@ -4566,7 +4582,7 @@ async function bookStatement(total, commit) {
       const seen = res.possible_duplicates;
       const action = await askAboutDuplicates(seen, total(res));
       if (!action) return null;
-      res = await commit({ ledger_path: ledgerPath, action, seen });
+      res = await commit({ ledger_path: ledgerPath, action, seen }, res);
     }
     return res;
   } finally {
@@ -4597,7 +4613,8 @@ async function runCamtImport(commit) {
       return showToast("Tiedosto tai tilit ovat muuttuneet esikatselun jälkeen. Esikatsele tiliote uudelleen.", true);
     }
     const expectedPlan = commit && camtPreview ? camtPreview.plan : null;
-    const run = (duplicateChoice) =>
+    // Without a preview, a choice about duplicates holds for the postings it was asked about.
+    const run = (duplicateChoice, asked) =>
       invoke("import_camt_file", {
         xmlPath,
         fiscalYearId: fy.id,
@@ -4605,7 +4622,7 @@ async function runCamtImport(commit) {
         defaultContra,
         rules: [],
         commit,
-        expectedPlan,
+        expectedPlan: expectedPlan ?? asked?.plan_sha256 ?? null,
         duplicateChoice,
       });
     const res = commit
@@ -5223,7 +5240,9 @@ function renderOpeningDifferences() {
   $("opening-banner-text").textContent = found
     .map(
       (d) =>
-        `Tilikauden '${d.from_fiscal_year_name}' saldot ovat muuttuneet sen jälkeen, kun ne siirrettiin tilikaudelle '${d.to_fiscal_year_name}'.`,
+        d.from_fiscal_year_id
+          ? `Tilikauden '${d.from_fiscal_year_name}' saldot ovat muuttuneet sen jälkeen, kun ne siirrettiin tilikaudelle '${d.to_fiscal_year_name}'.`
+          : `Tilikauden '${d.to_fiscal_year_name}' tilinavaus ei ehkä enää vastaa tilikautta '${d.from_fiscal_year_name}'.`,
     )
     .join(" ");
 
@@ -5238,8 +5257,7 @@ function renderOpeningDifferences() {
       ? `<p>${escapeHtml(d.obstacle)}</p>`
       : `<p class="muted">Erotuksesta tehdään luonnos, joka päivätään ${escapeHtml(formatDateFi(d.fix_date))}. Se kirjataan vasta, kun hyväksyt sen (F8).</p>
          <button type="button" class="btn btn-primary btn-draft-opening">${d.pending_draft_id ? "Päivitä ja avaa luonnos" : "Tee luonnos erotuksesta"}</button>`;
-    card.innerHTML = `
-      <h2>Tilinavauksen erotus: ${escapeHtml(d.from_fiscal_year_name)} → ${escapeHtml(d.to_fiscal_year_name)}</h2>
+    const table = `
       <p class="muted">Tilikauden ${escapeHtml(d.from_fiscal_year_name)} loppusaldot ovat muuttuneet tilinavauksen jälkeen.</p>
       <table class="data-table">
         <thead><tr><th>Tili</th><th class="num">Loppusaldo €</th><th class="num">Avattu saldo €</th><th class="num">Erotus €</th></tr></thead>
@@ -5249,7 +5267,10 @@ function renderOpeningDifferences() {
               `<tr><td>${escapeHtml(`${r.account_code} ${r.account_name}`.trim())}</td><td class="num">${money(r.closing)}</td><td class="num">${money(r.opened)}</td><td class="num">${money(r.difference)}</td></tr>`,
           )
           .join("")}</tbody>
-      </table>
+      </table>`;
+    card.innerHTML = `
+      <h2>Tilinavauksen erotus: ${escapeHtml(d.from_fiscal_year_name)} → ${escapeHtml(d.to_fiscal_year_name)}</h2>
+      ${d.from_fiscal_year_id ? table : ""}
       ${next}`;
     card.querySelector(".btn-draft-opening")?.addEventListener("click", () => draftOpeningDifference(d));
     box.appendChild(card);
@@ -5359,7 +5380,7 @@ $("btn-lock-fy").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const difference = snapshot.opening_differences.some((d) => d.to_fiscal_year_id === fy.id)
-    ? "\n\nHuom! Tilinavaus ei vastaa edellisen tilikauden loppusaldoja. Erotusta ei voi lukituksen jälkeen kirjata tälle tilikaudelle."
+    ? "\n\nHuom! Tilinavaus ei ehkä vastaa edellisen tilikauden loppusaldoja. Erotusta ei voi lukituksen jälkeen kirjata tälle tilikaudelle."
     : "";
   await confirmAndRun({
     title: "Lukitse tilikausi",

@@ -1355,6 +1355,7 @@ test.describe("deleting a draft", () => {
     expect(deletions.map((c) => c.args)).toEqual([{
       ledgerPath: snapshot.file_path,
       stagedVoucherId: snapshot.staged_vouchers[0].draft.id,
+      draftVersion: snapshot.staged_vouchers[0].draft.updated_at,
     }]);
   });
 
@@ -1753,6 +1754,36 @@ test.describe("payroll payments in a CSV statement", () => {
       expect((await app.calls("commit_csv_events")).every((c) => !c.args.req.duplicate_choice)).toBe(true);
     });
 
+    test("are not booked when the backend refuses the choice", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => (window.__kirjaTest.failDuplicateChoice = "Kirjanpito muuttui: <b>x</b>"));
+      await page.locator("#btn-csv-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toHaveText("Kirjanpito muuttui: <b>x</b>");
+      await expect(dialog(page)).toBeHidden();
+      // The rows stay, so that the user can try again.
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+    });
+
+    test("have a label that wraps", async ({ app }) => {
+      await preview(app);
+      await expect(app.page.locator(".csv-duplicate-pill")).toHaveCSS("white-space", "normal");
+    });
+
+    test("a CAMT choice without a preview holds for the statement it was asked about", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="camt"]').click();
+      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+      await page.locator("#btn-camt-commit").click();
+      await page.locator("#duplicates-skip").click();
+      await expect(page.locator("#toast")).toContainText("1 ohitettiin");
+      const plans = (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
+      expect(plans).toEqual([null, "plan-1"]);
+    });
+
     test("are listed in the CAMT preview and asked about", async ({ app }) => {
       const { page } = app;
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
@@ -2036,6 +2067,20 @@ test.describe("opening balances that no longer match", () => {
         await expect(page.locator("#toast")).toHaveText(message);
         await expect(page.locator("#toast")).not.toHaveClass(/error/);
       }
+    });
+  });
+
+  test.describe("from a year that can't be told", () => {
+    const obstacle = "Aiempia tilikausia on useita <b>x</b>";
+    const unknown = { ...difference, from_fiscal_year_id: null, rows: [], fix_date: null, obstacle };
+    test.use({ backend: { snapshot: { opening_differences: [unknown] } } });
+    test("tells so and offers no draft", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#opening-banner")).toContainText("ei ehkä enää vastaa");
+      await page.locator("#btn-opening-show").click();
+      const card = page.locator("#opening-differences .card");
+      await expect(card).toContainText(obstacle);
+      await expect(card.locator("table, .btn-draft-opening")).toHaveCount(0);
     });
   });
 

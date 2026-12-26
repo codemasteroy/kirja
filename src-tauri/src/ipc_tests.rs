@@ -251,6 +251,24 @@ fn top_level_keys(src: &str) -> Vec<String> {
     keys
 }
 
+/// Arguments for approving `draft` as it was when it was read.
+fn approval(h: &Harness, draft: &Value) -> Value {
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    json!({ "ledgerPath": ledger, "stagedVoucherId": draft["id"], "draftVersion": draft["updated_at"] })
+}
+
+/// Arguments for approving every draft there is now.
+fn ready_drafts(h: &Harness) -> Value {
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let drafts: Vec<Value> = snap["staged_vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| json!({ "id": i["draft"]["id"], "updated_at": i["draft"]["updated_at"] }))
+        .collect();
+    json!({ "ledgerPath": snap["file_path"], "drafts": drafts })
+}
+
 #[test]
 fn js_key_parser_handles_nested_and_shorthand_properties() {
     let keys = top_level_keys(
@@ -518,17 +536,22 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
         "save_staged_voucher",
         edit("Luonnos", &changed["updated_at"]),
     );
-    let committed = h.ok(
-        "commit_staged_voucher",
-        json!({ "stagedVoucherId": staged_id }),
-    );
+    // A draft is booked only as the user saw it.
+    let err = h.err("commit_staged_voucher", approval(&h, &changed));
+    assert!(err.contains("muutettu muualla"), "{err}");
+    let mut deletion = approval(&h, &changed);
+    let err = h.err("delete_staged_voucher", deletion.clone());
+    assert!(err.contains("eikä sitä poistettu"), "{err}");
+    let now = h.ok("get_ledger_snapshot", json!({}))["staged_vouchers"][0]["draft"].clone();
+    deletion["draftVersion"] = now["updated_at"].clone();
+    deletion["ledgerPath"] = json!("/muu/kopio.kirja");
+    let err = h.err("commit_staged_voucher", deletion);
+    assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+    let committed = h.ok("commit_staged_voucher", approval(&h, &now));
     assert_eq!(committed["voucher_number"], 2);
 
     // A committed draft cannot be committed or deleted again.
-    h.err(
-        "commit_staged_voucher",
-        json!({ "stagedVoucherId": staged_id }),
-    );
+    h.err("commit_staged_voucher", approval(&h, &now));
 
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     // Another ledger was opened after the user confirmed.
@@ -609,7 +632,8 @@ fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             ),
             (
                 "delete_staged_voucher",
-                json!({ "ledgerPath": ledger, "stagedVoucherId": staged["id"] }),
+                json!({ "ledgerPath": ledger, "stagedVoucherId": staged["id"],
+                        "draftVersion": staged["updated_at"] }),
             ),
             (
                 "delete_invoice_draft",
@@ -900,16 +924,10 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     assert_eq!(suggested[0]["amount"], Value::Null);
     assert_eq!(suggested[1]["side"], "credit");
     assert_eq!(suggested[1]["amount"], "32.60");
-    let res = h.ok(
-        "commit_all_staged_vouchers",
-        json!({ "stagedVoucherIds": null }),
-    );
+    let res = h.ok("commit_all_staged_vouchers", ready_drafts(&h));
     assert_eq!(res["committed"], json!([]));
     assert_eq!(res["refused"].as_array().unwrap().len(), 1);
-    h.err(
-        "commit_staged_voucher",
-        json!({ "stagedVoucherId": item["draft"]["id"] }),
-    );
+    h.err("commit_staged_voucher", approval(&h, &item["draft"]));
     assert_eq!(voucher_count(&h), 0);
 }
 
@@ -968,10 +986,7 @@ fn an_opening_difference_becomes_a_draft_and_is_gone_once_approved() {
         snap["opening_differences"][0]["pending_draft_id"],
         made["id"]
     );
-    h.ok(
-        "commit_staged_voucher",
-        json!({ "stagedVoucherId": made["id"] }),
-    );
+    h.ok("commit_staged_voucher", approval(&h, &made));
     let snap = h.ok("get_ledger_snapshot", json!({}));
     assert_eq!(snap["opening_differences"], json!([]));
 
@@ -1412,16 +1427,33 @@ fn csv_rows_that_look_booked_need_a_choice() {
     assert_eq!(res["duplicates_skipped"], 2);
     assert_eq!(voucher_count(&h), 3);
 
+    // The marked vouchers are reversed after the question: the rows left out are not booked.
+    let req = |events: &Value, choice: Value| {
+        json!({ "req": { "fiscal_year_id": fy,
+        "series_code": "MU", "bank_account": "1910", "events": events, "duplicate_choice": choice }})
+    };
+    let coffee = preview_csv(&h, &csv, "05.04.2026;-3,00;Kahvila;\n")["events"].clone();
+    assert_eq!(commit(&coffee, Value::Null)["vouchers_committed"], 1);
+    let asked = commit(&coffee, Value::Null)["possible_duplicates"].clone();
+    h.ok(
+        "reverse_voucher",
+        json!({ "ledgerPath": ledger, "voucherId": asked[0]["voucher_id"],
+                "reversalDate": "2026-04-05", "customDescription": null }),
+    );
+    let e = h.err("commit_csv_events", req(&coffee, choice("skip", &asked)));
+    assert!(e.contains("Yhtään tapahtumaa ei kirjattu"), "{e}");
+    let booked_so_far = voucher_count(&h);
+
     // February was not among the ones the user saw, so the old choice does not cover it.
     let res = commit(&preview["events"], choice("book", &seen));
     assert_eq!(res["possible_duplicates"].as_array().unwrap().len(), 3);
-    assert_eq!(voucher_count(&h), 3);
+    assert_eq!(voucher_count(&h), booked_so_far);
     let res = commit(
         &preview["events"],
         choice("book", &res["possible_duplicates"]),
     );
     assert_eq!(res["vouchers_committed"], 3);
-    assert_eq!(voucher_count(&h), 6);
+    assert_eq!(voucher_count(&h), booked_so_far + 3);
 }
 
 #[test]
@@ -1559,7 +1591,7 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     let plan = import(false)["plan_sha256"].clone();
     // The postings are no longer those of the preview
     let e = h.err("import_camt_file", args(true, json!("0".repeat(64))));
-    assert!(e.contains("esikatselun jälkeen"), "{e}");
+    assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
     assert_eq!(voucher_count(&h), 1);
     let res = h.ok("import_camt_file", args(true, plan.clone()));
     assert_eq!(
@@ -1580,12 +1612,27 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     let res = import(true);
     assert_eq!(res["possible_duplicates"], marked);
     assert_eq!(res["vouchers_committed"], 0);
+    let asked_plan = res["plan_sha256"].clone();
     let choose = |action: &str| {
-        let mut body = args(true, Value::Null);
+        let mut body = args(true, asked_plan.clone());
         body["duplicateChoice"] =
             json!({ "ledger_path": snap["file_path"], "action": action, "seen": marked });
         h.ok("import_camt_file", body)
     };
+    // The choice holds only for the statement it was asked about, and the file has a new entry.
+    let original = std::fs::read_to_string(&xml).unwrap();
+    let entry = r#"<Ntry><Amt Ccy="EUR">7.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-13</Dt></BookgDt></Ntry></Stmt>"#;
+    std::fs::write(&xml, original.replace("</Stmt>", entry)).unwrap();
+    for plan in [asked_plan.clone(), Value::Null] {
+        let mut body = args(true, plan);
+        body["duplicateChoice"] =
+            json!({ "ledger_path": snap["file_path"], "action": "skip", "seen": marked });
+        let e = h.err("import_camt_file", body);
+        assert!(e.contains("Yhtään tapahtumaa ei kirjattu"), "{e}");
+    }
+    assert_eq!(voucher_count(&h), 2);
+    std::fs::write(&xml, original).unwrap();
     let res = choose("skip");
     assert_eq!(res["vouchers_committed"], 0);
     assert_eq!(res["duplicates_skipped"], 1);
@@ -1630,10 +1677,7 @@ fn bulk_approval_reports_a_draft_refused_after_others_were_booked() {
     stage("2026-02-03", &v["id"]);
     stage("2026-02-04", &Value::Null);
 
-    let res = h.ok(
-        "commit_all_staged_vouchers",
-        json!({ "stagedVoucherIds": null }),
-    );
+    let res = h.ok("commit_all_staged_vouchers", ready_drafts(&h));
     assert_eq!(res["committed"].as_array().unwrap().len(), 2);
     assert_eq!(res["refused"].as_array().unwrap().len(), 1);
     assert_eq!(res["refused"][0]["entry_date"], "2026-02-03");
@@ -1648,10 +1692,14 @@ fn commands_without_an_open_ledger_fail_cleanly() {
     for (cmd, body) in [
         ("get_ledger_snapshot", json!({})),
         ("check_integrity", json!({})),
-        ("commit_all_staged_vouchers", json!({ "visibleIds": null })),
+        (
+            "commit_all_staged_vouchers",
+            json!({ "ledgerPath": "x", "drafts": [] }),
+        ),
         (
             "delete_staged_voucher",
-            json!({ "ledgerPath": "x", "stagedVoucherId": "x" }),
+            json!({ "ledgerPath": "x", "stagedVoucherId": "x",
+                    "draftVersion": "2026-01-01T00:00:00Z" }),
         ),
     ] {
         let e = h.err(cmd, body);

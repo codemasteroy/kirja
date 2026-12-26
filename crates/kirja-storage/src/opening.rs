@@ -20,11 +20,15 @@ use crate::{LedgerStore, StorageError};
 /// Start of the description of the opening voucher that [`LedgerStore::open_new_fiscal_year`]
 /// books, before the name of the earlier year and `)`.
 pub(crate) const OPENING_DESCRIPTION: &str = "Tilinavaus (loppusaldot kaudelta ";
-/// Start of the description of a voucher that books an [`OpeningDifference`].
-pub(crate) const DIFFERENCE_DESCRIPTION: &str = "Tilinavauksen oikaisu (loppusaldot kaudelta ";
+/// Start of the description of a draft that books an [`OpeningDifference`]. The user can edit it, so
+/// it identifies nothing.
+const DIFFERENCE_DESCRIPTION: &str = "Tilinavauksen oikaisu (loppusaldot kaudelta ";
 /// Start of the description of an opening line that holds the earlier year's profit or loss.
 pub(crate) const RESULT_LINE_DESCRIPTION: &str = "Edellisen tilikauden ";
-const DIFFERENCE_SOURCE: &str = "tilinavaus";
+/// Source of a draft that books an [`OpeningDifference`]. It can't be set or removed by editing a
+/// draft, and the draft stays in the ledger when it is booked, so this also tells which vouchers
+/// are such corrections.
+pub(crate) const DIFFERENCE_SOURCE: &str = "tilinavaus";
 
 /// Description of the opening voucher with the balances of `from`. If another of `years` has the
 /// same name, the dates tell which one it is.
@@ -125,7 +129,8 @@ pub struct OpeningDifferenceRow {
 /// A fiscal year whose opening balances no longer match the year they were carried forward from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OpeningDifference {
-    pub from_fiscal_year_id: String,
+    /// `None` if it can't be told which of several years with the same name it is.
+    pub from_fiscal_year_id: Option<String>,
     pub from_fiscal_year_name: String,
     pub to_fiscal_year_id: String,
     pub to_fiscal_year_name: String,
@@ -146,7 +151,6 @@ struct YearVoucher {
     /// The order in which the vouchers were booked.
     rowid: i64,
     entry_date: String,
-    description: String,
     corrects: Option<String>,
     lines: Vec<(String, Side, Decimal)>,
     /// The account of the line that holds the earlier year's result, if one says so.
@@ -155,7 +159,7 @@ struct YearVoucher {
 
 fn year_vouchers(conn: &Connection, year_id: &str) -> Result<Vec<YearVoucher>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT v.rowid, v.id, v.entry_date, v.description, v.corrects_voucher_id,
+        "SELECT v.rowid, v.id, v.entry_date, v.corrects_voucher_id,
                 l.account_code, l.side, l.amount, l.description
          FROM vouchers v JOIN voucher_lines l ON l.voucher_id = v.id
          WHERE v.fiscal_year_id = ?1 ORDER BY v.rowid, l.line_no",
@@ -169,18 +173,17 @@ fn year_vouchers(conn: &Connection, year_id: &str) -> Result<Vec<YearVoucher>, S
                 rowid,
                 id: r.get(1)?,
                 entry_date: r.get(2)?,
-                description: r.get(3)?,
-                corrects: r.get(4)?,
+                corrects: r.get(3)?,
                 lines: Vec::new(),
                 result_account: None,
             });
         }
-        let side: String = r.get(6)?;
+        let side: String = r.get(5)?;
         let side = Side::parse(&side)
             .ok_or_else(|| StorageError::CorruptedData(format!("invalid line side: {side}")))?;
-        let amount = parse_dec_col(&r.get::<_, String>(7)?, "voucher_lines.amount")?;
-        let account: String = r.get(5)?;
-        let description: Option<String> = r.get(8)?;
+        let amount = parse_dec_col(&r.get::<_, String>(6)?, "voucher_lines.amount")?;
+        let account: String = r.get(4)?;
+        let description: Option<String> = r.get(7)?;
         if let Some(v) = vouchers.last_mut() {
             if v.result_account.is_none()
                 && description.is_some_and(|d| d.starts_with(RESULT_LINE_DESCRIPTION))
@@ -256,14 +259,28 @@ struct Comparison {
     opened: Balances,
 }
 
+/// Credits minus debits of each account, without zeros.
+fn net_of<'a>(
+    lines: impl Iterator<Item = (&'a str, Side, Decimal)>,
+) -> Result<Balances, StorageError> {
+    let mut net = Balances::new();
+    for (account, side, amount) in lines {
+        add_signed(net.entry(account.to_string()).or_default(), side, amount)?;
+    }
+    net.retain(|_, b| !b.is_zero());
+    Ok(net)
+}
+
 /// Compare the vouchers `from` of the earlier year with the opening entries among `to`.
 ///
 /// Besides the opening voucher, these are opening entries if they only have balance sheet accounts
 /// and have not been reversed:
-/// - corrections of the opening voucher on the first day, or with [`DIFFERENCE_DESCRIPTION`]
+/// - corrections of the opening voucher on the first day, or in `corrections`, which are the
+///   vouchers booked from the drafts of [`LedgerStore::draft_opening_difference`]
 /// - other vouchers on the first day that booked exactly the difference there was at the time,
 ///   because that is how the difference had to be corrected before kirja noticed it. What has been
 ///   reversed since still counted then.
+#[allow(clippy::too_many_arguments)]
 fn compare(
     from: &[YearVoucher],
     to: &[YearVoucher],
@@ -272,10 +289,11 @@ fn compare(
     accounts: &[Account],
     types: &HashMap<&str, AccountType>,
     cancelled: &HashSet<String>,
+    corrections: &HashSet<String>,
 ) -> Result<Comparison, StorageError> {
     let is_correction = |v: &YearVoucher| {
         v.corrects.as_deref() == Some(opening_id)
-            && (v.entry_date == first_day || v.description.starts_with(DIFFERENCE_DESCRIPTION))
+            && (v.entry_date == first_day || corrections.contains(&v.id))
     };
     let is_candidate = |v: &YearVoucher| {
         v.id == opening_id
@@ -309,11 +327,7 @@ fn compare(
                 closing.add(types, account, *side, *amount)?;
             }
         }
-        let mut net = Balances::new();
-        for (account, side, amount) in &v.lines {
-            add_signed(net.entry(account.clone()).or_default(), *side, *amount)?;
-        }
-        net.retain(|_, b| !b.is_zero());
+        let net = net_of(v.lines.iter().map(|(a, s, d)| (a.as_str(), *s, *d)))?;
         let reverses_entry = v
             .corrects
             .as_deref()
@@ -371,6 +385,7 @@ impl LedgerStore {
             .map(|a| (a.code.as_str(), a.account_type))
             .collect();
         let cancelled = cancelled_vouchers(conn)?;
+        let corrections = self.difference_vouchers()?;
 
         let mut found = Vec::new();
         for to in &years {
@@ -399,16 +414,22 @@ impl LedgerStore {
             let first_day = to.start_date.to_string();
             let compare = |from: &[YearVoucher], to: &[YearVoucher]| {
                 compare(
-                    from, to, opening_id, &first_day, &accounts, &types, &cancelled,
+                    from,
+                    to,
+                    opening_id,
+                    &first_day,
+                    &accounts,
+                    &types,
+                    &cancelled,
+                    &corrections,
                 )
             };
 
-            let mut source = None;
+            let mut matching = Vec::new();
             for &year in &sources {
                 let vouchers = year_vouchers(conn, &year.id)?;
                 // Openings booked by older versions don't tell years with the same name apart. The
-                // right one had the balances of the opening voucher when that was booked. If
-                // several did, take the latest, which is the usual one to carry forward.
+                // right one had the balances of the opening voucher when that was booked.
                 if sources.len() > 1 {
                     let Some(at) = to_vouchers.iter().position(|v| v.id == *opening_id) else {
                         continue;
@@ -419,15 +440,29 @@ impl LedgerStore {
                         continue;
                     }
                 }
-                source = Some((year, vouchers));
-                break;
+                matching.push((year, vouchers));
             }
-            let Some((from, from_vouchers)) = source else {
+            if to.status == PeriodStatus::Locked
+                && matching
+                    .iter()
+                    .all(|(y, _)| y.status == PeriodStatus::Locked)
+            {
+                continue;
+            }
+            if matching.len() > 1 {
+                // Never guess: a correction from the wrong year would be a wrong entry.
+                for (year, vouchers) in &matching {
+                    let result = compare(vouchers, &to_vouchers)?;
+                    if result.closing != result.opened {
+                        found.push(self.unknown_source(year, to, opening_id)?);
+                        break;
+                    }
+                }
+                continue;
+            }
+            let Some((from, from_vouchers)) = matching.pop() else {
                 continue;
             };
-            if to.status == PeriodStatus::Locked && from.status == PeriodStatus::Locked {
-                continue;
-            }
             let result = compare(&from_vouchers, &to_vouchers)?;
             let difference = subtract(&result.closing, &result.opened)?;
             if !difference.is_empty() {
@@ -437,6 +472,91 @@ impl LedgerStore {
             }
         }
         Ok(found)
+    }
+
+    /// The difference of a year opened from one of several years with the name and balances of
+    /// `from`.
+    fn unknown_source(
+        &self,
+        from: &FiscalYear,
+        to: &FiscalYear,
+        opening_id: &str,
+    ) -> Result<OpeningDifference, StorageError> {
+        Ok(OpeningDifference {
+            from_fiscal_year_id: None,
+            from_fiscal_year_name: from.name.clone(),
+            to_fiscal_year_id: to.id.clone(),
+            to_fiscal_year_name: to.name.clone(),
+            opening_voucher_id: opening_id.to_string(),
+            rows: Vec::new(),
+            fix_date: None,
+            obstacle: Some(format!(
+                "Aiempia tilikausia nimeltä '{}' on useita, eikä tilinavauksesta näe, miltä niistä \
+                 saldot siirrettiin. Siksi erotusta ei voi laskea eikä luonnosta tehdä. Vertaa \
+                 saldoja itse ja kirjaa erotus tilikauden '{}' ensimmäiselle päivälle.",
+                from.name, to.name
+            )),
+            pending_draft_id: self
+                .pending_difference_draft(&to.id, opening_id)?
+                .map(|d| d.id),
+            lines: Vec::new(),
+        })
+    }
+
+    /// Ids of the vouchers booked from the drafts of [`Self::draft_opening_difference`].
+    pub(crate) fn difference_vouchers(&self) -> Result<HashSet<String>, StorageError> {
+        if !self.has_table("staged_vouchers")? {
+            return Ok(HashSet::new());
+        }
+        let mut stmt = self.connection().prepare(
+            "SELECT committed_voucher_id FROM staged_vouchers
+             WHERE source = ?1 AND committed_voucher_id IS NOT NULL",
+        )?;
+        let ids = stmt
+            .query_map([DIFFERENCE_SOURCE], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Refuse a draft of [`Self::draft_opening_difference`] that no longer books exactly the
+    /// difference there is: the earlier year has changed, the difference has been booked in another
+    /// way, or the draft's accounts, amounts or VAT codes were edited. Its date and texts, and how
+    /// the amounts are split into lines, are up to the user. Other drafts always pass.
+    pub(crate) fn check_difference_draft(&self, draft: &StagedVoucher) -> Result<(), StorageError> {
+        if draft.source.as_deref() != Some(DIFFERENCE_SOURCE) {
+            return Ok(());
+        }
+        let current = self
+            .opening_differences()?
+            .into_iter()
+            .find(|d| d.to_fiscal_year_id == draft.fiscal_year_id)
+            .ok_or(StorageError::OpeningDifferenceGone)?;
+        if let Some(obstacle) = current.obstacle {
+            return Err(StorageError::OpeningDifferenceBlocked(obstacle));
+        }
+        let drafted = net_of(
+            draft
+                .lines
+                .iter()
+                .map(|l| (l.account_code.as_str(), l.side, l.amount)),
+        )?;
+        let expected = net_of(
+            current
+                .lines
+                .iter()
+                .map(|l| (l.account_code.as_str(), l.side, l.amount)),
+        )?;
+        let is_current = draft.corrects_voucher_id.as_ref() == Some(&current.opening_voucher_id)
+            && drafted == expected
+            && draft
+                .lines
+                .iter()
+                .all(|l| l.vat_code.is_none() && l.vat_rate.is_none() && l.vat_amount.is_none());
+        if is_current {
+            Ok(())
+        } else {
+            Err(StorageError::OpeningDifferenceChanged)
+        }
     }
 
     fn describe_difference(
@@ -502,7 +622,7 @@ impl LedgerStore {
             None
         };
         Ok(OpeningDifference {
-            from_fiscal_year_id: from.id.clone(),
+            from_fiscal_year_id: Some(from.id.clone()),
             from_fiscal_year_name: from.name.clone(),
             to_fiscal_year_id: to.id.clone(),
             to_fiscal_year_name: to.name.clone(),
@@ -530,7 +650,7 @@ impl LedgerStore {
             .into_iter()
             .find(|d| {
                 d.corrects_voucher_id.as_deref() == Some(opening_id)
-                    && d.description.starts_with(DIFFERENCE_DESCRIPTION)
+                    && d.source.as_deref() == Some(DIFFERENCE_SOURCE)
             }))
     }
 
@@ -789,6 +909,126 @@ mod tests {
         assert_eq!(store.opening_differences().unwrap(), []);
     }
 
+    fn edit(store: &mut LedgerStore, id: &str, change: impl FnOnce(&mut StagedVoucherInput)) {
+        let d = store.get_staged_voucher(id).unwrap();
+        let lines = d.to_voucher_draft().lines;
+        let mut input = StagedVoucherInput {
+            fiscal_year_id: d.fiscal_year_id,
+            series_code: d.series_code,
+            entry_date: d.entry_date,
+            description: d.description,
+            reference: d.reference,
+            corrects_voucher_id: d.corrects_voucher_id,
+            source: d.source,
+            notes: d.notes,
+            lines,
+        };
+        change(&mut input);
+        store.update_staged_voucher(id, input).unwrap();
+    }
+
+    #[test]
+    fn a_draft_is_booked_only_if_it_is_still_the_difference() {
+        let (mut store, y26, y27, _) = carried();
+        book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
+        let draft = store.draft_opening_difference(&y27).unwrap();
+        let refused = |s: &mut LedgerStore, expected: &str| {
+            let before = s.list_vouchers(&y27, None, None).unwrap().len();
+            let shown = s.get_staged_voucher(&draft.id).unwrap();
+            for err in [
+                s.validate_staged_voucher(&shown).unwrap_err(),
+                s.commit_staged_voucher(&draft.id).unwrap_err(),
+                s.commit_pending_staged_vouchers(&y27).unwrap_err(),
+            ] {
+                assert!(err.to_string().contains(expected), "{err}");
+            }
+            assert_eq!(s.list_vouchers(&y27, None, None).unwrap().len(), before);
+        };
+
+        // The old year changes.
+        book(&mut store, &y26, "2026-12-31", "8790", "2960", "1");
+        refused(&mut store, "Tee luonnos uudelleen");
+        assert_eq!(store.draft_opening_difference(&y27).unwrap().id, draft.id);
+        // The amounts, accounts, VAT codes or the corrected voucher are edited.
+        edit(&mut store, &draft.id, |i| {
+            i.lines.iter_mut().for_each(|l| l.amount = dec("5"));
+        });
+        refused(&mut store, "Tee luonnos uudelleen");
+        store.draft_opening_difference(&y27).unwrap();
+        edit(&mut store, &draft.id, |i| {
+            i.lines[0].vat_code = Some("OSTO24".into());
+        });
+        refused(&mut store, "Tee luonnos uudelleen");
+        store.draft_opening_difference(&y27).unwrap();
+        edit(&mut store, &draft.id, |i| i.corrects_voucher_id = None);
+        refused(&mut store, "Tee luonnos uudelleen");
+        edit(&mut store, &draft.id, |i| {
+            i.corrects_voucher_id = draft.corrects_voucher_id.clone();
+        });
+        // The difference is booked by hand.
+        let by_hand = book(&mut store, &y27, "2027-01-01", "2280", "2960", "101");
+        refused(&mut store, "Poista luonnos");
+        store
+            .reverse_voucher(&by_hand.id, day("2027-01-02"), None, None)
+            .unwrap();
+
+        // The date, the texts and the split into lines are up to the user.
+        edit(&mut store, &draft.id, |i| {
+            i.entry_date = day("2027-03-01");
+            i.description = "Omin sanoin".into();
+            i.lines[0].amount = dec("100");
+            i.lines.push(VoucherLineDraft::debit("2280", dec("1")));
+        });
+        store.commit_staged_voucher(&draft.id).unwrap();
+        assert_eq!(store.opening_differences().unwrap(), []);
+    }
+
+    #[test]
+    fn a_renamed_correction_is_still_one() {
+        let (mut store, y26, y27, opening) = carried();
+        book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
+        store
+            .lock_vat_period(&y27, day("2027-01-01"), day("2027-01-31"), None)
+            .unwrap();
+        let draft = store.draft_opening_difference(&y27).unwrap();
+        edit(&mut store, &draft.id, |i| {
+            i.description = "Siirtovelan korjaus".into();
+            i.source = Some("desktop".into());
+        });
+        assert_eq!(store.draft_opening_difference(&y27).unwrap().id, draft.id);
+        assert_eq!(store.list_staged_vouchers(None, None).unwrap().len(), 1);
+        edit(&mut store, &draft.id, |i| {
+            i.description = "Siirtovelan korjaus".into();
+        });
+        store.commit_staged_voucher(&draft.id).unwrap();
+        assert_eq!(store.opening_differences().unwrap(), []);
+
+        // A partial correction made by hand after the first day is not an opening entry, whatever
+        // it is called, and its draft can't pretend to be one.
+        let mut input = StagedVoucherInput {
+            fiscal_year_id: y27.clone(),
+            series_code: "MU".into(),
+            entry_date: day("2027-02-02"),
+            description: format!("{DIFFERENCE_DESCRIPTION}2026)"),
+            reference: None,
+            corrects_voucher_id: Some(opening.id),
+            source: Some(DIFFERENCE_SOURCE.into()),
+            notes: None,
+            lines: vec![
+                VoucherLineDraft::debit("2280", dec("3")),
+                VoucherLineDraft::credit("2960", dec("3")),
+            ],
+        };
+        assert!(matches!(
+            store.create_staged_voucher(input.clone()),
+            Err(StorageError::ReservedDraftSource(_))
+        ));
+        input.source = None;
+        let own = store.create_staged_voucher(input).unwrap();
+        store.commit_staged_voucher(&own.id).unwrap();
+        assert_eq!(store.opening_differences().unwrap(), []);
+    }
+
     #[test]
     fn two_programs_make_one_draft() {
         let dir = tempfile::tempdir().unwrap();
@@ -888,7 +1128,7 @@ mod tests {
         assert_eq!(store.opening_differences().unwrap(), []);
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
         let found = store.opening_differences().unwrap();
-        assert_eq!(found[0].from_fiscal_year_id, y26);
+        assert_eq!(found[0].from_fiscal_year_id.as_ref(), Some(&y26));
         assert_eq!(found[0].rows.len(), 2);
     }
 
@@ -916,7 +1156,37 @@ mod tests {
         assert_eq!(store.opening_differences().unwrap(), []);
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
         let found = store.opening_differences().unwrap();
-        assert_eq!(found[0].from_fiscal_year_id, y26);
+        assert_eq!(found[0].from_fiscal_year_id.as_ref(), Some(&y26));
+    }
+
+    #[test]
+    fn a_source_year_that_cannot_be_told_is_not_guessed() {
+        let (mut store, y26) = ledger();
+        book(&mut store, &y26, "2026-06-01", "1910", "3000", "1000");
+        // The opening as older versions described it: the other year gets its name afterwards.
+        let other = store
+            .create_fiscal_year("Muu", day("2027-01-01"), day("2027-12-31"))
+            .unwrap();
+        book(&mut store, &other.id, "2027-06-01", "1910", "3000", "1000");
+        let (y28, _) = open(&mut store, "2028", Some(&y26));
+        store
+            .connection()
+            .execute("UPDATE fiscal_years SET name = '2026'", [])
+            .unwrap();
+        assert_eq!(store.opening_differences().unwrap(), []);
+
+        for (year, date) in [(&other.id, "2027-12-31"), (&y26, "2026-12-31")] {
+            book(&mut store, year, date, "8790", "2960", "100");
+            let found = store.opening_differences().unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].from_fiscal_year_id, None);
+            assert_eq!((found[0].rows.len(), found[0].fix_date), (0, None));
+            assert!(found[0].obstacle.as_ref().unwrap().contains("on useita"));
+            assert!(matches!(
+                store.draft_opening_difference(&y28),
+                Err(StorageError::OpeningDifferenceBlocked(_))
+            ));
+        }
     }
 
     #[test]
@@ -1025,7 +1295,9 @@ mod tests {
         let (mut store, y26, y27, _) = carried();
         let salary = book(&mut store, &y26, "2026-12-15", "5000", "2921", "100");
         assert!(matches!(pay(&store), Matched(_)));
-        approve_fix(&mut store, &y27);
+        let draft = store.draft_opening_difference(&y27).unwrap();
+        edit(&mut store, &draft.id, |i| i.description = "Palkat".into());
+        store.commit_staged_voucher(&draft.id).unwrap();
         assert!(matches!(pay(&store), Matched(_)));
 
         // Cancelling the salary makes a correction that debits the liability.
