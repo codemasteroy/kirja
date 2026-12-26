@@ -355,7 +355,12 @@ impl PayrollPayables {
             if debits.all(|l| credits.contains_key(&l.account_code)) && payables.settle_payment(v) {
                 continue;
             }
-            for l in v.lines.iter().filter(|l| l.side == Side::Debit) {
+            // A damaged file can hold negative amounts, which would add to a credit and overflow
+            let positive_debits = v
+                .lines
+                .iter()
+                .filter(|l| l.side == Side::Debit && l.amount > Decimal::ZERO);
+            for l in positive_debits {
                 if let Some(c) = credits.get_mut(&l.account_code) {
                     payables.settle(c, v.entry_date, &l.account_code, l.amount);
                 }
@@ -918,5 +923,29 @@ mod tests {
         assert!(!fresh.take(&m));
         assert_eq!(m.debit_lines(dec("656.10")).unwrap().len(), 2);
         assert!(m.debit_lines(dec("656.11")).is_err());
+    }
+
+    #[test]
+    fn negative_debits_in_a_damaged_file_are_ignored() {
+        let max = Decimal::MAX;
+        let v = [
+            voucher(
+                1,
+                "2026-01-15",
+                vec![
+                    VoucherLineDraft::debit("5000", max),
+                    VoucherLineDraft::credit("2960", max),
+                ],
+            ),
+            voucher(
+                2,
+                "2026-01-16",
+                vec![
+                    VoucherLineDraft::debit("2960", -max),
+                    VoucherLineDraft::credit("1910", -max),
+                ],
+            ),
+        ];
+        assert_eq!(matched(&v, "2026-01-17", "10.00"), None);
     }
 }

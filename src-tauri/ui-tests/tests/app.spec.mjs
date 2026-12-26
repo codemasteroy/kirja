@@ -159,6 +159,50 @@ test.describe("repeated Tappio import", () => {
     await page.locator("#btn-tlk-review-commit").click();
   };
 
+  test.describe("line editor", () => {
+    test.use({ backend: { tlkPlan, confirm: true } });
+    test("has the layout and shortcuts of F2 and keeps the focus", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      const row = page.locator("#tlk-review-tbody > .tlk-review-row");
+      const editor = page.locator("#tlk-review-tbody > .line-editor-row");
+      const line = (n) => editor.locator("tr[data-lidx]").nth(n);
+      await row.locator(".tlk-toggle-lines").click();
+      await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
+      await expect(editor.locator(".led-vat")).toHaveCount(0);
+
+      await line(0).locator(".led-debit").fill("8,00");
+      await expect(editor.locator(".balance-pill")).toHaveText("Erotus -2,00 €");
+      await line(0).locator(".led-desc").focus();
+      // Leaving the field updates the row, but the focus stays
+      await expect(row.locator(".tlk-status-cell")).toContainText("Epätasapainossa");
+      await expect(row.locator(".tlk-item-action")).toHaveValue("stage_draft");
+      await expect(line(0).locator(".led-desc")).toBeFocused();
+
+      await page.keyboard.press("Alt+b");
+      await expect(line(2).locator(".led-debit")).toHaveValue("2,00");
+      await line(2).locator(".led-acc").fill("4000");
+      await page.keyboard.press("Alt+n");
+      await expect(line(3).locator(".led-acc")).toBeFocused();
+      await expect(row.locator(".tlk-status-cell")).toHaveText("Valmis");
+      await expect(row.locator(".tlk-item-action")).toHaveValue("commit");
+      await expect(page.locator("#btn-tlk-review-commit")).toContainText("1 kirjausta");
+
+      await page.locator("#btn-tlk-review-commit").click();
+      await expect.poll(() => app.calls("commit_tlk_review")).toHaveLength(2);
+      const [{ args }] = await app.calls("commit_tlk_review");
+      expect(args.req.items[0].lines.map((l) => [l.account_code, l.side, l.amount])).toEqual([
+        ["4000", "debit", "8,00"],
+        ["1910", "credit", "10.00"],
+        ["4000", "debit", "2,00"],
+      ]);
+    });
+  });
+
   test.describe("when cancelled", () => {
     test.use({ backend: { tlkPlan, confirm: false } });
     test("imports nothing and keeps the review", async ({ app }) => {
@@ -840,9 +884,9 @@ test.describe("payroll payments in a CSV statement", () => {
     // Opening the editor changes nothing
     await expect(page.locator("#csv-staging-summary")).toHaveText("2 tapahtumaa valmiina");
     await expect(row.locator(".csv-payroll-pill")).toBeVisible();
-    await expect(line(1).locator(".csv-line-acc")).toHaveValue("2922");
+    await expect(line(1).locator(".led-acc")).toHaveValue("2922");
 
-    await line(0).locator(".csv-line-debit").fill("390,00");
+    await line(0).locator(".led-debit").fill("390,00");
     await expect(editor.locator(".balance-pill")).toHaveText("Erotus -10,00 €");
     await expect(row.locator(".csv-payroll-pill")).toBeHidden();
     await expect(row.locator(".csv-ev-target")).toBeDisabled();
@@ -853,20 +897,20 @@ test.describe("payroll payments in a CSV statement", () => {
     expect(await app.calls("commit_csv_events")).toHaveLength(0);
 
     // The F2 shortcuts work on these lines and leave the F2 form alone
-    await line(0).locator(".csv-line-acc").focus();
+    await line(0).locator(".led-acc").focus();
     await page.keyboard.press("Alt+n");
-    await expect(line(3).locator(".csv-line-acc")).toBeFocused();
+    await expect(line(3).locator(".led-acc")).toBeFocused();
     await page.keyboard.press("Alt+b");
-    await expect(line(3).locator(".csv-line-debit")).toHaveValue("10,00");
+    await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
     await expect(page.locator("#v-lines-body tr")).toHaveCount(2);
-    await line(3).locator(".csv-line-acc").fill("1910");
+    await line(3).locator(".led-acc").fill("1910");
     await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
     // An amount is on one side only
-    await line(3).locator(".csv-line-credit").fill("10,00");
-    await expect(line(3).locator(".csv-line-debit")).toHaveValue("");
-    await line(3).locator(".csv-line-debit").fill("10,00");
+    await line(3).locator(".led-credit").fill("10,00");
+    await expect(line(3).locator(".led-debit")).toHaveValue("");
+    await line(3).locator(".led-debit").fill("10,00");
     // An empty line is ignored
-    await editor.locator(".csv-line-add").click();
+    await editor.locator(".led-add").click();
 
     // Edited lines are kept while the editor is closed
     await row.locator(".csv-ev-lines").click();
@@ -888,7 +932,7 @@ test.describe("payroll payments in a CSV statement", () => {
 
   test("line edits can be undone, which restores the match", async ({ app }) => {
     const { row, editor, line } = await openReview(app);
-    await line(1).locator(".csv-line-del").click();
+    await line(1).locator(".led-del").click();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
     await editor.locator(".csv-lines-reset").click();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
@@ -902,7 +946,7 @@ test.describe("payroll payments in a CSV statement", () => {
     await row.locator(".csv-ev-amount").fill("400,00");
     await row.locator(".csv-ev-amount").blur();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
-    await expect(line(1).locator(".csv-line-credit")).toHaveValue("400,00");
+    await expect(line(1).locator(".led-credit")).toHaveValue("400,00");
     await row.locator(".csv-ev-amount").fill("abc");
     await row.locator(".csv-ev-amount").blur();
     await expect(editor).toHaveCount(0);

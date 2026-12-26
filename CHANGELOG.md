@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Debit and Credit Lines in the CSV Review:** *Muokkaa* on a bank transaction (`F6`) opens the exact lines it will be booked with, in the same table as *Tositesyöttö* (`F2`). Accounts, debits, credits, VAT codes and line descriptions can be changed, and lines added or removed. An unbalanced voucher is not booked, and *Palauta* discards the edits.
 
 ### Changed
+- **Tappio Review Lines Look Like Tositesyöttö:** The line editor of the Tappio import has the same debit and credit columns, totals and shortcuts (`Alt+N`, `Alt+B`) as `F2`, and the focus stays in the editor while lines are edited.
 - **Bank Statement Commits Are All or Nothing:** The desktop app and the CLI book a statement's vouchers, invoice payments and payroll payments in one transaction. If an invoice or payroll liability was settled by another program after the preview, nothing is booked.
 
 ## [0.15.5] - 2026-12-26
