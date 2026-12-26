@@ -299,8 +299,15 @@ function installFakeTauri({ snapshot, opts }) {
       filename: "kuitti.pdf",
       draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
     }),
-    finalize_invoice_cmd: () => {
-      throw state.failFinalize;
+    // Like the backend: only the draft that the user saw is finalized.
+    finalize_invoice_cmd: ({ invoice }) => {
+      if (state.failFinalize) throw state.failFinalize;
+      const draft = state.snapshot.invoices.find((i) => i.id === invoice.id);
+      if (JSON.stringify(draft) !== JSON.stringify(invoice)) {
+        throw `Laskuluonnos #${draft.invoice_number} on muuttunut, eikä sitä viimeistelty.`;
+      }
+      draft.status = "issued";
+      return clone({ invoice: draft, voucher_number: null, staged_voucher_id: null, snapshot: state.snapshot });
     },
     update_organization_billing: () => clone(state.snapshot),
     check_invoice_finvoice_cmd: () => {
@@ -413,6 +420,11 @@ function installFakeTauri({ snapshot, opts }) {
         state.calls.push({ cmd, args: clone(args) });
         const handler = handlers[cmd];
         if (!handler) throw `fake backend: no handler for '${cmd}'`;
+        // Like the backend: a change is made only in the ledger that is on screen. The import of
+        // receipt packages has its own message.
+        if (state.active && cmd !== "import_captures" && args.ledgerPath && args.ledgerPath !== state.snapshot.file_path) {
+          throw "Kirjanpito vaihtui. Muutosta ei tehty, yritä uudelleen.";
+        }
         return handler(args);
       },
       convertFileSrc: (p, protocol) => `${protocol}://localhost/${p}`,

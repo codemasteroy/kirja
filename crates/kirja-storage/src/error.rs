@@ -80,7 +80,7 @@ pub enum StorageError {
     #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
     InvoiceAlreadyFinalized(String),
 
-    #[error("Laskuluonnos #{0} muuttui viimeistelyn aikana. Tarkista se ja yritä uudelleen.")]
+    #[error("Laskuluonnos #{0} on muuttunut, eikä mitään tehty. Tarkista se ja yritä uudelleen.")]
     InvoiceDraftChanged(i64),
 
     #[error("{0}")]

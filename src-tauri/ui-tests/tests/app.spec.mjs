@@ -1409,6 +1409,73 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
   await expect(page.locator("#fin-inv-error")).toBeHidden();
 });
 
+test("an invoice draft changed elsewhere must be looked at again before finalizing", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const seen = {
+    id: "inv-1", invoice_number: 1001, kind: "invoice", status: "draft", buyer_name: "Asiakas Oy",
+    fiscal_year_id: snapshot.active_fiscal_year_id, issue_date: "2026-02-01", due_date: "2026-02-15",
+    reference_number: "10016", total_gross: "10.00", updated_at: "2026-02-01T09:00:00Z",
+    payment_terms_days: 14, reference_format: "finnish", receivable_account_code: "1701",
+    lines: [{ description: "Työ", quantity: "1", unit: "kpl", unit_price_net: "10.00", vat_rate: "0", account_code: "3000" }],
+  };
+  const changed = { ...seen, total_gross: "9000.00", updated_at: "2026-02-01T10:00:00Z" };
+  const setDraft = (draft, refresh) => page.evaluate(async ([d, r]) => {
+    window.__kirjaTest.snapshot.invoices = [d];
+    if (r) await refreshSnapshotIfChanged({ force: true });
+  }, [draft, refresh]);
+  await setDraft(seen, true);
+  await page.keyboard.press("F9");
+  await page.locator(".inv-act-finalize").click();
+  // The list may be refreshed behind the dialog, but the dialog still shows the old amount.
+  await setDraft(changed, true);
+  await expect(page.locator("#fin-inv-desc")).toContainText("10,00 €");
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#fin-inv-error")).toContainText("on muuttunut");
+  let calls = await app.calls("finalize_invoice_cmd");
+  expect(calls.map((c) => c.args)).toEqual([
+    { ledgerPath: snapshot.file_path, invoice: seen, bookingMode: expect.any(String) },
+  ]);
+
+  await page.locator("#fin-inv-cancel").click();
+  await page.locator(".inv-act-finalize").click();
+  await expect(page.locator("#fin-inv-desc")).toContainText(/9\s?000,00 €/);
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#toast")).toHaveText("Lasku #1001 viimeistelty.");
+  await expect(page.locator("#finalize-invoice-dialog")).toBeHidden();
+
+  // A draft open in the editor is saved and deleted only as the version it was opened in.
+  await setDraft(seen, true);
+  await page.locator(".inv-act-edit").click();
+  await setDraft(changed, true);
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect.poll(() => app.calls("save_invoice_draft")).toHaveLength(1);
+  const [{ args }] = await app.calls("save_invoice_draft");
+  expect(args.ledgerPath).toBe(snapshot.file_path);
+  expect(args.req).toMatchObject({ invoice_id: "inv-1", draft_version: seen.updated_at });
+});
+
+test("a voucher confirmed in one ledger is not booked in another", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F2");
+  await page.locator("#v-desc").fill("Muistio");
+  // Another ledger is opened while the question about a voucher without lines is open.
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.beforeConfirm = async () => {
+      t.beforeConfirm = null;
+      const path = "/muu/kopio.kirja";
+      t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+      await switchLedger(path);
+    };
+  });
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+  const [{ args }] = await app.calls("commit_voucher");
+  expect(args.ledgerPath).toBe(snapshot.file_path);
+});
+
 test("a Finvoice export says what is missing before asking for a file name", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

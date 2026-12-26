@@ -4464,7 +4464,21 @@ impl LedgerStore {
         id: &str,
         input: &InvoiceInput,
     ) -> Result<Invoice, StorageError> {
+        self.update_invoice_if_unchanged(id, input, None)
+    }
+
+    /// Like [`Self::update_invoice`], but refused if the draft's `updated_at` is no longer
+    /// `opened_version`, the one it had when the user opened it for editing.
+    pub fn update_invoice_if_unchanged(
+        &mut self,
+        id: &str,
+        input: &InvoiceInput,
+        opened_version: Option<DateTime<Utc>>,
+    ) -> Result<Invoice, StorageError> {
         let existing = self.get_invoice(id)?;
+        if opened_version.is_some_and(|v| v != existing.updated_at) {
+            return Err(StorageError::InvoiceDraftChanged(existing.invoice_number));
+        }
         if existing.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
@@ -4490,11 +4504,13 @@ impl LedgerStore {
         }
 
         let prep = self.prepare_invoice_fields(input, invoice_number, Some(&existing))?;
-        let now = Utc::now().to_rfc3339();
+        let now = next_draft_version(existing.updated_at).to_rfc3339();
 
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The draft was read before the write lock, so another program may have changed it.
+        check_draft_version(&tx, &existing)?;
         tx.execute(
             "UPDATE invoices SET
                 fiscal_year_id = ?1, invoice_number = ?2, kind = ?3, language = ?4,
@@ -4575,12 +4591,29 @@ impl LedgerStore {
 
     /// Delete a draft invoice. Finalized invoices cannot be deleted (protected by domain check & SQLite trigger).
     pub fn delete_invoice(&mut self, id: &str) -> Result<(), StorageError> {
+        self.delete_invoice_if_unchanged(id, None)
+    }
+
+    /// Like [`Self::delete_invoice`], but refused if the draft's `updated_at` is no longer
+    /// `seen_version`, the one the user was shown.
+    pub fn delete_invoice_if_unchanged(
+        &mut self,
+        id: &str,
+        seen_version: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
         let existing = self.get_invoice(id)?;
+        if seen_version.is_some_and(|v| v != existing.updated_at) {
+            return Err(StorageError::InvoiceDraftChanged(existing.invoice_number));
+        }
         if existing.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        self.conn
-            .execute("DELETE FROM invoices WHERE id = ?1", [id])?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_draft_version(&tx, &existing)?;
+        tx.execute("DELETE FROM invoices WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4616,7 +4649,26 @@ impl LedgerStore {
         booking_mode: InvoiceBookingMode,
         pdf_bytes: Option<&[u8]>,
     ) -> Result<FinalizedInvoice, StorageError> {
-        let mut inv = self.get_invoice(id)?;
+        let draft = self.get_invoice(id)?;
+        self.finalize_invoice_as_seen(&draft, booking_mode, pdf_bytes)
+    }
+
+    /// Like [`Self::finalize_invoice`], but refused if the draft is no longer exactly `seen`, the
+    /// one that the user was shown or `pdf_bytes` was made from. `updated_at` alone does not tell
+    /// that: another credit note of the same invoice can change the VAT of a draft credit note.
+    pub fn finalize_invoice_as_seen(
+        &mut self,
+        seen: &Invoice,
+        booking_mode: InvoiceBookingMode,
+        pdf_bytes: Option<&[u8]>,
+    ) -> Result<FinalizedInvoice, StorageError> {
+        let id = seen.id.as_str();
+        // `seen` may come from the user interface, so only the ledger's own copy is used.
+        let draft = self.get_invoice(id)?;
+        if draft != *seen {
+            return Err(StorageError::InvoiceDraftChanged(draft.invoice_number));
+        }
+        let mut inv = draft.clone();
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
@@ -4700,8 +4752,7 @@ impl LedgerStore {
         if current.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        // Another credit note of the same invoice changes the lines without touching the draft.
-        if current.updated_at != inv.updated_at || current.lines != inv.lines {
+        if current != draft {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
         }
         // From here on the mark no longer follows the account.
@@ -6730,6 +6781,18 @@ pub(crate) fn insert_staged_voucher_in_tx(
 /// clock is set back.
 fn next_draft_version(current: DateTime<Utc>) -> DateTime<Utc> {
     Utc::now().max(current + chrono::TimeDelta::microseconds(1))
+}
+
+/// Refuse to write if the invoice draft is no longer `read`, which was read before the write lock.
+fn check_draft_version(tx: &Transaction<'_>, read: &Invoice) -> Result<(), StorageError> {
+    let current = load_invoice(tx, &read.id)?;
+    if current.status != InvoiceStatus::Draft {
+        return Err(StorageError::InvoiceAlreadyFinalized(read.id.clone()));
+    }
+    if current.updated_at != read.updated_at {
+        return Err(StorageError::InvoiceDraftChanged(read.invoice_number));
+    }
+    Ok(())
 }
 
 /// Give a pending draft a new version, because its receipts change in `tx`.

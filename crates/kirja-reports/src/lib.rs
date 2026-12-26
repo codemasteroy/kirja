@@ -9,8 +9,8 @@ pub mod text;
 pub mod typst_engine;
 
 use chrono::NaiveDate;
-use kirja_core::InvoiceBookingMode;
-use kirja_storage::{FinalizedInvoice, LedgerStore};
+use kirja_core::{Invoice, InvoiceBookingMode};
+use kirja_storage::{FinalizedInvoice, LedgerStore, StorageError};
 
 pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
@@ -65,10 +65,27 @@ pub fn finalize_invoice_with_pdf(
     invoice_id: &str,
     booking_mode: InvoiceBookingMode,
 ) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
+    let draft = store.get_invoice(invoice_id)?;
+    finalize_seen_invoice_with_pdf(store, &draft, booking_mode)
+}
+
+/// Like [`finalize_invoice_with_pdf`], but refused if the draft is no longer exactly `seen`, the
+/// one that the user was shown.
+pub fn finalize_seen_invoice_with_pdf(
+    store: &mut LedgerStore,
+    seen: &Invoice,
+    booking_mode: InvoiceBookingMode,
+) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
+    // Before the PDF, so that a changed draft is not refused for something else. A change made
+    // after this is noticed when finalizing, so the PDF is always of the finalized invoice.
+    let draft = store.get_invoice(&seen.id)?;
+    if draft != *seen {
+        return Err(StorageError::InvoiceDraftChanged(draft.invoice_number).into());
+    }
     let org = store.organization()?;
-    let preview = store.prepare_invoice_for_pdf(invoice_id)?;
+    let preview = store.prepare_invoice_for_pdf(&seen.id)?;
     let pdf_bytes = render_invoice_pdf(&org, &preview)?;
-    let finalized = store.finalize_invoice(invoice_id, booking_mode, Some(&pdf_bytes))?;
+    let finalized = store.finalize_invoice_as_seen(seen, booking_mode, Some(&pdf_bytes))?;
     Ok((finalized, pdf_bytes))
 }
 

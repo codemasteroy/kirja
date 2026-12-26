@@ -36,7 +36,15 @@ impl Harness {
         Self { _app: app, webview }
     }
 
-    fn invoke(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+    /// Commands that change the ledger want the one on screen. Tests that don't care about it
+    /// leave `ledgerPath` out and get the open one.
+    fn invoke(&self, cmd: &str, mut body: Value) -> Result<Value, Value> {
+        let has_arguments = body.as_object().is_some_and(|args| !args.is_empty());
+        if has_arguments && body.get("ledgerPath").is_none() {
+            let state = self.webview.state::<AppState>();
+            let open = state.active_path.lock().unwrap().clone();
+            body["ledgerPath"] = json!(open.unwrap_or_default().display().to_string());
+        }
         let url = if cfg!(windows) {
             "http://tauri.localhost"
         } else {
@@ -121,6 +129,14 @@ fn draft(fy: &str, date: &str, desc: &str, amount: &str) -> Value {
               "description": null, "vat_code": null, "vat_rate": null, "vat_amount": null }
         ]
     })
+}
+
+/// The arguments for finalizing the invoice draft `id` as it is on screen now.
+fn finalization(h: &Harness, id: &Value) -> Value {
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let mut invoices = snapshot["invoices"].as_array().unwrap().iter();
+    let invoice = invoices.find(|i| i["id"] == *id).expect("listed invoice");
+    json!({ "invoice": invoice, "bookingMode": "commit" })
 }
 
 fn voucher_count(h: &Harness) -> usize {
@@ -626,7 +642,7 @@ fn late_interest_is_set_per_invoice_over_ipc() {
         assert_eq!(res["invoice"]["late_interest_pct"], saved);
         let res = h.ok(
             "finalize_invoice_cmd",
-            json!({ "invoiceId": res["invoice"]["id"], "bookingMode": "commit" }),
+            finalization(&h, &res["invoice"]["id"]),
         );
         assert_eq!(res["invoice"]["late_interest_pct"], finalized);
     }
@@ -655,7 +671,7 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
             }]
         } }),
     );
-    let finalize = |id: &Value| json!({ "invoiceId": id, "bookingMode": "commit" });
+    let finalize = |id: &Value| finalization(&h, id);
     let id = &saved["invoice"]["id"];
     h.ok("finalize_invoice_cmd", finalize(id));
     let credit = || {
@@ -673,6 +689,145 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
         "Lasku #1001 on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos."
     );
     assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+}
+
+/// A copy of a ledger has the same ids, so only the path tells that another one was opened.
+#[test]
+fn nothing_is_changed_in_a_ledger_that_is_not_on_screen_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let receipt = dir.path().join("kuitti.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4").unwrap();
+    h.approve_read(&receipt);
+    let mut input = draft(&fy, "2026-02-02", "Luonnos", "5.00");
+    input["source"] = json!("desktop");
+    input["notes"] = Value::Null;
+    let staged = h.ok("save_staged_voucher", json!({ "input": input }));
+    let voucher = h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Tosite", "5.00") }),
+    );
+    let invoice = || {
+        json!({
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        })
+    };
+    let save = || h.ok("save_invoice_draft", json!({ "req": invoice() }))["invoice"]["id"].clone();
+    let (issued, unfinished) = (save(), save());
+    h.ok("finalize_invoice_cmd", finalization(&h, &issued));
+    let account = json!({
+        "code": "4001", "name": "Uusi", "account_type": "expense", "is_heading": false,
+        "is_active": true
+    });
+    let before = h.ok("get_ledger_snapshot", json!({}));
+    let changes = [
+        (
+            "commit_voucher",
+            json!({ "draft": draft(&fy, "2026-02-03", "Uusi", "1.00") }),
+        ),
+        ("save_staged_voucher", json!({ "input": input })),
+        (
+            "attach_staged_receipt_file",
+            json!({ "stagedVoucherId": staged["id"], "filePath": receipt }),
+        ),
+        (
+            "attach_receipt_file",
+            json!({ "voucherId": voucher["id"], "filePath": receipt }),
+        ),
+        (
+            "start_new_fiscal_year",
+            json!({ "req": { "name": "2027", "start_date": "2027-01-01", "end_date": "2027-12-31" } }),
+        ),
+        ("create_account", json!({ "req": account })),
+        ("update_account", json!({ "req": account })),
+        (
+            "update_organization_billing",
+            json!({ "update": { "name": "Uusi Oy" } }),
+        ),
+        ("save_contact", json!({ "input": { "name": "Uusi Oy" } })),
+        ("save_invoice_draft", json!({ "req": invoice() })),
+        ("finalize_invoice_cmd", finalization(&h, &unfinished)),
+        (
+            "mark_invoice_paid_cmd",
+            json!({ "invoiceId": issued, "paidAt": "2026-02-10" }),
+        ),
+        (
+            "record_invoice_payment_cmd",
+            json!({ "invoiceId": issued, "paidAt": "2026-02-10", "createVoucher": true,
+                    "expectedOpen": "10.00" }),
+        ),
+        (
+            "create_credit_note_cmd",
+            json!({ "invoiceId": issued, "issueDate": "2026-02-10" }),
+        ),
+    ];
+    for (command, mut args) in changes {
+        args["ledgerPath"] = json!("/muu/kopio.kirja");
+        let err = h.err(command, args);
+        assert!(err.starts_with("Kirjanpito vaihtui. "), "{command}: {err}");
+    }
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+}
+
+#[test]
+fn an_invoice_draft_changed_elsewhere_is_not_finalized_saved_or_deleted_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ipc.kirja");
+    let h = Harness::new();
+    let fy = h.create_ledger(&path);
+    let save = |id: Value, version: Value, price: &str| {
+        json!({ "req": {
+            "invoice_id": id, "draft_version": version,
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } })
+    };
+    let seen = h.ok(
+        "save_invoice_draft",
+        save(Value::Null, Value::Null, "10.00"),
+    )["invoice"]
+        .clone();
+    let (id, version) = (seen["id"].clone(), seen["updated_at"].clone());
+    let shown = finalization(&h, &id);
+    let changed = h.ok(
+        "save_invoice_draft",
+        save(id.clone(), version.clone(), "9000.00"),
+    );
+    let before = h.ok("get_ledger_snapshot", json!({}));
+
+    let err = h.err("finalize_invoice_cmd", shown);
+    assert!(
+        err.contains("on muuttunut, eikä sitä viimeistelty"),
+        "{err}"
+    );
+    let err = h.err(
+        "save_invoice_draft",
+        save(id.clone(), version.clone(), "10.00"),
+    );
+    assert!(err.contains("Mitään ei tallennettu"), "{err}");
+    let err = h.err(
+        "delete_invoice_draft",
+        json!({ "invoiceId": id, "draftVersion": version }),
+    );
+    assert!(err.contains("eikä sitä poistettu"), "{err}");
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+
+    // What the user sees now can be finalized.
+    assert_eq!(changed["invoice"]["total_gross"], "9000.00");
+    let done = h.ok("finalize_invoice_cmd", finalization(&h, &id));
+    assert_eq!(done["invoice"]["total_gross"], "9000.00");
 }
 
 #[test]
@@ -749,12 +904,7 @@ fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
         )["invoice"]["id"]
             .clone()
     };
-    let finalize = |id: &Value| {
-        h.ok(
-            "finalize_invoice_cmd",
-            json!({ "invoiceId": id, "bookingMode": "commit" }),
-        )
-    };
+    let finalize = |id: &Value| h.ok("finalize_invoice_cmd", finalization(&h, id));
     let id = save(Value::Null, "invoice", Value::Null, "300.00");
     finalize(&id);
     let note = h.ok(
@@ -811,12 +961,7 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
         )["invoice"]
             .clone()
     };
-    let finalize = |id: &Value| {
-        h.ok(
-            "finalize_invoice_cmd",
-            json!({ "invoiceId": id, "bookingMode": "commit" }),
-        )
-    };
+    let finalize = |id: &Value| h.ok("finalize_invoice_cmd", finalization(&h, id));
     let ids: Vec<Value> = (0..2)
         .map(|_| {
             let id = save(&json!(old), &Value::Null, "2026-12-15")["id"].clone();
@@ -938,7 +1083,8 @@ fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             ),
             (
                 "delete_invoice_draft",
-                json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"] }),
+                json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"],
+                        "draftVersion": saved["invoice"]["updated_at"] }),
             ),
             (
                 "delete_contact",
@@ -2325,12 +2471,7 @@ fn eu_service_invoice_needs_the_buyers_country_and_vat_id() {
         )["invoice"]
             .clone()
     };
-    let finalize = |id: &Value| {
-        h.invoke(
-            "finalize_invoice_cmd",
-            json!({ "invoiceId": id, "bookingMode": "commit" }),
-        )
-    };
+    let finalize = |id: &Value| h.invoke("finalize_invoice_cmd", finalization(&h, id));
     let id = save(&Value::Null, "FI", Value::Null)["id"].clone();
     let error = finalize(&id).unwrap_err();
     assert!(

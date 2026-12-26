@@ -25,11 +25,14 @@ let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
 let editingInvoiceId = null;
+// `updated_at` of the opened invoice draft, like `editingDraftVersion`.
+let editingInvoiceVersion = null;
 let editingContactId = null;
 let editingInvoiceKind = "invoice";
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
-let pendingFinalizeInvoiceId = null;
+// The draft as it is in the dialog: another version of it must not be finalized.
+let pendingFinalizeInvoice = null;
 let pendingPayInvoiceId = null;
 let pendingPayOpenGross = null; // The open amount that the dialog shows
 let invPreviewRequestSeq = 0;
@@ -1054,6 +1057,14 @@ function clearDraftEditingState() {
   if (saveBtn) saveBtn.textContent = "Tallenna luonnoksena";
 }
 
+/// Shows the result of a change made in `ledgerPath`, unless another ledger was opened meanwhile.
+/// Returns whether it was shown.
+function applyChangedSnapshot(ledgerPath, data, opts) {
+  if (snapshot.file_path !== ledgerPath) return false;
+  applySnapshot(data, opts);
+  return true;
+}
+
 function applySnapshot(data, opts = {}) {
   const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
@@ -1403,6 +1414,7 @@ async function saveCurrentAsDraft() {
     const receiptPaths = pendingReceiptPaths.slice();
     const wasEditing = Boolean(editingDraftId);
     await invoke("save_staged_voucher", {
+      ledgerPath: snapshot.file_path,
       draftId: editingDraftId,
       draftVersion: editingDraftVersion,
       input,
@@ -1439,6 +1451,8 @@ async function submitVoucher(e) {
   }
   const lines = collectEntryFormLines();
   if (!lines) return;
+  // Another ledger can be opened from the OS while the question is open.
+  const ledgerPath = snapshot.file_path;
 
   if (lines.length === 0 && !editingDraftId) {
     const ok = await invoke("ask_confirm", {
@@ -1452,11 +1466,11 @@ async function submitVoucher(e) {
   try {
     const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
     const receiptPaths = pendingReceiptPaths.slice();
-    const ledgerPath = snapshot.file_path;
     let committed;
     if (editingDraftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
       const saved = await invoke("save_staged_voucher", {
+        ledgerPath,
         draftId: editingDraftId,
         draftVersion: editingDraftVersion,
         input: {
@@ -1492,7 +1506,7 @@ async function submitVoucher(e) {
         corrects_voucher_id: null,
         lines,
       };
-      committed = await invoke("commit_voucher", { draft, receiptPaths });
+      committed = await invoke("commit_voucher", { ledgerPath, draft, receiptPaths });
     }
     const receiptNote =
       receiptPaths.length === 1
@@ -2048,6 +2062,7 @@ function renderJournal() {
     });
     card.querySelector(".btn-attach-receipt").addEventListener("click", async (ev) => {
       const id = ev.currentTarget.dataset.id;
+      const ledgerPath = snapshot.file_path;
       try {
         const picked = await invoke("pick_open_file", {
           title: "Valitse liitettävä kuitti (PDF / JPEG / PNG)",
@@ -2055,7 +2070,7 @@ function renderJournal() {
           extensions: ["pdf", "jpg", "jpeg", "png"],
         });
         if (!picked) return;
-        const meta = await invoke("attach_receipt_file", { voucherId: id, filePath: picked });
+        const meta = await invoke("attach_receipt_file", { ledgerPath, voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty.`);
         applySnapshot(await invoke("get_ledger_snapshot"));
       } catch (err) {
@@ -2403,6 +2418,7 @@ function renderDrafts() {
     });
 
     card.querySelector(".btn-attach-staged-receipt").addEventListener("click", async () => {
+      const ledgerPath = snapshot.file_path;
       try {
         const picked = await invoke("pick_open_file", {
           title: "Valitse luonnokseen liitettävä kuitti (PDF / JPEG / PNG)",
@@ -2411,6 +2427,7 @@ function renderDrafts() {
         });
         if (!picked) return;
         const meta = await invoke("attach_staged_receipt_file", {
+          ledgerPath,
           stagedVoucherId: d.id,
           filePath: picked,
         });
@@ -2884,9 +2901,9 @@ $("new-fy-form").addEventListener("submit", async (e) => {
         ? $("nfy-re-account").selectedOptions[0]?.dataset.name ?? null
         : null,
     };
-    const res = await invoke("start_new_fiscal_year", { req });
-    $("new-fy-dialog").close();
-    applySnapshot(res.snapshot);
+    const ledgerPath = snapshot.file_path;
+    const res = await invoke("start_new_fiscal_year", { ledgerPath, req });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot)) $("new-fy-dialog").close();
     if (res.opening_voucher) {
       const ov = res.opening_voucher;
       const num = `${ov.series_code}-${String(ov.voucher_number).padStart(4, "0")}`;
@@ -3010,11 +3027,11 @@ $("account-form").addEventListener("submit", async (e) => {
       is_heading: isHeading,
       is_active: $("acc-active").checked,
     };
-    const snap = await invoke(isEdit ? "update_account" : "create_account", { req });
-    $("account-dialog").close();
-    applySnapshot(snap, { preserveEntryForm: true });
-    if (!req.is_heading) {
-      selectAccount(req.code);
+    const ledgerPath = snapshot.file_path;
+    const snap = await invoke(isEdit ? "update_account" : "create_account", { ledgerPath, req });
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      $("account-dialog").close();
+      if (!req.is_heading) selectAccount(req.code);
     }
     showToast(
       isEdit
@@ -5415,6 +5432,8 @@ async function confirmAndRun({ title, message, confirmLabel, run, done, afterRun
     }
   } catch (err) {
     showToast(String(err), true);
+    // Someone else may have changed what was to be deleted: show it as it is now.
+    refreshSnapshotIfChanged();
   } finally {
     confirmedActionInProgress = false;
   }
@@ -5837,6 +5856,7 @@ function openInvoiceEditor(existingInvoice = null) {
 
   if (existingInvoice) {
     editingInvoiceId = existingInvoice.id;
+    editingInvoiceVersion = existingInvoice.updated_at;
     editingInvoiceKind = existingInvoice.kind || "invoice";
     editingCreditsInvoiceId = existingInvoice.credits_invoice_id || null;
     $("inv-editor-title").textContent =
@@ -5878,6 +5898,7 @@ function openInvoiceEditor(existingInvoice = null) {
     }
   } else {
     editingInvoiceId = null;
+    editingInvoiceVersion = null;
     editingInvoiceKind = "invoice";
     editingCreditsInvoiceId = null;
     const nextNo = snapshot.next_invoice_number || 1001;
@@ -5923,6 +5944,7 @@ function openInvoiceEditor(existingInvoice = null) {
 
 function closeInvoiceEditor() {
   editingInvoiceId = null;
+  editingInvoiceVersion = null;
   editingInvoiceKind = "invoice";
   editingCreditsInvoiceId = null;
   const card = $("invoice-editor-card");
@@ -6178,7 +6200,8 @@ function renderInvoices() {
         title: "Poista laskuluonnos",
         message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
         confirmLabel: "Poista",
-        run: (ledgerPath) => invoke("delete_invoice_draft", { ledgerPath, invoiceId: inv.id }),
+        run: (ledgerPath) => 
+          invoke("delete_invoice_draft", { ledgerPath, invoiceId: inv.id, draftVersion: inv.updated_at }),
         done: `Laskuluonnos #${inv.invoice_number} poistettu`,
         afterRun: () => {
           if (editingInvoiceId === inv.id) closeInvoiceEditor();
@@ -6194,6 +6217,7 @@ function renderInvoices() {
       const existing = draft
         ? `Laskulla on jo hyvityslaskun luonnos #${draft.invoice_number}. Laskua ei voi hyvittää yli sen summan. `
         : "";
+      const ledgerPath = snapshot.file_path;
       try {
         const ok = await invoke("ask_confirm", {
           title: "Luo hyvityslasku",
@@ -6202,12 +6226,14 @@ function renderInvoices() {
         });
         if (!ok) return;
         const res = await invoke("create_credit_note_cmd", {
+          ledgerPath,
           invoiceId: inv.id,
           issueDate: todayIsoDate(),
           notes: null,
         });
-        applySnapshot(res.snapshot, { preserveEntryForm: true });
-        openInvoiceEditor(res.invoice);
+        if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+          openInvoiceEditor(res.invoice);
+        }
         showToast(`Hyvityslaskuluonnos #${res.invoice.invoice_number} luotu.`);
       } catch (err) {
         showToast(String(err), true);
@@ -6296,7 +6322,7 @@ function buyerVatNote(inv) {
 }
 
 function openFinalizeInvoiceModal(inv) {
-  pendingFinalizeInvoiceId = inv.id;
+  pendingFinalizeInvoice = inv;
   const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
   $("fin-inv-title").textContent = `Viimeistele ${label}`;
   $("fin-inv-desc").textContent =
@@ -6489,17 +6515,20 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   }
   const bankAcc = $("pay-inv-bank").value.trim() || "1910";
   const createVoucher = $("pay-inv-create-voucher").checked;
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("record_invoice_payment_cmd", {
+      ledgerPath,
       invoiceId: pendingPayInvoiceId,
       paidAt: paidIso,
       bankAccount: bankAcc,
       createVoucher,
       expectedOpen: pendingPayOpenGross,
     });
-    $("pay-invoice-dialog").close();
-    pendingPayInvoiceId = null;
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+      $("pay-invoice-dialog").close();
+      pendingPayInvoiceId = null;
+    }
     if (res.payment_voucher_number) {
       showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}${otherYearNote(openFiscalYearOn(paidIso)?.id)}.`);
     } else {
@@ -6592,10 +6621,13 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     showToast("Lisää vähintään yksi laskurivi.", true);
     return;
   }
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("save_invoice_draft", {
+      ledgerPath,
       req: {
         invoice_id: editingInvoiceId,
+        draft_version: editingInvoiceVersion,
         // Used only if the date is in no fiscal year.
         fiscal_year_id: snapshot.invoices.find((i) => i.id === editingInvoiceId)?.fiscal_year_id || fy.id,
         invoice_number: Number($("inv-number").value) || null,
@@ -6625,18 +6657,21 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         lines,
       },
     });
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
-    closeInvoiceEditor();
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) closeInvoiceEditor();
     showToast(`Laskuluonnos #${res.invoice.invoice_number} tallennettu (viite ${formatRefDisplayJs(res.invoice.reference_number)}).`);
   } catch (err) {
     showToast(String(err), true);
+    // If someone else has changed the draft, *Muokkaa* must open it as it is now.
+    refreshSnapshotIfChanged();
   }
 });
 
 $("billing-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
+    const ledgerPath = snapshot.file_path;
     const snap = await invoke("update_organization_billing", {
+      ledgerPath,
       update: {
         name: $("bill-name").value.trim(),
         business_id: $("bill-bid").value.trim(),
@@ -6663,9 +6698,10 @@ $("billing-form")?.addEventListener("submit", async (e) => {
         einvoice_operator: $("bill-einvoice-op") ? $("bill-einvoice-op").value.trim() : undefined,
       },
     });
-    $("billing-dialog").close();
-    applySnapshot(snap, { preserveEntryForm: true });
-    recalcInvoiceTotals();
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      $("billing-dialog").close();
+      recalcInvoiceTotals();
+    }
     const issues = snap.billing_issues || [];
     showToast(["Yrityksen laskutustiedot tallennettu.", ...issues].join(" "), issues.length > 0);
   } catch (err) {
@@ -6678,7 +6714,9 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
   try {
     const termsVal = $("ct-terms").value.trim();
     const isEdit = Boolean(editingContactId);
+    const ledgerPath = snapshot.file_path;
     const snap = await invoke("save_contact", {
+      ledgerPath,
       id: editingContactId,
       input: {
         name: $("ct-name").value.trim(),
@@ -6696,8 +6734,7 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         einvoice_operator: $("ct-einvoice-op")?.value.trim() || null,
       },
     });
-    applySnapshot(snap, { preserveEntryForm: true });
-    resetContactForm();
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) resetContactForm();
     showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
@@ -6706,19 +6743,22 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
 
 $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pendingFinalizeInvoiceId) return;
+  if (!pendingFinalizeInvoice) return;
   $("fin-inv-error").classList.add("hidden");
   const selected = document.querySelector('input[name="fin-booking"]:checked');
   const bookingMode = selected ? selected.value : "stage";
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("finalize_invoice_cmd", {
-      invoiceId: pendingFinalizeInvoiceId,
+      ledgerPath,
+      invoice: pendingFinalizeInvoice,
       bookingMode,
     });
-    $("finalize-invoice-dialog").close();
-    pendingFinalizeInvoiceId = null;
-    if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+      $("finalize-invoice-dialog").close();
+      pendingFinalizeInvoice = null;
+      if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
+    }
     if (res.voucher_number) {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}${otherYearNote(res.invoice.fiscal_year_id)}.`);
     } else if (res.staged_voucher_id) {
@@ -6734,6 +6774,8 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
     } else {
       showToast(String(err), true);
     }
+    // Someone else may have changed the draft: show it as it is now behind the dialog.
+    refreshSnapshotIfChanged();
   }
 });
 

@@ -4550,6 +4550,62 @@ mod tests {
     }
 
     #[test]
+    fn an_invoice_draft_is_finalized_only_as_it_was_seen() {
+        let (mut store, fy) = test_ledger();
+        let changed = |r: Result<(), StorageError>| {
+            assert!(
+                matches!(r, Err(StorageError::InvoiceDraftChanged(_))),
+                "{r:?}"
+            );
+        };
+        let mode = InvoiceBookingMode::CommitVoucher;
+        let mut input = sales_input(&fy, vec![line("750.00", "25.5")]);
+        let seen = store.create_invoice(&input).unwrap();
+        input.notes = Some("Muutettu".into());
+        let now = store.update_invoice(&seen.id, &input).unwrap();
+        assert!(now.updated_at > seen.updated_at);
+        let old = Some(seen.updated_at);
+        changed(
+            store
+                .finalize_invoice_as_seen(&seen, mode, None)
+                .map(|_| ()),
+        );
+        changed(
+            store
+                .update_invoice_if_unchanged(&seen.id, &input, old)
+                .map(|_| ()),
+        );
+        changed(store.delete_invoice_if_unchanged(&seen.id, old));
+        assert_eq!(store.get_invoice(&seen.id).unwrap(), now);
+        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+
+        // Finalizing one credit note changes the VAT of the other, but not its `updated_at`.
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("0.33", "25.5")]));
+        let ids = credit_drafts(
+            &mut store,
+            &inv,
+            vec![
+                vec![line("0.10", "25.5")],
+                vec![line("0.10", "25.5")],
+                vec![line("0.13", "25.5")],
+            ],
+        );
+        let seen = store.get_invoice(&ids[2]).unwrap();
+        for id in &ids[..2] {
+            book(&mut store, id).unwrap();
+        }
+        let now = store.get_invoice(&ids[2]).unwrap();
+        assert_eq!(now.updated_at, seen.updated_at);
+        assert_ne!(now.total_vat, seen.total_vat);
+        changed(
+            store
+                .finalize_invoice_as_seen(&seen, mode, None)
+                .map(|_| ()),
+        );
+        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+    }
+
+    #[test]
     fn partial_credits_fit_in_what_is_left_of_the_invoice() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("750.00", "25.5")]));
