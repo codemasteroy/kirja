@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-26
+
+### Changed
+- **Org-Hosted Larger Release Runners:** Switched heavy build jobs and macOS/iOS jobs in `.github/workflows/build.yml` to `codemasteroy`'s organization-hosted larger runners in the `kirja` runner group (`kirja-linux-8core` for `build-linux` and `build-android`, `kirja-windows-8core` for `build-windows`, and `kirja-macos-xlarge` for `build-macos`, `sign-macos`, `build-ios`, `sign-ios`, and `publish-testflight`), with automatic fallback to free standard runners (`ubuntu-24.04`, `windows-latest`, `macos-26`) for manual runs in forks. Updated `docs/RELEASE_SIGNING.md` to match.
+- **GitHub Actions Artifact Retention:** Capped all workflow `upload-artifact` `retention-days` settings across `build.yml`, `ci.yml`, and `fuzz.yml` to `1` day (including intermediate Linux, Windows, and macOS release artifacts) to match the tightened repository artifact and log retention limit.
+
 ## [0.15.3] - 2026-12-26
 
 ### Fixed
