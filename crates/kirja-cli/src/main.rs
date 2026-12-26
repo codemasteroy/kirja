@@ -3362,14 +3362,13 @@ fn write_export_file(
     let _ = restricted;
     validate_export_destination(ledger_path, output)?;
     #[cfg(unix)]
-    let mut existing_mode: Option<u32> = None;
-    if let Ok(meta) = std::fs::symlink_metadata(output) {
-        #[cfg(unix)]
-        if meta.file_type().is_file() {
+    let existing_mode: Option<u32> = std::fs::symlink_metadata(output)
+        .ok()
+        .filter(|meta| meta.file_type().is_file())
+        .map(|meta| {
             use std::os::unix::fs::PermissionsExt;
-            existing_mode = Some(meta.permissions().mode() & 0o777);
-        }
-    }
+            meta.permissions().mode() & 0o777
+        });
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

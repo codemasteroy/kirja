@@ -10,6 +10,7 @@
 - [ ] `cargo run -p kirja-cli -- --help`
 - [ ] Version bumped with `./scripts/release.sh <patch|minor> --prepare-only` (see `AGENTS.md` section 4)
 - [ ] Security check of the full diff (`/security-review` or manual, see `AGENTS.md` section 5), with no unresolved findings
+- [ ] Local CodeRabbit review (`coderabbit review --agent --base origin/main`, see `AGENTS.md` section 6), with valid findings resolved
 
 ## Accounting Invariants Checklist (if applicable)
 

@@ -98,8 +98,23 @@ function showSuggestions() {
  */
 const unread = new Set();
 let reading = Promise.resolve();
+let readingPhase = null;
 
 const isEmpty = (name) => $("details").elements.namedItem(name).value === "";
+
+function updateReadingStatus() {
+  const node = $("reading-status");
+  let text = "";
+  if (readingPhase && unread.has(readingPhase.id) && !$("details-fields").disabled) {
+    if (readingPhase.stage === "ocr" && SUGGESTABLE.some(isEmpty)) {
+      text = "Luetaan kuittia…";
+    } else if (readingPhase.stage === "description" && isEmpty("description")) {
+      text = "Ehdotetaan selitettä…";
+    }
+  }
+  node.textContent = text;
+  node.hidden = text === "";
+}
 
 function readInBackground(ids) {
   for (const id of ids) {
@@ -107,18 +122,26 @@ function readInBackground(ids) {
     reading = reading
       .then(() => suggestDetails(id))
       .catch(() => {}) // The photo is already stored, so a failure loses nothing.
-      .finally(() => unread.delete(id));
+      .finally(() => {
+        unread.delete(id);
+        if (readingPhase?.id === id) readingPhase = null;
+        updateReadingStatus();
+      });
   }
 }
 
 /** Fill empty fields from a photo: first the date and total, then the slower description. */
 async function suggestDetails(id) {
   if (!unread.has(id) || !SUGGESTABLE.some(isEmpty)) return;
+  readingPhase = { id, stage: "ocr" };
+  updateReadingStatus();
   const { date, amount, text } = await invoke("read_draft_receipt", {
     id, utcOffsetMinutes: utcOffsetMinutes(),
   });
   fillEmpty(id, { date, amount });
   if (!text || !unread.has(id) || !isEmpty("description")) return;
+  readingPhase = { id, stage: "description" };
+  updateReadingStatus();
   fillEmpty(id, { description: await invoke("suggest_description", { text }) });
 }
 
@@ -146,6 +169,7 @@ async function withdrawSuggestions(id) {
     suggestions.delete(name);
   }
   showSuggestions();
+  updateReadingStatus();
   await storeDetails();
 }
 
@@ -173,6 +197,7 @@ async function renderReceipts(receipts) {
       await run(async () => {
         const left = await invoke("remove_draft_receipt", { id: r.id });
         unread.delete(r.id);
+        updateReadingStatus();
         await renderReceipts(left);
         await withdrawSuggestions(r.id);
       }, { wait: true }); // A photo may have started processing behind the dialog.
@@ -348,16 +373,19 @@ async function save() {
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   $("details-fields").disabled = true;
+  updateReadingStatus();
   try {
     await storeDetails(values);
   } catch (e) {
     $("details-fields").disabled = false;
+    updateReadingStatus();
     throw e;
   }
   document.activeElement?.blur();
   try {
     // What is still being read must not end up in the next purchase.
     unread.clear();
+    updateReadingStatus();
     await invoke("save_package", {
       details: values,
       utcOffsetMinutes: utcOffsetMinutes(),
@@ -461,6 +489,7 @@ $("input-camera").addEventListener("change", (e) => addFiles(e.target));
 $("input-files").addEventListener("change", (e) => addFiles(e.target));
 $("details").addEventListener("input", () => {
   showSuggestions();
+  updateReadingStatus();
   clearTimeout(detailsTimer);
   detailsTimer = setTimeout(storeDetailsInBackground, 300);
 });

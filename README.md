@@ -240,6 +240,14 @@ Review drafts proposed by an AI assistant or saved earlier, with notes, live val
 
 The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Neither is publicly available in the stores yet.
 
+**On-device receipt reading in Kirja Kuitti (no USB debugging needed):**
+- **Date & total (*Kuitin päivä*, *Summa, €*):** Works 100% offline out of the box on both Android and iPhone via bundled on-device OCR.
+- **Description (*Selite*) on Android:** Runs locally on supported devices with a locked bootloader (such as Pixel 9/10 and Samsung Galaxy S25/S26) via Android AICore / Gemini Nano. To enable it on a normal phone without Developer options:
+  1. Open **Google Play** → profile icon → **Manage apps & device → Updates available → Update all** (ensuring **Android AICore** and **Private Compute Services** are updated from factory stubs).
+  2. Open **Settings → Security and privacy → Updates → Google Play system update**, install the update, and **reboot** the phone.
+  3. While connected to Wi-Fi, add one receipt in **Kirja Kuitti**. The app asks Android's system AICore service over IPC to provision the on-device model feature (Kirja Kuitti itself has no network permissions). Once provisioned, *Selite* suggestions run completely offline.
+- **Description (*Selite*) on iPhone:** Uses Apple's on-device Foundation Models when available (requires an Apple Intelligence–capable iPhone and Finnish language support from Apple; until Apple adds Finnish, iPhones suggest date and total only).
+
 #### Invoicing and receivables (*Laskutus*, `F9`)
 Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:
 
