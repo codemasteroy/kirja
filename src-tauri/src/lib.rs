@@ -13,18 +13,19 @@ use kirja_core::{
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
     AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    MatchConfidence, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup,
+    Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
     ValidationContext, VatCode, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
     MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
-    CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping, CsvImportDefaults,
-    CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction,
-    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
+    match_camt_drafts_with_payroll, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
+    parse_delimiter_spec, parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry,
+    CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
+    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
+    TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -35,7 +36,7 @@ use kirja_reports::{
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
-    RetainedEarningsAccount, StorageError, TappioImportOutcome, TappioYearImport,
+    RetainedEarningsAccount, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -436,6 +437,9 @@ pub struct CamtPreviewSummary {
     pub vouchers_committed: usize,
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
+    pub payroll_matches: Vec<PayrollPaymentMatch>,
+    /// Identifies the postings of this preview, to be sent back when they are booked.
+    pub plan_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -459,6 +463,7 @@ pub struct CsvPreviewResponse {
     pub events: Vec<CsvStagingEvent>,
     pub skipped_rows: Vec<CsvSkippedRow>,
     pub matched_invoice_count: usize,
+    pub matched_payroll_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -477,6 +482,26 @@ pub struct CsvCommitEventInput {
     pub reference: Option<String>,
     #[serde(default)]
     pub matched_invoice_id: Option<String>,
+    /// The preview's match, sent back unchanged.
+    #[serde(default)]
+    pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// Lines edited by the user. They replace the accounts and VAT rate above.
+    #[serde(default)]
+    pub lines: Option<Vec<CsvLineInput>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvLineInput {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+    pub description: Option<String>,
+    pub vat_code: Option<String>,
+    /// The VAT rate and amount are from `get_csv_event_lines`, sent back unchanged.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub vat_rate: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub vat_amount: Option<Decimal>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1906,6 +1931,7 @@ fn import_tlk_file(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn import_camt_file(
     state: State<'_, AppState>,
     xml_path: String,
@@ -1914,6 +1940,7 @@ fn import_camt_file(
     default_contra: String,
     rules: Vec<CamtMappingRule>,
     commit: bool,
+    expected_plan: Option<String>,
 ) -> Result<CamtPreviewSummary, String> {
     let (_path, mut store) = open_active(&state)?;
     let xml_pb = require_approved_read_path(&state, &xml_path)?;
@@ -1928,9 +1955,11 @@ fn import_camt_file(
         &default_contra,
         &rules,
         commit,
+        expected_plan.as_deref(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn import_camt_into_store(
     store: &mut LedgerStore,
     xml: &str,
@@ -1939,6 +1968,7 @@ fn import_camt_into_store(
     default_contra: &str,
     rules: &[CamtMappingRule],
     commit: bool,
+    expected_plan: Option<&str>,
 ) -> Result<CamtPreviewSummary, String> {
     let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
 
@@ -1953,7 +1983,7 @@ fn import_camt_into_store(
         .default_vat_payable_account()
         .unwrap_or_else(|_| "2939".to_string());
     let series = store.default_series("PA").map_err(|e| e.to_string())?;
-    let reconciled = stmt.to_voucher_drafts_with_invoices(
+    let mut reconciled = stmt.to_voucher_drafts_with_invoices(
         fiscal_year_id,
         &series,
         bank_account,
@@ -1963,6 +1993,27 @@ fn import_camt_into_store(
         &vat_map,
         &default_vat_acc,
     );
+    match_camt_drafts_with_payroll(
+        &mut reconciled,
+        bank_account,
+        &mut store.payroll_payables().map_err(|e| e.to_string())?,
+    );
+    let plan: Vec<_> = reconciled
+        .iter()
+        .map(|r| (&r.draft, &r.matched_invoice, &r.matched_payroll))
+        .collect();
+    let plan_sha256 = compute_sha256_hex(&serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
+    if commit && expected_plan.is_some_and(|expected| expected != plan_sha256) {
+        return Err(
+            "Laskujen tai palkkavelkojen täsmäytys on muuttunut esikatselun jälkeen. \
+             Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
+                .into(),
+        );
+    }
+    let payroll_matches: Vec<PayrollPaymentMatch> = reconciled
+        .iter()
+        .filter_map(|r| r.matched_payroll.clone())
+        .collect();
     let invoices_matched = reconciled
         .iter()
         .filter(|r| {
@@ -1986,22 +2037,22 @@ fn import_camt_into_store(
                 )
             })?;
         }
-        for item in reconciled {
-            if let Some(ref m) = item.matched_invoice {
-                if m.confidence == MatchConfidence::Exact {
-                    store
-                        .commit_voucher_and_reconcile_invoice(item.draft, &m.invoice_id)
-                        .map_err(|e| e.to_string())?;
-                    vouchers_committed += 1;
-                    invoices_reconciled += 1;
-                    continue;
-                }
-            }
-            store
-                .commit_voucher(item.draft)
-                .map_err(|e| e.to_string())?;
-            vouchers_committed += 1;
-        }
+        let items: Vec<StatementVoucher> = reconciled
+            .into_iter()
+            .map(|item| StatementVoucher {
+                draft: item.draft,
+                invoice_id: item
+                    .matched_invoice
+                    .filter(|m| m.confidence == MatchConfidence::Exact)
+                    .map(|m| m.invoice_id),
+                payroll: item.matched_payroll,
+            })
+            .collect();
+        invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
+        vouchers_committed = store
+            .commit_statement_vouchers(items)
+            .map_err(|e| e.to_string())?
+            .len();
     }
 
     Ok(CamtPreviewSummary {
@@ -2010,6 +2061,8 @@ fn import_camt_into_store(
         vouchers_committed,
         invoices_matched,
         invoices_reconciled,
+        payroll_matches,
+        plan_sha256,
     })
 }
 
@@ -2061,13 +2114,113 @@ fn preview_csv_statement(
         .and_then(|(_p, s)| s.list_open_invoices(None).ok())
         .map(|open| annotate_csv_events_with_open_invoices(&mut events, &open))
         .unwrap_or(0);
+    let mut payables = open_active(&state)
+        .ok()
+        .and_then(|(_p, s)| s.payroll_payables().ok())
+        .unwrap_or_default();
+    let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
     Ok(CsvPreviewResponse {
         encoding: stmt.encoding,
         delimiter: stmt.delimiter,
         events,
         skipped_rows: stmt.skipped_rows,
         matched_invoice_count,
+        matched_payroll_count,
     })
+}
+
+fn csv_event_draft(
+    ev: &CsvCommitEventInput,
+    fiscal_year_id: &str,
+    series_code: &str,
+    vat_codes: &[VatCode],
+) -> Result<VoucherDraft, String> {
+    let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
+        format!(
+            "Rivi {}: virheellinen summa '{}'",
+            ev.row_number, ev.gross_amount
+        )
+    })?;
+    let vat_rate = if ev.vat_rate.trim().is_empty() {
+        rust_decimal::Decimal::ZERO
+    } else {
+        parse_eur(&ev.vat_rate).map_err(|_| {
+            format!(
+                "Rivi {}: virheellinen ALV-% '{}'",
+                ev.row_number, ev.vat_rate
+            )
+        })?
+    };
+    let staging = CsvStagingEvent {
+        row_number: ev.row_number,
+        transaction_label: ev.transaction_label.clone(),
+        direction: ev.direction,
+        entry_date: ev.entry_date,
+        gross_amount,
+        vat_rate,
+        vat_code: ev.vat_code.clone(),
+        source_account: ev.source_account.clone(),
+        target_account: ev.target_account.clone(),
+        vat_account: ev.vat_account.clone(),
+        description: ev.description.clone(),
+        reference: ev.reference.clone(),
+        matched_invoice_id: ev.matched_invoice_id.clone(),
+        matched_invoice_number: None,
+        matched_invoice_buyer: None,
+        matched_invoice_confidence: None,
+        matched_payroll: ev.matched_payroll.clone(),
+        match_note: None,
+        is_account_from_rule: false,
+    };
+    let Some(ref inputs) = ev.lines else {
+        return staging
+            .to_voucher_draft(fiscal_year_id, series_code, vat_codes)
+            .map_err(|e| e.to_string());
+    };
+    let non_empty = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let lines = inputs
+        .iter()
+        .enumerate()
+        .map(|(idx, l)| {
+            let amount = parse_eur(&l.amount).map_err(|_| {
+                format!(
+                    "Rivi {}, vientirivi {}: virheellinen summa '{}'",
+                    ev.row_number,
+                    idx + 1,
+                    l.amount
+                )
+            })?;
+            Ok(VoucherLineDraft {
+                account_code: l.account_code.trim().to_string(),
+                side: l.side,
+                amount,
+                description: non_empty(&l.description),
+                vat_code: non_empty(&l.vat_code),
+                vat_rate: l.vat_rate,
+                vat_amount: l.vat_amount,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    staging
+        .to_voucher_draft_with_lines(fiscal_year_id, series_code, lines, vat_codes)
+        .map_err(|e| e.to_string())
+}
+
+/// The lines a CSV event would be booked with, as the starting point for editing them.
+#[tauri::command]
+fn get_csv_event_lines(
+    state: State<'_, AppState>,
+    event: CsvCommitEventInput,
+) -> Result<Vec<VoucherLineDraft>, String> {
+    let (_path, store) = open_active(&state)?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    // The fiscal year and series do not affect the lines
+    Ok(csv_event_draft(&event, "", "", &vat_codes)?.lines)
 }
 
 #[tauri::command]
@@ -2083,45 +2236,15 @@ fn commit_csv_events(
 
     let mut drafts = Vec::with_capacity(req.events.len());
     for ev in &req.events {
-        let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
-            format!(
-                "Rivi {}: virheellinen summa '{}'",
-                ev.row_number, ev.gross_amount
-            )
-        })?;
-        let vat_rate = if ev.vat_rate.trim().is_empty() {
-            rust_decimal::Decimal::ZERO
-        } else {
-            parse_eur(&ev.vat_rate).map_err(|_| {
-                format!(
-                    "Rivi {}: virheellinen ALV-% '{}'",
-                    ev.row_number, ev.vat_rate
-                )
-            })?
-        };
-        let staging = CsvStagingEvent {
-            row_number: ev.row_number,
-            transaction_label: ev.transaction_label.clone(),
-            direction: ev.direction,
-            entry_date: ev.entry_date,
-            gross_amount,
-            vat_rate,
-            vat_code: ev.vat_code.clone(),
-            source_account: ev.source_account.clone(),
-            target_account: ev.target_account.clone(),
-            vat_account: ev.vat_account.clone(),
-            description: ev.description.clone(),
-            reference: ev.reference.clone(),
-            matched_invoice_id: ev.matched_invoice_id.clone(),
-            matched_invoice_number: None,
-            matched_invoice_buyer: None,
-            matched_invoice_confidence: None,
-            match_note: None,
-        };
-        let draft = staging
-            .to_voucher_draft(&req.fiscal_year_id, &req.series_code, &vat_codes)
-            .map_err(|e| e.to_string())?;
-        drafts.push((ev.row_number, ev.matched_invoice_id.clone(), draft));
+        let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
+        drafts.push((
+            ev.row_number,
+            StatementVoucher {
+                draft,
+                invoice_id: ev.matched_invoice_id.clone(),
+                payroll: ev.matched_payroll.clone(),
+            },
+        ));
     }
 
     // Validate every voucher before committing any so no partial batch is written
@@ -2146,40 +2269,24 @@ fn commit_csv_events(
         vat_periods: &vat_periods,
     };
 
-    for (row_no, _inv_id, draft) in &drafts {
-        draft
+    for (row_no, item) in &drafts {
+        item.draft
             .clone()
             .validate(&ctx)
             .map_err(|e| format!("Rivi {row_no}: {e}"))?;
     }
 
-    let mut first_voucher = None;
-    let mut last_voucher = None;
-    let mut committed = 0usize;
-    let mut invoices_reconciled = 0usize;
-    for (_row_no, matched_inv_id, draft) in drafts {
-        let v = if let Some(ref inv_id) = matched_inv_id {
-            let (voucher, _inv) = store
-                .commit_voucher_and_reconcile_invoice(draft, inv_id)
-                .map_err(|e| e.to_string())?;
-            invoices_reconciled += 1;
-            voucher
-        } else {
-            store.commit_voucher(draft).map_err(|e| e.to_string())?
-        };
-        let num = v.display_number();
-        if first_voucher.is_none() {
-            first_voucher = Some(num.clone());
-        }
-        last_voucher = Some(num);
-        committed += 1;
-    }
+    let items: Vec<StatementVoucher> = drafts.into_iter().map(|(_, item)| item).collect();
+    let invoices_reconciled = items.iter().filter(|i| i.invoice_id.is_some()).count();
+    let committed = store
+        .commit_statement_vouchers(items)
+        .map_err(|e| e.to_string())?;
 
     Ok(CommitCsvEventsResponse {
-        vouchers_committed: committed,
+        vouchers_committed: committed.len(),
         invoices_reconciled,
-        first_voucher,
-        last_voucher,
+        first_voucher: committed.first().map(|v| v.display_number()),
+        last_voucher: committed.last().map(|v| v.display_number()),
     })
 }
 
@@ -3248,6 +3355,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         import_camt_file,
         inspect_csv_statement,
         preview_csv_statement,
+        get_csv_event_lines,
         commit_csv_events,
         check_integrity,
         lock_fiscal_year,
@@ -3441,9 +3549,17 @@ mod tests {
                 })
                 .unwrap();
 
-            let summary =
-                import_camt_into_store(&mut store, CAMT_SAMPLE, &fy_id, "1910", "2990", &[], true)
-                    .expect("CAMT.053 import");
+            let summary = import_camt_into_store(
+                &mut store,
+                CAMT_SAMPLE,
+                &fy_id,
+                "1910",
+                "2990",
+                &[],
+                true,
+                None,
+            )
+            .expect("CAMT.053 import");
             assert_eq!(summary.vouchers_committed, 1);
             let imported = store.list_vouchers(&fy_id, None, None).unwrap().remove(0);
             assert_eq!(imported.display_number(), expected_camt);

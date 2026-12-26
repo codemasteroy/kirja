@@ -132,6 +132,9 @@ pub enum DomainError {
     #[error("cannot encode Code 128C barcode: {0}")]
     InvalidBarcodeData(String),
 
+    #[error("palkkamaksun täsmäytys: {0}")]
+    InvalidPayrollMatch(String),
+
     #[error("invoice validation failed: {0}")]
     InvalidInvoice(String),
 }

@@ -4,7 +4,8 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use kirja_core::{
     canonical_reference_keys, match_reference_to_open_invoice, normalize_eur, Invoice,
-    InvoicePaymentMatch, MatchConfidence, VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
+    InvoicePaymentMatch, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
+    PayrollPaymentOutcome, Side, VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -75,6 +76,70 @@ pub struct CamtMappingRule {
 pub struct CamtReconciledDraft {
     pub draft: VoucherDraft,
     pub matched_invoice: Option<InvoicePaymentMatch>,
+    /// Open payroll liabilities that this outgoing payment settles.
+    #[serde(default)]
+    pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// A keyword rule chose the contra account, even if it is the default one.
+    #[serde(skip)]
+    pub is_account_from_rule: bool,
+}
+
+/// Match outgoing payments in `drafts` to open payroll liabilities. A match replaces the contra
+/// account lines, and one payment can be split over several liability accounts. An account set by a
+/// keyword rule is kept unless the match debits it. Returns the number of matches.
+pub fn match_camt_drafts_with_payroll(
+    drafts: &mut [CamtReconciledDraft],
+    bank_account: &str,
+    payables: &mut PayrollPayables,
+) -> usize {
+    // The draft builder ends an outgoing payment with one credit to the bank account.
+    let outgoing: Vec<(usize, Decimal)> = drafts
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.matched_invoice.is_none())
+        .filter_map(|(i, d)| match d.draft.lines.as_slice() {
+            [contra, bank]
+                // An incoming payment whose contra account is the bank account itself
+                if contra.account_code != bank_account
+                    && bank.side == Side::Credit && bank.account_code == bank_account => {
+                Some((i, bank.amount))
+            }
+            _ => None,
+        })
+        .collect();
+    let payments: Vec<_> = outgoing
+        .iter()
+        .map(|&(i, amount)| {
+            let account = drafts[i]
+                .draft
+                .lines
+                .first()
+                .map(|l| l.account_code.as_str());
+            OutgoingPayment {
+                date: drafts[i].draft.entry_date,
+                amount,
+                fallback_account: account,
+                is_account_chosen: drafts[i].is_account_from_rule,
+            }
+        })
+        .collect();
+    let outcomes = payables.match_payments(&payments);
+    let mut matches = 0;
+    for ((i, amount), outcome) in outgoing.into_iter().zip(outcomes) {
+        let PayrollPaymentOutcome::Matched(m) = outcome else {
+            continue;
+        };
+        let Ok(mut lines) = m.debit_lines(amount) else {
+            continue;
+        };
+        lines.push(VoucherLineDraft::credit(bank_account, amount));
+        let item = &mut drafts[i];
+        item.draft.lines = lines;
+        item.draft.description = m.payment_description();
+        item.matched_payroll = Some(m);
+        matches += 1;
+    }
+    matches
 }
 
 /// A statement entry that is not turned into a voucher draft, with the reason why.
@@ -293,6 +358,8 @@ impl CamtStatement {
                                     out.push(CamtReconciledDraft {
                                         draft: pay_draft,
                                         matched_invoice: Some(m),
+                                        matched_payroll: None,
+                                        is_account_from_rule: false,
                                     });
                                     continue;
                                 }
@@ -321,6 +388,8 @@ impl CamtStatement {
                                     ],
                                 },
                                 matched_invoice: Some(m),
+                                matched_payroll: None,
+                                is_account_from_rule: false,
                             });
                             continue;
                         }
@@ -336,11 +405,11 @@ impl CamtStatement {
             )
             .to_ascii_lowercase();
 
-            let contra = rules
+            let rule_contra = rules
                 .iter()
                 .find(|r| haystack.contains(&r.keyword.to_ascii_lowercase()))
-                .map(|r| r.contra_account.as_str())
-                .unwrap_or(default_contra_account);
+                .map(|r| r.contra_account.as_str());
+            let contra = rule_contra.unwrap_or(default_contra_account);
 
             let lines = match entry.direction {
                 CamtDirection::Crdt => vec![
@@ -367,6 +436,8 @@ impl CamtStatement {
                     lines,
                 },
                 matched_invoice: None,
+                matched_payroll: None,
+                is_account_from_rule: rule_contra.is_some(),
             });
         }
 

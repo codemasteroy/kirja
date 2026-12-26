@@ -11,7 +11,7 @@ pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
     OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    SettledInvoice, TappioImportOutcome, TappioYearImport,
+    SettledInvoice, StatementVoucher, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -24,6 +24,15 @@ mod tests {
 
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).unwrap()
+    }
+
+    fn outgoing(date: NaiveDate) -> kirja_core::OutgoingPayment<'static> {
+        kirja_core::OutgoingPayment {
+            date,
+            amount: dec("100.00"),
+            fallback_account: None,
+            is_account_chosen: false,
+        }
     }
 
     fn test_ledger() -> (LedgerStore, String) {
@@ -47,6 +56,361 @@ mod tests {
             .unwrap();
         let fy_id = store.list_fiscal_years().unwrap()[0].id.clone();
         (store, fy_id)
+    }
+
+    #[test]
+    fn statement_vouchers_settle_payroll_once_across_connections_and_years() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("palkat.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Palkka Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: day("2026-01-01"),
+                fiscal_year_end: day("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let old_fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let draft = |fy: &str, date: &str, lines| VoucherDraft {
+            fiscal_year_id: fy.into(),
+            series_code: "MU".into(),
+            entry_date: day(date),
+            description: "Palkat".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines,
+        };
+        let payroll = || {
+            vec![
+                VoucherLineDraft::debit("5000", dec("100.00")),
+                VoucherLineDraft::credit("2921", dec("100.00")),
+            ]
+        };
+        store
+            .commit_voucher(draft(&old_fy, "2026-12-15", payroll()))
+            .unwrap();
+        let opened = store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: "2027".into(),
+                start_date: day("2027-01-01"),
+                end_date: day("2027-12-31"),
+                carry_forward_from_fy_id: Some(old_fy),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+            .unwrap();
+        let fy = opened.fiscal_year.id;
+        // Reversing the opening voucher does not pay December's taxes.
+        store
+            .reverse_voucher(
+                &opened.opening_voucher.unwrap().id,
+                day("2027-01-02"),
+                Some("MU"),
+                None,
+            )
+            .unwrap();
+        store
+            .commit_voucher(draft(&fy, "2027-01-15", payroll()))
+            .unwrap();
+
+        let open = |s: &LedgerStore, date: &str| {
+            s.payroll_payables()
+                .unwrap()
+                .match_payments(&[outgoing(day(date))])
+                .remove(0)
+        };
+        let item = |date: &str, m: &kirja_core::PayrollPaymentMatch| {
+            let mut lines = m.debit_lines(dec("100.00")).unwrap();
+            lines.push(VoucherLineDraft::credit("1910", dec("100.00")));
+            StatementVoucher {
+                draft: draft(&fy, date, lines),
+                invoice_id: None,
+                payroll: Some(m.clone()),
+            }
+        };
+
+        // Two programs hold the same match: only the first one is booked.
+        let mut other = LedgerStore::open(&path).unwrap();
+        let Matched(december) = open(&store, "2027-01-12") else {
+            panic!("December's taxes are open");
+        };
+        store
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .unwrap();
+        let err = other
+            .commit_statement_vouchers(vec![item("2027-01-12", &december)])
+            .unwrap_err();
+        assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        assert_eq!(other.list_vouchers(&fy, None, None).unwrap().len(), 4);
+
+        // The carried-forward balance is not a third liability.
+        let Matched(january) = open(&store, "2027-02-12") else {
+            panic!("January's taxes are open");
+        };
+        assert_ne!(january.voucher_id, december.voucher_id);
+        // A part payment earlier in the same batch, or a payment date far from the voucher
+        let part = |date: &str| StatementVoucher {
+            draft: draft(
+                &fy,
+                date,
+                vec![
+                    VoucherLineDraft::debit("2921", dec("50.00")),
+                    VoucherLineDraft::credit("1910", dec("50.00")),
+                ],
+            ),
+            invoice_id: None,
+            payroll: None,
+        };
+        let before = store.list_vouchers(&fy, None, None).unwrap().len();
+        for batch in [
+            vec![item("2027-02-12", &january), part("2027-02-10")],
+            vec![item("2027-01-03", &january)],
+        ] {
+            let err = store.commit_statement_vouchers(batch).unwrap_err();
+            assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        }
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), before);
+        store
+            // A later part payment does not touch the match
+            .commit_statement_vouchers(vec![part("2027-02-20"), item("2027-02-12", &january)])
+            .unwrap();
+        assert_eq!(open(&store, "2027-02-12"), NoMatch);
+    }
+
+    fn statement_draft(fy: &str, date: &str, lines: &[(&str, &str, &str)]) -> VoucherDraft {
+        VoucherDraft {
+            fiscal_year_id: fy.into(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_str(date).unwrap(),
+            description: "x".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: lines
+                .iter()
+                .map(|(account, side, amount)| match *side {
+                    "D" => VoucherLineDraft::debit(*account, dec(amount)),
+                    _ => VoucherLineDraft::credit(*account, dec(amount)),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_ledger_books_what_the_preview_matched() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let (mut store, fy) = test_ledger();
+        for (date, lines) in [
+            (
+                "2026-01-15",
+                vec![
+                    ("5000", "D", "1400"),
+                    ("2921", "C", "600"),
+                    ("2921", "C", "500"),
+                    ("2921", "C", "300"),
+                ],
+            ),
+            (
+                "2026-01-16",
+                vec![
+                    ("5000", "D", "1500"),
+                    ("2921", "C", "700"),
+                    ("2921", "C", "100"),
+                    ("2922", "C", "700"),
+                ],
+            ),
+            // Already booked, but later than the payments of the statement
+            (
+                "2026-02-08",
+                vec![
+                    ("2921", "D", "800"),
+                    ("2922", "D", "100"),
+                    ("1910", "C", "900"),
+                ],
+            ),
+        ] {
+            store
+                .commit_voucher(statement_draft(&fy, date, &lines))
+                .unwrap();
+        }
+        let pay = |amount: &str| kirja_core::OutgoingPayment {
+            amount: dec(amount),
+            fallback_account: Some("2921"),
+            ..outgoing(NaiveDate::from_str("2026-02-05").unwrap())
+        };
+        let outcomes = store
+            .payroll_payables()
+            .unwrap()
+            .match_payments(&[pay("300"), pay("700")]);
+        let [NoMatch, Matched(m)] = outcomes.as_slice() else {
+            panic!("{outcomes:?}");
+        };
+        let item = |amount: &str, payroll| StatementVoucher {
+            draft: statement_draft(
+                &fy,
+                "2026-02-05",
+                &[("2921", "D", amount), ("1910", "C", amount)],
+            ),
+            invoice_id: None,
+            payroll,
+        };
+        store
+            .commit_statement_vouchers(vec![item("300", None), item("700", Some(m.clone()))])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_match_is_refused_when_an_older_payroll_voucher_would_be_settled_instead() {
+        use kirja_core::PayrollPaymentOutcome::Matched;
+        let (mut store, fy) = test_ledger();
+        let payroll =
+            |date: &str| statement_draft(&fy, date, &[("5000", "D", "100"), ("2921", "C", "100")]);
+        store.commit_voucher(payroll("2026-01-15")).unwrap();
+        let date = NaiveDate::from_str("2026-02-12").unwrap();
+        let first_match = |store: &LedgerStore| {
+            let mut out = store
+                .payroll_payables()
+                .unwrap()
+                .match_payments(&[outgoing(date)]);
+            let Matched(m) = out.remove(0) else {
+                panic!("no match");
+            };
+            StatementVoucher {
+                draft: statement_draft(
+                    &fy,
+                    "2026-02-12",
+                    &[("2921", "D", "100"), ("1910", "C", "100")],
+                ),
+                invoice_id: None,
+                payroll: Some(m),
+            }
+        };
+        let previewed = first_match(&store);
+        // Another program books an older voucher with the same posting
+        store.commit_voucher(payroll("2026-01-10")).unwrap();
+        let err = store
+            .commit_statement_vouchers(vec![previewed])
+            .unwrap_err();
+        assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
+        let again = first_match(&store);
+        store.commit_statement_vouchers(vec![again]).unwrap();
+    }
+
+    #[test]
+    fn opening_vouchers_of_any_wording_are_not_payroll_credits_but_payments_count() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        // What happens on or after the new year's first day, and whether December's taxes are
+        // still open for a payment of 100.00 afterwards.
+        type Lines<'a> = Vec<(&'a str, &'a str, &'a str)>;
+        let cases: Vec<(&str, Lines, bool, bool)> = vec![
+            // Tappio's opening event
+            (
+                "alkusaldot",
+                vec![("1910", "D", "100"), ("2921", "C", "100")],
+                false,
+                true,
+            ),
+            // An imported opening voucher with an overpaid liability
+            (
+                "Tilikauden avaus (Demo)",
+                vec![
+                    ("1910", "D", "50"),
+                    ("2939", "D", "50"),
+                    ("2921", "C", "100"),
+                ],
+                false,
+                true,
+            ),
+            // No assets at all, and the liability overpaid: the debit is not a new payment
+            (
+                "Tilikauden avaus (Demo)",
+                vec![("2921", "D", "100"), ("2250", "C", "100")],
+                false,
+                true,
+            ),
+            (
+                "Tilikauden avaus (veromaksu)",
+                vec![("2921", "D", "100"), ("1910", "C", "100")],
+                false,
+                false,
+            ),
+            // A payment described like an opening
+            (
+                "Alkusaldon maksu",
+                vec![("2921", "D", "100"), ("1910", "C", "100")],
+                false,
+                false,
+            ),
+            // A partial correction of the opening voucher still reduces the liability
+            (
+                "Oikaisu",
+                vec![("2921", "D", "25"), ("2250", "C", "25")],
+                true,
+                false,
+            ),
+        ];
+        for (description, lines, corrects_opening, still_open) in cases {
+            let (mut store, old_fy) = test_ledger();
+            let draft = |fy: &str, date: &str, text: &str, lines: &Lines| VoucherDraft {
+                fiscal_year_id: fy.into(),
+                series_code: "MU".into(),
+                entry_date: day(date),
+                description: text.into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: lines
+                    .iter()
+                    .map(|(code, side, amount)| match *side {
+                        "D" => VoucherLineDraft::debit(*code, dec(amount)),
+                        _ => VoucherLineDraft::credit(*code, dec(amount)),
+                    })
+                    .collect(),
+            };
+            let payroll = vec![("5000", "D", "100"), ("2921", "C", "100")];
+            store
+                .commit_voucher(draft(&old_fy, "2026-12-15", "Palkat", &payroll))
+                .unwrap();
+            let opened = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name: "2027".into(),
+                    start_date: day("2027-01-01"),
+                    end_date: day("2027-12-31"),
+                    carry_forward_from_fy_id: corrects_opening.then_some(old_fy),
+                    retained_earnings_account: RetainedEarningsAccount::Automatic,
+                })
+                .unwrap();
+            let mut d = draft(&opened.fiscal_year.id, "2027-01-01", description, &lines);
+            d.corrects_voucher_id = opened.opening_voucher.map(|v| v.id);
+            let last = store.commit_voucher(d).unwrap();
+
+            if description == "Alkusaldon maksu" {
+                // Reversed on the same first day: the liability is open again.
+                let mut reversed = store.payroll_payables().unwrap();
+                let pay = [outgoing(day("2027-01-12"))];
+                assert_eq!(reversed.match_payments(&pay), [NoMatch]);
+                store
+                    .reverse_voucher(&last.id, day("2027-01-01"), Some("MU"), None)
+                    .unwrap();
+                let mut open = store.payroll_payables().unwrap();
+                assert!(matches!(open.match_payments(&pay)[0], Matched(_)));
+                continue;
+            }
+            let out = store
+                .payroll_payables()
+                .unwrap()
+                .match_payments(&[outgoing(day("2027-01-12"))]);
+            match &out[0] {
+                Matched(_) => assert!(still_open, "{description}"),
+                other => assert!(!still_open && *other == NoMatch, "{description}: {other:?}"),
+            }
+        }
     }
 
     #[test]

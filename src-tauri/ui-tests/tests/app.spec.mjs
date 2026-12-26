@@ -159,6 +159,50 @@ test.describe("repeated Tappio import", () => {
     await page.locator("#btn-tlk-review-commit").click();
   };
 
+  test.describe("line editor", () => {
+    test.use({ backend: { tlkPlan, confirm: true } });
+    test("has the layout and shortcuts of F2 and keeps the focus", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      const row = page.locator("#tlk-review-tbody > .tlk-review-row");
+      const editor = page.locator("#tlk-review-tbody > .line-editor-row");
+      const line = (n) => editor.locator("tr[data-lidx]").nth(n);
+      await row.locator(".tlk-toggle-lines").click();
+      await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
+      await expect(editor.locator(".led-vat")).toHaveCount(0);
+
+      await line(0).locator(".led-debit").fill("8,00");
+      await expect(editor.locator(".balance-pill")).toHaveText("Erotus -2,00 €");
+      await line(0).locator(".led-desc").focus();
+      // Leaving the field updates the row, but the focus stays
+      await expect(row.locator(".tlk-status-cell")).toContainText("Epätasapainossa");
+      await expect(row.locator(".tlk-item-action")).toHaveValue("stage_draft");
+      await expect(line(0).locator(".led-desc")).toBeFocused();
+
+      await page.keyboard.press("Alt+b");
+      await expect(line(2).locator(".led-debit")).toHaveValue("2,00");
+      await line(2).locator(".led-acc").fill("4000");
+      await page.keyboard.press("Alt+n");
+      await expect(line(3).locator(".led-acc")).toBeFocused();
+      await expect(row.locator(".tlk-status-cell")).toHaveText("Valmis");
+      await expect(row.locator(".tlk-item-action")).toHaveValue("commit");
+      await expect(page.locator("#btn-tlk-review-commit")).toContainText("1 kirjausta");
+
+      await page.locator("#btn-tlk-review-commit").click();
+      await expect.poll(() => app.calls("commit_tlk_review")).toHaveLength(2);
+      const [{ args }] = await app.calls("commit_tlk_review");
+      expect(args.req.items[0].lines.map((l) => [l.account_code, l.side, l.amount])).toEqual([
+        ["4000", "debit", "8,00"],
+        ["1910", "credit", "10.00"],
+        ["4000", "debit", "2,00"],
+      ]);
+    });
+  });
+
   test.describe("when cancelled", () => {
     test.use({ backend: { tlkPlan, confirm: false } });
     test("imports nothing and keeps the review", async ({ app }) => {
@@ -753,6 +797,255 @@ test.describe("voucher entry", () => {
     expect(await page.evaluate(() => window.__kirjaTest.snapshot.vouchers.length)).toBe(
       app.snapshot.vouchers.length,
     );
+  });
+});
+
+test.describe("payroll payments in a CSV statement", () => {
+  const match = {
+    voucher_id: "v-1",
+    voucher_number: "MU-0001",
+    lines: [
+      { account_code: "2921", amount: "400.00", description: null },
+      { account_code: "2922", amount: "38.20", description: null },
+    ],
+  };
+  const event = (row_number, matched_payroll) => ({
+    row_number,
+    transaction_label: "Verohallinto",
+    direction: "DBIT",
+    entry_date: "2026-02-12",
+    gross_amount: "438.20",
+    vat_rate: "0",
+    source_account: "1910",
+    target_account: "2921",
+    description: "Vero",
+    match_note: "Täsmäytetty",
+    matched_payroll,
+  });
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";",
+        encoding: "UTF-8",
+        has_header: true,
+        headers: ["Pvm", "Summa"],
+        sample_rows: [["12.02.2026", "-438,20"]],
+        total_rows: 2,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [event(1, match), event(2, match)],
+        skipped_rows: [],
+        matched_invoice_count: 0,
+        matched_payroll_count: 2,
+      },
+    },
+  });
+
+  test("shows both accounts and drops the match when the row is edited", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+
+    const rows = page.locator("#csv-events-tbody tr");
+    await expect(rows.nth(0).locator(".csv-payroll-pill")).toHaveText("Palkka MU-0001");
+    await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("2921 + 2922");
+    await rows.nth(1).locator(".csv-ev-amount").fill("400,00");
+    await expect(rows.nth(1).locator(".csv-payroll-pill")).toHaveCount(0);
+    await expect(rows.nth(1).locator(".csv-ev-target")).toHaveValue("2921");
+    await page.locator("#btn-csv-commit").click();
+
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.target_account, e.matched_payroll])).toEqual([
+      ["2921", match],
+      ["2921", null],
+    ]);
+  });
+
+  const openReview = async (app) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
+    const editor = page.locator("#csv-events-tbody > .csv-editor-row");
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
+    return { page, row, editor, line: (n) => editor.locator("tr[data-lidx]").nth(n) };
+  };
+
+  test("debit and credit lines can be edited and added", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    // Opening the editor changes nothing
+    await expect(page.locator("#csv-staging-summary")).toHaveText("2 tapahtumaa valmiina");
+    await expect(row.locator(".csv-payroll-pill")).toBeVisible();
+    await expect(line(1).locator(".led-acc")).toHaveValue("2922");
+
+    await line(0).locator(".led-debit").fill("390,00");
+    await expect(editor.locator(".balance-pill")).toHaveText("Erotus -10,00 €");
+    await expect(row.locator(".csv-payroll-pill")).toBeHidden();
+    await expect(row.locator(".csv-ev-target")).toBeDisabled();
+
+    // An unbalanced voucher is not sent
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Rivi 1: Erotus -10,00 €");
+    expect(await app.calls("commit_csv_events")).toHaveLength(0);
+
+    // The F2 shortcuts work on these lines and leave the F2 form alone
+    await line(0).locator(".led-acc").focus();
+    await page.keyboard.press("Alt+n");
+    await expect(line(3).locator(".led-acc")).toBeFocused();
+    await page.keyboard.press("Alt+b");
+    await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
+    await expect(page.locator("#v-lines-body tr")).toHaveCount(2);
+    await line(3).locator(".led-acc").fill("1910");
+    await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
+    // An amount is on one side only
+    await line(3).locator(".led-credit").fill("10,00");
+    await expect(line(3).locator(".led-debit")).toHaveValue("");
+    await line(3).locator(".led-debit").fill("10,00");
+    // An empty line is ignored
+    await editor.locator(".led-add").click();
+
+    // Edited lines are kept while the editor is closed
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    await expect(row.locator(".csv-ev-lines")).toHaveText("Muokkaa (5)");
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    const [first, second] = args.req.events;
+    expect(first.matched_payroll).toBeNull();
+    expect(first.lines.map((l) => [l.account_code, l.side, l.amount])).toEqual([
+      ["2921", "debit", "390,00"],
+      ["2922", "debit", "38,20"],
+      ["1910", "credit", "438,20"],
+      ["1910", "debit", "10,00"],
+    ]);
+    expect([second.matched_payroll, second.lines]).toEqual([match, null]);
+  });
+
+  test("line edits can be undone, which restores the match", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await line(1).locator(".led-del").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(1).locator(".led-acc")).toBeFocused();
+    await editor.locator(".csv-lines-reset").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
+    await expect(row.locator(".csv-payroll-pill")).toBeVisible();
+    await expect(row.locator(".csv-ev-target")).toHaveValue("2921 + 2922");
+    await expect(row.locator(".csv-ev-target")).toBeEnabled();
+  });
+
+  test("a field changed while the lines load is not lost", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    // Hold back the first answer until the amount has been changed
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeCsvLines = (event) =>
+        event.gross_amount === "438,20" ? new Promise((r) => (window.__release = r)) : null;
+    });
+    await row.locator(".csv-ev-lines").click();
+    await row.locator(".csv-ev-amount").fill("200,00");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(line(1).locator(".led-credit")).toHaveValue("200,00");
+    await page.evaluate(() => window.__release());
+    await expect(line(1).locator(".led-credit")).toHaveValue("200,00");
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+  });
+
+  test("changing the date while the lines load drops the payroll split", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeCsvLines = (event) =>
+        event.matched_payroll ? new Promise((r) => (window.__release = r)) : null;
+    });
+    await row.locator(".csv-ev-lines").click();
+    // Not blurred: only the input event is fired
+    await row.locator(".csv-ev-date").fill("1.1.2026");
+    await expect(row.locator(".csv-payroll-pill")).toHaveCount(0);
+    await page.evaluate(() => window.__release());
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(0).locator(".led-acc")).toHaveValue(/^2921/);
+  });
+
+  test("changing the payment date drops the match, also after a line edit", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await line(0).locator(".led-desc").fill("Vero");
+    await row.locator(".csv-ev-date").fill("1.1.2026");
+    await row.locator(".csv-ev-date").blur();
+    await expect(row.locator(".csv-payroll-pill")).toHaveCount(0);
+    await expect(line(0).locator(".led-desc")).toHaveValue("Vero");
+    await editor.locator(".csv-lines-reset").click();
+    await expect(row.locator(".csv-ev-target")).toHaveValue("2921");
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+  });
+
+  test("a CAMT statement is booked only as previewed", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator('[data-import-tab="camt"]').click();
+    await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+    const plans = async () => (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
+    await page.locator("#btn-camt-preview").click();
+    await expect.poll(plans).toEqual([null]);
+    await expect(page.locator("#import-output")).toContainText("plan-1");
+    // Another account would give other postings than the ones on the screen
+    const contra = page.locator("#imp-camt-contra");
+    const account = await contra.inputValue();
+    await contra.fill("4000");
+    await page.locator("#btn-camt-commit").click();
+    await expect(page.getByText("Esikatsele tiliote uudelleen")).toBeVisible();
+    expect(await plans()).toEqual([null]);
+    await contra.fill(account);
+    await page.locator("#btn-camt-commit").click();
+    await expect.poll(plans).toEqual([null, "plan-1"]);
+  });
+
+  test("a one-cent difference is found in very large amounts", async ({ app }) => {
+    const { editor, line } = await openReview(app);
+    await line(0).locator(".led-debit").fill("90071992547409,92");
+    await line(1).locator(".led-debit").fill("0,01");
+    await line(2).locator(".led-credit").fill("90071992547409,94");
+    await expect(editor.locator(".balance-pill")).toHaveText("Erotus -0,01 €");
+    await editor.locator(".led-balance").click();
+    await expect(line(3).locator(".led-debit")).toHaveValue("0,01");
+  });
+
+  test("a line keeps its VAT amount until its own amount changes", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-vat").fill("8");
+    await row.locator(".csv-ev-vat").blur();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await line(0).locator(".led-desc").fill("Osto");
+    const vatOf = () =>
+      page.evaluate(() => {
+        const { vat_rate, vat_amount } = document.querySelector(".csv-event-row").lines[0];
+        return [vat_rate, vat_amount];
+      });
+    expect(await vatOf()).toEqual(["8", "2.01"]);
+    await line(0).locator(".led-debit").fill("438,10");
+    expect(await vatOf()).toEqual(["8", null]);
+  });
+
+  test("open lines follow the row's own fields until they are edited", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-amount").fill("400,00");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(1).locator(".led-credit")).toHaveValue("400,00");
+    await row.locator(".csv-ev-amount").fill("abc");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(editor).toHaveCount(0);
   });
 });
 

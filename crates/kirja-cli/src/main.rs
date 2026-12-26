@@ -17,9 +17,10 @@ use kirja_core::{
     TemplateKind, ValidationContext, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
+    match_camt_drafts_with_payroll, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
+    parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions,
+    TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -29,8 +30,8 @@ use kirja_reports::{
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount, StorageError,
-    TappioImportOutcome, TappioYearImport,
+    OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount, StatementVoucher,
+    StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -1323,7 +1324,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let default_vat_acc = store
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string());
-            let reconciled = stmt.to_voucher_drafts_with_invoices(
+            let mut reconciled = stmt.to_voucher_drafts_with_invoices(
                 &fy_id,
                 &series,
                 &bank_account,
@@ -1332,6 +1333,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 &open_invoices,
                 &vat_map,
                 &default_vat_acc,
+            );
+            let payroll_match_count = match_camt_drafts_with_payroll(
+                &mut reconciled,
+                &bank_account,
+                &mut store.payroll_payables()?,
             );
             let exact_match_count = reconciled
                 .iter()
@@ -1343,12 +1349,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                 .count();
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches)",
+                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches)",
                 stmt.statement_id,
                 stmt.account_iban,
                 stmt.entries.len(),
                 reconciled.len(),
-                exact_match_count
+                exact_match_count,
+                payroll_match_count
             );
 
             for skipped in stmt.skipped_entries() {
@@ -1376,31 +1383,28 @@ fn run_cli(cli: Cli) -> Result<()> {
                         )
                     })?;
                 }
-                for item in reconciled {
-                    if let Some(ref m) = item.matched_invoice {
-                        if m.confidence == MatchConfidence::Exact {
-                            let (v, inv) = store
-                                .commit_voucher_and_reconcile_invoice(item.draft, &m.invoice_id)?;
-                            println!(
-                                "  Committed {} ({}) {} — {} € [RECONCILED Lasku #{}]",
-                                v.display_number(),
-                                v.entry_date,
-                                v.description,
-                                format_fi_eur(v.total_debit()),
-                                inv.invoice_number
-                            );
-                            continue;
-                        }
-                    }
-                    let v = store.commit_voucher(item.draft)?;
-                    println!(
-                        "  Committed {} ({}) {} — {} €",
-                        v.display_number(),
-                        v.entry_date,
-                        v.description,
-                        format_fi_eur(v.total_debit())
-                    );
-                }
+                let invoice_numbers: Vec<Option<i64>> = reconciled
+                    .iter()
+                    .map(|r| {
+                        r.matched_invoice
+                            .as_ref()
+                            .filter(|m| m.confidence == MatchConfidence::Exact)
+                            .map(|m| m.invoice_number)
+                    })
+                    .collect();
+                let items = reconciled
+                    .into_iter()
+                    .map(|item| StatementVoucher {
+                        draft: item.draft,
+                        invoice_id: item
+                            .matched_invoice
+                            .filter(|m| m.confidence == MatchConfidence::Exact)
+                            .map(|m| m.invoice_id),
+                        payroll: item.matched_payroll,
+                    })
+                    .collect();
+                let vouchers = store.commit_statement_vouchers(items)?;
+                print_statement_vouchers(&vouchers, &invoice_numbers);
             } else {
                 for item in &reconciled {
                     let d = &item.draft;
@@ -1419,7 +1423,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                             m.invoice_number,
                             format_fi_eur(m.amount_difference)
                         ),
-                        None => String::new(),
+                        None => item
+                            .matched_payroll
+                            .as_ref()
+                            .map(|m| format!(" [{}]", m.note()))
+                            .unwrap_or_default(),
                     };
                     println!(
                         "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}",
@@ -1431,7 +1439,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .map(|l| l.account_code.as_str())
                             .unwrap_or("-"),
                         d.lines
-                            .get(1)
+                            .iter()
+                            .find(|l| l.side == Side::Credit)
                             .map(|l| l.account_code.as_str())
                             .unwrap_or("-"),
                         match_tag
@@ -1574,6 +1583,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             let vat_codes = store.list_vat_codes()?;
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
+            let payroll_count =
+                annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
 
             let mut drafts = Vec::with_capacity(events.len());
             for ev in &events {
@@ -1581,7 +1592,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             println!(
-                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches)",
+                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches)",
                 input.display(),
                 stmt.encoding,
                 if stmt.delimiter == '\t' {
@@ -1592,7 +1603,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 stmt.entries.len(),
                 stmt.skipped_rows.len(),
                 drafts.len(),
-                matched_count
+                matched_count,
+                payroll_count
             );
 
             for sk in &stmt.skipped_rows {
@@ -1628,28 +1640,25 @@ fn run_cli(cli: Cli) -> Result<()> {
                     })?;
                 }
 
-                for (ev, draft) in events.into_iter().zip(drafts) {
-                    if let Some(ref inv_id) = ev.matched_invoice_id {
-                        let (v, inv) = store.commit_voucher_and_reconcile_invoice(draft, inv_id)?;
-                        println!(
-                            "  Committed {} ({}) {} — {} € [RECONCILED Lasku #{}]",
-                            v.display_number(),
-                            v.entry_date,
-                            v.description,
-                            format_fi_eur(v.total_debit()),
-                            inv.invoice_number
-                        );
-                    } else {
-                        let v = store.commit_voucher(draft)?;
-                        println!(
-                            "  Committed {} ({}) {} — {} €",
-                            v.display_number(),
-                            v.entry_date,
-                            v.description,
-                            format_fi_eur(v.total_debit())
-                        );
-                    }
-                }
+                let invoice_numbers: Vec<Option<i64>> = events
+                    .iter()
+                    .map(|ev| {
+                        ev.matched_invoice_id
+                            .as_ref()
+                            .and(ev.matched_invoice_number)
+                    })
+                    .collect();
+                let items = events
+                    .into_iter()
+                    .zip(drafts)
+                    .map(|(ev, draft)| StatementVoucher {
+                        draft,
+                        invoice_id: ev.matched_invoice_id,
+                        payroll: ev.matched_payroll,
+                    })
+                    .collect();
+                let vouchers = store.commit_statement_vouchers(items)?;
+                print_statement_vouchers(&vouchers, &invoice_numbers);
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
                     let sum: rust_decimal::Decimal = d
@@ -3154,6 +3163,21 @@ fn run_cli(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_statement_vouchers(vouchers: &[Voucher], invoice_numbers: &[Option<i64>]) {
+    for (v, invoice) in vouchers.iter().zip(invoice_numbers) {
+        let tag = invoice
+            .map(|n| format!(" [RECONCILED Lasku #{n}]"))
+            .unwrap_or_default();
+        println!(
+            "  Committed {} ({}) {} — {} €{tag}",
+            v.display_number(),
+            v.entry_date,
+            v.description,
+            format_fi_eur(v.total_debit())
+        );
+    }
 }
 
 fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {

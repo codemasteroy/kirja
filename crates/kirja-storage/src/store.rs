@@ -6,14 +6,15 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
-    generate_invoice_reference, normalize_eur, normalize_finnish_iban, normalize_reference,
-    round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
-    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
-    OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
-    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    generate_invoice_reference, is_full_reversal, normalize_eur, normalize_finnish_iban,
+    normalize_reference, round_eur, validate_account, Account, AccountType, Contact, ContactInput,
+    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
+    OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
+    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1769,6 +1770,81 @@ impl LedgerStore {
         }
         tx.commit()?;
         Ok(committed)
+    }
+
+    /// Commit the vouchers of a bank statement and settle the invoices and payroll liabilities they
+    /// pay, all in one `BEGIN IMMEDIATE` transaction. If anything is no longer open, for example
+    /// because another process booked it, nothing is written.
+    pub fn commit_statement_vouchers(
+        &mut self,
+        items: Vec<StatementVoucher>,
+    ) -> Result<Vec<Voucher>, StorageError> {
+        let tx = begin_immediate(&self.conn)?;
+        self.check_payroll_matches(&items)?;
+        let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
+            items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
+        let mut committed = Vec::with_capacity(drafts.len());
+        for (draft, invoice_id) in self
+            .validate_vouchers_batch(drafts)?
+            .into_iter()
+            .zip(invoice_ids)
+        {
+            let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
+            if let Some(id) = invoice_id {
+                let updated = tx.execute(
+                    "UPDATE invoices
+                     SET status = 'paid', paid_at = ?1, payment_voucher_id = ?2, updated_at = ?3
+                     WHERE id = ?4 AND status = 'issued' AND kind = 'invoice'",
+                    params![
+                        voucher.entry_date.format("%Y-%m-%d").to_string(),
+                        voucher.id,
+                        Utc::now().to_rfc3339(),
+                        id,
+                    ],
+                )?;
+                if updated != 1 {
+                    return Err(DomainError::InvalidInvoice(format!(
+                        "invoice '{id}' is not an open issued invoice"
+                    ))
+                    .into());
+                }
+            }
+            committed.push(voucher);
+        }
+        tx.commit()?;
+        Ok(committed)
+    }
+
+    /// Check that booking `items` settles the payroll vouchers they were matched to. The payments
+    /// are applied after the committed ones and in date order, like in the preview. Other items of
+    /// the batch can pay the same accounts.
+    fn check_payroll_matches(&self, items: &[StatementVoucher]) -> Result<(), StorageError> {
+        if items.iter().all(|i| i.payroll.is_none()) {
+            return Ok(());
+        }
+        let mut payables = self.payroll_payables()?;
+        let mut order: Vec<&StatementVoucher> = items.iter().collect();
+        order.sort_by_key(|i| i.draft.entry_date);
+        for item in order {
+            let date = item.draft.entry_date;
+            if let Some(m) = &item.payroll {
+                if !payables.take(m, date) {
+                    return Err(StorageError::PayrollAlreadySettled(
+                        m.voucher_number.clone(),
+                    ));
+                }
+            } else {
+                let debits: Vec<_> = item
+                    .draft
+                    .lines
+                    .iter()
+                    .filter(|l| l.side == Side::Debit)
+                    .map(|l| (l.account_code.as_str(), l.amount))
+                    .collect();
+                payables.settle_debits(date, &debits);
+            }
+        }
+        Ok(())
     }
 
     /// Validate every draft before any of them is written.
@@ -4464,6 +4540,37 @@ impl LedgerStore {
             .collect())
     }
 
+    /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
+    pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
+        let mut vouchers = Vec::new();
+        let accounts = self.list_accounts()?;
+        let types: HashMap<&str, AccountType> = accounts
+            .iter()
+            .map(|a| (a.code.as_str(), a.account_type))
+            .collect();
+        // The credits behind an opening balance are already in the earlier year, so the opening
+        // voucher and any full reversal of it are left out.
+        let mut carried_forward: HashMap<String, Voucher> = HashMap::new();
+        for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
+            let mut in_year = self.list_vouchers(&fy.id, None, None)?;
+            // A correction is always committed after the voucher it corrects.
+            in_year.sort_by_key(|v| (v.committed_at, v.voucher_number));
+            for v in in_year {
+                let reverses_carried = v
+                    .corrects_voucher_id
+                    .as_ref()
+                    .and_then(|id| carried_forward.get(id))
+                    .is_some_and(|original| is_full_reversal(&v, original));
+                if reverses_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
+                    carried_forward.insert(v.id.clone(), v);
+                } else {
+                    vouchers.push(v);
+                }
+            }
+        }
+        Ok(PayrollPayables::new(&vouchers, &accounts))
+    }
+
     /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the
     /// balanced `PA` bank receipt voucher (`Debit bank / Credit 1701` for accrual invoices, or full
     /// sales+VAT voucher for cash-basis invoices) inside the same `BEGIN IMMEDIATE` transaction.
@@ -5374,6 +5481,44 @@ fn resolve_retained_earnings_account(
         return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
     }
     Ok(account.clone())
+}
+
+/// A voucher made from one bank statement entry, and what the payment settles.
+#[derive(Debug, Clone)]
+pub struct StatementVoucher {
+    pub draft: VoucherDraft,
+    /// Open sales invoice to mark as paid.
+    pub invoice_id: Option<String>,
+    /// Open payroll liabilities that `draft` debits.
+    pub payroll: Option<PayrollPaymentMatch>,
+}
+
+/// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older
+/// versions describe their opening vouchers in different ways, so the lines decide: on the first
+/// day, only balance sheet accounts and no liability debited. A payment always debits one, so it
+/// is never mistaken for an opening voucher.
+fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, AccountType>) -> bool {
+    // A correction on the first day may be the reversal of a payment.
+    if v.entry_date != fy.start_date || v.corrects_voucher_id.is_some() {
+        return false;
+    }
+    // An overpaid liability is a debit in the opening voucher, so known openings are also
+    // recognized by what kirja and the Tappio import write. A payment only credits
+    // assets, whatever its description says.
+    let is_known = v.description.starts_with("Tilinavaus (loppusaldot")
+        || v.description.starts_with("Tilikauden avaus (")
+        || matches!(v.reference.as_deref(), Some("TLK-AVAUS" | "TLK-0"));
+    let has_asset = |side: Side| {
+        v.lines.iter().any(|l| {
+            l.side == side && types.get(l.account_code.as_str()) == Some(&AccountType::Asset)
+        })
+    };
+    (is_known && (has_asset(Side::Debit) || !has_asset(Side::Credit)))
+        || v.lines.iter().all(|l| {
+            types.get(l.account_code.as_str()).is_some_and(|t| {
+                t.is_balance_sheet() && !(*t == AccountType::Liability && l.side == Side::Debit)
+            })
+        })
 }
 
 /// Account for the previous year's result when a new fiscal year carries balances forward, or

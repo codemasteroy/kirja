@@ -134,6 +134,37 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    inspect_csv_statement: () => clone(opts.csvInspection),
+    preview_csv_statement: () => clone(opts.csvPreview),
+    // Without VAT: the payroll split, or one debit and one credit line.
+    get_csv_event_lines: async ({ event }) => {
+      if (state.beforeCsvLines) await state.beforeCsvLines(event);
+      const amount = event.gross_amount.replace(",", ".");
+      if (!/^\d+(\.\d+)?$/.test(amount)) throw `Rivi ${event.row_number}: virheellinen summa`;
+      const line = (account_code, side, lineAmount) => ({
+        account_code, side, amount: lineAmount, description: null,
+        vat_code: null, vat_rate: null, vat_amount: null,
+      });
+      const debits = event.matched_payroll
+        ? event.matched_payroll.lines.map((l) => line(l.account_code, "debit", l.amount))
+        : [line(event.target_account, "debit", amount)];
+      if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
+      return [...debits, line(event.source_account, "credit", amount)];
+    },
+    import_camt_file: ({ commit }) => ({
+      vouchers_committed: commit ? 1 : 0,
+      invoices_matched: 0,
+      invoices_reconciled: 0,
+      payroll_matches: [],
+      skipped_entries: [],
+      plan_sha256: "plan-1",
+    }),
+    commit_csv_events: ({ req }) => ({
+      vouchers_committed: req.events.length,
+      invoices_reconciled: 0,
+      first_voucher: null,
+      last_voucher: null,
+    }),
     pick_open_file: () => clone(opts.pickedFile ?? null),
     pick_open_files: async () => {
       if (state.onPickOpenFiles) await state.onPickOpenFiles();

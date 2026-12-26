@@ -950,6 +950,243 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     assert_eq!(snapshot["fiscal_years"].as_array().unwrap().len(), 2);
 }
 
+fn payroll_voucher(fy: &str) -> Value {
+    let mut d = draft(fy, "2026-01-15", "Palkat 1/2026", "1");
+    let line = |code: &str, side: &str, amount: &str| {
+        json!({ "account_code": code, "side": side, "amount": amount, "description": null,
+                "vat_code": null, "vat_rate": null, "vat_amount": null })
+    };
+    d["lines"] = json!([
+        line("5000", "debit", "2000.00"),
+        line("6300", "debit", "38.20"),
+        line("2921", "credit", "400.00"),
+        line("2922", "credit", "38.20"),
+        line("2960", "credit", "160.00"),
+        line("2960", "credit", "1440.00")
+    ]);
+    d
+}
+
+fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
+    preview_payroll_csv_with(h, dir, "0", json!([]))
+}
+
+fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
+    let csv = dir.join("tiliote.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n12.02.2026;-438,20;Verohallinto\n15.01.2026;-1440,00;Testi\n20.01.2026;-9,90;Kauppa\n",
+    )
+    .unwrap();
+    h.approve_read(&csv);
+    let path = csv.display().to_string();
+    let info = h.ok(
+        "inspect_csv_statement",
+        json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
+    );
+    h.ok(
+        "preview_csv_statement",
+        json!({ "req": {
+            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
+            "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
+            "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
+        }}),
+    )
+}
+
+#[test]
+fn csv_payments_settle_a_typed_payroll_voucher_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+
+    // Rows with VAT are purchases
+    let with_vat = preview_payroll_csv_with(&h, dir.path(), "25.5", json!([]));
+    assert_eq!(with_vat["matched_payroll_count"], 0);
+    assert_eq!(with_vat["events"][0]["vat_rate"], "25.5");
+
+    // An account from a keyword rule is kept, also when it is the default one
+    let rules = json!([{ "keyword": "verohallinto", "contra_account": "2990" }]);
+    let by_rule = preview_payroll_csv_with(&h, dir.path(), "0", rules);
+    assert_eq!(by_rule["matched_payroll_count"], 1);
+    assert_eq!(by_rule["events"][0]["target_account"], "2990");
+
+    let preview = preview_payroll_csv(&h, dir.path());
+    assert_eq!(preview["matched_payroll_count"], 2);
+    let events = preview["events"].clone();
+    let commit = json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": events } });
+
+    // Lines that do not add up to the payment are refused before anything is booked.
+    let mut wrong = commit.clone();
+    wrong["req"]["events"][0]["gross_amount"] = json!("438.21");
+    h.err("commit_csv_events", wrong);
+    assert_eq!(voucher_count(&h), 1);
+
+    h.ok("commit_csv_events", commit.clone());
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let tax = snap["vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["entry_date"] == "2026-02-12")
+        .unwrap();
+    let lines: Vec<_> = tax["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            [&l["account_code"], &l["side"], &l["amount"]].map(|v| v.as_str().unwrap().to_string())
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ["2921", "debit", "400.00"],
+            ["2922", "debit", "38.20"],
+            ["1910", "credit", "438.20"]
+        ]
+    );
+
+    // The old preview is stale, and a new one finds nothing left to settle.
+    assert!(h.err("commit_csv_events", commit).contains("jo maksettu"));
+    assert_eq!(voucher_count(&h), 4);
+    assert_eq!(
+        preview_payroll_csv(&h, dir.path())["matched_payroll_count"],
+        0
+    );
+}
+
+#[test]
+fn csv_event_lines_can_be_edited_before_booking() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let events = preview_payroll_csv(&h, dir.path())["events"].clone();
+    let lines_of = |event: &Value| h.ok("get_csv_event_lines", json!({ "event": event }));
+    let commit = |event: &Value| json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": [event] } });
+
+    // The editor starts from the lines that would be booked, also for a payroll payment.
+    let payroll = lines_of(&events[0]);
+    assert_eq!(payroll[1]["account_code"], "2922");
+    assert_eq!(payroll[2]["amount"], "438.20");
+
+    // 9.90 is split into 7.89 + 2.01 of VAT. 2.01 is also 25.5 % of 7.89.
+    let mut event = events[2].clone();
+    event["vat_rate"] = json!("25.5");
+    event["vat_account"] = json!("1763");
+    let mut lines = lines_of(&event);
+    assert_eq!(lines[0]["amount"], "7.89");
+    assert_eq!(lines[0]["vat_amount"], "2.01");
+    let vat_code = lines[0]["vat_code"].clone();
+    assert!(vat_code.is_string());
+
+    // A rate without a VAT code stays on the line when only its description is edited.
+    let mut uncoded = events[2].clone();
+    uncoded["vat_rate"] = json!("8");
+    uncoded["vat_account"] = json!("1763");
+    let mut kept = lines_of(&uncoded);
+    assert!(kept[0]["vat_code"].is_null());
+    let original = kept[0].clone();
+    kept[0]["description"] = json!("Selite");
+    uncoded["lines"] = kept;
+    let edited = lines_of(&uncoded);
+    assert_eq!(edited[0]["vat_rate"], "8");
+    assert_eq!(edited[0]["vat_amount"], original["vat_amount"]);
+
+    // Move part of the purchase to another account, without VAT.
+    lines[0]["amount"] = json!("4,00");
+    lines[1]["amount"] = json!("1,02");
+    lines.as_array_mut().unwrap().push(json!({
+        "account_code": "6300", "side": "debit", "amount": "4,80", "description": "Muu", "vat_code": null
+    }));
+    event["lines"] = lines;
+    let before = voucher_count(&h);
+    assert!(h.err("commit_csv_events", commit(&event)).contains("Rivi "));
+    event["lines"][3]["amount"] = json!("x");
+    assert!(h
+        .err("commit_csv_events", commit(&event))
+        .contains("vientirivi 4"));
+    event["lines"][3]["amount"] = json!("4,88");
+    let mut with_match = event.clone();
+    with_match["matched_payroll"] = events[0]["matched_payroll"].clone();
+    h.err("commit_csv_events", commit(&with_match));
+    assert_eq!(voucher_count(&h), before);
+
+    h.ok("commit_csv_events", commit(&event));
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let booked = snap["vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["entry_date"] == "2026-01-20")
+        .unwrap();
+    assert_eq!(booked["lines"].as_array().unwrap().len(), 4);
+    assert_eq!(booked["lines"][0]["amount"], "4.00");
+    assert_eq!(booked["lines"][0]["vat_code"], vat_code);
+    // Computed again from the edited amount
+    assert_eq!(booked["lines"][0]["vat_amount"], "1.02");
+    assert_eq!(booked["lines"][3]["amount"], "4.88");
+    assert_eq!(booked["lines"][3]["description"], "Muu");
+}
+
+#[test]
+fn camt_payment_is_split_over_the_payroll_liabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let xml = dir.path().join("tiliote.xml");
+    std::fs::write(
+        &xml,
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Acct><Id><IBAN>FI2112345600000785</IBAN></Id></Acct>
+<Ntry><Amt Ccy="EUR">438.20</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-12</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    h.approve_read(&xml);
+    let args = |commit: bool, plan: Value| {
+        json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
+                "defaultContra": "2990", "rules": [], "commit": commit, "expectedPlan": plan })
+    };
+    let import = |commit: bool| h.ok("import_camt_file", args(commit, Value::Null));
+    // An account from a keyword rule is not replaced, unless the match debits it
+    for (account, matches) in [("4000", 0), ("2990", 0), ("2921", 1)] {
+        let mut by_rule = args(false, Value::Null);
+        by_rule["rules"] = json!([{ "keyword": "pankkitapahtuma", "contra_account": account }]);
+        let res = h.ok("import_camt_file", by_rule);
+        assert_eq!(res["payroll_matches"].as_array().unwrap().len(), matches);
+    }
+    let plan = import(false)["plan_sha256"].clone();
+    // The postings are no longer those of the preview
+    let e = h.err("import_camt_file", args(true, json!("0".repeat(64))));
+    assert!(e.contains("esikatselun jälkeen"), "{e}");
+    assert_eq!(voucher_count(&h), 1);
+    let res = h.ok("import_camt_file", args(true, plan.clone()));
+    assert_eq!(
+        res["payroll_matches"][0]["lines"][1]["account_code"],
+        "2922"
+    );
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["account_summaries"]["2921"]["balance"], "0.00");
+    assert_eq!(snap["account_summaries"]["2922"]["balance"], "0.00");
+    assert_eq!(import(false)["payroll_matches"], json!([]));
+    // The liability has been settled since that preview, so it is not booked to 2990 instead
+    h.err("import_camt_file", args(true, plan));
+    assert_eq!(voucher_count(&h), 2);
+}
+
 #[test]
 fn commands_without_an_open_ledger_fail_cleanly() {
     let h = Harness::new();

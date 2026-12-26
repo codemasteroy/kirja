@@ -4,9 +4,10 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    canonical_reference_keys, format_fi_eur, match_reference_to_open_invoice, normalize_eur,
-    split_gross_to_net_and_vat, Invoice, MatchConfidence, VatCode, VatDirection, VoucherDraft,
-    VoucherLineDraft,
+    canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
+    normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, OutgoingPayment,
+    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, VatCode, VatDirection,
+    VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -187,9 +188,15 @@ pub struct CsvStagingEvent {
     /// Confidence of reference match (`exact` vs. `reference_amount_mismatch`).
     #[serde(default)]
     pub matched_invoice_confidence: Option<MatchConfidence>,
+    /// Open payroll liabilities that this outgoing payment settles.
+    #[serde(default)]
+    pub matched_payroll: Option<PayrollPaymentMatch>,
     /// Human-readable Finnish match status note.
     #[serde(default)]
     pub match_note: Option<String>,
+    /// A keyword rule chose the contra account, even if it is the default one.
+    #[serde(skip)]
+    pub is_account_from_rule: bool,
 }
 
 impl CsvStatement {
@@ -249,6 +256,7 @@ impl CsvStatement {
                     })
                     .map(|r| r.contra_account.clone());
 
+                let is_account_from_rule = rule_contra.is_some();
                 let has_vat = defaults.default_vat_rate > Decimal::ZERO;
                 let (source_account, target_account, vat_account) = match entry.direction {
                     // Incoming money: Credit revenue/contra (source), Debit bank (target)
@@ -290,7 +298,9 @@ impl CsvStatement {
                     matched_invoice_number: None,
                     matched_invoice_buyer: None,
                     matched_invoice_confidence: None,
+                    matched_payroll: None,
                     match_note: None,
+                    is_account_from_rule,
                 }
             })
             .collect()
@@ -418,6 +428,56 @@ pub fn annotate_csv_events_with_open_invoices(
     exact_matches
 }
 
+/// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides
+/// the default account, and one payment can be split over several liability accounts. An account set
+/// by a keyword rule is kept unless the match debits it.
+/// Events with VAT are purchases and are never matched.
+/// Returns the number of matches.
+pub fn annotate_csv_events_with_payroll(
+    events: &mut [CsvStagingEvent],
+    payables: &mut PayrollPayables,
+) -> usize {
+    let outgoing: Vec<usize> = (0..events.len())
+        .filter(|&i| events[i].direction == CamtDirection::Dbit && events[i].vat_rate.is_zero())
+        .collect();
+    let payments: Vec<_> = outgoing
+        .iter()
+        .map(|&i| OutgoingPayment {
+            date: events[i].entry_date,
+            amount: events[i].gross_amount,
+            fallback_account: Some(events[i].target_account.trim()),
+            is_account_chosen: events[i].is_account_from_rule,
+        })
+        .collect();
+    let outcomes = payables.match_payments(&payments);
+    let mut matches = 0;
+    for (i, outcome) in outgoing.into_iter().zip(outcomes) {
+        let ev = &mut events[i];
+        match outcome {
+            PayrollPaymentOutcome::NoMatch => {}
+            PayrollPaymentOutcome::Ambiguous => {
+                ev.match_note = Some(PAYROLL_AMBIGUOUS_NOTE.into());
+            }
+            PayrollPaymentOutcome::Matched(m) => {
+                if let Some(first) = m.lines.first() {
+                    ev.target_account = first.account_code.clone();
+                }
+                ev.vat_rate = Decimal::ZERO;
+                ev.vat_code = None;
+                ev.vat_account = None;
+                ev.description = m.payment_description();
+                ev.match_note = Some(m.note());
+                ev.matched_payroll = Some(m);
+                matches += 1;
+            }
+        }
+    }
+    matches
+}
+
+const PAYROLL_AMBIGUOUS_NOTE: &str =
+    "Summa sopii useaan avoimeen palkkavelkaan. Valitse tili itse.";
+
 impl CsvStagingEvent {
     /// Convert this reviewed staging event into a balanced double-entry `VoucherDraft`.
     ///
@@ -455,15 +515,19 @@ impl CsvStagingEvent {
             )));
         }
 
-        let desc = self.description.trim();
-        if desc.is_empty() {
-            return Err(ImportError::Csv(format!(
-                "row {}: description (Selite) cannot be empty",
-                self.row_number
-            )));
-        }
-
-        let lines = if self.vat_rate.is_zero() {
+        let lines = if let Some(ref m) = self.matched_payroll {
+            if self.direction != CamtDirection::Dbit || !self.vat_rate.is_zero() {
+                return Err(ImportError::Csv(format!(
+                    "row {}: a payroll payment must be outgoing and without VAT",
+                    self.row_number
+                )));
+            }
+            let mut lines = m
+                .debit_lines(gross)
+                .map_err(|e| ImportError::Csv(format!("row {}: {e}", self.row_number)))?;
+            lines.push(VoucherLineDraft::credit(source, gross));
+            lines
+        } else if self.vat_rate.is_zero() {
             vec![
                 VoucherLineDraft::debit(target, gross),
                 VoucherLineDraft::credit(source, gross),
@@ -527,6 +591,72 @@ impl CsvStagingEvent {
             }
         };
 
+        self.voucher_with_lines(fiscal_year_id, series_code, lines)
+    }
+
+    /// Build the voucher from lines the user has edited instead of the event's accounts and VAT
+    /// rate. The VAT rate of a line comes from its VAT code, if it has one.
+    pub fn to_voucher_draft_with_lines(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        mut lines: Vec<VoucherLineDraft>,
+        vat_codes: &[VatCode],
+    ) -> Result<VoucherDraft, ImportError> {
+        if self.matched_payroll.is_some() {
+            return Err(ImportError::Csv(format!(
+                "row {}: edited lines cannot be combined with a payroll match",
+                self.row_number
+            )));
+        }
+        for line in &mut lines {
+            let kept_vat = line.vat_amount.take();
+            let kept_rate = line.vat_rate.take().filter(|r| *r > Decimal::ZERO);
+            let vat_code = match line.vat_code {
+                Some(ref code) => {
+                    Some(vat_codes.iter().find(|v| v.code == *code).ok_or_else(|| {
+                        ImportError::Csv(format!(
+                            "row {}: unknown VAT code '{code}'",
+                            self.row_number
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            // A rate that no VAT code has is stored on the line without a code
+            let Some(rate) = vat_code.map(|vc| vc.rate).or(kept_rate) else {
+                continue;
+            };
+            let computed = compute_vat_from_net(line.amount, rate);
+            // VAT split from the gross amount can differ by a cent from VAT computed from the
+            // net amount. Keep it, so that it still equals the VAT account's line.
+            let vat = kept_vat
+                .map(|v| v.abs())
+                .filter(|v| {
+                    v.checked_sub(computed)
+                        .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
+                })
+                .unwrap_or(computed);
+            line.vat_rate = Some(rate);
+            line.vat_amount =
+                Some(vat_code.map_or(vat, |vc| vc.direction.signed_amount(line.side, vat)));
+        }
+        self.voucher_with_lines(fiscal_year_id, series_code, lines)
+    }
+
+    fn voucher_with_lines(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        lines: Vec<VoucherLineDraft>,
+    ) -> Result<VoucherDraft, ImportError> {
+        let desc = self.description.trim();
+        if desc.is_empty() {
+            return Err(ImportError::Csv(format!(
+                "row {}: description (Selite) cannot be empty",
+                self.row_number
+            )));
+        }
         Ok(VoucherDraft {
             fiscal_year_id: fiscal_year_id.to_string(),
             series_code: series_code.to_string(),

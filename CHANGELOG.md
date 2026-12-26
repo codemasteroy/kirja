@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
+### Added
+- **Payroll Payments in Bank Statements:** Outgoing payments in imported CSV and CAMT.053 statements are matched to open payroll liabilities in the desktop app (`F6`), the CLI and the MCP previews. Net pay, withheld tax and insurance payments are found by their exact amount, and a payment to the Tax Administration is split between *Ennakonpidätysvelka* and *Sairausvakuutusmaksuvelka*. The payroll voucher is an ordinary one typed in *Tositesyöttö* (`F2`), with the net pay credited to a liability account such as 2960 instead of the bank account. Payments already booked, reversed vouchers and taxes paid in the next fiscal year are taken into account, and nothing is chosen when several postings would fit. Rows with VAT are not matched, and an account set by a keyword rule is kept unless the match debits it.
+- **Debit and Credit Lines in the CSV Review:** *Muokkaa* on a bank transaction (`F6`) opens the exact lines it will be booked with, in the same table as *Tositesyöttö* (`F2`). Accounts, debits, credits, VAT codes and line descriptions can be changed, and lines added or removed. An unbalanced voucher is not booked, and *Palauta* discards the edits.
+
+### Changed
+- **Tappio Review Lines Look Like Tositesyöttö:** The line editor of the Tappio import has the same debit and credit columns, totals and shortcuts (`Alt+N`, `Alt+B`) as `F2`, and the focus stays in the editor while lines are edited.
+- **Bank Statement Commits Are All or Nothing:** The desktop app and the CLI book a statement's vouchers, invoice payments and payroll payments in one transaction. In the desktop app, nothing is booked if an invoice or payroll liability in the preview has been settled by another program in the meantime, or if the file or accounts were changed after a CAMT.053 preview.
+
 ## [0.15.5] - 2026-12-26
 
 ### Fixed
