@@ -1053,6 +1053,22 @@ test.describe("correcting voucher", () => {
     });
   }
 
+
+  test.describe("of an invoice payment", () => {
+    for (const [status, text] of [
+      ["issued", "Tosite on laskun #1001 maksu. Korjauksen jälkeen lasku on taas avoinna."],
+      ["paid", "Korjaus palauttaa laskun #1001 maksun. Sen jälkeen lasku on taas maksettu."],
+    ]) {
+      test.describe(status, () => {
+        test.use({ backend: { reversalSuggestion: { invoices: [{ invoice_number: 1001, status }] } } });
+        test("says what happens to the invoice", async ({ app }) => {
+          const { dialog } = await open(app);
+          await expect(dialog.locator("#reverse-invoice-note")).toHaveText(text);
+        });
+      });
+    }
+  });
+
   test("a close event from the previous dialog does not clear a reopened one", async ({ app }) => {
     const { page } = app;
     const { v, dialog } = await open(app);
@@ -1383,12 +1399,18 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
       { ...base, id: "inv-2", invoice_number: 1002, status: "issued", credited_gross: "0.00", open_gross: "376.50" },
       { ...base, id: "inv-1", invoice_number: 1001, status: "issued", credited_gross: "62.75", open_gross: "313.75" },
     ];
+    const payments = ["v-1", "v-2", "v-3"].map((voucher_id) => ({ voucher_id, paid_at: "2026-02-10", is_cancelled: false }));
+    payments[0].is_cancelled = true;
+    window.__kirjaTest.snapshot.invoices[0].payments = payments;
+    window.__kirjaTest.snapshot.invoices[1].payments = payments.slice(0, 1);
     await refreshSnapshotIfChanged({ force: true });
   });
   await page.keyboard.press("F9");
   const rows = page.locator("#inv-list-body tr");
   await expect(rows.nth(0).locator(".inv-credited")).toHaveText("hyvitetty 62,75 €");
   await expect(rows.nth(1).locator(".inv-credited")).toHaveCount(0);
+  await expect(rows.nth(0)).toContainText("Maksettu 2 kertaa");
+  await expect(rows.nth(1)).not.toContainText("kertaa");
   await expect(rows.nth(2).locator(".inv-credited")).toHaveText("avoinna 313,75 €");
   await rows.nth(2).locator(".inv-act-paid").click();
   await expect(page.locator("#pay-inv-desc")).toContainText(

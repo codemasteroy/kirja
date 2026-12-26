@@ -10,12 +10,13 @@ use kirja_core::{
     lines_reverse, normalize_eur, normalize_finnish_iban, normalize_reference, round_eur,
     validate_account, Account, AccountType, BookedTransaction, Contact, ContactInput, CreditExcess,
     DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
-    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus,
-    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
-    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment,
+    InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch,
+    PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType,
+    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind,
+    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -28,7 +29,8 @@ use uuid::Uuid;
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
     harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
-    INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS, INVOICE_V4_TRIGGER_DEFS,
+    KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
@@ -89,6 +91,16 @@ pub struct ReversalDateSuggestion {
     pub date: Option<NaiveDate>,
     /// Why the original's own date can't be used, in Finnish; `None` when it can.
     pub reason: Option<String>,
+    /// The invoices that the reversal opens again or makes paid again.
+    pub invoices: Vec<ReversalInvoiceChange>,
+}
+
+/// An invoice whose status changes when a voucher is reversed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReversalInvoiceChange {
+    pub invoice_number: i64,
+    /// The status after the reversal.
+    pub status: InvoiceStatus,
 }
 
 /// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
@@ -2047,12 +2059,14 @@ impl LedgerStore {
             &self.conn,
             &original.build_reversal_draft(own_date, "KO", None),
         )?;
+        let invoices = self.invoices_changed_by_reversal(voucher_id)?;
         let years = self.years_with_vat_periods()?;
         let year_id = &original.fiscal_year_id;
         let Err(reason) = open_year_for_reversal(&years, year_id, own_date) else {
             return Ok(ReversalDateSuggestion {
                 date: Some(own_date),
                 reason: None,
+                invoices,
             });
         };
         // A date can become open only where a fiscal year starts, a locked VAT period has ended or,
@@ -2074,7 +2088,23 @@ impl LedgerStore {
                 .into_iter()
                 .find(|d| open_year_for_reversal(&years, year_id, *d).is_ok()),
             reason: Some(reason.to_string()),
+            invoices,
         })
+    }
+
+    /// The invoices whose status a full reversal of the voucher `voucher_id` would change.
+    pub fn invoices_changed_by_reversal(
+        &self,
+        voucher_id: &str,
+    ) -> Result<Vec<ReversalInvoiceChange>, StorageError> {
+        Ok(invoices_after_reversal(&self.conn, voucher_id)?
+            .into_iter()
+            .filter(|(before, after)| before.status != after.status)
+            .map(|(_, after)| ReversalInvoiceChange {
+                invoice_number: after.invoice_number,
+                status: after.status,
+            })
+            .collect())
     }
 
     fn years_with_vat_periods(&self) -> Result<Vec<(FiscalYear, Vec<PeriodLock>)>, StorageError> {
@@ -3402,6 +3432,19 @@ impl LedgerStore {
             });
         }
 
+        if schema_version >= 12 {
+            for &(name, expected_sql) in INVOICE_V12_TRIGGER_DEFS {
+                if existing_triggers.get(name).is_none_or(|sql| {
+                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
+                }) {
+                    issues.push(IntegrityIssue {
+                        check: "invoice_triggers".into(),
+                        message: format!("SQLite trigger '{name}' is missing or has been modified"),
+                    });
+                }
+            }
+        }
+
         // 3c. Reject unexpected/rogue triggers or views embedded in an untrusted `.kirja` file
         let mut unexpected_triggers: Vec<&String> = existing_triggers
             .iter()
@@ -3414,6 +3457,9 @@ impl LedgerStore {
                         .any(|&(n, _)| n == name.as_str())
                     && name.as_str() != guard
                     && name.as_str() != inv_v11_guard
+                    && !INVOICE_V12_TRIGGER_DEFS
+                        .iter()
+                        .any(|&(n, _)| n == name.as_str())
                     && !is_canonical_trigger(name, sql)
             })
             .map(|(name, _)| name)
@@ -3970,8 +4016,8 @@ impl LedgerStore {
 
     /// List invoices optionally filtered by fiscal year and/or status (newest invoice number first).
     ///
-    /// Status and open amount are derived from the credit notes of all fiscal years, see
-    /// [`Invoice::apply_credit_notes`].
+    /// Status and open amount are derived from the payments and the credit notes of all fiscal years, see
+    /// [`Invoice::derive_status`].
     pub fn list_invoices(
         &self,
         fiscal_year_id: Option<&str>,
@@ -3980,11 +4026,12 @@ impl LedgerStore {
         if !self.has_table("invoices")? {
             return Ok(Vec::new());
         }
-        // An invoice stored as credited may still be open or paid.
+        // An invoice stored as credited may still be open or paid, and one stored as paid is open
+        // when its payment has been cancelled.
         let stored = match status {
             None => "",
             Some(InvoiceStatus::Draft) => " AND status = 'draft'",
-            Some(InvoiceStatus::Issued) => " AND status IN ('issued', 'credited')",
+            Some(InvoiceStatus::Issued) => " AND status IN ('issued', 'paid', 'credited')",
             Some(InvoiceStatus::Paid) => " AND status IN ('paid', 'credited')",
             Some(InvoiceStatus::Credited) => " AND status = 'credited'",
         };
@@ -3999,8 +4046,9 @@ impl LedgerStore {
                 notes.entry(id).or_default().push(note);
             }
         }
+        load_payments(&self.conn, &mut invoices, None)?;
         for inv in &mut invoices {
-            inv.apply_credit_notes(notes.remove(&inv.id).unwrap_or_default())?;
+            inv.derive_status(notes.remove(&inv.id).unwrap_or_default())?;
             fit_draft_credit_note(&self.conn, inv)?;
         }
         invoices.retain(|i| status.is_none_or(|s| i.status == s));
@@ -4935,9 +4983,144 @@ fn query_invoices(
 
 const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
 
-/// Fetch a single invoice with its lines and credit notes.
+/// Fill in `payments` of `invoices` as they were read. `reversed` is a voucher to treat as if it
+/// were fully reversed.
+fn load_payments(
+    conn: &Connection,
+    invoices: &mut [Invoice],
+    reversed: Option<&str>,
+) -> Result<(), StorageError> {
+    let mut later: HashMap<String, Vec<InvoicePayment>> = HashMap::new();
+    if has_invoice_payments(conn)? {
+        let only = match invoices {
+            [inv] => Some(inv.id.as_str()),
+            _ => None,
+        };
+        let mut stmt = conn.prepare(
+            "SELECT invoice_id, voucher_id, paid_at FROM invoice_payments
+             WHERE ?1 IS NULL OR invoice_id = ?1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([only])?;
+        while let Some(r) = rows.next()? {
+            later.entry(r.get(0)?).or_default().push(InvoicePayment {
+                paid_at: parse_date(&r.get::<_, String>(2)?)?,
+                voucher_id: r.get(1)?,
+                is_cancelled: false,
+            });
+        }
+    }
+    for inv in &mut *invoices {
+        inv.payments = inv
+            .paid_at
+            .map(|paid_at| InvoicePayment {
+                paid_at,
+                voucher_id: inv.payment_voucher_id.clone(),
+                is_cancelled: false,
+            })
+            .into_iter()
+            .chain(later.remove(&inv.id).unwrap_or_default())
+            .collect();
+    }
+    let mut booked = invoices
+        .iter_mut()
+        .flat_map(|i| &mut i.payments)
+        .filter(|p| p.voucher_id.is_some())
+        .peekable();
+    if booked.peek().is_some() {
+        let cancelled = cancelled_vouchers_after(conn, reversed)?;
+        for p in booked {
+            p.is_cancelled = p.voucher_id.as_ref().is_some_and(|v| cancelled.contains(v));
+        }
+    }
+    Ok(())
+}
+
+/// Ledgers before schema version 12 that are opened read-only don't have the table.
+fn has_invoice_payments(conn: &Connection) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'invoice_payments')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// The invoices with a payment that a full reversal of the voucher `voucher_id` would cancel or
+/// bring back, as they are now and as they would be then.
+fn invoices_after_reversal(
+    conn: &Connection,
+    voucher_id: &str,
+) -> Result<Vec<(Invoice, Invoice)>, StorageError> {
+    if !has_column(conn, "invoices", "payment_voucher_id")? {
+        return Ok(Vec::new());
+    }
+    let now = cancelled_vouchers(conn)?;
+    let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut find = |sql: &str| -> Result<(), StorageError> {
+        let mut stmt = conn.prepare(sql)?;
+        for changed in now.symmetric_difference(&then) {
+            for id in stmt.query_map([changed], |r| r.get::<_, String>(0))? {
+                ids.insert(id?);
+            }
+        }
+        Ok(())
+    };
+    find("SELECT id FROM invoices WHERE payment_voucher_id = ?1")?;
+    if has_invoice_payments(conn)? {
+        find("SELECT invoice_id FROM invoice_payments WHERE voucher_id = ?1")?;
+    }
+    ids.iter()
+        .map(|id| {
+            Ok((
+                load_invoice(conn, id)?,
+                load_invoice_after(conn, id, Some(voucher_id))?,
+            ))
+        })
+        .collect()
+}
+
+/// Refuse a full reversal of `voucher_id` that would bring back an earlier payment of an invoice
+/// that has been paid again: the invoice would look paid once, but the ledger would have two
+/// payments.
+fn check_restored_payments(
+    conn: &Connection,
+    voucher_id: &str,
+    label: String,
+) -> Result<(), StorageError> {
+    for (before, after) in invoices_after_reversal(conn, voucher_id)? {
+        let booked = after.booked_payment_count();
+        if booked < 2 || booked <= before.booked_payment_count() {
+            continue;
+        }
+        let payment = before.payments.iter().rev().find(|p| p.is_booked());
+        let payment = conn.query_row(
+            "SELECT series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+            [payment.and_then(|p| p.voucher_id.as_deref())],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )?;
+        return Err(StorageError::InvoicePaidAgain {
+            voucher: label,
+            invoice_number: after.invoice_number,
+            payment: voucher_label(&payment.0, payment.1, parse_date(&payment.2)?),
+        });
+    }
+    Ok(())
+}
+
+/// Fetch a single invoice with its lines, payments and credit notes.
 fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
-    let mut inv = query_invoices(conn, "id = ?1", &[&id])?
+    load_invoice_after(conn, id, None)
+}
+
+/// The invoice as it would be after a full reversal of the voucher `reversed`.
+fn load_invoice_after(
+    conn: &Connection,
+    id: &str,
+    reversed: Option<&str>,
+) -> Result<Invoice, StorageError> {
+    let mut found = query_invoices(conn, "id = ?1", &[&id])?;
+    load_payments(conn, &mut found, reversed)?;
+    let mut inv = found
         .pop()
         .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
     if inv.kind == InvoiceKind::Invoice && inv.status != InvoiceStatus::Draft {
@@ -4946,7 +5129,7 @@ fn load_invoice(conn: &Connection, id: &str) -> Result<Invoice, StorageError> {
             &format!("credits_invoice_id = ?1 AND {FINALIZED_CREDIT_NOTES}"),
             &[&id],
         )?;
-        inv.apply_credit_notes(notes)?;
+        inv.derive_status(notes)?;
     }
     fit_draft_credit_note(conn, &mut inv)?;
     Ok(inv)
@@ -4993,8 +5176,23 @@ fn settle_invoice_in_tx(
             open: inv.open_gross,
         });
     }
+    let now = Utc::now().to_rfc3339();
+    let paid_at = paid_at.format("%Y-%m-%d").to_string();
+    // The first payment stays as it is on the invoice, also when its voucher has been reversed.
+    if !inv.payments.is_empty() {
+        conn.execute(
+            "INSERT INTO invoice_payments (invoice_id, voucher_id, paid_at, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, payment_voucher_id, paid_at, now],
+        )?;
+        conn.execute(
+            "UPDATE invoices SET updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        return Ok(());
+    }
     // Earlier versions stored 'credited' after a partial credit, and that status is final. The
-    // payment date makes such an invoice paid, see `Invoice::apply_credit_notes`.
+    // payment date makes such an invoice paid, see `Invoice::derive_status`.
     conn.execute(
         "UPDATE invoices
          SET status = CASE status WHEN 'credited' THEN status ELSE 'paid' END,
@@ -5002,12 +5200,7 @@ fn settle_invoice_in_tx(
              payment_voucher_id = COALESCE(?2, payment_voucher_id),
              updated_at = ?3
          WHERE id = ?4",
-        params![
-            paid_at.format("%Y-%m-%d").to_string(),
-            payment_voucher_id,
-            Utc::now().to_rfc3339(),
-            id,
-        ],
+        params![paid_at, payment_voucher_id, now, id],
     )?;
     Ok(())
 }
@@ -5282,6 +5475,7 @@ fn map_invoice_header_row(
             credited_gross: Decimal::ZERO,
             open_gross: Decimal::ZERO,
             credit_notes: Vec::new(),
+            payments: Vec::new(),
             issued_at: issued_at_s.as_deref().map(parse_dt).transpose()?,
             paid_at: paid_at_s.as_deref().map(parse_date).transpose()?,
             created_at: parse_dt(&created_s)?,
@@ -5396,7 +5590,11 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
 
     let mut reversals = find_reversals(conn, orig_id, &original_lines)?;
     let Some(first) = reversals.first() else {
-        return Ok(());
+        return check_restored_payments(
+            conn,
+            orig_id,
+            voucher_label(&series, number, voucher_date),
+        );
     };
     let reversed_by = first.label.clone();
     // Name the last reversal in the chain: the earlier ones can't be reversed again either.
@@ -5555,6 +5753,14 @@ fn invoice_reference_keys(
 pub(crate) fn cancelled_vouchers(
     conn: &Connection,
 ) -> Result<std::collections::HashSet<String>, StorageError> {
+    cancelled_vouchers_after(conn, None)
+}
+
+/// [`cancelled_vouchers`] as it would be after a full reversal of the voucher `reversed`.
+fn cancelled_vouchers_after(
+    conn: &Connection,
+    reversed: Option<&str>,
+) -> Result<std::collections::HashSet<String>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, corrects_voucher_id FROM vouchers
          WHERE corrects_voucher_id IS NOT NULL ORDER BY rowid DESC",
@@ -5562,7 +5768,8 @@ pub(crate) fn cancelled_vouchers(
     let corrections = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<(String, String)>, _>>()?;
-    let mut cancelled = std::collections::HashSet::new();
+    let mut cancelled: std::collections::HashSet<String> =
+        reversed.map(String::from).into_iter().collect();
     // Newest first, like the payroll payments
     for (id, original) in corrections {
         if id == original || cancelled.contains(&id) || cancelled.contains(&original) {
@@ -5830,6 +6037,7 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         .chain(INVOICE_V4_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
+        .chain(INVOICE_V12_TRIGGER_DEFS.iter())
     {
         match present.get(name) {
             None => {

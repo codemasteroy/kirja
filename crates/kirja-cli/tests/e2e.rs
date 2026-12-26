@@ -2110,3 +2110,93 @@ fn a_statement_is_not_booked_twice_without_a_flag() {
     assert!(import(&["--commit", "--force"]).0);
     assert_eq!(vouchers(), 8);
 }
+
+#[test]
+fn cli_reopens_an_invoice_when_its_payment_is_reversed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lasku.kirja");
+    let f = db.to_str().unwrap();
+    let ok = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    let id_of = |text: &str| {
+        let rest = &text[text.rfind("id=").unwrap() + 3..];
+        rest[..rest.find([')', ']']).unwrap()].to_string()
+    };
+    ok(&[
+        "init",
+        f,
+        "--org",
+        "Esimerkki Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    let created = ok(&[
+        "invoice",
+        "create",
+        f,
+        "--buyer",
+        "Asiakas Oy",
+        "--date",
+        "2026-02-01",
+        "--line",
+        "Työ|1|kpl|100.00",
+    ]);
+    let invoice = id_of(&created);
+    ok(&[
+        "invoice",
+        "finalize",
+        f,
+        "--id",
+        &invoice,
+        "--booking",
+        "commit",
+    ]);
+    let pay = |date: &str| {
+        id_of(&ok(&[
+            "invoice",
+            "pay",
+            f,
+            "--id",
+            &invoice,
+            "--date",
+            date,
+            "--bank-account",
+            "1910",
+        ]))
+    };
+    let payment = pay("2026-02-10");
+    let reversed = ok(&[
+        "voucher",
+        "reverse",
+        f,
+        "--id",
+        &payment,
+        "--date",
+        "2026-02-11",
+    ]);
+    assert!(
+        reversed.contains("Invoice #1001 is open again."),
+        "{reversed}"
+    );
+    assert!(ok(&["invoice", "list", f, "--status", "issued"]).contains("Asiakas Oy"));
+    assert!(ok(&["invoice", "receivables", f]).contains("Asiakas Oy"));
+    pay("2026-02-12");
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["invoice", "show", f, "--id", &invoice, "--json"])).unwrap();
+    assert_eq!(json["status"], "paid");
+    assert_eq!(json["paid_at"], "2026-02-12");
+    assert_eq!(json["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(json["payments"][0]["is_cancelled"], true);
+}

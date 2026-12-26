@@ -795,7 +795,10 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
         json!({ "draft": draft(&fy, "2026-01-31", "Tarvikkeet", "12.40"), "receiptPaths": [] }),
     );
     let suggest = || h.ok("suggest_reversal_date", json!({ "voucherId": v["id"] }));
-    assert_eq!(suggest(), json!({ "date": "2026-01-31", "reason": null }));
+    assert_eq!(
+        suggest(),
+        json!({ "date": "2026-01-31", "reason": null, "invoices": [] })
+    );
 
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" });

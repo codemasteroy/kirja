@@ -1811,6 +1811,7 @@ impl McpServer {
         let series_code = opt_str(args, "series_code");
         let description = opt_str(args, "description");
         let mut store = self.open_store()?;
+        let invoices = store.invoices_changed_by_reversal(voucher_id)?;
         let rev = store.reverse_voucher(
             voucher_id,
             reversal_date,
@@ -1820,6 +1821,7 @@ impl McpServer {
         Ok(json!({
             "display_number": rev.display_number(),
             "voucher": rev,
+            "invoices_changed": invoices,
         }))
     }
 
@@ -3932,6 +3934,35 @@ mod tests {
         );
         assert_eq!(rec_after["structuredContent"]["open_count"], 0);
         assert_eq!(rec_after["structuredContent"]["paid_count"], 1);
+
+        // Reversing the payment opens the invoice again, and it can be paid again.
+        let reversed = call_tool(
+            &mut commit_server,
+            70,
+            "reverse_voucher",
+            json!({
+                "voucher_id": paid["structuredContent"]["payment_voucher"]["id"],
+                "reversal_date": "2026-05-15"
+            }),
+        );
+        assert_eq!(
+            reversed["structuredContent"]["invoices_changed"][0]["status"],
+            "issued"
+        );
+        let open = call_tool(
+            &mut commit_server,
+            71,
+            "list_invoices",
+            json!({ "status": "issued" }),
+        );
+        assert!(open.to_string().contains(inv_id.as_str()), "{open}");
+        let again = call_tool(
+            &mut commit_server,
+            72,
+            "record_invoice_payment",
+            json!({ "invoice_id": inv_id, "paid_at": "2026-05-16", "create_voucher": true }),
+        );
+        assert_eq!(again["structuredContent"]["invoice"]["status"], "paid");
 
         // Phase 3: Contact create + in-place update + get_invoice EPC QR + Finvoice 3.0 XML export
         let created_ct = call_tool(

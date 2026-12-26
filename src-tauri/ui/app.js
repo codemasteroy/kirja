@@ -2073,6 +2073,7 @@ async function openReverseVoucherDialog(v, num) {
   $("reverse-title").textContent = `Korjaa tosite ${num}`;
   $("reverse-voucher").textContent = `${num} · ${formatDateFi(v.entry_date)} · ${v.description}`;
   setDateInputIso($("reverse-date"), "");
+  showReversalInvoiceNote([]);
   showReversalDateNote("");
   showReversalError("");
   // Booking is possible once there is a date for it.
@@ -2080,8 +2081,9 @@ async function openReverseVoucherDialog(v, num) {
   $("reverse-cancel").disabled = false;
   $("reverse-voucher-dialog").showModal();
   try {
-    const { date, reason } = await invoke("suggest_reversal_date", { voucherId: v.id });
+    const { date, reason, invoices } = await invoke("suggest_reversal_date", { voucherId: v.id });
     if (pendingReversal !== reversal) return;
+    showReversalInvoiceNote(invoices);
     if (!date) {
       showReversalDateNote(`${reason} Myöhempää avointa päivää ei ole. Aloita ensin uusi tilikausi yläpalkin valikosta (Uusi tilikausi…).`);
       return;
@@ -2092,6 +2094,19 @@ async function openReverseVoucherDialog(v, num) {
   } catch (err) {
     if (pendingReversal === reversal) showReversalError(String(err));
   }
+}
+
+/// Reversing the payment of an invoice opens the invoice, and reversing that makes it paid again.
+function showReversalInvoiceNote(invoices) {
+  const note = $("reverse-invoice-note");
+  note.textContent = invoices
+    .map(({ invoice_number: number, status }) =>
+      status === "issued"
+        ? `Tosite on laskun #${number} maksu. Korjauksen jälkeen lasku on taas avoinna.`
+        : `Korjaus palauttaa laskun #${number} maksun. Sen jälkeen lasku on taas maksettu.`
+    )
+    .join(" ");
+  note.classList.toggle("hidden", !invoices.length);
 }
 
 function showReversalDateNote(message) {
@@ -5909,6 +5924,8 @@ function renderInvoices() {
     const numLabel = isCredit ? `H-${inv.invoice_number}` : `#${inv.invoice_number}`;
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
+    // Only an earlier version can have booked a payment twice.
+    const bookedPayments = (inv.payments ?? []).filter((p) => p.voucher_id && !p.is_cancelled).length;
     let creditedText = "";
     if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
       creditedText = inv.status === "issued"
@@ -5942,6 +5959,7 @@ function renderInvoices() {
         ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Myyntitosite kirjattu kirjanpitoon">MY</span>' : ""}
         ${!inv.voucher_id && inv.staged_voucher_id ? '<span class="entry-tag entry-tag-correction" title="Odottaa hyväksyntää F8 Luonnoksissa">F8</span>' : ""}
         ${inv.payment_voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Maksusuoritus kirjattu pankkitositteeksi">PA</span>' : ""}
+        ${bookedPayments > 1 ? `<span class="entry-tag entry-tag-correction" title="Kirjanpidossa on tälle laskulle ${bookedPayments} maksua. Peru ylimääräinen maksutosite.">Maksettu ${bookedPayments} kertaa</span>` : ""}
       </td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>

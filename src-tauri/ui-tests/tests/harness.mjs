@@ -323,8 +323,8 @@ function installFakeTauri({ snapshot, opts }) {
       if (isReversed(voucherId)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
-      const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null };
-      return clone(opts.reversalSuggestion ?? own);
+      const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null, invoices: [] };
+      return clone({ ...own, ...opts.reversalSuggestion });
     },
     reverse_voucher: async ({ ledgerPath, voucherId, reversalDate }) => {
       if (state.beforeReverse) await state.beforeReverse();

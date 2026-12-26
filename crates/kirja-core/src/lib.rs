@@ -22,8 +22,8 @@ pub use invoice::{
     validate_finnish_iban, validate_finnish_reference, validate_rf_reference, BarcodeBar,
     Code128Barcode, Contact, ContactInput, CreditExcess, Invoice, InvoiceBookingMode,
     InvoiceCreditRate, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
-    InvoiceLineInput, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown, MatchConfidence,
-    OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
+    InvoiceLineInput, InvoicePayment, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown,
+    MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
 };
 pub use model::{
     Account, AccountType, FiscalYear, IntegrityCheckReport, IntegrityIssue, Organization,

@@ -1321,13 +1321,30 @@ impl InvoiceCredits {
     }
 }
 
+/// A recorded payment of an invoice. Payments are never removed: a full reversal of the voucher
+/// only cancels its payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoicePayment {
+    pub paid_at: NaiveDate,
+    /// `None` if the invoice was marked paid without booking anything.
+    pub voucher_id: Option<String>,
+    pub is_cancelled: bool,
+}
+
+impl InvoicePayment {
+    /// The ledger has this payment: it has a voucher that is not cancelled.
+    pub fn is_booked(&self) -> bool {
+        !self.is_cancelled && self.voucher_id.is_some()
+    }
+}
+
 /// Persisted Finnish sales invoice or credit note (*lasku* / *hyvityslasku*).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invoice {
     pub id: String,
     pub fiscal_year_id: String,
     pub invoice_number: i64,
-    /// For a finalized invoice, see [`Invoice::apply_credit_notes`].
+    /// For a finalized invoice, see [`Invoice::derive_status`].
     pub status: InvoiceStatus,
     pub kind: InvoiceKind,
     #[serde(default)]
@@ -1356,6 +1373,8 @@ pub struct Invoice {
     pub voucher_id: Option<String>,
     pub staged_voucher_id: Option<String>,
     pub receipt_id: Option<String>,
+    /// The voucher of the payment in force, like `paid_at`. Both are empty when all payments have
+    /// been cancelled.
     #[serde(default)]
     pub payment_voucher_id: Option<String>,
     #[serde(with = "rust_decimal::serde::str")]
@@ -1373,6 +1392,9 @@ pub struct Invoice {
     /// The finalized credit notes of this invoice, from any fiscal year.
     #[serde(skip)]
     pub credit_notes: Vec<Invoice>,
+    /// All recorded payments, oldest first, also the cancelled ones.
+    #[serde(default)]
+    pub payments: Vec<InvoicePayment>,
     pub issued_at: Option<DateTime<Utc>>,
     pub paid_at: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
@@ -1381,19 +1403,33 @@ pub struct Invoice {
 }
 
 impl Invoice {
-    /// Derive the status and the open amount from the stored row and the finalized credit notes of
-    /// this invoice. This is the only place that decides what is open.
+    /// Derive the status and the open amount from the stored row, `payments` and the finalized
+    /// credit notes of this invoice. This is the only place that decides what is open.
     ///
     /// A credit note counts from the moment it is finalized, whether or not it is booked and
     /// whatever its date is, just like a payment does. The stored status can't be trusted alone:
     /// versions before 0.17 stored `Credited` also after a partial credit, and that can't be undone.
-    pub fn apply_credit_notes(&mut self, notes: Vec<Invoice>) -> Result<(), DomainError> {
+    /// `Paid` stays stored when the payment is cancelled by reversing its voucher.
+    pub fn derive_status(&mut self, notes: Vec<Invoice>) -> Result<(), DomainError> {
         self.credit_notes = notes;
         self.credited_gross = canon_eur(Decimal::ZERO);
         self.open_gross = self.credited_gross;
         if self.kind != InvoiceKind::Invoice || self.status == InvoiceStatus::Draft {
             return Ok(());
         }
+        let is_paid = if self.payments.is_empty() {
+            self.status == InvoiceStatus::Paid || self.paid_at.is_some()
+        } else {
+            let in_force = self.payments.iter().rev().find(|p| !p.is_cancelled);
+            self.paid_at = in_force.map(|p| p.paid_at);
+            self.payment_voucher_id = in_force.and_then(|p| p.voucher_id.clone());
+            in_force.is_some()
+        };
+        let unless_credited = if is_paid {
+            InvoiceStatus::Paid
+        } else {
+            InvoiceStatus::Issued
+        };
         let mut left = canon_eur(self.total_gross.max(Decimal::ZERO));
         if !self.credit_notes.is_empty() {
             let credits = InvoiceCredits::new(self, &self.credit_notes)?;
@@ -1401,16 +1437,22 @@ impl Invoice {
             left = credits.left_gross;
             self.status = if credits.is_fully_credited() {
                 InvoiceStatus::Credited
-            } else if self.status == InvoiceStatus::Paid || self.paid_at.is_some() {
-                InvoiceStatus::Paid
             } else {
-                InvoiceStatus::Issued
+                unless_credited
             };
+        } else if self.status != InvoiceStatus::Credited {
+            self.status = unless_credited;
         }
         if self.status == InvoiceStatus::Issued {
             self.open_gross = left;
         }
         Ok(())
+    }
+
+    /// How many payments in force are booked. More than one means that the ledger has the payment
+    /// twice, which kirja refuses to book but versions before 0.17 did not.
+    pub fn booked_payment_count(&self) -> usize {
+        self.payments.iter().filter(|p| p.is_booked()).count()
     }
 
     /// The amount for a payment code made now: what is open, or the total before finalizing.
@@ -2314,6 +2356,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: gross,
             credit_notes: Vec::new(),
+            payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
             created_at: Utc::now(),
@@ -2437,6 +2480,7 @@ mod tests {
                 credited_gross: Decimal::ZERO,
                 open_gross: dec(gross),
                 credit_notes: Vec::new(),
+                payments: Vec::new(),
                 issued_at: Some(Utc::now()),
                 paid_at: None,
                 created_at: Utc::now(),
@@ -2784,6 +2828,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: Decimal::MAX,
             credit_notes: Vec::new(),
+            payments: Vec::new(),
             issued_at: None,
             paid_at: None,
             created_at: Utc::now(),
@@ -2849,7 +2894,7 @@ mod tests {
             for amount in [Decimal::MAX, Decimal::MIN, dec("5.00")] {
                 invoice.lines[0].line_net = amount;
                 invoice.lines[0].line_vat = amount;
-                let _ = invoice.apply_credit_notes(vec![note.clone()]);
+                let _ = invoice.derive_status(vec![note.clone()]);
                 let _ = invoice.build_credit_note_input(today, None);
                 if let Ok(credits) = InvoiceCredits::new(&invoice, &[]) {
                     let _ = credits.fit(&mut note.clone());

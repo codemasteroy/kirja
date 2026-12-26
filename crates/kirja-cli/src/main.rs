@@ -1819,6 +1819,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                let invoices = store.invoices_changed_by_reversal(&id)?;
                 let rev = store.reverse_voucher(&id, date, series.as_deref(), desc)?;
                 println!(
                     "Committed correcting voucher {} (id={}) reversing {} on {}",
@@ -1827,6 +1828,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     rev.entry_date
                 );
+                for change in invoices {
+                    let status = match change.status {
+                        InvoiceStatus::Issued => "open",
+                        other => other.as_str(),
+                    };
+                    println!("Invoice #{} is {status} again.", change.invoice_number);
+                }
                 warn_if_carried_forward(&store, &[rev]);
             }
 
@@ -2809,7 +2817,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             inv.due_date,
                             inv.buyer_name,
                             format_fi_eur(inv.total_gross),
-                            credited_tag(&inv),
+                            invoice_tags(&inv),
                             inv.formatted_reference(),
                             inv.id
                         );
@@ -3439,14 +3447,19 @@ fn parse_line_spec(
     Ok(line)
 }
 
-/// What the credit notes of an invoice have credited and what is still open, for a list row.
-fn credited_tag(inv: &kirja_core::Invoice) -> String {
-    match (inv.credited_gross.is_zero(), inv.status) {
+/// What the credit notes of an invoice have credited, what is still open and whether its payment
+/// is booked more than once, for a list row.
+fn invoice_tags(inv: &kirja_core::Invoice) -> String {
+    let credited = match (inv.credited_gross.is_zero(), inv.status) {
         (true, _) => String::new(),
         (false, InvoiceStatus::Issued) => {
             format!(" (open {} EUR)", format_fi_eur(inv.open_gross))
         }
         (false, _) => format!(" (credited {} EUR)", format_fi_eur(inv.credited_gross)),
+    };
+    match inv.booked_payment_count() {
+        0 | 1 => credited,
+        n => format!("{credited} (paid {n} times)"),
     }
 }
 

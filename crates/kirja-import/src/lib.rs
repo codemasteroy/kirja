@@ -554,6 +554,7 @@ mod tests {
             credited_gross: Decimal::ZERO,
             open_gross: dec("125.50"),
             credit_notes: Vec::new(),
+            payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
             created_at: Utc::now(),
@@ -655,7 +656,7 @@ mod tests {
         note.total_vat = dec("5.18");
         note.total_gross = dec("25.50");
         let mut credited = open_inv.clone();
-        credited.apply_credit_notes(vec![note]).unwrap();
+        credited.derive_status(vec![note]).unwrap();
         let camt_match = |inv: &Invoice, amount: &str| {
             parse_camt053(&camt_xml.replace("125.50", amount))
                 .unwrap()

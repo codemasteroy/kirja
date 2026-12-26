@@ -127,6 +127,13 @@ pub enum StorageError {
         last_in_chain: Option<String>,
     },
 
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} aiemman maksun, mutta lasku on jo maksettu uudelleen tositteella {payment}. Mitään ei kirjattu. Jos aiempi maksu on oikea, peru ensin tosite {payment}.")]
+    InvoicePaidAgain {
+        voucher: String,
+        invoice_number: i64,
+        payment: String,
+    },
+
     #[error("Tositteen {voucher} peruu myös toinen luonnos ({other_draft}). Saman tositteen voi perua vain kerran, joten poista toinen luonnoksista.")]
     DraftsReverseSameVoucher {
         voucher: String,

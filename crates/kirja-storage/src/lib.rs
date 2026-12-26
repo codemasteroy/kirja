@@ -14,7 +14,8 @@ pub use store::{
     CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
     FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
     ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
-    SettledInvoice, StatementOutcome, StatementVoucher, TappioImportOutcome, TappioYearImport,
+    ReversalInvoiceChange, SettledInvoice, StatementOutcome, StatementVoucher, TappioImportOutcome,
+    TappioYearImport,
 };
 
 #[cfg(test)]
@@ -5171,5 +5172,357 @@ mod tests {
             InvoiceStatus::Credited
         );
         assert!(store.verify_integrity().unwrap().ok);
+    }
+    fn date(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    fn pay(store: &mut LedgerStore, id: &str, on: &str) -> SettledInvoice {
+        store
+            .record_invoice_payment(id, date(on), None, true, None)
+            .unwrap()
+    }
+
+    fn reverse(store: &mut LedgerStore, voucher_id: &str, on: &str) -> kirja_core::Voucher {
+        store
+            .reverse_voucher(voucher_id, date(on), None, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn reversing_the_payment_opens_the_invoice_in_a_later_year_too() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let first = pay(&mut store, &inv.id, "2026-05-02")
+            .payment_voucher
+            .unwrap();
+        store.lock_fiscal_year(&fy).unwrap();
+        store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap();
+        let suggested = store.suggest_reversal_date(&first.id).unwrap();
+        assert_eq!(suggested.date, Some(date("2027-01-01")));
+        assert_eq!(
+            suggested.invoices,
+            [ReversalInvoiceChange {
+                invoice_number: inv.invoice_number,
+                status: InvoiceStatus::Issued
+            }]
+        );
+        let undo = reverse(&mut store, &first.id, "2027-01-02");
+
+        let open = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(open.status, InvoiceStatus::Issued);
+        assert_eq!(open.open_gross, dec("125.50"));
+        assert_eq!((open.paid_at, &open.payment_voucher_id), (None, &None));
+        assert!(open.payments[0].is_cancelled);
+        assert_eq!(store.list_open_invoices(Some(&fy)).unwrap(), [open]);
+        assert!(store
+            .list_invoices(None, Some(InvoiceStatus::Paid))
+            .unwrap()
+            .is_empty());
+        let summary = store.receivables_summary(None, date("2027-01-03")).unwrap();
+        assert_eq!(summary.total_open_gross, dec("125.50"));
+        assert_eq!((summary.open_count, summary.paid_count), (1, 0));
+
+        // Paid again, and again after that.
+        let second = pay(&mut store, &inv.id, "2027-01-04");
+        assert_eq!(second.invoice.status, InvoiceStatus::Paid);
+        assert_eq!(second.invoice.paid_at, Some(date("2027-01-04")));
+        let second = second.payment_voucher.unwrap();
+        assert!(store
+            .record_invoice_payment(&inv.id, date("2027-01-05"), None, true, None)
+            .is_err());
+
+        // Bringing the first payment back now would book the payment twice.
+        let before = posted(&store);
+        for err in [
+            store.suggest_reversal_date(&undo.id).unwrap_err(),
+            store
+                .reverse_voucher(&undo.id, date("2027-01-06"), None, None)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, StorageError::InvoicePaidAgain { .. }));
+            assert!(err.to_string().contains(&format!(
+                "{}-{:04} (4.1.2027)",
+                second.series_code, second.voucher_number
+            )));
+        }
+        assert_eq!(posted(&store), before);
+
+        // It is possible once the second one has been cancelled.
+        let undo_second = reverse(&mut store, &second.id, "2027-01-06");
+        assert_eq!(
+            store.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Issued
+        );
+        assert_eq!(
+            store.invoices_changed_by_reversal(&undo.id).unwrap()[0].status,
+            InvoiceStatus::Paid
+        );
+        reverse(&mut store, &undo.id, "2027-01-07");
+        let paid = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(paid.status, InvoiceStatus::Paid);
+        assert_eq!(paid.payment_voucher_id.as_deref(), Some(&*first.id));
+        assert_eq!(paid.paid_at, Some(first.entry_date));
+        assert_eq!(
+            store
+                .list_invoices(None, Some(InvoiceStatus::Paid))
+                .unwrap(),
+            [paid]
+        );
+        // Now the second one is the extra payment.
+        assert!(matches!(
+            store.reverse_voucher(&undo_second.id, date("2027-01-08"), None, None),
+            Err(StorageError::InvoicePaidAgain { .. })
+        ));
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")])
+        );
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_statement_can_pay_a_reopened_invoice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let statement = |on: &str| {
+            let draft = VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "PA".into(),
+                entry_date: date(on),
+                description: "Maksu".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("125.50")),
+                    VoucherLineDraft::credit("1701", dec("125.50")),
+                ],
+            };
+            let bank_row = kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu");
+            vec![StatementVoucher {
+                draft,
+                invoice_id: Some(inv.id.clone()),
+                payroll: None,
+                bank_row,
+            }]
+        };
+        for on in ["2026-05-02", "2026-05-03"] {
+            let open = store.list_open_invoices(None).unwrap();
+            assert!(kirja_core::match_reference_to_open_invoice(
+                &inv.reference_number,
+                dec("125.50"),
+                &open
+            )
+            .is_some());
+            store
+                .commit_statement_vouchers(statement(on), &unasked())
+                .unwrap();
+            let paid = store.get_invoice(&inv.id).unwrap();
+            assert_eq!(paid.status, InvoiceStatus::Paid);
+            assert_eq!(paid.paid_at, Some(date(on)));
+            reverse(&mut store, &paid.payment_voucher_id.unwrap(), "2026-05-04");
+        }
+        assert_eq!(store.get_invoice(&inv.id).unwrap().payments.len(), 2);
+        // The same bank transaction again: its voucher was cancelled, so it is new.
+        store
+            .commit_statement_vouchers(statement("2026-05-02"), &unasked())
+            .unwrap();
+    }
+
+    #[test]
+    fn a_cash_basis_payment_with_credit_notes_can_be_reversed_and_booked_again() {
+        for note_first in [true, false] {
+            let (mut store, fy) = test_ledger();
+            let id = store
+                .create_invoice(&sales_input(&fy, vec![line("300.00", "25.5")]))
+                .unwrap()
+                .id;
+            let inv = store
+                .finalize_invoice(&id, InvoiceBookingMode::None, None)
+                .unwrap()
+                .invoice;
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("50.00", "25.5")]]);
+            let credit = |store: &mut LedgerStore| {
+                store
+                    .finalize_invoice(&ids[0], InvoiceBookingMode::None, None)
+                    .unwrap();
+            };
+            if note_first {
+                credit(&mut store);
+            }
+            let first = pay(&mut store, &id, "2026-05-02").payment_voucher.unwrap();
+            if !note_first {
+                credit(&mut store);
+            }
+            reverse(&mut store, &first.id, "2026-05-03");
+            assert_eq!(posted(&store), expect(&[]));
+            let open = store.get_invoice(&id).unwrap();
+            assert_eq!(open.status, InvoiceStatus::Issued);
+            assert_eq!(open.open_gross, dec("313.75"));
+            pay(&mut store, &id, "2026-05-04");
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "313.75"), ("2939", "-63.75"), ("3000", "-250.00")])
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_full_reversal_of_a_booked_payment_opens_the_invoice() {
+        let (mut store, fy) = test_ledger();
+        let [marked, booked, credited] =
+            [(); 3].map(|_| issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")])));
+        store
+            .mark_invoice_paid(&marked.id, date("2026-05-02"))
+            .unwrap();
+        let sale = marked.voucher_id.clone().unwrap();
+        reverse(&mut store, &sale, "2026-05-03");
+        assert_eq!(
+            store.get_invoice(&marked.id).unwrap().status,
+            InvoiceStatus::Paid
+        );
+
+        let payment = pay(&mut store, &booked.id, "2026-05-02")
+            .payment_voucher
+            .unwrap();
+        let mut part = payment.build_reversal_draft(date("2026-05-03"), "KO", None);
+        for l in &mut part.lines {
+            l.amount = dec("25.50");
+        }
+        store.commit_voucher(part).unwrap();
+        assert_eq!(
+            store.get_invoice(&booked.id).unwrap().status,
+            InvoiceStatus::Paid
+        );
+
+        // Fully credited after the payment: nothing is open without the payment either.
+        let payment = pay(&mut store, &credited.id, "2026-05-02")
+            .payment_voucher
+            .unwrap();
+        let ids = credit_drafts(&mut store, &credited, vec![vec![line("100.00", "25.5")]]);
+        book(&mut store, &ids[0]).unwrap();
+        assert!(store
+            .invoices_changed_by_reversal(&payment.id)
+            .unwrap()
+            .is_empty());
+        reverse(&mut store, &payment.id, "2026-05-03");
+        let inv = store.get_invoice(&credited.id).unwrap();
+        assert_eq!(inv.status, InvoiceStatus::Credited);
+        assert_eq!(inv.open_gross, dec("0.00"));
+
+        // Fully credited after the payment was cancelled.
+        let again = issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
+        let payment = pay(&mut store, &again.id, "2026-05-02")
+            .payment_voucher
+            .unwrap();
+        reverse(&mut store, &payment.id, "2026-05-03");
+        let ids = credit_drafts(&mut store, &again, vec![vec![line("10.00", "25.5")]]);
+        book(&mut store, &ids[0]).unwrap();
+        assert_eq!(
+            store
+                .list_invoices(None, Some(InvoiceStatus::Credited))
+                .unwrap()
+                .iter()
+                .filter(|i| i.kind == InvoiceKind::Invoice)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn v11_ledger_opens_its_invoice_and_gets_append_only_payments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let first = pay(&mut store, &inv.id, "2026-05-02")
+            .payment_voucher
+            .unwrap();
+        let undo = reverse(&mut store, &first.id, "2026-05-03");
+        store
+            .connection()
+            .execute_batch(
+                "DROP TABLE invoice_payments; DELETE FROM schema_migrations WHERE version >= 12;",
+            )
+            .unwrap();
+        drop(store);
+
+        let open = LedgerStore::open_read_only(&path).unwrap();
+        assert_eq!(
+            open.get_invoice(&inv.id).unwrap().status,
+            InvoiceStatus::Issued
+        );
+        assert_eq!(open.list_open_invoices(None).unwrap().len(), 1);
+        assert_eq!(
+            open.invoices_changed_by_reversal(&undo.id).unwrap().len(),
+            1
+        );
+        assert!(open.verify_integrity().unwrap().ok);
+        drop(open);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        pay(&mut store, &inv.id, "2026-05-04");
+        assert!(store.verify_integrity().unwrap().ok);
+        // The invoice row still has the first payment, which can't be changed.
+        let stored: (String, String) = store
+            .connection()
+            .query_row(
+                "SELECT payment_voucher_id, paid_at FROM invoices",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (first.id.clone(), "2026-05-02".into()));
+        for sql in [
+            "UPDATE invoice_payments SET paid_at = '2026-01-01'",
+            "DELETE FROM invoice_payments",
+        ] {
+            let err = store.connection().execute(sql, []).unwrap_err();
+            assert!(err.to_string().contains("Recorded invoice payments"));
+        }
+
+        // An earlier version could bring the first payment back: that is counted, not hidden.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO vouchers SELECT 'v-old', fiscal_year_id, series_code, voucher_number + 100,
+                    entry_date, description, reference, ?1, committed_at FROM vouchers WHERE id = ?1",
+            [&undo.id],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO voucher_lines SELECT 'x' || id, 'v-old', line_no, account_code,
+                    CASE side WHEN 'debit' THEN 'credit' ELSE 'debit' END, amount, description,
+                    vat_code, vat_rate, vat_amount FROM voucher_lines WHERE voucher_id = ?1",
+            [&undo.id],
+        )
+        .unwrap();
+        let twice = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(twice.status, InvoiceStatus::Paid);
+        assert_eq!(twice.booked_payment_count(), 2);
+
+        raw.execute("DROP TRIGGER trg_invoice_payments_no_delete", [])
+            .unwrap();
+        drop((raw, store));
+        assert!(LedgerStore::open(&path).is_err());
+        let report = LedgerStore::open_read_only(&path)
+            .unwrap()
+            .verify_integrity()
+            .unwrap();
+        assert!(report.issues.iter().any(|i| i.check == "invoice_triggers"));
     }
 }
