@@ -5,6 +5,7 @@ pub mod error;
 pub mod invoice;
 pub mod model;
 pub mod money;
+pub mod payroll;
 pub mod qr;
 pub mod validation;
 
@@ -33,6 +34,9 @@ pub use model::{
 pub use money::{
     compute_vat_from_net, format_fi_eur, from_cents, normalize_eur, parse_eur, round_eur,
     split_gross_to_net_and_vat, MAX_EUR_AMOUNT,
+};
+pub use payroll::{
+    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, PayrollSettlementLine,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};

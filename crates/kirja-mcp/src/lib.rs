@@ -31,9 +31,9 @@ use kirja_core::{
     MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
-    CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
+    match_camt_drafts_with_payroll, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
+    resolve_column_spec, CamtMappingRule, CsvImportDefaults,
 };
 use kirja_reports::{
     finalize_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -2345,12 +2345,18 @@ impl McpServer {
             .unwrap_or_default();
         let matched_invoice_count =
             annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
+        let mut payables = self
+            .open_store()
+            .and_then(|s| Ok(s.payroll_payables()?))
+            .unwrap_or_default();
+        let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
 
         Ok(json!({
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
             "matched_invoice_count": matched_invoice_count,
+            "matched_payroll_count": matched_payroll_count,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2381,7 +2387,7 @@ impl McpServer {
         let default_vat_acc = store
             .default_vat_payable_account()
             .unwrap_or_else(|_| "2939".to_string());
-        let reconciled = stmt.to_voucher_drafts_with_invoices(
+        let mut reconciled = stmt.to_voucher_drafts_with_invoices(
             &fy_id,
             &series_code,
             &bank_account,
@@ -2390,6 +2396,11 @@ impl McpServer {
             &open_invoices,
             &vat_map,
             &default_vat_acc,
+        );
+        let matched_payroll_count = match_camt_drafts_with_payroll(
+            &mut reconciled,
+            &bank_account,
+            &mut store.payroll_payables()?,
         );
         let matched_invoice_count = reconciled
             .iter()
@@ -2406,6 +2417,7 @@ impl McpServer {
             "statement": stmt,
             "suggested_draft_count": drafts.len(),
             "matched_invoice_count": matched_invoice_count,
+            "matched_payroll_count": matched_payroll_count,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
         }))

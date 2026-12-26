@@ -13,18 +13,19 @@ use kirja_core::{
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
     AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    MatchConfidence, Organization, OrganizationBillingUpdate, PeriodLock, PeriodStatus,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup,
+    Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
     ValidationContext, VatCode, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
     MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053, parse_csv_amount,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
-    CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping, CsvImportDefaults,
-    CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction,
-    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
+    match_camt_drafts_with_payroll, parse_camt053, parse_csv_amount, parse_csv_statement_bytes,
+    parse_delimiter_spec, parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry,
+    CamtStatement, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
+    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
+    TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
@@ -436,6 +437,7 @@ pub struct CamtPreviewSummary {
     pub vouchers_committed: usize,
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
+    pub payroll_matches: Vec<PayrollPaymentMatch>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -459,6 +461,7 @@ pub struct CsvPreviewResponse {
     pub events: Vec<CsvStagingEvent>,
     pub skipped_rows: Vec<CsvSkippedRow>,
     pub matched_invoice_count: usize,
+    pub matched_payroll_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -477,6 +480,9 @@ pub struct CsvCommitEventInput {
     pub reference: Option<String>,
     #[serde(default)]
     pub matched_invoice_id: Option<String>,
+    /// The preview's match, sent back unchanged.
+    #[serde(default)]
+    pub matched_payroll: Option<PayrollPaymentMatch>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1953,7 +1959,7 @@ fn import_camt_into_store(
         .default_vat_payable_account()
         .unwrap_or_else(|_| "2939".to_string());
     let series = store.default_series("PA").map_err(|e| e.to_string())?;
-    let reconciled = stmt.to_voucher_drafts_with_invoices(
+    let mut reconciled = stmt.to_voucher_drafts_with_invoices(
         fiscal_year_id,
         &series,
         bank_account,
@@ -1963,6 +1969,15 @@ fn import_camt_into_store(
         &vat_map,
         &default_vat_acc,
     );
+    match_camt_drafts_with_payroll(
+        &mut reconciled,
+        bank_account,
+        &mut store.payroll_payables().map_err(|e| e.to_string())?,
+    );
+    let payroll_matches: Vec<PayrollPaymentMatch> = reconciled
+        .iter()
+        .filter_map(|r| r.matched_payroll.clone())
+        .collect();
     let invoices_matched = reconciled
         .iter()
         .filter(|r| {
@@ -2010,6 +2025,7 @@ fn import_camt_into_store(
         vouchers_committed,
         invoices_matched,
         invoices_reconciled,
+        payroll_matches,
     })
 }
 
@@ -2061,12 +2077,18 @@ fn preview_csv_statement(
         .and_then(|(_p, s)| s.list_open_invoices(None).ok())
         .map(|open| annotate_csv_events_with_open_invoices(&mut events, &open))
         .unwrap_or(0);
+    let mut payables = open_active(&state)
+        .ok()
+        .and_then(|(_p, s)| s.payroll_payables().ok())
+        .unwrap_or_default();
+    let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
     Ok(CsvPreviewResponse {
         encoding: stmt.encoding,
         delimiter: stmt.delimiter,
         events,
         skipped_rows: stmt.skipped_rows,
         matched_invoice_count,
+        matched_payroll_count,
     })
 }
 
@@ -2116,12 +2138,28 @@ fn commit_csv_events(
             matched_invoice_number: None,
             matched_invoice_buyer: None,
             matched_invoice_confidence: None,
+            matched_payroll: ev.matched_payroll.clone(),
             match_note: None,
         };
         let draft = staging
             .to_voucher_draft(&req.fiscal_year_id, &req.series_code, &vat_codes)
             .map_err(|e| e.to_string())?;
         drafts.push((ev.row_number, ev.matched_invoice_id.clone(), draft));
+    }
+
+    // The ledger may have changed after the preview: never settle the same payroll twice
+    if req.events.iter().any(|ev| ev.matched_payroll.is_some()) {
+        let mut payables = store.payroll_payables().map_err(|e| e.to_string())?;
+        for ev in &req.events {
+            if let Some(ref m) = ev.matched_payroll {
+                if !payables.take(m) {
+                    return Err(format!(
+                        "Rivi {}: tositteen {} palkkavelka on jo maksettu tai muuttunut. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen.",
+                        ev.row_number, m.voucher_number
+                    ));
+                }
+            }
+        }
     }
 
     // Validate every voucher before committing any so no partial batch is written

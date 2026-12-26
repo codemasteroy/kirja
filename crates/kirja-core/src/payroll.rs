@@ -1,0 +1,772 @@
+//! Matching of outgoing bank payments to the payroll vouchers (*palkkatosite*) they settle.
+//!
+//! Open payroll liabilities are derived from the committed vouchers alone. A payroll voucher is an
+//! ordinary voucher, and typed, corrected and reversed ones all work without extra bookkeeping.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use chrono::{Days, NaiveDate};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    format_fi_eur, Account, AccountType, DomainError, ReportGroup, Side, Voucher, VoucherLineDraft,
+};
+
+/// A salary is often debited a few days before the payment date that the voucher carries.
+const PAYMENT_EARLY_DAYS: u64 = 7;
+/// Taxes are due the next month and pension insurance up to about two months later.
+const PAYMENT_LATE_DAYS: u64 = 92;
+/// One payment settles at most this many lines, e.g. withheld tax + health insurance.
+const MAX_COMBINED_LINES: usize = 3;
+/// Larger vouchers are only matched line by line, which keeps the search small.
+const MAX_COMBINABLE_LINES: usize = 12;
+/// Salaries are paid one by one, so they are never combined with other lines.
+const NET_PAY_LABEL: &str = "Nettopalkka";
+
+fn payroll_error(message: impl Into<String>) -> DomainError {
+    DomainError::InvalidPayrollMatch(message.into())
+}
+
+fn add(a: Decimal, b: Decimal) -> Result<Decimal, DomainError> {
+    a.checked_add(b).ok_or(DomainError::ArithmeticOverflow)
+}
+
+/// One liability line that a bank payment settles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayrollSettlementLine {
+    pub account_code: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub description: Option<String>,
+}
+
+/// The payroll voucher lines that exactly equal an outgoing bank payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayrollPaymentMatch {
+    pub voucher_id: String,
+    pub voucher_number: String,
+    pub lines: Vec<PayrollSettlementLine>,
+}
+
+impl PayrollPaymentMatch {
+    /// The voucher's debit lines, or an error unless they add up to `payment`.
+    pub fn debit_lines(&self, payment: Decimal) -> Result<Vec<VoucherLineDraft>, DomainError> {
+        let mut total = Decimal::ZERO;
+        for l in &self.lines {
+            total = add(total, l.amount)?;
+        }
+        if self.lines.is_empty() || total != payment {
+            return Err(payroll_error(format!(
+                "tositteen {} palkkavelat ({} €) eivät vastaa maksua ({} €)",
+                self.voucher_number,
+                format_fi_eur(total),
+                format_fi_eur(payment)
+            )));
+        }
+        Ok(self
+            .lines
+            .iter()
+            .map(|l| VoucherLineDraft {
+                description: l.description.clone(),
+                ..VoucherLineDraft::debit(&l.account_code, l.amount)
+            })
+            .collect())
+    }
+
+    /// Voucher description, e.g. `Ennakonpidätys + Sairausvakuutusmaksu (tosite MU-0012)`.
+    pub fn payment_description(&self) -> String {
+        let parts: Vec<&str> = self
+            .lines
+            .iter()
+            .map(|l| l.description.as_deref().unwrap_or("Palkkavelan maksu"))
+            .collect();
+        format!("{} (tosite {})", parts.join(" + "), self.voucher_number)
+    }
+
+    /// Note shown to the user, e.g. `Täsmäytetty: palkkatosite MU-0012 → tilit 2921 + 2922`.
+    pub fn note(&self) -> String {
+        let codes: Vec<&str> = self.lines.iter().map(|l| l.account_code.as_str()).collect();
+        format!(
+            "Täsmäytetty: palkkatosite {} → {} {}",
+            self.voucher_number,
+            if codes.len() == 1 { "tili" } else { "tilit" },
+            codes.join(" + ")
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayrollPaymentOutcome {
+    NoMatch,
+    /// Several different postings would fit, so the user must choose.
+    Ambiguous,
+    Matched(PayrollPaymentMatch),
+}
+
+#[derive(Debug, Clone)]
+struct OpenLine {
+    account: String,
+    description: Option<String>,
+    amount: Decimal,
+    /// Less than `amount` once a payment that equals no single line has consumed part of it.
+    remaining: Decimal,
+}
+
+impl OpenLine {
+    fn is_open(&self) -> bool {
+        self.remaining == self.amount
+    }
+
+    fn is_combinable(&self) -> bool {
+        self.is_open()
+            && !self
+                .description
+                .as_deref()
+                .is_some_and(|d| d.starts_with(NET_PAY_LABEL))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CreditVoucher {
+    id: String,
+    number: String,
+    date: NaiveDate,
+    is_payroll: bool,
+    lines: Vec<OpenLine>,
+}
+
+#[derive(Default)]
+struct AccountCredits {
+    by_amount: HashMap<Decimal, VecDeque<(usize, usize)>>,
+    /// Oldest first.
+    all: VecDeque<(usize, usize)>,
+}
+
+/// Payroll liabilities that no payment has settled yet.
+///
+/// A payroll voucher is one that debits a personnel expense and credits a liability. A debit on
+/// the same liability account settles the oldest credit of the same amount.
+#[derive(Debug, Clone, Default)]
+pub struct PayrollPayables {
+    /// Sorted by date.
+    vouchers: Vec<CreditVoucher>,
+}
+
+fn days_after(date: NaiveDate, days: u64) -> NaiveDate {
+    date.checked_add_days(Days::new(days)).unwrap_or(date)
+}
+
+fn days_before(date: NaiveDate, days: u64) -> NaiveDate {
+    date.checked_sub_days(Days::new(days)).unwrap_or(date)
+}
+
+/// Whether `v` is an exact reversal of `original`.
+fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
+    let key = |v: &Voucher, flip: bool| {
+        let mut lines: Vec<(String, bool, Decimal)> = v
+            .lines
+            .iter()
+            .map(|l| {
+                let is_debit = (l.side == Side::Debit) != flip;
+                (l.account_code.clone(), is_debit, l.amount)
+            })
+            .collect();
+        lines.sort();
+        lines
+    };
+    v.lines.len() == original.lines.len() && key(v, true) == key(original, false)
+}
+
+/// Ids of vouchers that cancel each other out, so that a reversed payment reopens the liability.
+fn reversed_pairs(vouchers: &[Voucher]) -> HashSet<&str> {
+    let by_id: HashMap<&str, &Voucher> = vouchers.iter().map(|v| (v.id.as_str(), v)).collect();
+    let mut corrections: Vec<&Voucher> = vouchers
+        .iter()
+        .filter(|v| v.corrects_voucher_id.is_some())
+        .collect();
+    // Newest first: reversing a reversal brings the original back.
+    corrections.sort_by(|a, b| {
+        (b.committed_at, b.voucher_number).cmp(&(a.committed_at, a.voucher_number))
+    });
+    let mut cancelled = HashSet::new();
+    for v in corrections {
+        let Some(original) = v
+            .corrects_voucher_id
+            .as_deref()
+            .and_then(|id| by_id.get(id))
+        else {
+            continue;
+        };
+        if v.id != original.id
+            && !cancelled.contains(v.id.as_str())
+            && !cancelled.contains(original.id.as_str())
+            && is_full_reversal(v, original)
+        {
+            cancelled.insert(v.id.as_str());
+            cancelled.insert(original.id.as_str());
+        }
+    }
+    cancelled
+}
+
+/// Indices of 2 or 3 lines that add up to `target`, one entry per combination.
+fn combinations(lines: &[(usize, Decimal)], target: Decimal) -> Vec<Vec<usize>> {
+    fn search(
+        lines: &[(usize, Decimal)],
+        rest: Decimal,
+        picked: &mut Vec<usize>,
+        out: &mut Vec<Vec<usize>>,
+    ) {
+        for (i, (idx, amount)) in lines.iter().enumerate() {
+            if *amount > rest {
+                continue;
+            }
+            picked.push(*idx);
+            if *amount == rest {
+                if picked.len() > 1 {
+                    out.push(picked.clone());
+                }
+            } else if picked.len() < MAX_COMBINED_LINES {
+                search(&lines[i + 1..], rest - amount, picked, out);
+            }
+            picked.pop();
+        }
+    }
+    let mut out = Vec::new();
+    if lines.len() <= MAX_COMBINABLE_LINES {
+        search(lines, target, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+impl PayrollPayables {
+    /// `vouchers` are the committed vouchers of every fiscal year: December's taxes are paid in
+    /// January.
+    pub fn new(vouchers: &[Voucher], accounts: &[Account]) -> Self {
+        let accounts: HashMap<&str, &Account> =
+            accounts.iter().map(|a| (a.code.as_str(), a)).collect();
+        let is_liability = |code: &str| {
+            accounts
+                .get(code)
+                .is_some_and(|a| a.account_type == AccountType::Liability)
+        };
+        let is_payroll = |v: &Voucher| {
+            v.lines.iter().any(|l| {
+                l.side == Side::Debit
+                    && accounts
+                        .get(l.account_code.as_str())
+                        .is_some_and(|a| a.report_group == ReportGroup::PersonnelExpenses)
+            })
+        };
+
+        let cancelled = reversed_pairs(vouchers);
+        let mut live: Vec<&Voucher> = vouchers
+            .iter()
+            .filter(|v| !cancelled.contains(v.id.as_str()))
+            .collect();
+        live.sort_by_key(|v| (v.entry_date, v.committed_at, v.voucher_number));
+
+        let payroll_accounts: HashSet<&str> = live
+            .iter()
+            .filter(|v| is_payroll(v))
+            .flat_map(|v| &v.lines)
+            .filter(|l| l.side == Side::Credit && is_liability(&l.account_code))
+            .map(|l| l.account_code.as_str())
+            .collect();
+
+        let mut payables = Self::default();
+        for v in &live {
+            let lines: Vec<OpenLine> = v
+                .lines
+                .iter()
+                .filter(|l| {
+                    l.side == Side::Credit
+                        && l.amount > Decimal::ZERO
+                        && payroll_accounts.contains(l.account_code.as_str())
+                })
+                .map(|l| OpenLine {
+                    account: l.account_code.clone(),
+                    description: l.description.clone(),
+                    amount: l.amount,
+                    remaining: l.amount,
+                })
+                .collect();
+            if !lines.is_empty() {
+                payables.vouchers.push(CreditVoucher {
+                    id: v.id.clone(),
+                    number: v.display_number(),
+                    date: v.entry_date,
+                    is_payroll: is_payroll(v),
+                    lines,
+                });
+            }
+        }
+
+        let mut credits: HashMap<String, AccountCredits> = HashMap::new();
+        for (vi, v) in payables.vouchers.iter().enumerate() {
+            for (li, l) in v.lines.iter().enumerate() {
+                let entry = credits.entry(l.account.clone()).or_default();
+                entry.all.push_back((vi, li));
+                entry
+                    .by_amount
+                    .entry(l.amount)
+                    .or_default()
+                    .push_back((vi, li));
+            }
+        }
+        for v in &live {
+            for l in v.lines.iter().filter(|l| l.side == Side::Debit) {
+                if let Some(c) = credits.get_mut(&l.account_code) {
+                    payables.settle(c, v.entry_date, &l.account_code, l.amount);
+                }
+            }
+        }
+        payables.vouchers.retain(|v| v.is_payroll);
+        payables
+    }
+
+    /// Apply one committed debit to the credits of the same account.
+    fn settle(
+        &mut self,
+        credits: &mut AccountCredits,
+        date: NaiveDate,
+        account: &str,
+        amount: Decimal,
+    ) {
+        let latest = days_after(date, PAYMENT_EARLY_DAYS);
+        if let Some(same) = credits.by_amount.get_mut(&amount) {
+            while let Some(&(vi, li)) = same.front() {
+                if !self.vouchers[vi].lines[li].is_open() {
+                    same.pop_front();
+                    continue;
+                }
+                if self.vouchers[vi].date <= latest {
+                    self.vouchers[vi].lines[li].remaining = Decimal::ZERO;
+                    same.pop_front();
+                    return;
+                }
+                break;
+            }
+        }
+        // One debit for several lines, e.g. withheld tax + health insurance on one tax account.
+        for vi in self.window(date) {
+            let v = &self.vouchers[vi];
+            if !v.is_payroll {
+                continue;
+            }
+            let open: Vec<(usize, Decimal)> = v
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.account == account && l.is_combinable())
+                .map(|(li, l)| (li, l.amount))
+                .collect();
+            if let Some(combo) = combinations(&open, amount).into_iter().next() {
+                for li in combo {
+                    self.vouchers[vi].lines[li].remaining = Decimal::ZERO;
+                }
+                return;
+            }
+        }
+        // Any other amount consumes the oldest credits. A partly paid line is no longer offered.
+        let mut rest = amount;
+        while let Some(&(vi, li)) = credits.all.front() {
+            let voucher_date = self.vouchers[vi].date;
+            let line = &mut self.vouchers[vi].lines[li];
+            if line.remaining.is_zero() {
+                credits.all.pop_front();
+                continue;
+            }
+            if rest.is_zero() || voucher_date > latest {
+                break;
+            }
+            let used = rest.min(line.remaining);
+            line.remaining -= used;
+            rest -= used;
+        }
+    }
+
+    /// Vouchers that a payment on `date` can settle.
+    fn window(&self, date: NaiveDate) -> std::ops::Range<usize> {
+        let earliest = days_before(date, PAYMENT_LATE_DAYS);
+        let latest = days_after(date, PAYMENT_EARLY_DAYS);
+        self.vouchers.partition_point(|v| v.date < earliest)
+            ..self.vouchers.partition_point(|v| v.date <= latest)
+    }
+
+    /// Match outgoing payments, given as `(date, amount)`, to open payroll liabilities. The
+    /// outcomes are in the order of `payments`, and no liability is used twice.
+    pub fn match_payments(
+        &mut self,
+        payments: &[(NaiveDate, Decimal)],
+    ) -> Vec<PayrollPaymentOutcome> {
+        // Bank files often list the newest payment first.
+        let mut order: Vec<usize> = (0..payments.len()).collect();
+        order.sort_by_key(|&i| payments[i].0);
+        let mut out = vec![PayrollPaymentOutcome::NoMatch; payments.len()];
+        for i in order {
+            out[i] = self.match_payment(payments[i].0, payments[i].1);
+        }
+        out
+    }
+
+    fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
+        let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+        for vi in self.window(date) {
+            for (li, l) in self.vouchers[vi].lines.iter().enumerate() {
+                if l.is_open() && l.amount == amount {
+                    found.push((vi, vec![li]));
+                }
+            }
+        }
+        if found.is_empty() {
+            for vi in self.window(date) {
+                let open: Vec<(usize, Decimal)> = self.vouchers[vi]
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.is_combinable())
+                    .map(|(li, l)| (li, l.amount))
+                    .collect();
+                found.extend(combinations(&open, amount).into_iter().map(|c| (vi, c)));
+            }
+        }
+
+        // Candidates that post the same amounts to the same accounts are interchangeable, such as
+        // the same salary in two months: the oldest is settled first.
+        let postings = |(vi, lis): &(usize, Vec<usize>)| {
+            let mut p: Vec<(&str, Decimal)> = lis
+                .iter()
+                .map(|&li| {
+                    let l = &self.vouchers[*vi].lines[li];
+                    (l.account.as_str(), l.amount)
+                })
+                .collect();
+            p.sort();
+            p
+        };
+        let Some(first) = found.first() else {
+            return PayrollPaymentOutcome::NoMatch;
+        };
+        let expected = postings(first);
+        if found.iter().any(|c| postings(c) != expected) {
+            return PayrollPaymentOutcome::Ambiguous;
+        }
+
+        let (vi, lis) = first.clone();
+        let voucher = &mut self.vouchers[vi];
+        let lines = lis
+            .into_iter()
+            .map(|li| {
+                let l = &mut voucher.lines[li];
+                l.remaining = Decimal::ZERO;
+                PayrollSettlementLine {
+                    account_code: l.account.clone(),
+                    amount: l.amount,
+                    description: l.description.clone(),
+                }
+            })
+            .collect();
+        PayrollPaymentOutcome::Matched(PayrollPaymentMatch {
+            voucher_id: voucher.id.clone(),
+            voucher_number: voucher.number.clone(),
+            lines,
+        })
+    }
+
+    /// Settle a match made earlier. Returns `false`, changing nothing, if any of its lines is no
+    /// longer open, for example because the payment was booked after the preview.
+    pub fn take(&mut self, m: &PayrollPaymentMatch) -> bool {
+        let Some(voucher) = self.vouchers.iter_mut().find(|v| v.id == m.voucher_id) else {
+            return false;
+        };
+        let mut picked: Vec<usize> = Vec::new();
+        for wanted in &m.lines {
+            let Some(li) = voucher.lines.iter().enumerate().position(|(li, l)| {
+                l.is_open()
+                    && !picked.contains(&li)
+                    && l.account == wanted.account_code
+                    && l.amount == wanted.amount
+            }) else {
+                return false;
+            };
+            picked.push(li);
+        }
+        for li in picked {
+            voucher.lines[li].remaining = Decimal::ZERO;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VoucherLine;
+    use chrono::{DateTime, TimeZone, Utc};
+    use std::str::FromStr;
+
+    fn dec(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::from_str(s).unwrap()
+    }
+
+    fn account(code: &str, name: &str, kind: AccountType, group: ReportGroup) -> Account {
+        Account {
+            code: code.into(),
+            name: name.into(),
+            account_type: kind,
+            parent_code: None,
+            is_heading: false,
+            default_vat_code: None,
+            report_group: group,
+            is_active: true,
+        }
+    }
+
+    fn chart() -> Vec<Account> {
+        use AccountType::*;
+        use ReportGroup::*;
+        vec![
+            account("1910", "Pankkitili", Asset, CashAndBank),
+            account(
+                "2921",
+                "Ennakonpidätysvelka",
+                Liability,
+                ShortTermLiabilities,
+            ),
+            account(
+                "2922",
+                "Sairausvakuutusmaksuvelka",
+                Liability,
+                ShortTermLiabilities,
+            ),
+            account(
+                "2939",
+                "Arvonlisäverovelka",
+                Liability,
+                ShortTermLiabilities,
+            ),
+            account("2960", "Siirtovelat", Liability, ShortTermLiabilities),
+            account("5000", "Palkat ja palkkiot", Expense, PersonnelExpenses),
+            account(
+                "6130",
+                "Eläkevakuutusmaksut (TyEL / YEL)",
+                Expense,
+                PersonnelExpenses,
+            ),
+            account("6300", "Muut henkilösivukulut", Expense, PersonnelExpenses),
+        ]
+    }
+
+    /// Gross 3000.00, withheld tax 600.00, health insurance 56.10, pension 740.00 (employee
+    /// 214.50), unemployment insurance 17.70, net pay 2167.80.
+    fn payroll_lines(health_account: &str) -> Vec<VoucherLineDraft> {
+        vec![
+            VoucherLineDraft::debit("5000", dec("3000.00")),
+            VoucherLineDraft::debit("6300", dec("56.10")),
+            VoucherLineDraft::debit("6130", dec("525.50")),
+            VoucherLineDraft::credit("2921", dec("600.00")),
+            VoucherLineDraft::credit(health_account, dec("56.10")),
+            VoucherLineDraft::credit("2960", dec("740.00")),
+            VoucherLineDraft::credit("2960", dec("17.70")),
+            VoucherLineDraft::credit("2960", dec("2167.80")),
+        ]
+    }
+
+    fn at(n: u32) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + i64::from(n), 0).unwrap()
+    }
+
+    fn voucher(n: u32, date: &str, lines: Vec<VoucherLineDraft>) -> Voucher {
+        Voucher {
+            id: format!("v{n}"),
+            fiscal_year_id: "fy".into(),
+            series_code: "MU".into(),
+            voucher_number: n.into(),
+            entry_date: day(date),
+            description: "x".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            committed_at: at(n),
+            lines: lines
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| VoucherLine {
+                    id: format!("v{n}-{i}"),
+                    line_no: i as u32 + 1,
+                    account_code: l.account_code,
+                    side: l.side,
+                    amount: l.amount,
+                    description: l.description,
+                    vat_code: None,
+                    vat_rate: None,
+                    vat_amount: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn payroll(n: u32, date: &str) -> Voucher {
+        voucher(n, date, payroll_lines("2922"))
+    }
+
+    fn payment(n: u32, date: &str, debits: &[(&str, &str)]) -> Voucher {
+        let mut lines: Vec<_> = debits
+            .iter()
+            .map(|(a, amt)| VoucherLineDraft::debit(*a, dec(amt)))
+            .collect();
+        let total = lines.iter().map(|l| l.amount).sum();
+        lines.push(VoucherLineDraft::credit("1910", total));
+        voucher(n, date, lines)
+    }
+
+    fn reversal(n: u32, original: &Voucher) -> Voucher {
+        let draft = original.build_reversal_draft(original.entry_date, "MU", None);
+        Voucher {
+            corrects_voucher_id: draft.corrects_voucher_id,
+            ..voucher(n, &original.entry_date.to_string(), draft.lines)
+        }
+    }
+
+    fn outcome(vouchers: &[Voucher], date: &str, amount: &str) -> PayrollPaymentOutcome {
+        PayrollPayables::new(vouchers, &chart())
+            .match_payments(&[(day(date), dec(amount))])
+            .remove(0)
+    }
+
+    fn matched(vouchers: &[Voucher], date: &str, amount: &str) -> Option<(String, Vec<String>)> {
+        match outcome(vouchers, date, amount) {
+            PayrollPaymentOutcome::Matched(m) => Some((
+                m.voucher_id,
+                m.lines
+                    .into_iter()
+                    .map(|l| format!("{} {}", l.account_code, l.amount))
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn payments_match_net_pay_tax_and_pension() {
+        let v = [payroll(1, "2026-12-15")];
+        let expect = |date, amount, lines: &[&str]| {
+            assert_eq!(
+                matched(&v, date, amount),
+                Some(("v1".into(), lines.iter().map(|s| s.to_string()).collect()))
+            );
+        };
+        expect("2026-12-14", "2167.80", &["2960 2167.80"]);
+        // Paid in the next fiscal year
+        expect("2027-01-12", "656.10", &["2921 600.00", "2922 56.10"]);
+        expect("2027-01-20", "740.00", &["2960 740.00"]);
+        assert_eq!(matched(&v, "2027-01-12", "656.11"), None);
+        assert_eq!(matched(&v, "2026-12-01", "2167.80"), None);
+        assert_eq!(matched(&v, "2027-06-01", "2167.80"), None);
+    }
+
+    #[test]
+    fn settled_liabilities_are_not_matched_again() {
+        let paid = [
+            payroll(1, "2026-01-15"),
+            payment(2, "2026-01-15", &[("2960", "2167.80")]),
+            payment(3, "2026-02-12", &[("2921", "600.00"), ("2922", "56.10")]),
+        ];
+        assert_eq!(matched(&paid, "2026-02-12", "2167.80"), None);
+        assert_eq!(matched(&paid, "2026-02-12", "656.10"), None);
+        assert!(matched(&paid, "2026-02-12", "740.00").is_some());
+    }
+
+    #[test]
+    fn same_amounts_settle_the_oldest_month_and_only_once_per_statement() {
+        let v = [payroll(1, "2026-01-15"), payroll(2, "2026-02-13")];
+        let mut p = PayrollPayables::new(&v, &chart());
+        // Newest first, as in many bank files
+        let net = dec("2167.80");
+        let out = p.match_payments(&[
+            (day("2026-03-01"), net),
+            (day("2026-02-13"), net),
+            (day("2026-01-15"), net),
+        ]);
+        let ids: Vec<_> = out
+            .iter()
+            .map(|o| match o {
+                PayrollPaymentOutcome::Matched(m) => m.voucher_id.as_str(),
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(ids, ["-", "v2", "v1"]);
+    }
+
+    #[test]
+    fn different_postings_for_the_same_amount_are_ambiguous() {
+        let v = voucher(
+            1,
+            "2026-01-15",
+            vec![
+                VoucherLineDraft::debit("5000", dec("200")),
+                VoucherLineDraft::credit("2921", dec("100")),
+                VoucherLineDraft::credit("2960", dec("100")),
+            ],
+        );
+        assert_eq!(
+            outcome(&[v], "2026-01-15", "100"),
+            PayrollPaymentOutcome::Ambiguous
+        );
+    }
+
+    #[test]
+    fn reversals_cancel_payroll_and_reopen_payments() {
+        let p = payroll(1, "2026-01-15");
+        let undone = reversal(2, &p);
+        assert_eq!(matched(&[p.clone(), undone], "2026-01-15", "2167.80"), None);
+
+        let pay = payment(2, "2026-01-15", &[("2960", "2167.80")]);
+        let undone = reversal(3, &pay);
+        let again = reversal(4, &undone);
+        let mut v = vec![p, pay, undone];
+        assert!(matched(&v, "2026-01-16", "2167.80").is_some());
+        v.push(again);
+        assert_eq!(matched(&v, "2026-01-16", "2167.80"), None);
+    }
+
+    #[test]
+    fn partial_and_combined_debits_close_lines() {
+        // Part of the net pay was paid by hand: the line is no longer an exact match.
+        let v = [
+            payroll(1, "2026-01-15"),
+            payment(2, "2026-01-15", &[("2960", "1000.00")]),
+        ];
+        assert_eq!(matched(&v, "2026-01-16", "740.00"), None);
+        assert!(matched(&v, "2026-01-16", "656.10").is_some());
+
+        // Both tax lines on one account, paid with one debit.
+        let v = [
+            voucher(1, "2026-01-15", payroll_lines("2921")),
+            payment(2, "2026-02-12", &[("2921", "656.10")]),
+        ];
+        assert_eq!(matched(&v, "2026-02-12", "656.10"), None);
+    }
+
+    #[test]
+    fn a_stale_match_cannot_be_taken_twice() {
+        let mut p = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart());
+        let mut fresh = p.clone();
+        let PayrollPaymentOutcome::Matched(m) = p
+            .match_payments(&[(day("2026-02-12"), dec("656.10"))])
+            .remove(0)
+        else {
+            panic!("no match");
+        };
+        assert!(!p.take(&m));
+        assert!(fresh.take(&m));
+        assert!(!fresh.take(&m));
+        assert_eq!(m.debit_lines(dec("656.10")).unwrap().len(), 2);
+        assert!(m.debit_lines(dec("656.11")).is_err());
+    }
+}

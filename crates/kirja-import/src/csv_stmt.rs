@@ -5,8 +5,8 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, format_fi_eur, match_reference_to_open_invoice, normalize_eur,
-    split_gross_to_net_and_vat, Invoice, MatchConfidence, VatCode, VatDirection, VoucherDraft,
-    VoucherLineDraft,
+    split_gross_to_net_and_vat, Invoice, MatchConfidence, PayrollPayables, PayrollPaymentMatch,
+    PayrollPaymentOutcome, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,9 @@ pub struct CsvStagingEvent {
     /// Confidence of reference match (`exact` vs. `reference_amount_mismatch`).
     #[serde(default)]
     pub matched_invoice_confidence: Option<MatchConfidence>,
+    /// Open payroll liabilities that this outgoing payment settles.
+    #[serde(default)]
+    pub matched_payroll: Option<PayrollPaymentMatch>,
     /// Human-readable Finnish match status note.
     #[serde(default)]
     pub match_note: Option<String>,
@@ -290,6 +293,7 @@ impl CsvStatement {
                     matched_invoice_number: None,
                     matched_invoice_buyer: None,
                     matched_invoice_confidence: None,
+                    matched_payroll: None,
                     match_note: None,
                 }
             })
@@ -418,6 +422,48 @@ pub fn annotate_csv_events_with_open_invoices(
     exact_matches
 }
 
+/// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides the
+/// default and keyword accounts, and one payment can be split over several liability accounts.
+/// Returns the number of matches.
+pub fn annotate_csv_events_with_payroll(
+    events: &mut [CsvStagingEvent],
+    payables: &mut PayrollPayables,
+) -> usize {
+    let outgoing: Vec<usize> = (0..events.len())
+        .filter(|&i| events[i].direction == CamtDirection::Dbit)
+        .collect();
+    let payments: Vec<_> = outgoing
+        .iter()
+        .map(|&i| (events[i].entry_date, events[i].gross_amount))
+        .collect();
+    let mut matches = 0;
+    for (i, outcome) in outgoing.into_iter().zip(payables.match_payments(&payments)) {
+        let ev = &mut events[i];
+        match outcome {
+            PayrollPaymentOutcome::NoMatch => {}
+            PayrollPaymentOutcome::Ambiguous => {
+                ev.match_note = Some(PAYROLL_AMBIGUOUS_NOTE.into());
+            }
+            PayrollPaymentOutcome::Matched(m) => {
+                if let Some(first) = m.lines.first() {
+                    ev.target_account = first.account_code.clone();
+                }
+                ev.vat_rate = Decimal::ZERO;
+                ev.vat_code = None;
+                ev.vat_account = None;
+                ev.description = m.payment_description();
+                ev.match_note = Some(m.note());
+                ev.matched_payroll = Some(m);
+                matches += 1;
+            }
+        }
+    }
+    matches
+}
+
+const PAYROLL_AMBIGUOUS_NOTE: &str =
+    "Summa sopii useaan avoimeen palkkavelkaan. Valitse tili itse.";
+
 impl CsvStagingEvent {
     /// Convert this reviewed staging event into a balanced double-entry `VoucherDraft`.
     ///
@@ -463,7 +509,19 @@ impl CsvStagingEvent {
             )));
         }
 
-        let lines = if self.vat_rate.is_zero() {
+        let lines = if let Some(ref m) = self.matched_payroll {
+            if self.direction != CamtDirection::Dbit || !self.vat_rate.is_zero() {
+                return Err(ImportError::Csv(format!(
+                    "row {}: a payroll payment must be outgoing and without VAT",
+                    self.row_number
+                )));
+            }
+            let mut lines = m
+                .debit_lines(gross)
+                .map_err(|e| ImportError::Csv(format!("row {}: {e}", self.row_number)))?;
+            lines.push(VoucherLineDraft::credit(source, gross));
+            lines
+        } else if self.vat_rate.is_zero() {
             vec![
                 VoucherLineDraft::debit(target, gross),
                 VoucherLineDraft::credit(source, gross),

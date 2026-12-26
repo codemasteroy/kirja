@@ -756,6 +756,73 @@ test.describe("voucher entry", () => {
   });
 });
 
+test.describe("payroll payments in a CSV statement", () => {
+  const match = {
+    voucher_id: "v-1",
+    voucher_number: "MU-0001",
+    lines: [
+      { account_code: "2921", amount: "400.00", description: null },
+      { account_code: "2922", amount: "38.20", description: null },
+    ],
+  };
+  const event = (row_number, matched_payroll) => ({
+    row_number,
+    transaction_label: "Verohallinto",
+    direction: "DBIT",
+    entry_date: "2026-02-12",
+    gross_amount: "438.20",
+    vat_rate: "0",
+    source_account: "1910",
+    target_account: "2921",
+    description: "Vero",
+    match_note: "Täsmäytetty",
+    matched_payroll,
+  });
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";",
+        encoding: "UTF-8",
+        has_header: true,
+        headers: ["Pvm", "Summa"],
+        sample_rows: [["12.02.2026", "-438,20"]],
+        total_rows: 2,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [event(1, match), event(2, match)],
+        skipped_rows: [],
+        matched_invoice_count: 0,
+        matched_payroll_count: 2,
+      },
+    },
+  });
+
+  test("shows both accounts and drops the match when the row is edited", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+
+    const rows = page.locator("#csv-events-tbody tr");
+    await expect(rows.nth(0).locator(".csv-payroll-pill")).toHaveText("Palkka MU-0001");
+    await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("2921 + 2922");
+    await rows.nth(1).locator(".csv-ev-amount").fill("400,00");
+    await expect(rows.nth(1).locator(".csv-payroll-pill")).toHaveCount(0);
+    await expect(rows.nth(1).locator(".csv-ev-target")).toHaveValue("2921");
+    await page.locator("#btn-csv-commit").click();
+
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.target_account, e.matched_payroll])).toEqual([
+      ["2921", match],
+      ["2921", null],
+    ]);
+  });
+});
+
 test.describe("update notice", () => {
   const newer = {
     current_version: "0.0.0-test",

@@ -17,9 +17,10 @@ use kirja_core::{
     TemplateKind, ValidationContext, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, inspect_csv_bytes, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, inspect_csv_bytes,
+    match_camt_drafts_with_payroll, parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec,
+    parse_tlk_bytes, resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions,
+    TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -1323,7 +1324,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let default_vat_acc = store
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string());
-            let reconciled = stmt.to_voucher_drafts_with_invoices(
+            let mut reconciled = stmt.to_voucher_drafts_with_invoices(
                 &fy_id,
                 &series,
                 &bank_account,
@@ -1332,6 +1333,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 &open_invoices,
                 &vat_map,
                 &default_vat_acc,
+            );
+            let payroll_match_count = match_camt_drafts_with_payroll(
+                &mut reconciled,
+                &bank_account,
+                &mut store.payroll_payables()?,
             );
             let exact_match_count = reconciled
                 .iter()
@@ -1343,12 +1349,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                 .count();
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches)",
+                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches)",
                 stmt.statement_id,
                 stmt.account_iban,
                 stmt.entries.len(),
                 reconciled.len(),
-                exact_match_count
+                exact_match_count,
+                payroll_match_count
             );
 
             for skipped in stmt.skipped_entries() {
@@ -1419,7 +1426,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                             m.invoice_number,
                             format_fi_eur(m.amount_difference)
                         ),
-                        None => String::new(),
+                        None => item
+                            .matched_payroll
+                            .as_ref()
+                            .map(|m| format!(" [{}]", m.note()))
+                            .unwrap_or_default(),
                     };
                     println!(
                         "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}",
@@ -1431,7 +1442,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .map(|l| l.account_code.as_str())
                             .unwrap_or("-"),
                         d.lines
-                            .get(1)
+                            .iter()
+                            .find(|l| l.side == Side::Credit)
                             .map(|l| l.account_code.as_str())
                             .unwrap_or("-"),
                         match_tag
@@ -1574,6 +1586,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             let vat_codes = store.list_vat_codes()?;
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
+            let payroll_count =
+                annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
 
             let mut drafts = Vec::with_capacity(events.len());
             for ev in &events {
@@ -1581,7 +1595,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             println!(
-                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches)",
+                "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches)",
                 input.display(),
                 stmt.encoding,
                 if stmt.delimiter == '\t' {
@@ -1592,7 +1606,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 stmt.entries.len(),
                 stmt.skipped_rows.len(),
                 drafts.len(),
-                matched_count
+                matched_count,
+                payroll_count
             );
 
             for sk in &stmt.skipped_rows {

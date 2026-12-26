@@ -10,10 +10,11 @@ use kirja_core::{
     round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
     FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
     InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
-    OrganizationBillingUpdate, PeriodLock, PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType,
-    ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
+    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, Receipt, ReceiptMeta,
+    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, TemplateKind,
+    ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -4462,6 +4463,15 @@ impl LedgerStore {
             .into_iter()
             .filter(|i| i.kind == InvoiceKind::Invoice)
             .collect())
+    }
+
+    /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
+    pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
+        let mut vouchers = Vec::new();
+        for fy in self.list_fiscal_years()? {
+            vouchers.extend(self.list_vouchers(&fy.id, None, None)?);
+        }
+        Ok(PayrollPayables::new(&vouchers, &self.list_accounts()?))
     }
 
     /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the

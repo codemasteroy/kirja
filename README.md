@@ -48,6 +48,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
 - **Bank statement and Tappio import:**
   - **CSV bank statements** from any bank (for example OP, Nordea, S-Pankki, Danske Bank, Holvi or Wise): UTF-8 and Windows-1252 detection, delimiter detection (`;`, `,`, tab), column selection by header, optional VAT split, and an editable review table before anything is booked.
   - **ISO 20022 `CAMT.053` XML** statements (`camt.053.001.02` to `.08`): IBAN, `CRDT`/`DBIT` entries, Finnish reference numbers (*viitenumero*) and `RF` creditor references, with keyword rules for choosing accounts.
+  - **Payroll payments:** net pay, withheld tax and insurance payments are matched by exact amount to the payroll voucher (*palkkatosite*) that credited them to liability accounts, and one tax payment is split over several accounts.
   - **Tappio `.tlk` ledgers** in Windows-1252, including Tappio 0.22 `account-map` trees, with exact cent amounts, Finnish letters (`ä`, `ö`, `å`, `€`) intact and an editable review table.
 - **Receipts inside the ledger:** PDF, JPEG and PNG receipts (*kuitit*) are stored in the `.kirja` file and checked against their SHA-256 hash.
 - **Reports as text, JSON and PDF** (CSV for *päiväkirja*), with PDFs made offline:

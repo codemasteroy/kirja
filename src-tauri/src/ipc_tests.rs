@@ -950,6 +950,138 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     assert_eq!(snapshot["fiscal_years"].as_array().unwrap().len(), 2);
 }
 
+fn payroll_voucher(fy: &str) -> Value {
+    let mut d = draft(fy, "2026-01-15", "Palkat 1/2026", "1");
+    let line = |code: &str, side: &str, amount: &str| {
+        json!({ "account_code": code, "side": side, "amount": amount, "description": null,
+                "vat_code": null, "vat_rate": null, "vat_amount": null })
+    };
+    d["lines"] = json!([
+        line("5000", "debit", "2000.00"),
+        line("6300", "debit", "38.20"),
+        line("2921", "credit", "400.00"),
+        line("2922", "credit", "38.20"),
+        line("2960", "credit", "160.00"),
+        line("2960", "credit", "1440.00")
+    ]);
+    d
+}
+
+fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
+    let csv = dir.join("tiliote.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n12.02.2026;-438,20;Verohallinto\n15.01.2026;-1440,00;Testi\n20.01.2026;-9,90;Kauppa\n",
+    )
+    .unwrap();
+    h.approve_read(&csv);
+    let path = csv.display().to_string();
+    let info = h.ok(
+        "inspect_csv_statement",
+        json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
+    );
+    h.ok(
+        "preview_csv_statement",
+        json!({ "req": {
+            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
+            "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
+            "vat_credit_account": "2939", "default_vat_rate": "0", "rules": []
+        }}),
+    )
+}
+
+#[test]
+fn csv_payments_settle_a_typed_payroll_voucher_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+
+    let preview = preview_payroll_csv(&h, dir.path());
+    assert_eq!(preview["matched_payroll_count"], 2);
+    let events = preview["events"].clone();
+    let commit = json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": events } });
+
+    // Lines that do not add up to the payment are refused before anything is booked.
+    let mut wrong = commit.clone();
+    wrong["req"]["events"][0]["gross_amount"] = json!("438.21");
+    h.err("commit_csv_events", wrong);
+    assert_eq!(voucher_count(&h), 1);
+
+    h.ok("commit_csv_events", commit.clone());
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let tax = snap["vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["entry_date"] == "2026-02-12")
+        .unwrap();
+    let lines: Vec<_> = tax["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            [&l["account_code"], &l["side"], &l["amount"]].map(|v| v.as_str().unwrap().to_string())
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ["2921", "debit", "400.00"],
+            ["2922", "debit", "38.20"],
+            ["1910", "credit", "438.20"]
+        ]
+    );
+
+    // The old preview is stale, and a new one finds nothing left to settle.
+    assert!(h.err("commit_csv_events", commit).contains("jo maksettu"));
+    assert_eq!(voucher_count(&h), 4);
+    assert_eq!(
+        preview_payroll_csv(&h, dir.path())["matched_payroll_count"],
+        0
+    );
+}
+
+#[test]
+fn camt_payment_is_split_over_the_payroll_liabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let xml = dir.path().join("tiliote.xml");
+    std::fs::write(
+        &xml,
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Acct><Id><IBAN>FI2112345600000785</IBAN></Id></Acct>
+<Ntry><Amt Ccy="EUR">438.20</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-12</Dt></BookgDt></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    h.approve_read(&xml);
+    let import = |commit: bool| {
+        h.ok(
+            "import_camt_file",
+            json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
+                    "defaultContra": "2990", "rules": [], "commit": commit }),
+        )
+    };
+    let res = import(true);
+    assert_eq!(
+        res["payroll_matches"][0]["lines"][1]["account_code"],
+        "2922"
+    );
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["account_summaries"]["2921"]["balance"], "0.00");
+    assert_eq!(snap["account_summaries"]["2922"]["balance"], "0.00");
+    assert_eq!(import(false)["payroll_matches"], json!([]));
+}
+
 #[test]
 fn commands_without_an_open_ledger_fail_cleanly() {
     let h = Harness::new();

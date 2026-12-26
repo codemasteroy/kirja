@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
+### Added
+- **Payroll Payments in Bank Statements:** Outgoing payments in imported CSV and CAMT.053 statements are matched to open payroll liabilities in the desktop app (`F6`), the CLI and the MCP previews. Net pay, withheld tax and insurance payments are found by their exact amount, and a payment to the Tax Administration is split between *Ennakonpidätysvelka* and *Sairausvakuutusmaksuvelka*. The payroll voucher is an ordinary one typed in *Tositesyöttö* (`F2`), with the net pay credited to a liability account such as 2960 instead of the bank account. Payments already booked, reversed vouchers and taxes paid in the next fiscal year are taken into account, and nothing is chosen when several postings would fit.
+
 ## [0.15.5] - 2026-12-26
 
 ### Fixed

@@ -4215,13 +4215,19 @@ async function runCamtImport(commit) {
       const recNote = res.invoices_reconciled > 0
         ? ` (${res.invoices_reconciled} laskua täsmäytetty maksetuksi)`
         : "";
+      const payrollNote = res.payroll_matches.length > 0
+        ? ` (${res.payroll_matches.length} maksua täsmäytetty palkkatositteisiin)`
+        : "";
       const skipped = Array.isArray(res.skipped_entries) ? res.skipped_entries.length : 0;
       const skipNote = skipped > 0
         ? ` ${skipped} tapahtumaa ohitettiin (esim. muu valuutta kuin EUR) — katso tuontiraportti.`
         : "";
-      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}.${skipNote}`, skipped > 0);
-    } else if (res.invoices_matched > 0) {
-      showToast(`Esikatselu valmis — ${res.invoices_matched} avointa laskua täsmää viitenumerolla.`);
+      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}${payrollNote}.${skipNote}`, skipped > 0);
+    } else {
+      const matched = [];
+      if (res.invoices_matched > 0) matched.push(`${res.invoices_matched} avointa laskua täsmää viitenumerolla`);
+      if (res.payroll_matches.length > 0) matched.push(`${res.payroll_matches.length} maksua täsmää palkkatositteisiin`);
+      if (matched.length) showToast(`Esikatselu valmis — ${matched.join(", ")}.`);
     }
   } catch (err) {
     showToast(String(err), true);
@@ -4339,6 +4345,15 @@ function appendCsvEventRow(ev) {
   } else if (ev.match_note && ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Viite #${escapeHtml(String(ev.matched_invoice_number))} (erotus)</span>`;
   }
+  if (ev.matched_payroll) {
+    invMatchPill = `<span class="inv-badge inv-badge-paid csv-payroll-pill" title="${escapeHtml(ev.match_note || "")}">Palkka ${escapeHtml(ev.matched_payroll.voucher_number)}</span>`;
+  } else if (ev.match_note && !ev.matched_invoice_number) {
+    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
+  }
+  // One payment can settle several accounts, e.g. withheld tax and health insurance
+  const targetText = ev.matched_payroll
+    ? ev.matched_payroll.lines.map((l) => l.account_code).join(" + ")
+    : ev.target_account;
   const amountFi = String(ev.gross_amount).replace(".", ",");
   const vatFi = String(ev.vat_rate).replace(".", ",");
 
@@ -4354,7 +4369,7 @@ function appendCsvEventRow(ev) {
     <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
     <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
     <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(ev.source_account)}" /></td>
-    <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(ev.target_account)}" /></td>
+    <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
     <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
     <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
     <td><input type="text" class="csv-ev-ref" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
@@ -4374,6 +4389,22 @@ function appendCsvEventRow(ev) {
         : $("csv-vat-debit-acct").value.trim() || "1763";
     }
   });
+
+  if (ev.matched_payroll) {
+    tr.matchedPayroll = ev.matched_payroll;
+    const targetInput = tr.querySelector(".csv-ev-target");
+    // The match holds only for this amount and these accounts
+    const dropMatch = () => {
+      if (!tr.matchedPayroll) return;
+      tr.matchedPayroll = null;
+      tr.querySelector(".csv-payroll-pill").remove();
+      if (targetInput.value === targetText) targetInput.value = ev.target_account;
+    };
+    for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput]) {
+      el.addEventListener("input", dropMatch);
+      el.addEventListener("change", dropMatch);
+    }
+  }
 
   tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
     tr.remove();
@@ -4483,9 +4514,10 @@ $("btn-csv-preview").addEventListener("click", async () => {
     }
 
     updateCsvStagingSummary();
-    if (res.matched_invoice_count > 0) {
-      showToast(`Täsmäytettiin automaattisesti ${res.matched_invoice_count} avointa laskua viitenumerolla.`);
-    }
+    const matched = [];
+    if (res.matched_invoice_count > 0) matched.push(`${res.matched_invoice_count} avointa laskua`);
+    if (res.matched_payroll_count > 0) matched.push(`${res.matched_payroll_count} palkkoihin liittyvää maksua`);
+    if (matched.length) showToast(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
     $("csv-staging-section").classList.remove("hidden");
     $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
@@ -4520,11 +4552,14 @@ $("btn-csv-commit").addEventListener("click", async () => {
       vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
       vat_code: null,
       source_account: tr.querySelector(".csv-ev-source").value.trim(),
-      target_account: tr.querySelector(".csv-ev-target").value.trim(),
+      target_account: tr.matchedPayroll
+        ? tr.matchedPayroll.lines[0].account_code
+        : tr.querySelector(".csv-ev-target").value.trim(),
       vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
       description: tr.querySelector(".csv-ev-desc").value.trim(),
       reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
       matched_invoice_id: tr.dataset.matchedInvoiceId || null,
+      matched_payroll: tr.matchedPayroll || null,
     }));
   } catch (err) {
     return showToast(err.message || String(err), true);

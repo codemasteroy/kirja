@@ -134,6 +134,14 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    inspect_csv_statement: () => clone(opts.csvInspection),
+    preview_csv_statement: () => clone(opts.csvPreview),
+    commit_csv_events: ({ req }) => ({
+      vouchers_committed: req.events.length,
+      invoices_reconciled: 0,
+      first_voucher: null,
+      last_voucher: null,
+    }),
     pick_open_file: () => clone(opts.pickedFile ?? null),
     pick_open_files: async () => {
       if (state.onPickOpenFiles) await state.onPickOpenFiles();
