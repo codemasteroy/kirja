@@ -373,10 +373,12 @@ async function save() {
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   $("details-fields").disabled = true;
+  updateReadingStatus();
   try {
     await storeDetails(values);
   } catch (e) {
     $("details-fields").disabled = false;
+    updateReadingStatus();
     throw e;
   }
   document.activeElement?.blur();

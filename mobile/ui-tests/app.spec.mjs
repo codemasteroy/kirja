@@ -369,6 +369,7 @@ test("reading status shows OCR and description progress and clears on user input
 
   // Typing a description hides the description-suggestion indicator immediately.
   await page.getByLabel("Selite").fill("");
+  await page.evaluate(() => { window.backend.calls.length = 0; });
   await addSlowlyDescribed(page);
   await expect(page.locator("#reading-status")).toHaveText("Ehdotetaan selitettä…");
   await page.getByLabel("Selite").fill("Oma");
