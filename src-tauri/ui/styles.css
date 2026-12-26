@@ -2133,12 +2133,32 @@ input.fi-date.invalid-date {
 .inv-table th,
 .inv-table td {
   white-space: nowrap;
-  padding: 8px 7px;
+  padding: 8px 6px;
   font-size: 12.5px;
 }
 .inv-table td:nth-child(3) {
   white-space: normal;
-  min-width: 145px;
+  overflow-wrap: anywhere;
+  min-width: 125px;
+}
+/* A long reference number wraps between its groups when the table is short of space. */
+.inv-table td:nth-child(6) {
+  white-space: normal;
+  min-width: 104px;
+}
+/* The actions stay in view also when a narrow window has to scroll the table. */
+.inv-actions-td {
+  position: sticky;
+  right: 0;
+  background: var(--surface);
+}
+.inv-actions-td.menu-open {
+  z-index: 3;
+}
+.inv-menu {
+  position: fixed;
+  top: auto;
+  white-space: nowrap;
 }
 #inv-status-filters .active-filter {
   background: var(--accent-soft);

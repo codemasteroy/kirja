@@ -1393,6 +1393,7 @@ test("a second credit note is warned about, and a refusal is shown in the dialog
     await refreshSnapshotIfChanged({ force: true });
   });
   await page.keyboard.press("F9");
+  await page.locator(".inv-menu-toggle").nth(1).click();
   await page.locator(".inv-act-credit").click();
   await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
   const [{ args: question }] = await app.calls("ask_confirm");
@@ -1422,6 +1423,7 @@ test("a Finvoice export says what is missing before asking for a file name", asy
     await refreshSnapshotIfChanged({ force: true });
   });
   await page.keyboard.press("F9");
+  await page.locator(".inv-menu-toggle").click();
   await page.locator(".inv-act-xml").click();
   const dialog = page.locator("#finvoice-missing-dialog");
   await expect(dialog).toContainText("välittäjätunnus");
@@ -1430,6 +1432,7 @@ test("a Finvoice export says what is missing before asking for a file name", asy
   await expect(dialog).toBeHidden();
 
   await page.evaluate(() => (window.__kirjaTest.finvoiceMissing = null));
+  await page.locator(".inv-menu-toggle").click();
   await page.locator(".inv-act-xml").click();
   await expect.poll(async () => (await app.calls("pick_save_file")).length).toBe(1);
 });
@@ -1769,6 +1772,111 @@ for (const width of [1280, 960]) {
   });
 }
 
+for (const width of [1280, 960]) {
+  test(`all invoice actions are reachable without scrolling in ${width} px`, async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const base = {
+        kind: "invoice", buyer_name: "Pohjois-Pohjanmaan Rakennus- ja Kiinteistöpalvelut Oy Ab",
+        fiscal_year_id: "other", issue_date: "2025-12-28", due_date: "2026-12-30",
+        reference_number: "RF18539007547034000000001", virtual_barcode: "4".repeat(54), voucher_id: "v-1",
+        total_gross: "12345.60", credited_gross: "1000.00", open_gross: "11345.60", lines: [],
+      };
+      s.fiscal_years.push({ ...s.fiscal_years[0], id: "other", name: "Tilikausi 2025" });
+      s.invoices = [
+        { ...base, id: "inv-5", invoice_number: 12005, status: "draft", credited_gross: "0.00" },
+        { ...base, id: "inv-4", invoice_number: 12004, status: "issued" },
+        { ...base, id: "inv-3", invoice_number: 12003, status: "issued", kind: "credit_note", virtual_barcode: null },
+        { ...base, id: "inv-2", invoice_number: 12002, status: "paid", buyer_name: "Yhtiö".repeat(20), payment_voucher_id: "v-2" },
+        { ...base, id: "inv-1", invoice_number: 12001, status: "credited" },
+      ];
+      s.receivables = { ...s.receivables, open_items: [{ invoice_id: "inv-4", days_overdue: 123, is_overdue: true }] };
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await page.keyboard.press("F9");
+    const rows = page.locator("#inv-list-body tr");
+    await expect(rows).toHaveCount(5);
+    if (width === 1280) {
+      expect(await page.locator(".inv-table-wrap").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+    // The point in the middle of a button belongs to it, so nothing covers or cuts it off.
+    const hidden = (buttons) => buttons.evaluateAll((all) => all.filter((b) => {
+      const { left, right, top, bottom } = b.getBoundingClientRect();
+      return [left + 2, right - 2].some((x) => !b.contains(document.elementFromPoint(x, (top + bottom) / 2)));
+    }).map((b) => b.textContent));
+    const expected = [
+      [["Viimeistele", "Muokkaa", "PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Poista luonnos"]],
+      [["Kirjaa maksu", "PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Luo hyvityslasku"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Luo hyvityslasku"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi"]],
+    ];
+    for (const [n, [shown, inMenu]] of expected.entries()) {
+      const row = rows.nth(n);
+      await row.scrollIntoViewIfNeeded();
+      const buttons = row.locator(".inv-actions-cell > button");
+      await expect(buttons).toHaveText(shown);
+      expect(await hidden(buttons)).toEqual([]);
+      await row.locator(".inv-menu-toggle").click();
+      const items = row.getByRole("menuitem");
+      await expect(items).toHaveText(inMenu);
+      expect(await hidden(items)).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(items).toHaveCount(0);
+    }
+  });
+}
+
+test("the invoice row menu works with the keyboard", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const base = {
+      kind: "invoice", status: "issued", buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", virtual_barcode: "4".repeat(54), total_gross: "10.00", lines: [],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002 },
+      { ...base, id: "inv-1", invoice_number: 1001 },
+    ];
+    window.__kirjaTest.confirm = false;
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  const toggles = page.locator(".inv-menu-toggle");
+  const item = (name) => page.getByRole("menuitem", { name });
+  await toggles.nth(0).focus();
+  await page.keyboard.press("Enter");
+  await expect(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(item("Finvoice")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(item("Luo hyvityslasku")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item("Finvoice")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(item("Finvoice")).toHaveCount(0);
+  await expect(toggles.nth(0)).toBeFocused();
+
+  // One menu at a time, and a click elsewhere closes it.
+  await toggles.nth(0).click();
+  await toggles.nth(1).click();
+  await expect(page.getByRole("menu")).toHaveCount(1);
+  await page.locator("#inv-list-summary").click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await toggles.nth(1).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+  const [{ args }] = await app.calls("ask_confirm");
+  expect(args.message).toContain("#1001");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(toggles.nth(1)).toBeFocused();
+});
+
 test("a partly credited invoice shows and pays what is open", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
@@ -1981,11 +2089,18 @@ test.describe("deleting a draft", () => {
     await start(app, "F9");
     await page.locator(".inv-act-edit").click();
     await expect(page.locator("#invoice-editor-card")).toBeVisible();
+    await page.locator(".inv-menu-toggle").click();
     await page.locator(".inv-act-delete").click();
     await expect(page.locator("#toast")).toHaveText("Laskuluonnos #1001 poistettu.");
     await expect(page.locator("#invoice-editor-card")).toBeHidden();
     await expect(page.locator(".inv-act-delete")).toHaveCount(0);
   });
+
+  const press = async (page, button) => {
+    // In the invoice list, deleting is in the menu of the row.
+    if (button === ".inv-act-delete") await page.locator(".inv-menu-toggle").first().click();
+    await page.locator(button).first().click();
+  };
 
   for (const [view, button, command] of [
     ["F8", ".btn-delete-draft", "delete_staged_voucher"],
@@ -1999,7 +2114,7 @@ test.describe("deleting a draft", () => {
       await page.evaluate(() => (window.__kirjaTest.confirm = false));
       // Asking again works, so the first question has been handled.
       await expect.poll(async () => {
-        await page.locator(button).first().click();
+        await press(page, button);
         return (await app.calls("ask_confirm")).length;
       }).toBeGreaterThan(1);
       expect(await app.calls(command)).toHaveLength(0);
@@ -2009,7 +2124,7 @@ test.describe("deleting a draft", () => {
       const { page, snapshot } = app;
       await start(app, view);
       await holdConfirm(page);
-      await page.locator(button).first().click();
+      await press(page, button);
       await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
       await page.evaluate(async () => {
         const t = window.__kirjaTest;
@@ -2026,7 +2141,7 @@ test.describe("deleting a draft", () => {
       expect(args.ledgerPath).toBe(snapshot.file_path);
       // Opening a ledger closes the contacts dialog.
       if (view === "contacts") await page.locator("#btn-open-contacts").click();
-      await expect(page.locator(button).first()).toBeVisible();
+      await expect(page.locator(button)).not.toHaveCount(0);
     });
   }
 });

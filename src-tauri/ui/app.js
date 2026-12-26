@@ -987,6 +987,7 @@ function initFiDateInputs() {
 }
 
 function switchView(name) {
+  closeInvoiceMenu();
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -5496,6 +5497,9 @@ window.addEventListener("keydown", (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
+  } else if (e.key === "Escape" && closeInvoiceMenu(true)) {
+    e.preventDefault();
+    e.stopPropagation();
   } else if (e.key === "Escape" && document.querySelector("[data-dropdown-panel]:not(.hidden)")) {
     e.preventDefault();
     e.stopPropagation();
@@ -5945,6 +5949,69 @@ function openFiscalYearOn(iso) {
   );
 }
 
+/// The menu of an invoice row is placed on the window, because the table would cut it off.
+function placeInvoiceMenu() {
+  const cell = document.querySelector(".inv-actions-td.menu-open");
+  if (!cell) return;
+  const menu = cell.querySelector(".inv-menu");
+  const at = cell.querySelector(".inv-menu-toggle").getBoundingClientRect();
+  if (at.bottom < 0 || at.top > window.innerHeight) {
+    closeInvoiceMenu();
+    return;
+  }
+  const below = at.bottom + 4;
+  const fits = below + menu.offsetHeight <= window.innerHeight - 8;
+  menu.style.top = `${fits ? below : Math.max(8, at.top - 4 - menu.offsetHeight)}px`;
+  menu.style.right = `${document.documentElement.clientWidth - at.right}px`;
+}
+
+function openInvoiceMenu(toggle) {
+  const cell = toggle.closest(".inv-actions-td");
+  const menu = cell.querySelector(".inv-menu");
+  cell.classList.add("menu-open");
+  menu.classList.remove("hidden");
+  toggle.setAttribute("aria-expanded", "true");
+  placeInvoiceMenu();
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+
+function closeInvoiceMenu(restoreFocus = false) {
+  const cell = document.querySelector(".inv-actions-td.menu-open");
+  if (!cell) return false;
+  const toggle = cell.querySelector(".inv-menu-toggle");
+  cell.classList.remove("menu-open");
+  cell.querySelector(".inv-menu").classList.add("hidden");
+  toggle.setAttribute("aria-expanded", "false");
+  if (restoreFocus) toggle.focus({ preventScroll: true });
+  return true;
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest?.(".inv-actions-td.menu-open")) closeInvoiceMenu();
+});
+window.addEventListener("resize", placeInvoiceMenu);
+document.addEventListener("scroll", placeInvoiceMenu, true);
+
+$("inv-list-body").addEventListener("keydown", (e) => {
+  const menu = e.target.closest(".inv-menu");
+  if (!menu) return;
+  const items = [...menu.querySelectorAll("button")];
+  const at = items.indexOf(e.target);
+  const next = {
+    ArrowDown: (at + 1) % items.length,
+    ArrowUp: (at - 1 + items.length) % items.length,
+    Home: 0,
+    End: items.length - 1,
+  }[e.key];
+  if (next !== undefined) {
+    e.preventDefault();
+    items[next].focus();
+  } else if (e.key === "Tab") {
+    // From the button of the menu, the focus moves on in the table.
+    closeInvoiceMenu(true);
+  }
+});
+
 function renderInvoices() {
   if (!snapshot) return;
   const org = snapshot.organization;
@@ -6042,23 +6109,29 @@ function renderInvoices() {
         : `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;
     }
 
-    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna lasku PDF:nä">PDF</button>`;
-    actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-xml" title="Vie Finvoice 3.0 XML -verkkolasku">XML</button>`;
-    if (inv.virtual_barcode) {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-copy-bc" title="Kopioi 54-numeroinen virtuaaliviivakoodi">Viivakoodi</button>`;
-    }
+    // The table must fit in the default window, so a row shows its next step and the PDF. The
+    // rest is in the row's menu.
+    const button = (act, label, look = "ghost") =>
+      `<button type="button" class="btn btn-${look} btn-sm inv-act-${act}">${label}</button>`;
+    const menuItem = (act, label) =>
+      `<button type="button" class="topbar-menu-item inv-act-${act}" role="menuitem">${label}</button>`;
+    let actionsHtml = "";
     if (inv.status === "draft") {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-edit">Muokkaa</button>`;
-      actionsHtml += `<button type="button" class="btn btn-primary btn-sm inv-act-finalize">Viimeistele</button>`;
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-delete" title="Poista luonnos">&times;</button>`;
-    } else if (inv.status === "issued") {
-      if (!isCredit) {
-        actionsHtml += `<button type="button" class="btn btn-secondary btn-sm inv-act-paid">Kirjaa maksu</button>`;
-        actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
-      }
-    } else if (inv.status === "paid" && !isCredit) {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
+      actionsHtml += button("finalize", "Viimeistele", "primary") + button("edit", "Muokkaa");
+    } else if (inv.status === "issued" && !isCredit) {
+      actionsHtml += button("paid", "Kirjaa maksu", "secondary");
     }
+    actionsHtml += button("pdf", "PDF");
+    let menuHtml = menuItem("xml", "Vie verkkolasku (Finvoice XML)");
+    if (inv.virtual_barcode) menuHtml += menuItem("copy-bc", "Kopioi virtuaaliviivakoodi");
+    if (inv.status === "draft") {
+      menuHtml += menuItem("delete", "Poista luonnos");
+    } else if ((inv.status === "issued" || inv.status === "paid") && !isCredit) {
+      menuHtml += menuItem("credit", "Luo hyvityslasku");
+    }
+    const menuLabel = `Lisää toimintoja: ${isCredit ? "hyvityslasku" : "lasku"} ${numLabel}`;
+    actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-menu-toggle" title="Lisää toimintoja" aria-label="${escapeHtml(menuLabel)}" aria-haspopup="menu" aria-expanded="false">⋯</button>`;
+    actionsHtml += `<div class="topbar-menu-panel inv-menu hidden" role="menu" aria-label="${escapeHtml(menuLabel)}">${menuHtml}</div>`;
 
     tr.innerHTML = `
       <td style="font-family: var(--mono); font-weight: 700;">${escapeHtml(numLabel)}</td>
@@ -6075,9 +6148,16 @@ function renderInvoices() {
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
       <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
       <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €${creditedText ? `<div class="muted inv-credited" style="font-size: 11.5px; font-weight: 400;">${escapeHtml(creditedText)}</div>` : ""}</td>
-      <td><div class="inv-actions-cell">${actionsHtml}</div></td>
+      <td class="inv-actions-td"><div class="inv-actions-cell">${actionsHtml}</div></td>
     `;
 
+    tr.querySelector(".inv-menu-toggle").addEventListener("click", (e) => {
+      const wasOpen = e.currentTarget.getAttribute("aria-expanded") === "true";
+      closeInvoiceMenu();
+      if (!wasOpen) openInvoiceMenu(e.currentTarget);
+    });
+    // Closed before the action runs, so that a dialog gives the focus back to the row.
+    tr.querySelector(".inv-menu").addEventListener("click", () => closeInvoiceMenu(true), true);
     tr.querySelector(".inv-act-pdf")?.addEventListener("click", () => exportInvoicePdfInteractive(inv));
     tr.querySelector(".inv-act-xml")?.addEventListener("click", () => exportInvoiceFinvoiceInteractive(inv));
     tr.querySelector(".inv-act-copy-bc")?.addEventListener("click", async () => {
