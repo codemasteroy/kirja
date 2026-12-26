@@ -702,6 +702,19 @@ mod tests {
             late_interest_row(kirja_core::InvoiceStatus::Issued, Some("0")).unwrap(),
             "[*Viivästyskorko:*], [0 %],"
         );
+        // The PDF made when finalizing says the same as one exported later.
+        for id in [&inv_rf.id, &inv_sv.id] {
+            let preview = store.prepare_invoice_for_pdf(id).unwrap();
+            let src = build_invoice_typst_source(&org, &preview).unwrap();
+            let (done, _) =
+                finalize_invoice_with_pdf(&mut store, id, InvoiceBookingMode::CommitVoucher)
+                    .unwrap();
+            assert!(src.contains("Interest Act") || src.contains("räntelagen"));
+            assert_eq!(
+                src,
+                build_invoice_typst_source(&org, &done.invoice).unwrap()
+            );
+        }
         // An invoice finalized by an earlier version without a rate still says nothing.
         assert_eq!(
             late_interest_row(kirja_core::InvoiceStatus::Issued, None),

@@ -4546,6 +4546,7 @@ impl LedgerStore {
                     .ok();
                 }
             }
+            settle_late_interest(&mut inv)?;
             inv.status = InvoiceStatus::Issued;
         }
         Ok(inv)
@@ -4566,13 +4567,7 @@ impl LedgerStore {
         if let Some(issue) = inv.reverse_charge_issue() {
             return Err(StorageError::ReverseCharge(issue));
         }
-        // An earlier version may have saved the draft with any text as the rate. An empty rate is
-        // written down as statutory, to tell it from earlier invoices that say nothing.
-        if inv.kind == InvoiceKind::Invoice
-            && clean_late_interest(inv.late_interest_pct.as_deref())?.is_none()
-        {
-            inv.late_interest_pct = Some(STATUTORY_LATE_INTEREST.into());
-        }
+        settle_late_interest(&mut inv)?;
         let vat_codes: HashMap<String, VatCode> = self
             .list_vat_codes()?
             .into_iter()
@@ -5643,6 +5638,18 @@ fn clean_country(s: Option<&str>) -> Option<String> {
 /// The rate as canonical decimal text, or `None` for the statutory interest.
 fn clean_late_interest(s: Option<&str>) -> Result<Option<String>, StorageError> {
     Ok(parse_late_interest(s.unwrap_or(""))?.map(|rate| rate.to_string()))
+}
+
+/// Set what a draft will say about late payment interest once it is finalized. An empty rate is
+/// written down as statutory, to tell it from earlier invoices that say nothing. An earlier version
+/// may have saved the draft with any text as the rate, so that is refused.
+fn settle_late_interest(inv: &mut Invoice) -> Result<(), StorageError> {
+    if inv.kind == InvoiceKind::Invoice
+        && clean_late_interest(inv.late_interest_pct.as_deref())?.is_none()
+    {
+        inv.late_interest_pct = Some(STATUTORY_LATE_INTEREST.into());
+    }
+    Ok(())
 }
 
 fn clean_vat_id(s: Option<&str>) -> Result<Option<String>, StorageError> {
