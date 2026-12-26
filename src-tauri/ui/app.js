@@ -3699,7 +3699,7 @@ function filledLines(lines) {
  */
 function createLineEditor(cell, opts) {
   const focusAccount = (idx) => cell.querySelector(`tr[data-lidx="${idx}"] .led-acc`).focus();
-  const newLine = () => ({ account_code: "", side: "debit", amount: "", description: "", vat_code: null, vat_amount: null });
+  const newLine = () => ({ account_code: "", side: "debit", amount: "", description: "", vat_code: null, vat_rate: null, vat_amount: null });
   const changed = () => {
     render();
     opts.onInput();
@@ -3807,7 +3807,11 @@ function createLineEditor(cell, opts) {
     }
     line.account_code = row.querySelector(".led-acc").value.trim();
     line.description = row.querySelector(".led-desc").value;
-    if (opts.vat) line.vat_code = row.querySelector(".led-vat").value || null;
+    if (ev.target.classList.contains("led-vat")) {
+      line.vat_code = ev.target.value || null;
+      line.vat_rate = null;
+      line.vat_amount = null;
+    }
     refresh();
     opts.onInput();
   });
@@ -3819,8 +3823,12 @@ function createLineEditor(cell, opts) {
     else if (ev.target.closest(".led-balance")) balance();
     else if (ev.target.closest(".led-del") && opts.lines().length > opts.minLines) {
       opts.beforeEdit();
-      opts.lines().splice(Number(ev.target.closest("tr[data-lidx]").dataset.lidx), 1);
+      const idx = Number(ev.target.closest("tr[data-lidx]").dataset.lidx);
+      opts.lines().splice(idx, 1);
       changed();
+      const left = opts.lines().length;
+      if (left > 0) focusAccount(Math.min(idx, left - 1));
+      else cell.querySelector(".led-add").focus();
     }
   });
   // Same shortcuts as in Tositesyöttö (F2), which would otherwise change its lines
@@ -4592,20 +4600,24 @@ async function openCsvLineEditor(tr) {
   if (tr.editorRow) tr.editorRow.inert = true;
   const request = (tr.linesRequest || 0) + 1;
   tr.linesRequest = request;
+  tr.linesPending = true;
   try {
     const lines = await invoke("get_csv_event_lines", { event: csvEventPayload(tr) });
     if (tr.linesRequest !== request || !tr.isConnected) return;
+    tr.linesPending = false;
     tr.lines = lines.map((l) => ({
       account_code: l.account_code,
       side: l.side,
       amount: String(l.amount).replace(".", ","),
       description: l.description || "",
       vat_code: l.vat_code || null,
+      vat_rate: l.vat_rate || null,
       vat_amount: l.vat_amount || null,
     }));
     renderCsvLineEditor(tr);
   } catch (err) {
     if (tr.linesRequest !== request || !tr.isConnected) return;
+    tr.linesPending = false;
     closeCsvLineEditor(tr);
     showToast(err.message || String(err), true);
   }
@@ -4694,6 +4706,7 @@ function appendCsvEventRow(ev) {
   tr.querySelector(".csv-ev-lines").addEventListener("click", () => {
     if (tr.editorRow) {
       tr.linesRequest = (tr.linesRequest || 0) + 1;
+      tr.linesPending = false;
       closeCsvLineEditor(tr);
     } else {
       openCsvLineEditor(tr);
@@ -4702,7 +4715,7 @@ function appendCsvEventRow(ev) {
   // Registered last, so that the VAT account and a dropped match are already updated
   for (const sel of CSV_QUICK_FIELDS) {
     tr.querySelector(sel).addEventListener("change", () => {
-      if (tr.editorRow) openCsvLineEditor(tr);
+      if (tr.editorRow || tr.linesPending) openCsvLineEditor(tr);
     });
   }
 

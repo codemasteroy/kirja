@@ -582,7 +582,7 @@ impl CsvStagingEvent {
     }
 
     /// Build the voucher from lines the user has edited instead of the event's accounts and VAT
-    /// rate. The VAT rate and amount of a line follow from its VAT code.
+    /// rate. The VAT rate of a line comes from its VAT code, if it has one.
     pub fn to_voucher_draft_with_lines(
         &self,
         fiscal_year_id: &str,
@@ -598,17 +598,23 @@ impl CsvStagingEvent {
         }
         for line in &mut lines {
             let kept_vat = line.vat_amount.take();
-            line.vat_rate = None;
-            let Some(ref code) = line.vat_code else {
+            let kept_rate = line.vat_rate.take().filter(|r| *r > Decimal::ZERO);
+            let vat_code = match line.vat_code {
+                Some(ref code) => {
+                    Some(vat_codes.iter().find(|v| v.code == *code).ok_or_else(|| {
+                        ImportError::Csv(format!(
+                            "row {}: unknown VAT code '{code}'",
+                            self.row_number
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            // A rate that no VAT code has is stored on the line without a code
+            let Some(rate) = vat_code.map(|vc| vc.rate).or(kept_rate) else {
                 continue;
             };
-            let vc = vat_codes.iter().find(|v| v.code == *code).ok_or_else(|| {
-                ImportError::Csv(format!(
-                    "row {}: unknown VAT code '{code}'",
-                    self.row_number
-                ))
-            })?;
-            let computed = compute_vat_from_net(line.amount, vc.rate);
+            let computed = compute_vat_from_net(line.amount, rate);
             // VAT split from the gross amount can differ by a cent from VAT computed from the
             // net amount. Keep it, so that it still equals the VAT account's line.
             let vat = kept_vat
@@ -618,8 +624,9 @@ impl CsvStagingEvent {
                         .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
                 })
                 .unwrap_or(computed);
-            line.vat_rate = Some(vc.rate);
-            line.vat_amount = Some(vc.direction.signed_amount(line.side, vat));
+            line.vat_rate = Some(rate);
+            line.vat_amount =
+                Some(vat_code.map_or(vat, |vc| vc.direction.signed_amount(line.side, vat)));
         }
         self.voucher_with_lines(fiscal_year_id, series_code, lines)
     }

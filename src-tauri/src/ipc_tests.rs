@@ -1073,6 +1073,19 @@ fn csv_event_lines_can_be_edited_before_booking() {
     let vat_code = lines[0]["vat_code"].clone();
     assert!(vat_code.is_string());
 
+    // A rate without a VAT code stays on the line when only its description is edited.
+    let mut uncoded = events[2].clone();
+    uncoded["vat_rate"] = json!("8");
+    uncoded["vat_account"] = json!("1763");
+    let mut kept = lines_of(&uncoded);
+    assert!(kept[0]["vat_code"].is_null());
+    let original = kept[0].clone();
+    kept[0]["description"] = json!("Selite");
+    uncoded["lines"] = kept;
+    let edited = lines_of(&uncoded);
+    assert_eq!(edited[0]["vat_rate"], "8");
+    assert_eq!(edited[0]["vat_amount"], original["vat_amount"]);
+
     // Move part of the purchase to another account, without VAT.
     lines[0]["amount"] = json!("4,00");
     lines[1]["amount"] = json!("1,02");

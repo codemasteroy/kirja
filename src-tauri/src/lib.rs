@@ -495,7 +495,9 @@ pub struct CsvLineInput {
     pub amount: String,
     pub description: Option<String>,
     pub vat_code: Option<String>,
-    /// From `get_csv_event_lines`, sent back unchanged.
+    /// The VAT rate and amount are from `get_csv_event_lines`, sent back unchanged.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub vat_rate: Option<Decimal>,
     #[serde(default, with = "rust_decimal::serde::str_option")]
     pub vat_amount: Option<Decimal>,
 }
@@ -2178,7 +2180,7 @@ fn csv_event_draft(
                 amount,
                 description: non_empty(&l.description),
                 vat_code: non_empty(&l.vat_code),
-                vat_rate: None,
+                vat_rate: l.vat_rate,
                 vat_amount: l.vat_amount,
             })
         })

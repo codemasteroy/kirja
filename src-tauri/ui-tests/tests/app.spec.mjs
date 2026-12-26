@@ -934,11 +934,30 @@ test.describe("payroll payments in a CSV statement", () => {
     const { row, editor, line } = await openReview(app);
     await line(1).locator(".led-del").click();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(1).locator(".led-acc")).toBeFocused();
     await editor.locator(".csv-lines-reset").click();
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
     await expect(row.locator(".csv-payroll-pill")).toBeVisible();
     await expect(row.locator(".csv-ev-target")).toHaveValue("2921 + 2922");
     await expect(row.locator(".csv-ev-target")).toBeEnabled();
+  });
+
+  test("a field changed while the lines load is not lost", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    // Hold back the first answer until the amount has been changed
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeCsvLines = (event) =>
+        event.gross_amount === "438,20" ? new Promise((r) => (window.__release = r)) : null;
+    });
+    await row.locator(".csv-ev-lines").click();
+    await row.locator(".csv-ev-amount").fill("200,00");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(line(1).locator(".led-credit")).toHaveValue("200,00");
+    await page.evaluate(() => window.__release());
+    await expect(line(1).locator(".led-credit")).toHaveValue("200,00");
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
   });
 
   test("open lines follow the row's own fields until they are edited", async ({ app }) => {
