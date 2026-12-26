@@ -1572,6 +1572,59 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
   expect((await app.calls("save_contact"))[0].args.input).toMatchObject({ country: "SE", vat_id: "SE556677889901" });
 });
 
+test("invoice lines offer only VAT codes for sales and show a wrong one on a draft", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const line = { description: "Työ", quantity: "1", unit_price_net: "10.00", vat_rate: "25.5", account_code: "3000" };
+    const base = {
+      buyer_name: "Asiakas Oy", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "12.55", status: "draft",
+    };
+    const s = window.__kirjaTest.snapshot;
+    s.vat_codes.push({ code: "VANHA", description: "", rate: "22", direction: "sales", is_active: false });
+    s.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", credits_invoice_id: "inv-0", lines: [{ ...line, vat_code: "OSTO255" }] },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", lines: [
+        { ...line, vat_code: "ALV255" }, { ...line, vat_code: "EU-OSTO255" }, { ...line, vat_code: "VANHA" },
+      ] },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const codes = page.locator(".inv-l-vat");
+  const error = page.locator("#inv-vat-code-error");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req.lines.map((l) => l.vat_code);
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  const allowed = snapshot.vat_codes
+    .filter((v) => v.is_active && ["sales", "exempt"].includes(v.direction))
+    .map((v) => v.code);
+  const offered = await codes.locator("option").evaluateAll((opts) => opts.map((o) => o.value));
+  expect(offered).toEqual(["", ...allowed]);
+  await expect(error).toBeHidden();
+
+  // The codes stay as they are until the user changes them.
+  const rows = page.locator("#inv-list-body tr");
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(error).toHaveText("Rivin 2 ALV-koodi EU-OSTO255 on ostoille. Valitse myynnin ALV-koodi.");
+  expect(await saved(1)).toEqual(["ALV255", "EU-OSTO255", "VANHA"]);
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await codes.nth(1).selectOption("ALV255");
+  await expect(error).toBeHidden();
+  expect(await saved(2)).toEqual(["ALV255", "ALV255", "VANHA"]);
+
+  // A credit note has the code of its invoice.
+  await rows.nth(0).locator(".inv-act-edit").click();
+  await expect(error).toBeHidden();
+  expect(await saved(3)).toEqual(["OSTO255"]);
+});
+
 for (const width of [1280, 960]) {
   test(`the invoice and customer forms fit in ${width} px`, async ({ app }) => {
     const { page, snapshot } = app;

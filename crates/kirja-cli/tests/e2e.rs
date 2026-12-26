@@ -2326,3 +2326,26 @@ fn eu_service_invoice_needs_vat_id_and_gets_reverse_charge() {
     assert!(shown.contains("Country:    SE"), "{shown}");
     assert!(shown.contains("reverse charge"), "{shown}");
 }
+
+#[test]
+fn invoice_create_refuses_a_purchase_vat_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("b.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| kirja_bin().args(args).output().unwrap();
+    #[rustfmt::skip]
+    let out = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(out.status.success());
+    #[rustfmt::skip]
+    let out = run(&[
+        "invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01",
+        "--line", "x|1|h|100|OSTO255|3000",
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("Rivin 1 ALV-koodi OSTO255 on ostoille"),
+        "{err}"
+    );
+}

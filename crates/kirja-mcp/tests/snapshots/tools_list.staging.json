@@ -924,7 +924,7 @@
                   "type": "string"
                 },
                 "vat_code": {
-                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\").",
+                  "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused.",
                   "type": "string"
                 },
                 "vat_rate": {

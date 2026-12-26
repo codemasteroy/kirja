@@ -5587,15 +5587,32 @@ function defaultInvoiceVatCode() {
   return "";
 }
 
+/// The same rule as `VatDirection::is_for_sales`.
+function isSalesVatCode(vc) {
+  return vc.direction === "sales" || vc.direction === "exempt";
+}
+
+/// A draft from an earlier version can have a VAT code for purchases. A credit note keeps the
+/// codes of its invoice, so there the backend tells if one is wrong.
+function showInvoiceVatCodeError() {
+  const wrong = editingInvoiceKind === "credit_note" ? [] : [...document.querySelectorAll("#inv-lines-body tr")]
+    .map((tr, i) => ({ line: i + 1, opt: tr.querySelector(".inv-l-vat").selectedOptions[0] }))
+    .filter(({ opt }) => opt && "purchase" in opt.dataset)
+    .map(({ line, opt }) => `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`);
+  $("inv-vat-code-error").textContent = wrong.join(" ");
+  $("inv-vat-code-error").classList.toggle("hidden", !wrong.length);
+}
+
 function buildInvoiceVatOptions(selectedCode = "") {
   const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
-      if (!vc.is_active) continue;
-      if (vc.direction === "purchase") continue;
-      const sel = vc.code === selectedCode ? " selected" : "";
+      const selected = vc.code === selectedCode;
+      const forSales = isSalesVatCode(vc);
+      // A code already on the line is shown even if it can't be chosen, or saving would change it.
+      if (!selected && !(vc.is_active && forSales)) continue;
       opts.push(
-        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${sel}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
       );
     }
   }
@@ -5675,6 +5692,7 @@ function recalcInvoiceTotals() {
   if ($("inv-sum-vat")) $("inv-sum-vat").textContent = `${formatCentsFi(totalVatCents)} €`;
   if ($("inv-sum-gross")) $("inv-sum-gross").textContent = `${formatCentsFi(grandCents)} €`;
 
+  showInvoiceVatCodeError();
   scheduleInvoicePaymentPreview(grandCents);
 }
 

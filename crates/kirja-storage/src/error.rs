@@ -89,6 +89,12 @@ pub enum StorageError {
     #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
     ReverseCharge(ReverseChargeIssue),
 
+    #[error("Rivin {line_no} ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")]
+    PurchaseVatCode { line_no: i64, code: String },
+
+    #[error("Laskulla #{invoice_number} on ostojen ALV-koodi {code}, joten maksutositetta ei kirjattu. Hyvitä lasku ja tee uusi, tai merkitse se maksetuksi ilman tositetta.")]
+    PaymentWithPurchaseVatCode { invoice_number: i64, code: String },
+
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
     CreditsUnfinishedInvoice,
 

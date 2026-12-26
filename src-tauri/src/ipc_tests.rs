@@ -2230,6 +2230,31 @@ fn commands_without_an_open_ledger_fail_cleanly() {
 }
 
 #[test]
+fn invoice_with_a_purchase_vat_code_is_refused_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    for code in ["OSTO255", "EU-OSTO255"] {
+        let error = h.err(
+            "save_invoice_draft",
+            json!({ "req": {
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": code, "vat_rate": "25.5", "account_code": "3000"
+                }]
+            } }),
+        );
+        assert_eq!(
+            error,
+            format!("Rivin 1 ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")
+        );
+    }
+}
+
+#[test]
 fn eu_service_invoice_needs_the_buyers_country_and_vat_id() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

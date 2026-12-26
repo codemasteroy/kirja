@@ -1858,7 +1858,7 @@ impl LedgerStore {
         for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
             if let Some((id, paid)) = invoice {
-                settle_invoice_in_tx(&tx, &id, voucher.entry_date, Some(&voucher.id), paid)?;
+                settle_invoice_in_tx(&tx, &id, voucher.entry_date, Some(&voucher), paid)?;
             }
             committed.push(voucher);
         }
@@ -4182,6 +4182,8 @@ impl LedgerStore {
             Some(_) => {}
         }
 
+        let credited_id = clean_opt(input.credits_invoice_id.as_deref())
+            .filter(|_| input.kind == InvoiceKind::CreditNote);
         let mut prepared_lines = Vec::with_capacity(input.lines.len());
         let mut subtotal_net = Decimal::ZERO;
         let mut total_vat = Decimal::ZERO;
@@ -4208,6 +4210,13 @@ impl LedgerStore {
                     }
                     Some(_) => {}
                 }
+                check_sales_vat_code(
+                    &self.conn,
+                    &vat_codes,
+                    credited_id.as_deref(),
+                    (idx + 1) as i64,
+                    vc,
+                )?;
             }
 
             let (line_net, line_vat, line_gross) = line.compute_amounts()?;
@@ -4551,6 +4560,21 @@ impl LedgerStore {
         if let Some(issue) = inv.reverse_charge_issue() {
             return Err(StorageError::ReverseCharge(issue));
         }
+        let vat_codes: HashMap<String, VatCode> = self
+            .list_vat_codes()?
+            .into_iter()
+            .map(|v| (v.code.clone(), v))
+            .collect();
+        // Again here, because an earlier version may have saved the draft.
+        let credited_id = inv
+            .credits_invoice_id
+            .as_deref()
+            .filter(|_| inv.kind == InvoiceKind::CreditNote);
+        for line in &inv.lines {
+            if let Some(code) = line.vat_code.as_deref() {
+                check_sales_vat_code(&self.conn, &vat_codes, credited_id, line.line_no, code)?;
+            }
+        }
 
         let pdf_filename = inv.pdf_filename();
         if let Some(bytes) = pdf_bytes {
@@ -4575,11 +4599,6 @@ impl LedgerStore {
         let prepared_voucher: Option<VoucherDraft> = match booking_mode {
             InvoiceBookingMode::None => None,
             InvoiceBookingMode::StageVoucher | InvoiceBookingMode::CommitVoucher => {
-                let vat_codes: HashMap<String, VatCode> = self
-                    .list_vat_codes()?
-                    .into_iter()
-                    .map(|v| (v.code.clone(), v))
-                    .collect();
                 let default_vat_acc = self
                     .default_vat_payable_account()
                     .unwrap_or_else(|_| "2939".to_string());
@@ -4959,13 +4978,7 @@ impl LedgerStore {
             Some(v) => Some(commit_validated_voucher_in_tx(&tx, v)?),
             None => None,
         };
-        settle_invoice_in_tx(
-            &tx,
-            id,
-            paid_at,
-            committed_voucher.as_ref().map(|v| v.id.as_str()),
-            expected_open,
-        )?;
+        settle_invoice_in_tx(&tx, id, paid_at, committed_voucher.as_ref(), expected_open)?;
         tx.commit()?;
 
         let updated = self.get_invoice(id)?;
@@ -4986,7 +4999,7 @@ impl LedgerStore {
         let tx = begin_immediate(&self.conn)?;
         let validated = self.validate_voucher_draft_internal(&draft)?;
         let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
-        settle_invoice_in_tx(&tx, invoice_id, paid_at, Some(&voucher.id), None)?;
+        settle_invoice_in_tx(&tx, invoice_id, paid_at, Some(&voucher), None)?;
         tx.commit()?;
 
         let updated = self.get_invoice(invoice_id)?;
@@ -5331,7 +5344,7 @@ fn settle_invoice_in_tx(
     conn: &Connection,
     id: &str,
     paid_at: NaiveDate,
-    payment_voucher_id: Option<&str>,
+    payment_voucher: Option<&Voucher>,
     expected_open: Option<Decimal>,
 ) -> Result<(), StorageError> {
     let inv = load_invoice(conn, id)?;
@@ -5343,6 +5356,10 @@ fn settle_invoice_in_tx(
             open: inv.open_gross,
         });
     }
+    if let Some(voucher) = payment_voucher {
+        check_payment_vat_codes(conn, &inv, voucher)?;
+    }
+    let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());
     let now = Utc::now().to_rfc3339();
     let paid_at = paid_at.format("%Y-%m-%d").to_string();
     // The first payment stays as it is on the invoice, also when its voucher has been reversed.
@@ -5454,6 +5471,94 @@ fn load_invoice_lines(
         });
     }
     Ok(lines)
+}
+
+/// Refuse a VAT code for purchases on a sales invoice. A credit note may use one that is on the
+/// invoice it credits: that is how an invoice finalized with a wrong code is corrected.
+fn check_sales_vat_code(
+    conn: &Connection,
+    vat_codes: &HashMap<String, VatCode>,
+    credited_invoice_id: Option<&str>,
+    line_no: i64,
+    code: &str,
+) -> Result<(), StorageError> {
+    let vat_code = vat_codes
+        .get(code)
+        .ok_or_else(|| DomainError::UnknownVatCode(code.to_string()))?;
+    if vat_code.direction.is_for_sales() {
+        return Ok(());
+    }
+    if let Some(id) = credited_invoice_id {
+        let on_invoice: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
+                           WHERE i.id = ?1 AND i.kind = 'invoice' AND i.status != 'draft'
+                             AND l.vat_code = ?2)",
+            [id, code],
+            |r| r.get(0),
+        )?;
+        if on_invoice {
+            return Ok(());
+        }
+    }
+    Err(StorageError::PurchaseVatCode {
+        line_no,
+        code: code.to_string(),
+    })
+}
+
+/// Refuse a payment voucher that books sales of an unbooked invoice with a VAT code for purchases.
+/// Sales that a booked credit note has already taken back don't count.
+fn check_payment_vat_codes(
+    conn: &Connection,
+    inv: &Invoice,
+    voucher: &Voucher,
+) -> Result<(), StorageError> {
+    let codes: std::collections::BTreeSet<&str> = inv
+        .lines
+        .iter()
+        .filter_map(|l| l.vat_code.as_deref())
+        .collect();
+    for code in codes {
+        let direction: Option<String> = conn
+            .query_row(
+                "SELECT direction FROM vat_codes WHERE code = ?1",
+                [code],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if direction
+            .and_then(|d| VatDirection::parse(&d))
+            .is_none_or(|d| d.is_for_sales())
+        {
+            continue;
+        }
+        let posted = voucher
+            .lines
+            .iter()
+            .filter(|l| l.vat_code.as_deref() == Some(code))
+            .map(|l| match l.side {
+                Side::Credit => l.amount,
+                Side::Debit => -l.amount,
+            });
+        let credited = inv
+            .credit_notes
+            .iter()
+            .filter(|n| n.is_accrual_booked())
+            .flat_map(|n| &n.lines)
+            .filter(|l| l.vat_code.as_deref() == Some(code))
+            .map(|l| -l.line_net);
+        let sales = posted
+            .chain(credited)
+            .try_fold(Decimal::ZERO, |sum, x| sum.checked_add(x))
+            .ok_or(DomainError::ArithmeticOverflow)?;
+        if sales > Decimal::ZERO {
+            return Err(StorageError::PaymentWithPurchaseVatCode {
+                invoice_number: inv.invoice_number,
+                code: code.to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a credit note that would credit more than what is left of its invoice. A credit note

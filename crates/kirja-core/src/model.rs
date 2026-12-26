@@ -368,6 +368,12 @@ pub enum VatDirection {
 }
 
 impl VatDirection {
+    /// Whether a sales invoice can use the code. Reverse charge codes are for purchases on which
+    /// the buyer pays the VAT, and the VAT report counts them there.
+    pub fn is_for_sales(&self) -> bool {
+        matches!(self, Self::Sales | Self::Exempt)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Sales => "sales",

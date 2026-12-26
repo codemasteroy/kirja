@@ -2768,7 +2768,7 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\")." },
+                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused." },
                         "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
@@ -3876,6 +3876,22 @@ mod tests {
         assert_eq!(
             created["isError"], false,
             "create_invoice_draft failed: {created}"
+        );
+        let refused = call_tool(
+            &mut server,
+            21,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "EU-OSTO255" }]
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused
+                .to_string()
+                .contains("ALV-koodi EU-OSTO255 on ostoille"),
+            "{refused}"
         );
         // The invoice date, unless another one is given.
         assert_eq!(

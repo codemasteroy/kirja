@@ -298,6 +298,10 @@ fn finvoice_vat_category(line: &InvoiceLine) -> &'static str {
     if line.reverse_charge {
         return "AE";
     }
+    if line.vat_rate > Decimal::ZERO {
+        // The invoice has VAT, so the buyer isn't liable for it, whatever the code is called.
+        return "S"; // Standard rate
+    }
     if let Some(code) = line.vat_code.as_deref() {
         let up = code.trim().to_ascii_uppercase();
         if up.contains("EU") || up.contains("RC") || up.contains("KAANNETTY") {
@@ -310,11 +314,7 @@ fn finvoice_vat_category(line: &InvoiceLine) -> &'static str {
             return "Z"; // Zero-rated goods/services
         }
     }
-    if line.vat_rate > Decimal::ZERO {
-        "S" // Standard rate
-    } else {
-        "Z"
-    }
+    "Z"
 }
 
 /// Map a common Finnish invoice unit label to a UN/ECE Recommendation 20 unit code.
@@ -967,4 +967,37 @@ pub fn generate_finvoice_xml(
 
     xml.push_str("</Finvoice>\n");
     Ok(xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vat_category_follows_the_rate_and_not_the_name_of_the_code() {
+        let category = |code: &str, rate: i64, reverse_charge| {
+            finvoice_vat_category(&InvoiceLine {
+                id: "il-1".into(),
+                line_no: 1,
+                description: "Työ".into(),
+                quantity: Decimal::ONE,
+                unit: "h".into(),
+                unit_price_net: Decimal::ONE,
+                vat_code: Some(code.into()),
+                vat_rate: Decimal::new(rate, 1),
+                account_code: "3000".into(),
+                line_net: Decimal::ONE,
+                line_vat: Decimal::ZERO,
+                line_gross: Decimal::ONE,
+                reverse_charge,
+            })
+        };
+        // An invoice from an earlier version, or its credit note: the buyer was charged VAT.
+        assert_eq!(category("EU-OSTO255", 255, false), "S");
+        assert_eq!(category("ALV255", 255, false), "S");
+        assert_eq!(category("ALV0", 0, true), "AE");
+        assert_eq!(category("EU-MYYNTI", 0, false), "AE");
+        assert_eq!(category("ALV0", 0, false), "Z");
+        assert_eq!(category("VEROTON", 0, false), "E");
+    }
 }

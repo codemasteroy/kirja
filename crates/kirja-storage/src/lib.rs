@@ -5943,4 +5943,239 @@ mod tests {
             .unwrap();
         assert!(report.issues.iter().any(|i| i.check == "invoice_triggers"));
     }
+
+    fn with_code(net: &str, vat_rate: &str, code: &str) -> kirja_core::InvoiceLineInput {
+        kirja_core::InvoiceLineInput {
+            vat_code: Some(code.into()),
+            ..line(net, vat_rate)
+        }
+    }
+
+    /// As an earlier version left them: every line has a VAT code for purchases.
+    fn use_purchase_code(store: &LedgerStore, invoice_id: &str) {
+        store
+            .connection()
+            .execute(
+                "UPDATE invoice_lines SET vat_code = 'OSTO255' WHERE invoice_id = ?1",
+                [invoice_id],
+            )
+            .unwrap();
+    }
+
+    fn set_issued(store: &LedgerStore, invoice_id: &str) {
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET status = 'issued', issued_at = created_at WHERE id = ?1",
+                [invoice_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn sales_invoices_refuse_vat_codes_for_purchases() {
+        let (mut store, fy) = test_ledger();
+        let draft = store
+            .create_invoice(&sales_input(
+                &fy,
+                vec![with_code("100.00", "25.5", "ALV255")],
+            ))
+            .unwrap();
+        let mut checked = 0;
+        for vc in store.list_vat_codes().unwrap() {
+            let rate = vc.rate.to_string();
+            let lines = vec![
+                with_code("100.00", "25.5", "ALV255"),
+                with_code("100.00", &rate, &vc.code),
+            ];
+            let input = sales_input(&fy, lines);
+            let results = [
+                store.create_invoice(&input).map(|_| ()),
+                store.update_invoice(&draft.id, &input).map(|_| ()),
+            ];
+            for result in results {
+                match vc.direction {
+                    kirja_core::VatDirection::Sales | kirja_core::VatDirection::Exempt => {
+                        result.unwrap()
+                    }
+                    kirja_core::VatDirection::Purchase
+                    | kirja_core::VatDirection::ReverseCharge => assert_eq!(
+                        result.unwrap_err().to_string(),
+                        format!(
+                            "Rivin 2 ALV-koodi {} on ostoille. Valitse myynnin ALV-koodi.",
+                            vc.code
+                        )
+                    ),
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 13);
+        // The code decides, not its name.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO vat_codes (code, description, rate, direction, is_active)
+                 VALUES ('OMA-MYYNTI', 'Oma', '25.5', 'purchase', 1)",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.create_invoice(&sales_input(
+                &fy,
+                vec![with_code("1.00", "25.5", "OMA-MYYNTI")]
+            )),
+            Err(StorageError::PurchaseVatCode { line_no: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn an_old_draft_with_a_purchase_code_is_fixed_or_deleted_but_not_finalized() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![with_code("100.00", "25.5", "ALV255")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let other = store.create_invoice(&input).unwrap().id;
+        use_purchase_code(&store, &id);
+        use_purchase_code(&store, &other);
+        assert_eq!(
+            store.get_invoice(&id).unwrap().lines[0].vat_code.as_deref(),
+            Some("OSTO255")
+        );
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+            InvoiceBookingMode::None,
+        ] {
+            assert!(matches!(
+                store.finalize_invoice(&id, mode, None),
+                Err(StorageError::PurchaseVatCode { line_no: 1, .. })
+            ));
+        }
+        assert!(store.list_vouchers(&fy, None, None).unwrap().is_empty());
+        assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Draft);
+        store.update_invoice(&id, &input).unwrap();
+        book(&mut store, &id).unwrap();
+        store.delete_invoice(&other).unwrap();
+    }
+
+    #[test]
+    fn an_invoice_finalized_with_a_purchase_code_is_credited_with_the_same_code() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![with_code("100.00", "25.5", "ALV255")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        use_purchase_code(&store, &id);
+        set_issued(&store, &id);
+
+        let note = store
+            .create_credit_note_draft(&id, input.issue_date, None)
+            .unwrap();
+        assert_eq!(note.lines[0].vat_code.as_deref(), Some("OSTO255"));
+        // Only the code that is on the invoice.
+        let original = store.get_invoice(&id).unwrap();
+        let mut credit = original.build_credit_note_input(input.issue_date, None);
+        store.update_invoice(&note.id, &credit).unwrap();
+        credit.lines[0].vat_code = Some("EU-OSTO255".into());
+        assert!(matches!(
+            store.update_invoice(&note.id, &credit),
+            Err(StorageError::PurchaseVatCode { .. })
+        ));
+        // The link gives no permission to an ordinary invoice, or without an invoice.
+        credit.lines[0].vat_code = Some("OSTO255".into());
+        credit.kind = InvoiceKind::Invoice;
+        assert!(store.create_invoice(&credit).is_err());
+        credit.kind = InvoiceKind::CreditNote;
+        credit.credits_invoice_id = None;
+        assert!(store.create_invoice(&credit).is_err());
+
+        let voucher = book(&mut store, &note.id).unwrap().voucher.unwrap();
+        let sales = voucher.lines.iter().find(|l| l.vat_code.is_some()).unwrap();
+        assert_eq!(sales.side, kirja_core::Side::Debit);
+        assert_eq!(sales.vat_code.as_deref(), Some("OSTO255"));
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn payment_does_not_book_unbooked_sales_with_a_purchase_code() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(
+            &fy,
+            vec![
+                with_code("100.00", "25.5", "ALV255"),
+                with_code("50.00", "25.5", "ALV255"),
+            ],
+        );
+        let mut unbooked = |store: &mut LedgerStore, wrong_lines: &str| {
+            input.invoice_number = None;
+            let id = store.create_invoice(&input).unwrap().id;
+            store
+                .connection()
+                .execute(
+                    &format!(
+                        "UPDATE invoice_lines SET vat_code = 'OSTO255'
+                         WHERE invoice_id = ?1 AND line_no IN ({wrong_lines})"
+                    ),
+                    [&id],
+                )
+                .unwrap();
+            set_issued(store, &id);
+            id
+        };
+        let day = date("2026-04-10");
+        let id = unbooked(&mut store, "2");
+        let err = store
+            .record_invoice_payment(&id, day, None, true, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::PaymentWithPurchaseVatCode { .. }
+        ));
+        // A bank statement copies the code from the invoice.
+        let draft = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_payment_voucher_draft(&fy, day, "1910", &Default::default(), "2939", "MU")
+            .unwrap();
+        assert!(matches!(
+            store.commit_voucher_and_reconcile_invoice(draft, &id),
+            Err(StorageError::PaymentWithPurchaseVatCode { .. })
+        ));
+        assert!(store.list_vouchers(&fy, None, None).unwrap().is_empty());
+        assert_eq!(
+            store.get_invoice(&id).unwrap().status,
+            InvoiceStatus::Issued
+        );
+
+        // Once the wrong line is credited, booked or not, the rest can be paid.
+        let mut to_pay = vec![(id, InvoiceBookingMode::None)];
+        to_pay.push((unbooked(&mut store, "2"), InvoiceBookingMode::CommitVoucher));
+        for (id, mode) in to_pay {
+            let original = store.get_invoice(&id).unwrap();
+            let mut credit = original.build_credit_note_input(day, None);
+            credit.lines.remove(0);
+            let note = store.create_invoice(&credit).unwrap().id;
+            store.finalize_invoice(&note, mode, None).unwrap();
+            store
+                .record_invoice_payment(&id, day, None, true, None)
+                .unwrap();
+        }
+        // Without a voucher nothing is booked wrong.
+        let id = unbooked(&mut store, "1, 2");
+        store
+            .record_invoice_payment(&id, day, None, false, None)
+            .unwrap();
+        // The sales and the credits of the wrong code cancel each other in the ledger.
+        let net: Decimal = store
+            .list_vouchers(&fy, None, None)
+            .unwrap()
+            .iter()
+            .flat_map(|v| &v.lines)
+            .filter(|l| l.vat_code.as_deref() == Some("OSTO255"))
+            .map(|l| match l.side {
+                kirja_core::Side::Credit => l.amount,
+                kirja_core::Side::Debit => -l.amount,
+            })
+            .sum();
+        assert_eq!(net, Decimal::ZERO);
+        assert!(store.verify_integrity().unwrap().ok);
+    }
 }
