@@ -476,6 +476,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reversal_with_merged_lines_makes_the_bank_row_new_again() {
+        let (mut store, fy) = test_ledger();
+        let lines = [("6300", "D", "20"), ("1910", "C", "12"), ("1910", "C", "8")];
+        let original = store
+            .commit_voucher(statement_draft(&fy, "2026-01-10", &lines))
+            .unwrap();
+        let rows = [payment(&fy, "2026-01-10", "-20.00", "Kahvi")
+            .bank_row
+            .unwrap()];
+        assert_eq!(store.possible_duplicates(&rows).unwrap().len(), 1);
+        let merged = [("6300", "C", "20"), ("1910", "D", "20")];
+        let mut reversal = statement_draft(&fy, "2026-01-10", &merged);
+        reversal.corrects_voucher_id = Some(original.id);
+        store.commit_voucher(reversal).unwrap();
+        assert_eq!(store.possible_duplicates(&rows).unwrap(), []);
+    }
+
+    #[test]
     fn a_match_is_refused_when_an_older_payroll_voucher_would_be_settled_instead() {
         use kirja_core::PayrollPaymentOutcome::Matched;
         let (mut store, fy) = test_ledger();
@@ -3270,10 +3288,14 @@ mod tests {
         let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
         assert!(
             matches!(&err, StorageError::BatchVoucherValidation { label, source, .. }
-                if (label.contains(&first) || label.contains(&second))
-                    && matches!(**source, StorageError::AlreadyReversed { .. })),
+                if matches!(&**source, StorageError::DraftsReverseSameVoucher { voucher, other_draft }
+                    if voucher.starts_with(&v.display_number())
+                        && ((label.contains(&first) && other_draft.contains(&second))
+                            || (label.contains(&second) && other_draft.contains(&first))))),
             "{err}"
         );
+        // The number the first reversal had before it was undone.
+        assert!(!err.to_string().contains("KO-0001"), "{err}");
         assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
         assert!(store.list_fiscal_year_receipts(&fy_id).unwrap().is_empty());
         for id in [&sale, &first, &second] {
@@ -3285,6 +3307,38 @@ mod tests {
         let done = store.commit_pending_staged_vouchers(&fy_id).unwrap();
         assert_eq!((done.committed.len(), done.skipped.len()), (2, 0));
         assert_eq!(store.list_fiscal_year_receipts(&fy_id).unwrap().len(), 2);
+
+        // Drafts for the original and for its booked reversal: only booked vouchers are named.
+        let booked = done
+            .committed
+            .iter()
+            .find(|(id, _)| *id == first)
+            .map(|(_, v)| v.clone())
+            .unwrap();
+        for draft in [
+            booked.build_reversal_draft(v.entry_date, "KO", None),
+            v.build_reversal_draft(v.entry_date.succ_opt().unwrap(), "KO", None),
+        ] {
+            store
+                .create_staged_voucher(kirja_core::StagedVoucherInput {
+                    fiscal_year_id: draft.fiscal_year_id,
+                    series_code: draft.series_code,
+                    entry_date: draft.entry_date,
+                    description: draft.description,
+                    reference: None,
+                    corrects_voucher_id: draft.corrects_voucher_id,
+                    source: None,
+                    notes: None,
+                    lines: draft.lines,
+                })
+                .unwrap();
+        }
+        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        assert!(
+            err.to_string().contains("viimeinen tosite KO-0001"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("KO-0002"), "{err}");
         assert!(store.verify_integrity().unwrap().ok);
     }
 
@@ -3353,6 +3407,26 @@ mod tests {
                 if last_in_chain.as_ref().unwrap().starts_with(&last.display_number())),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_reversal_with_split_lines_counts_as_the_only_one() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut split = v.build_reversal_draft(v.entry_date, "KO", None);
+        let mut part = split.lines[0].clone();
+        split.lines[0].amount = dec("6.00");
+        part.amount = dec("4.00");
+        split.lines.push(part);
+        store.commit_voucher(split.clone()).unwrap();
+        for err in [
+            store
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err(),
+            store.commit_voucher(split).unwrap_err(),
+        ] {
+            assert!(matches!(err, StorageError::AlreadyReversed { .. }), "{err}");
+        }
     }
 
     #[test]

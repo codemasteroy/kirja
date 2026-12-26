@@ -2101,7 +2101,9 @@ $("reverse-cancel").addEventListener("click", () => $("reverse-voucher-dialog").
 $("reverse-voucher-dialog").addEventListener("cancel", (e) => {
   if ($("reverse-cancel").disabled) e.preventDefault();
 });
-$("reverse-voucher-dialog").addEventListener("close", () => {
+$("reverse-voucher-dialog").addEventListener("close", (e) => {
+  // The event comes a moment after closing. If the dialog is open, it is already another reversal's.
+  if (e.currentTarget.open) return;
   pendingReversal = null;
   closeFiDatePicker();
 });
@@ -2131,7 +2133,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
     error = err;
   }
   // Opening another ledger closes the dialog, and it may already be open for another voucher.
-  const ownsDialog = pendingReversal === reversal;
+  const ownsDialog = pendingReversal === reversal && $("reverse-voucher-dialog").open;
   if (ownsDialog) setReversalBusy(false);
   const sameLedger = () => snapshot.file_path === reversal.ledgerPath;
   const inLedger = sameLedger() ? "" : ` (${fileBasename(reversal.ledgerPath)})`;
@@ -2577,23 +2579,34 @@ $("btn-commit-all-drafts").addEventListener("click", async () => {
     .filter((it) => !it.validation_error)
     .map((it) => it.draft.id);
   if (!readyIds.length) return;
+  let result;
   try {
-    const committed = await invoke("commit_all_staged_vouchers", {
-      stagedVoucherIds: readyIds,
-    });
-    const fresh = await invoke("get_ledger_snapshot");
-    applySnapshot(fresh, { preserveEntryForm: true });
-    const remainingPending = (fresh.staged_vouchers || []).length;
-    if (remainingPending > 0) {
-      showToast(
-        `Hyväksyttiin ja kirjattiin ${committed.length} näkyvissä ollutta luonnosta. ${remainingPending} muuta luonnosta odottaa tarkistusta.`
-      );
-    } else {
-      showToast(`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`);
-    }
+    result = await invoke("commit_all_staged_vouchers", { stagedVoucherIds: readyIds });
   } catch (err) {
     showToast(String(err), true);
+    return;
   }
+  const { committed, refused } = result;
+  const parts = [`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`];
+  if (refused.length) {
+    // The list shows the reasons of the rest.
+    const shown = refused
+      .slice(0, 3)
+      .map((r) => `${formatDateFi(r.entry_date)} ${r.description}: ${r.error}`)
+      .join(" ");
+    parts.push(`Kirjaamatta jäi ${refused.length}: ${shown}${refused.length > 3 ? " …" : ""}`);
+  }
+  let refreshFailed = false;
+  try {
+    const fresh = await invoke("get_ledger_snapshot");
+    applySnapshot(fresh, { preserveEntryForm: true });
+    const others = (fresh.staged_vouchers || []).length - refused.length;
+    if (others > 0) parts.push(`${others} muuta luonnosta odottaa tarkistusta.`);
+  } catch (err) {
+    refreshFailed = true;
+    parts.push(`Näkymää ei voitu päivittää: ${err}`);
+  }
+  showToast(parts.join(" "), refused.length > 0 || refreshFailed);
 });
 $("mcp-mode-select").addEventListener("change", refreshMcpConfig);
 $("mcp-bin-select").addEventListener("change", refreshMcpConfig);
@@ -2642,7 +2655,9 @@ $("rp-close").addEventListener("click", closeReceiptPreview);
 $("rp-export").addEventListener("click", () => {
   if (activePreviewReceipt) exportReceipt(activePreviewReceipt);
 });
-$("receipt-preview-dialog").addEventListener("close", () => {
+$("receipt-preview-dialog").addEventListener("close", (e) => {
+  // As with a reversal: an open dialog already shows another receipt.
+  if (e.currentTarget.open) return;
   activePreviewReceipt = null;
   $("rp-body").innerHTML = "";
 });

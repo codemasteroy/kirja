@@ -900,10 +900,12 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     assert_eq!(suggested[0]["amount"], Value::Null);
     assert_eq!(suggested[1]["side"], "credit");
     assert_eq!(suggested[1]["amount"], "32.60");
-    h.ok(
+    let res = h.ok(
         "commit_all_staged_vouchers",
         json!({ "stagedVoucherIds": null }),
     );
+    assert_eq!(res["committed"], json!([]));
+    assert_eq!(res["refused"].as_array().unwrap().len(), 1);
     h.err(
         "commit_staged_voucher",
         json!({ "stagedVoucherId": item["draft"]["id"] }),
@@ -1516,6 +1518,53 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     assert_eq!(res["possible_duplicates"], json!([]));
     assert_eq!(voucher_count(&h), 2);
     assert_eq!(choose("book")["vouchers_committed"], 1);
+    assert_eq!(voucher_count(&h), 3);
+}
+
+#[test]
+fn bulk_approval_reports_a_draft_refused_after_others_were_booked() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let v = h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Tarvikkeet", "12.40"), "receiptPaths": [] }),
+    );
+    let mut lines = v["lines"].clone();
+    for l in lines.as_array_mut().unwrap() {
+        l["side"] = json!(if l["side"] == "debit" {
+            "credit"
+        } else {
+            "debit"
+        });
+    }
+    let stage = |date: &str, corrects: &Value| {
+        h.ok(
+            "save_staged_voucher",
+            json!({
+                "draftId": null,
+                "input": {
+                    "fiscal_year_id": fy, "series_code": "MU", "entry_date": date,
+                    "description": format!("Luonnos {date}"), "reference": null,
+                    "corrects_voucher_id": corrects, "source": "mcp", "notes": null, "lines": lines
+                },
+                "receiptPaths": []
+            }),
+        );
+    };
+    stage("2026-02-02", &v["id"]);
+    stage("2026-02-03", &v["id"]);
+    stage("2026-02-04", &Value::Null);
+
+    let res = h.ok(
+        "commit_all_staged_vouchers",
+        json!({ "stagedVoucherIds": null }),
+    );
+    assert_eq!(res["committed"].as_array().unwrap().len(), 2);
+    assert_eq!(res["refused"].as_array().unwrap().len(), 1);
+    assert_eq!(res["refused"][0]["entry_date"], "2026-02-03");
+    let error = res["refused"][0]["error"].as_str().unwrap();
+    assert!(error.contains("on jo peruttu"), "{error}");
     assert_eq!(voucher_count(&h), 3);
 }
 

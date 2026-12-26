@@ -208,7 +208,7 @@ fn days_before(date: NaiveDate, days: u64) -> NaiveDate {
     date.checked_sub_days(Days::new(days)).unwrap_or(date)
 }
 
-/// Whether `v` is an exact reversal of `original`.
+/// Whether `v` fully reverses `original`, see [`lines_reverse`].
 pub fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
     fn key(v: &Voucher) -> impl Iterator<Item = (&str, Side, Decimal)> {
         v.lines
@@ -218,21 +218,48 @@ pub fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
     lines_reverse(key(v), key(original))
 }
 
-/// Whether `lines` are the lines of `original` with every side swapped, in any order. A line is its
+/// Whether `lines` cancel what `original` does to the balance of every account. A line is its
 /// account, side and amount.
+///
+/// Lines may be split or merged: 100 can be reversed as 60 and 40. If `original` leaves every
+/// balance as it was, for example by moving an amount within one account, there is no balance to
+/// compare. Then `lines` must be its lines with the sides swapped, in any order. Nothing reverses a
+/// voucher without lines.
 pub fn lines_reverse<'a>(
     lines: impl Iterator<Item = (&'a str, Side, Decimal)>,
     original: impl Iterator<Item = (&'a str, Side, Decimal)>,
 ) -> bool {
     let mut lines: Vec<_> = lines
-        .map(|(account, side, amount)| (account, side == Side::Credit, amount))
+        .map(|(account, side, amount)| (account, side.opposite(), amount))
         .collect();
-    let mut original: Vec<_> = original
-        .map(|(account, side, amount)| (account, side == Side::Debit, amount))
-        .collect();
-    lines.sort();
-    original.sort();
-    lines == original
+    let mut original: Vec<_> = original.collect();
+    if original.is_empty() {
+        return false;
+    }
+    match (net_by_account(&lines), net_by_account(&original)) {
+        (Some(reversed), Some(net)) if !net.is_empty() => reversed == net,
+        _ => {
+            let key = |l: &(&'a str, Side, Decimal)| (l.0, l.1 == Side::Debit, l.2);
+            lines.sort_by_key(key);
+            original.sort_by_key(key);
+            lines == original
+        }
+    }
+}
+
+/// Debits minus credits of each account, without the accounts where they are equal. `None` if a sum
+/// is too large, which only a damaged file can have.
+fn net_by_account<'a>(lines: &[(&'a str, Side, Decimal)]) -> Option<HashMap<&'a str, Decimal>> {
+    let mut net: HashMap<&str, Decimal> = HashMap::new();
+    for (account, side, amount) in lines {
+        let sum = net.entry(account).or_default();
+        *sum = match side {
+            Side::Debit => sum.checked_add(*amount)?,
+            Side::Credit => sum.checked_sub(*amount)?,
+        };
+    }
+    net.retain(|_, sum| !sum.is_zero());
+    Some(net)
 }
 
 /// Ids of vouchers that cancel each other out, so that a reversed payment reopens the liability.
@@ -954,6 +981,87 @@ mod tests {
         assert!(matched(&v, "2026-01-16", "2167.80").is_some());
         v.push(again);
         assert_eq!(matched(&v, "2026-01-16", "2167.80"), None);
+    }
+
+    #[test]
+    fn a_reversal_with_split_or_merged_lines_is_a_full_one() {
+        use Side::{Credit as C, Debit as D};
+        let reverses = |lines: &[(&str, Side, &str)], original: &[(&str, Side, &str)]| {
+            let parse = |l: &[(&str, Side, &str)]| -> Vec<(String, Side, Decimal)> {
+                l.iter()
+                    .map(|(a, s, amount)| (a.to_string(), *s, dec(amount)))
+                    .collect()
+            };
+            let (lines, original) = (parse(lines), parse(original));
+            lines_reverse(
+                lines.iter().map(|(a, s, d)| (a.as_str(), *s, *d)),
+                original.iter().map(|(a, s, d)| (a.as_str(), *s, *d)),
+            )
+        };
+        let v = [("4000", D, "100.00"), ("1910", C, "100.00")];
+        let split = [
+            ("1910", D, "60.00"),
+            ("4000", C, "100"),
+            ("1910", D, "40.00"),
+        ];
+        assert!(reverses(&split, &v));
+        assert!(reverses(&v, &split));
+        // Partial, too much, to another account, or the same way round.
+        assert!(!reverses(&split[..1], &v));
+        assert!(!reverses(&[("1910", D, "60"), ("4000", C, "60")], &v));
+        assert!(!reverses(&[("1910", D, "101"), ("4000", C, "101")], &v));
+        assert!(!reverses(&[("1910", D, "100"), ("4001", C, "100")], &v));
+        assert!(!reverses(&v, &v));
+        // Reversed and booked again right in the same voucher.
+        assert!(!reverses(
+            &[
+                ("1910", D, "100"),
+                ("4000", C, "100"),
+                ("4100", D, "100"),
+                ("1910", C, "100"),
+            ],
+            &v
+        ));
+
+        // The same account on both sides counts as its net amount.
+        let both = [
+            ("4000", D, "100"),
+            ("4000", C, "20"),
+            ("1910", C, "80"),
+            ("2939", D, "5"),
+            ("2939", C, "5"),
+        ];
+        assert!(reverses(&[("1910", D, "80"), ("4000", C, "80")], &both));
+
+        // Nothing to compare by balance: only the same lines swapped.
+        let moved = [("4000", D, "10"), ("4000", C, "10")];
+        assert!(reverses(&moved, &moved));
+        assert!(!reverses(&[("4000", D, "7"), ("4000", C, "7")], &moved));
+        assert!(!reverses(&[], &moved));
+        assert!(!reverses(&[], &v));
+        assert!(!reverses(&[], &[]));
+        assert!(!reverses(&v, &[]));
+
+        // Too large for a sum: no panic, and the lines are compared as they are.
+        let max = Decimal::MAX.to_string();
+        let huge = [("4000", D, &*max), ("4000", D, &*max), ("1910", C, "1")];
+        assert!(!reverses(&v, &huge));
+        assert!(reverses(
+            &[("1910", D, "1"), ("4000", C, &*max), ("4000", C, &*max)],
+            &huge
+        ));
+    }
+
+    #[test]
+    fn a_payment_reversed_in_parts_reopens_the_liability() {
+        let p = payroll(1, "2026-01-15");
+        let pay = payment(2, "2026-01-15", &[("2960", "2167.80")]);
+        let mut undone = reversal(3, &pay);
+        let mut part = undone.lines[0].clone();
+        part.amount = dec("0.80");
+        undone.lines[0].amount -= part.amount;
+        undone.lines.push(part);
+        assert!(matched(&[p, pay, undone], "2026-01-16", "2167.80").is_some());
     }
 
     #[test]

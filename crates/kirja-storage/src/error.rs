@@ -93,6 +93,12 @@ pub enum StorageError {
         last_in_chain: Option<String>,
     },
 
+    #[error("Tositteen {voucher} peruu myös toinen luonnos ({other_draft}). Saman tositteen voi perua vain kerran, joten poista toinen luonnoksista.")]
+    DraftsReverseSameVoucher {
+        voucher: String,
+        other_draft: String,
+    },
+
     #[error("Korjaustositteen päivä {} on ennen perutun tositteen {voucher} päivää {}. Käytä samaa tai myöhempää päivää.", reversal_date.format("%-d.%-m.%Y"), voucher_date.format("%-d.%-m.%Y"))]
     ReversalBeforeOriginal {
         voucher: String,

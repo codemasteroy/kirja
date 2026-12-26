@@ -55,15 +55,21 @@ function installFakeTauri({ snapshot, opts }) {
     }
   };
   const opposite = (side) => (side === "debit" ? "credit" : "debit");
-  // Like the backend: only a correction with every line of the original swapped is a full reversal,
-  // and a voucher without lines has nothing to reverse.
+  // Like the backend: a full reversal cancels the net amount of every account, however its lines
+  // are split. Vouchers that change no balance are left out here.
   const isReversed = (voucherId) => {
     const { vouchers } = state.snapshot;
-    const key = (lines, side) =>
-      lines.map((l) => [l.account_code, side(l.side), l.amount].join("|")).sort().join("\n");
-    const { lines } = vouchers.find((v) => v.id === voucherId);
-    return lines.length > 0 && vouchers.some(
-      (v) => v.corrects_voucher_id === voucherId && key(v.lines, opposite) === key(lines, (s) => s),
+    const net = (lines, sign) => {
+      const sums = {};
+      for (const l of lines) {
+        const cents = Math.round(Number(l.amount) * 100) * (l.side === "debit" ? sign : -sign);
+        sums[l.account_code] = (sums[l.account_code] ?? 0) + cents;
+      }
+      return JSON.stringify(Object.entries(sums).filter(([, cents]) => cents).sort());
+    };
+    const original = net(vouchers.find((v) => v.id === voucherId).lines, 1);
+    return original !== "[]" && vouchers.some(
+      (v) => v.corrects_voucher_id === voucherId && net(v.lines, -1) === original,
     );
   };
   const handlers = {
@@ -315,6 +321,19 @@ function installFakeTauri({ snapshot, opts }) {
       };
       vouchers.push(rev);
       return clone(rev);
+    },
+    // `state.refuseDrafts` maps a draft id to the error its approval gives.
+    commit_all_staged_vouchers: ({ stagedVoucherIds }) => {
+      const result = { committed: [], refused: [] };
+      state.snapshot.staged_vouchers = state.snapshot.staged_vouchers.filter(({ draft }) => {
+        if (!stagedVoucherIds.includes(draft.id)) return true;
+        const error = state.refuseDrafts?.[draft.id];
+        const { entry_date, description } = draft;
+        if (error) result.refused.push({ entry_date, description, error });
+        else result.committed.push(clone(draft));
+        return Boolean(error);
+      });
+      return result;
     },
     commit_staged_voucher: () => {
       throw "fake backend: approval refused";

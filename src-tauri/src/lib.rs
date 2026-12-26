@@ -1351,39 +1351,53 @@ fn commit_staged_voucher(
         .map_err(|e| e.to_string())
 }
 
+/// A draft that bulk approval did not book.
+#[derive(Debug, Serialize)]
+pub struct RefusedDraft {
+    pub entry_date: NaiveDate,
+    pub description: String,
+    pub error: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct BulkCommitResult {
+    pub committed: Vec<Voucher>,
+    pub refused: Vec<RefusedDraft>,
+}
+
+/// Each draft is booked or refused on its own. One can become invalid here although it was fine on
+/// screen, for example when an earlier draft reverses the same voucher.
 fn commit_staged_vouchers_in_store(
     store: &mut LedgerStore,
     target_fy_id: &str,
     only_ids: Option<&HashSet<String>>,
-) -> Result<Vec<Voucher>, String> {
+) -> Result<BulkCommitResult, String> {
     let pending = store
         .list_staged_vouchers(Some(target_fy_id), Some(StagedVoucherStatus::Pending))
         .map_err(|e| e.to_string())?;
 
-    let mut committed = Vec::new();
+    let mut result = BulkCommitResult::default();
     for draft in pending {
-        if let Some(allowed) = only_ids {
-            if !allowed.contains(&draft.id) {
-                continue;
-            }
+        if only_ids.is_some_and(|allowed| !allowed.contains(&draft.id)) {
+            continue;
         }
-        if store.validate_staged_voucher(&draft).is_ok() {
-            match store.commit_staged_voucher(&draft.id) {
-                Ok(v) => committed.push(v),
-                // Its lines were removed after the check above: it waits for review again.
-                Err(StorageError::CaptureDraftWithoutLines(_)) => {}
-                Err(e) => return Err(e.to_string()),
-            }
+        match store.commit_staged_voucher(&draft.id) {
+            Ok(v) => result.committed.push(v),
+            Err(e) => result.refused.push(RefusedDraft {
+                entry_date: draft.entry_date,
+                description: draft.description,
+                error: e.to_string(),
+            }),
         }
     }
-    Ok(committed)
+    Ok(result)
 }
 
 #[tauri::command]
 fn commit_all_staged_vouchers(
     state: State<'_, AppState>,
     staged_voucher_ids: Option<Vec<String>>,
-) -> Result<Vec<Voucher>, String> {
+) -> Result<BulkCommitResult, String> {
     let (_path, mut store) = open_active(&state)?;
     let preferred_fy = current_fy_id(&state);
     let fys = store.list_fiscal_years().map_err(|e| e.to_string())?;
@@ -4000,11 +4014,13 @@ mod tests {
         let allowed: HashSet<String> = [visible_valid.clone(), visible_invalid.clone()]
             .into_iter()
             .collect();
-        let committed =
-            commit_staged_vouchers_in_store(&mut store, &fy_id, Some(&allowed)).unwrap();
+        let result = commit_staged_vouchers_in_store(&mut store, &fy_id, Some(&allowed)).unwrap();
 
-        assert_eq!(committed.len(), 1);
-        assert_eq!(committed[0].description, "Visible valid");
+        assert_eq!(result.committed.len(), 1);
+        assert_eq!(result.committed[0].description, "Visible valid");
+        assert_eq!(result.refused.len(), 1);
+        assert_eq!(result.refused[0].description, "Visible invalid");
+        assert!(!result.refused[0].error.is_empty());
 
         let still_pending = store
             .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
@@ -4022,8 +4038,8 @@ mod tests {
         stage_sample(&mut store, &fy_id, "Draft 2", true);
         stage_sample(&mut store, &fy_id, "Draft invalid", false);
 
-        let committed = commit_staged_vouchers_in_store(&mut store, &fy_id, None).unwrap();
-        assert_eq!(committed.len(), 2);
+        let result = commit_staged_vouchers_in_store(&mut store, &fy_id, None).unwrap();
+        assert_eq!((result.committed.len(), result.refused.len()), (2, 1));
 
         let remaining = store
             .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))

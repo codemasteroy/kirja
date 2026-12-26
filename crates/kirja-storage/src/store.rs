@@ -3141,19 +3141,53 @@ impl LedgerStore {
                 // Checked before anything is written.
                 Err(StorageError::CaptureDraftWithoutLines(id)) => result.skipped.push(id),
                 Err(err) => {
+                    // Undo the batch first: the error must not name a voucher that is not booked.
+                    drop(tx);
+                    let source = match err {
+                        StorageError::AlreadyReversed { .. } => {
+                            self.reversal_conflict(&draft, &result.committed)?
+                        }
+                        other => other,
+                    };
                     return Err(StorageError::BatchVoucherValidation {
                         index: idx + 1,
-                        label: format!(
-                            "{}, {} '{}'",
-                            draft.id, draft.entry_date, draft.description
-                        ),
-                        source: Box::new(err),
-                    })
+                        label: draft_label(&draft),
+                        source: Box::new(source),
+                    });
                 }
             }
         }
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Why `draft`, a full reversal, was refused in a batch that has been rolled back: its voucher
+    /// had been reversed before, or `undone`, the vouchers of the batch, had another reversal of it.
+    fn reversal_conflict(
+        &self,
+        draft: &StagedVoucher,
+        undone: &[(String, Voucher)],
+    ) -> Result<StorageError, StorageError> {
+        if let Err(booked) = check_correction(&self.conn, &draft.to_voucher_draft()) {
+            return Ok(booked);
+        }
+        let original_id = draft.corrects_voucher_id.as_deref().unwrap_or_default();
+        let original = self.get_voucher(original_id)?;
+        let other = undone.iter().find(|(_, v)| {
+            v.corrects_voucher_id.as_deref() == Some(original_id) && is_full_reversal(v, &original)
+        });
+        Ok(match other {
+            Some((id, _)) => StorageError::DraftsReverseSameVoucher {
+                voucher: voucher_label(
+                    &original.series_code,
+                    original.voucher_number as i64,
+                    original.entry_date,
+                ),
+                other_draft: draft_label(&self.get_staged_voucher(id)?),
+            },
+            // Only if another program changed the ledger just now.
+            None => StorageError::StagedVoucherChanged(draft.id.clone()),
+        })
     }
 
     fn commit_staged_voucher_in_tx(
@@ -5162,11 +5196,11 @@ fn open_year_for_reversal(
 /// Check the voucher that `v` corrects, if any: it must exist, and a full reversal of it must be the
 /// first one and not dated before it.
 ///
-/// Only vouchers that swap every line of the original count. Any other correction, such as one that
-/// moves part of the amount to another account, may refer to the same voucher many times. A
-/// reversal counts even after it has itself been reversed: the way to cancel the original again is
-/// to reverse that second reversal, so each voucher is reversed at most once and the chain can't
-/// cancel an amount twice.
+/// Only vouchers that cancel the whole original count, see [`lines_reverse`]. Any other correction,
+/// such as one that moves part of the amount to another account, may refer to the same voucher many
+/// times. A reversal counts even after it has itself been reversed: the way to cancel the original
+/// again is to reverse that second reversal, so each voucher is reversed at most once and the chain
+/// can't cancel an amount twice.
 fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageError> {
     let Some(orig_id) = &v.corrects_voucher_id else {
         return Ok(());
@@ -5189,8 +5223,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
         .lines
         .iter()
         .map(|l| (l.account_code.as_str(), l.side, l.amount));
-    // A voucher without lines has nothing to reverse.
-    if original_lines.is_empty() || !lines_reverse(draft_lines, borrow_lines(&original_lines)) {
+    if !lines_reverse(draft_lines, borrow_lines(&original_lines)) {
         return Ok(());
     }
 
@@ -5226,6 +5259,10 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
         reversed_by,
         last_in_chain,
     })
+}
+
+fn draft_label(draft: &StagedVoucher) -> String {
+    format!("{}, {} '{}'", draft.id, draft.entry_date, draft.description)
 }
 
 /// Voucher numbers start again every fiscal year, so the date tells which voucher is meant.
@@ -5353,12 +5390,10 @@ fn cancelled_vouchers(
             continue;
         }
         let lines = posting_lines(conn, &original)?;
-        if !lines.is_empty()
-            && lines_reverse(
-                borrow_lines(&posting_lines(conn, &id)?),
-                borrow_lines(&lines),
-            )
-        {
+        if lines_reverse(
+            borrow_lines(&posting_lines(conn, &id)?),
+            borrow_lines(&lines),
+        ) {
             cancelled.insert(id);
             cancelled.insert(original);
         }

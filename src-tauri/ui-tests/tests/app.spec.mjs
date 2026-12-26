@@ -871,6 +871,42 @@ test.describe("voucher entry", () => {
   });
 });
 
+test.describe("approving all drafts", () => {
+  const approve = async ({ page }, setUp) => {
+    await page.evaluate(() => {
+      const { staged_vouchers } = window.__kirjaTest.snapshot;
+      staged_vouchers[0].validation_error = null;
+      const second = structuredClone(staged_vouchers[0]);
+      Object.assign(second.draft, { id: "draft-2", description: "Toinen <b>luonnos</b>" });
+      staged_vouchers.push(second);
+    });
+    await page.keyboard.press("F8");
+    await expect(page.locator("#view-drafts")).toContainText("Toinen <b>luonnos</b>");
+    await page.evaluate(setUp);
+    await page.locator("#btn-commit-all-drafts").click();
+    return page.locator("#toast");
+  };
+
+  test("tells what was booked, what was refused and why", async ({ app }) => {
+    const toast = await approve(app, () => {
+      window.__kirjaTest.refuseDrafts = { "draft-2": "Tosite on jo peruttu." };
+    });
+    await expect(toast).toContainText("kirjattiin 1 luonnosta");
+    await expect(toast).toContainText("Kirjaamatta jäi 1: 20.02.2026 Toinen <b>luonnos</b>: Tosite on jo peruttu.");
+    // The booked draft is gone from the list, the refused one is not.
+    const view = app.page.locator("#view-drafts");
+    await expect(view).not.toContainText("puhelinlasku");
+    await expect(view).toContainText("Toinen <b>luonnos</b>");
+  });
+
+  test("tells what was booked when the view can't be refreshed", async ({ app }) => {
+    const toast = await approve(app, () => {
+      window.__kirjaTest.failRefresh = "levyvirhe";
+    });
+    await expect(toast).toContainText(/kirjattiin 2 luonnosta.*ei voitu päivittää: levyvirhe/);
+  });
+});
+
 test.describe("correcting voucher", () => {
   const open = async ({ page, snapshot }) => {
     const v = snapshot.vouchers[0];
@@ -950,9 +986,11 @@ test.describe("correcting voucher", () => {
         const t = window.__kirjaTest;
         const path = "/muu/toinen.kirja";
         t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        t.snapshot.organization.name = "Toinen Oy";
         await switchLedger(path);
       });
       await expect(dialog).toBeHidden();
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
       await open(app);
       await expect(page.locator("#reverse-submit")).toBeEnabled();
       await expect(page.locator("#reverse-cancel")).toBeEnabled();
@@ -964,8 +1002,32 @@ test.describe("correcting voucher", () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("alert")).toBeHidden();
       await expect(page.locator("#reverse-submit")).toBeEnabled();
+      // Still the second ledger on screen.
+      await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+      expect(await page.evaluate(() => snapshot.file_path)).toBe("/muu/toinen.kirja");
     });
   }
+
+  test("a close event from the previous dialog does not clear a reopened one", async ({ app }) => {
+    const { page } = app;
+    const { v, dialog } = await open(app);
+    // Closed and opened for another voucher in one go, so the close event comes when it is open again.
+    await page.evaluate(async () => {
+      const el = document.getElementById("reverse-voucher-dialog");
+      const closed = new Promise((r) => el.addEventListener("close", r, { once: true }));
+      el.close();
+      document.querySelectorAll(".btn-reverse")[0].click();
+      await closed;
+    });
+    await expect(dialog).toBeVisible();
+    const second = await dialog.locator("#reverse-voucher").textContent();
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    const [{ args }] = await app.calls("reverse_voucher");
+    const booked = app.snapshot.vouchers.find((it) => it.id === args.voucherId);
+    expect(booked.id).not.toBe(v.id);
+    expect(second).toContain(booked.description);
+  });
 
   test("is still possible after a partial correction", async ({ app }) => {
     await app.page.evaluate(() => {
