@@ -821,6 +821,84 @@ test.describe("payroll payments in a CSV statement", () => {
       ["2921", null],
     ]);
   });
+
+  const openReview = async (app) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
+    const editor = page.locator("#csv-events-tbody > .csv-editor-row");
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
+    return { page, row, editor, line: (n) => editor.locator("tr[data-lidx]").nth(n) };
+  };
+
+  test("debit and credit lines can be edited and added", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    // Opening the editor changes nothing
+    await expect(page.locator("#csv-staging-summary")).toHaveText("2 tapahtumaa valmiina");
+    await expect(row.locator(".csv-payroll-pill")).toBeVisible();
+    await expect(line(1).locator(".csv-line-acc")).toHaveValue("2922");
+
+    await line(0).locator(".csv-line-amt").fill("390,00");
+    await expect(editor.locator(".tlk-issue-text")).toContainText("erotus 10,00 €");
+    await expect(row.locator(".csv-payroll-pill")).toBeHidden();
+    await expect(row.locator(".csv-ev-target")).toBeDisabled();
+
+    // An unbalanced voucher is not sent
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Rivi 1: Epätasapainossa");
+    expect(await app.calls("commit_csv_events")).toHaveLength(0);
+
+    // A new line gets the missing side and amount
+    await editor.locator(".csv-line-add").click();
+    await expect(line(3).locator(".csv-line-amt")).toHaveValue("10,00");
+    await expect(line(3).locator(".csv-line-side")).toHaveValue("debit");
+    await expect(line(3).locator(".csv-line-acc")).toBeFocused();
+    await page.keyboard.type("1910");
+    await expect(editor.locator(".tlk-issue-text")).toHaveText("");
+
+    // Edited lines are kept while the editor is closed
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    await expect(row.locator(".csv-ev-lines")).toHaveText("Muokkaa (4)");
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    const [first, second] = args.req.events;
+    expect(first.matched_payroll).toBeNull();
+    expect(first.lines.map((l) => [l.account_code, l.side, l.amount])).toEqual([
+      ["2921", "debit", "390,00"],
+      ["2922", "debit", "38,20"],
+      ["1910", "credit", "438,20"],
+      ["1910", "debit", "10,00"],
+    ]);
+    expect([second.matched_payroll, second.lines]).toEqual([match, null]);
+  });
+
+  test("line edits can be undone, which restores the match", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await line(1).locator(".csv-line-del").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await editor.locator(".csv-lines-reset").click();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(3);
+    await expect(row.locator(".csv-payroll-pill")).toBeVisible();
+    await expect(row.locator(".csv-ev-target")).toHaveValue("2921 + 2922");
+    await expect(row.locator(".csv-ev-target")).toBeEnabled();
+  });
+
+  test("open lines follow the row's own fields until they are edited", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-amount").fill("400,00");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(1).locator(".csv-line-amt")).toHaveValue("400,00");
+    await row.locator(".csv-ev-amount").fill("abc");
+    await row.locator(".csv-ev-amount").blur();
+    await expect(editor).toHaveCount(0);
+  });
 });
 
 test.describe("update notice", () => {

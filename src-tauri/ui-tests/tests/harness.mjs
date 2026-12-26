@@ -136,6 +136,19 @@ function installFakeTauri({ snapshot, opts }) {
     open_download_page: () => null,
     inspect_csv_statement: () => clone(opts.csvInspection),
     preview_csv_statement: () => clone(opts.csvPreview),
+    // Without VAT: the payroll split, or one debit and one credit line.
+    get_csv_event_lines: ({ event }) => {
+      const amount = event.gross_amount.replace(",", ".");
+      if (!/^\d+(\.\d+)?$/.test(amount)) throw `Rivi ${event.row_number}: virheellinen summa`;
+      const line = (account_code, side, lineAmount) => ({
+        account_code, side, amount: lineAmount, description: null,
+        vat_code: null, vat_rate: null, vat_amount: null,
+      });
+      const debits = event.matched_payroll
+        ? event.matched_payroll.lines.map((l) => line(l.account_code, "debit", l.amount))
+        : [line(event.target_account, "debit", amount)];
+      return [...debits, line(event.source_account, "credit", amount)];
+    },
     commit_csv_events: ({ req }) => ({
       vouchers_committed: req.events.length,
       invoices_reconciled: 0,

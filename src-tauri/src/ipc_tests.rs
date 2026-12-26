@@ -1046,6 +1046,70 @@ fn csv_payments_settle_a_typed_payroll_voucher_once() {
 }
 
 #[test]
+fn csv_event_lines_can_be_edited_before_booking() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("palkat.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let events = preview_payroll_csv(&h, dir.path())["events"].clone();
+    let lines_of = |event: &Value| h.ok("get_csv_event_lines", json!({ "event": event }));
+    let commit = |event: &Value| json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": [event] } });
+
+    // The editor starts from the lines that would be booked, also for a payroll payment.
+    let payroll = lines_of(&events[0]);
+    assert_eq!(payroll[1]["account_code"], "2922");
+    assert_eq!(payroll[2]["amount"], "438.20");
+
+    // 9.90 is split into 7.89 + 2.01 of VAT. 2.01 is also 25.5 % of 7.89.
+    let mut event = events[2].clone();
+    event["vat_rate"] = json!("25.5");
+    event["vat_account"] = json!("1763");
+    let mut lines = lines_of(&event);
+    assert_eq!(lines[0]["amount"], "7.89");
+    assert_eq!(lines[0]["vat_amount"], "2.01");
+    let vat_code = lines[0]["vat_code"].clone();
+    assert!(vat_code.is_string());
+
+    // Move part of the purchase to another account, without VAT.
+    lines[0]["amount"] = json!("4,00");
+    lines[1]["amount"] = json!("1,02");
+    lines.as_array_mut().unwrap().push(json!({
+        "account_code": "6300", "side": "debit", "amount": "4,80", "description": "Muu", "vat_code": null
+    }));
+    event["lines"] = lines;
+    let before = voucher_count(&h);
+    assert!(h.err("commit_csv_events", commit(&event)).contains("Rivi "));
+    event["lines"][3]["amount"] = json!("x");
+    assert!(h
+        .err("commit_csv_events", commit(&event))
+        .contains("vientirivi 4"));
+    event["lines"][3]["amount"] = json!("4,88");
+    let mut with_match = event.clone();
+    with_match["matched_payroll"] = events[0]["matched_payroll"].clone();
+    h.err("commit_csv_events", commit(&with_match));
+    assert_eq!(voucher_count(&h), before);
+
+    h.ok("commit_csv_events", commit(&event));
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let booked = snap["vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["entry_date"] == "2026-01-20")
+        .unwrap();
+    assert_eq!(booked["lines"].as_array().unwrap().len(), 4);
+    assert_eq!(booked["lines"][0]["amount"], "4.00");
+    assert_eq!(booked["lines"][0]["vat_code"], vat_code);
+    // Computed again from the edited amount
+    assert_eq!(booked["lines"][0]["vat_amount"], "1.02");
+    assert_eq!(booked["lines"][3]["amount"], "4.88");
+    assert_eq!(booked["lines"][3]["description"], "Muu");
+}
+
+#[test]
 fn camt_payment_is_split_over_the_payroll_liabilities() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

@@ -3634,8 +3634,8 @@ function formatCentsFi(cents) {
   return `${neg}${euros},${rem}`;
 }
 
-function evaluateTlkReviewItem(item, state) {
-  const prevStatus = item.status;
+// Totals and problems of editable posting lines, for the Tappio and CSV reviews
+function checkPostingLines(lines, accountMap) {
   let debitCents = 0;
   let creditCents = 0;
   let positiveLines = 0;
@@ -3643,7 +3643,7 @@ function evaluateTlkReviewItem(item, state) {
   let unknownAccount = null;
   let headingAccount = null;
 
-  for (const l of item.lines) {
+  for (const l of lines) {
     const cents = parseEurToCentsExact(l.amount);
     if (cents === null || cents < 0) {
       invalidAmount = true;
@@ -3655,7 +3655,7 @@ function evaluateTlkReviewItem(item, state) {
     else creditCents += cents;
 
     const code = (l.account_code || "").trim();
-    const acc = state.accountMap.get(code);
+    const acc = accountMap.get(code);
     if (!acc) {
       if (!unknownAccount) unknownAccount = code || "(tyhjä)";
     } else if (acc.is_heading) {
@@ -3663,25 +3663,50 @@ function evaluateTlkReviewItem(item, state) {
     }
   }
 
-  item.debit_cents = debitCents;
-  item.credit_cents = creditCents;
-
-  let issue = null;
+  let balanceIssue = null;
   if (invalidAmount) {
-    issue = "Virheellinen rahasumma vientirivillä";
+    balanceIssue = "Virheellinen rahasumma vientirivillä";
   } else if (positiveLines === 1) {
-    issue = "Vain 1 nollasta poikkeava vientirivi (vaaditaan vähintään 2)";
+    balanceIssue = "Vain 1 nollasta poikkeava vientirivi (vaaditaan vähintään 2)";
   } else if (positiveLines >= 2 && (debitCents !== creditCents || debitCents <= 0)) {
     const diff = Math.abs(debitCents - creditCents);
-    issue = `Epätasapainossa: Debet ${formatCentsFi(debitCents)} € ≠ Kredit ${formatCentsFi(creditCents)} € (erotus ${formatCentsFi(diff)} €)`;
+    balanceIssue = `Epätasapainossa: Debet ${formatCentsFi(debitCents)} € ≠ Kredit ${formatCentsFi(creditCents)} € (erotus ${formatCentsFi(diff)} €)`;
+  }
+  let accountIssue = null;
+  if (unknownAccount) {
+    accountIssue = `Tuntematon tili: ${unknownAccount}`;
+  } else if (headingAccount) {
+    accountIssue = `Otsikkotiliä ei voi kirjata: ${headingAccount}`;
+  }
+  return { debitCents, creditCents, balanceIssue, accountIssue };
+}
+
+// A new line that would balance the voucher
+function balancingLine(debitCents, creditCents) {
+  const diffCents = Math.abs(debitCents - creditCents);
+  return {
+    account_code: "",
+    side: debitCents > creditCents ? "credit" : "debit",
+    amount: formatCentsFi(diffCents),
+    description: "",
+  };
+}
+
+function evaluateTlkReviewItem(item, state) {
+  const prevStatus = item.status;
+  const check = checkPostingLines(item.lines, state.accountMap);
+  item.debit_cents = check.debitCents;
+  item.credit_cents = check.creditCents;
+
+  let issue = null;
+  if (check.balanceIssue) {
+    issue = check.balanceIssue;
   } else if (!/^\d{4}-\d{2}-\d{2}$/.test(item.entry_date)) {
     issue = "Virheellinen päivämäärä";
   } else if (item.entry_date < state.start_date || item.entry_date > state.end_date) {
     issue = `Päivämäärä ${item.entry_date} on tilikauden ${state.start_date}–${state.end_date} ulkopuolella`;
-  } else if (unknownAccount) {
-    issue = `Tuntematon tili: ${unknownAccount}`;
-  } else if (headingAccount) {
-    issue = `Otsikkotiliä ei voi kirjata: ${headingAccount}`;
+  } else {
+    issue = check.accountIssue;
   }
 
   item.status = issue ? "needs_attention" : "ready";
@@ -4061,14 +4086,7 @@ $("tlk-review-tbody").addEventListener("click", (ev) => {
     const rowId = Number(addBtn.dataset.row);
     const it = tlkReviewState.items.find((x) => x.row_id === rowId);
     if (!it) return;
-    const defaultSide = it.debit_cents > it.credit_cents ? "credit" : "debit";
-    const diffCents = Math.abs((it.debit_cents || 0) - (it.credit_cents || 0));
-    it.lines.push({
-      account_code: "",
-      side: defaultSide,
-      amount: diffCents > 0 ? formatCentsFi(diffCents) : "0,00",
-      description: "",
-    });
+    it.lines.push(balancingLine(it.debit_cents || 0, it.credit_cents || 0));
     evaluateTlkReviewItem(it, tlkReviewState);
     renderTlkReviewTable();
     return;
@@ -4284,8 +4302,13 @@ function renderCsvSampleTable(inspection) {
     .join("");
 }
 
+// Each bank transaction is one row. An open line editor is a separate row after it.
+function csvEventRows() {
+  return Array.from($("csv-events-tbody").children).filter((tr) => tr.classList.contains("csv-event-row"));
+}
+
 function updateCsvStagingSummary() {
-  const count = $("csv-events-tbody").children.length;
+  const count = csvEventRows().length;
   $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
   $("btn-csv-commit").textContent = `Kirjaa tapahtumat kirjanpitoon (${count} kpl)`;
   $("btn-csv-commit").disabled = count === 0;
@@ -4328,8 +4351,195 @@ async function inspectCsvStatement() {
   }
 }
 
+function csvEventPayload(tr) {
+  const custom = Boolean(tr.customLines);
+  return {
+    row_number: parseInt(tr.dataset.rowNumber, 10),
+    transaction_label: tr.dataset.txLabel || "",
+    direction: tr.dataset.direction,
+    entry_date: requireDateInputIso(
+      tr.querySelector(".csv-ev-date"),
+      `rivin ${tr.dataset.rowNumber} päivämäärä`
+    ),
+    gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
+    vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
+    vat_code: null,
+    source_account: tr.querySelector(".csv-ev-source").value.trim(),
+    target_account:
+      tr.matchedPayroll && !custom
+        ? tr.matchedPayroll.lines[0].account_code
+        : tr.querySelector(".csv-ev-target").value.trim(),
+    vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
+    description: tr.querySelector(".csv-ev-desc").value.trim(),
+    reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
+    matched_invoice_id: tr.dataset.matchedInvoiceId || null,
+    // Edited lines are booked as they are, without the match
+    matched_payroll: custom ? null : tr.matchedPayroll || null,
+    lines: custom ? tr.lines : null,
+  };
+}
+
+// The fields a voucher's lines are made from until the lines themselves are edited
+const CSV_QUICK_FIELDS = [".csv-ev-amount", ".csv-ev-vat", ".csv-ev-source", ".csv-ev-target", ".csv-ev-vat-acct"];
+
+function checkCsvLines(tr) {
+  const accountMap = new Map((snapshot ? snapshot.accounts : []).map((a) => [a.code, a]));
+  const check = checkPostingLines(tr.lines, accountMap);
+  let issue = check.balanceIssue || check.accountIssue;
+  if (tr.lines.length < 2) {
+    issue = "Tositteella on oltava vähintään 2 vientiriviä";
+  } else if (tr.lines.some((l) => !(parseEurToCentsExact(l.amount) > 0))) {
+    issue = "Virheellinen rahasumma vientirivillä";
+  }
+  return { ...check, issue };
+}
+
+function updateCsvLinesState(tr) {
+  const custom = Boolean(tr.customLines);
+  tr.querySelector(".csv-ev-lines").textContent = tr.editorRow
+    ? "Piilota"
+    : custom
+      ? `Muokkaa (${tr.lines.length})`
+      : "Muokkaa";
+  const pill = tr.querySelector(".csv-payroll-pill");
+  if (pill) pill.classList.toggle("hidden", custom);
+  if (custom) {
+    const codes = (side) =>
+      [...new Set(tr.lines.filter((l) => l.side === side && l.account_code).map((l) => l.account_code))].join(" + ");
+    tr.querySelector(".csv-ev-source").value = codes("credit");
+    tr.querySelector(".csv-ev-target").value = codes("debit");
+    tr.querySelector(".csv-ev-vat").value = "";
+    tr.querySelector(".csv-ev-vat-acct").value = "";
+  }
+  if (!tr.editorRow) return;
+  const check = checkCsvLines(tr);
+  const totals = tr.editorRow.querySelector(".csv-lines-totals");
+  totals.textContent = `Debet: ${formatCentsFi(check.debitCents)} € · Kredit: ${formatCentsFi(check.creditCents)} €`;
+  totals.classList.toggle("attention", Boolean(check.issue));
+  tr.editorRow.querySelector(".tlk-issue-text").textContent = check.issue || "";
+  tr.editorRow.querySelector(".csv-lines-reset").classList.toggle("hidden", !custom);
+}
+
+function markCsvLinesCustom(tr) {
+  if (tr.customLines) return;
+  tr.customLines = true;
+  tr.quickValues = CSV_QUICK_FIELDS.map((sel) => tr.querySelector(sel).value);
+  for (const sel of CSV_QUICK_FIELDS) tr.querySelector(sel).disabled = true;
+}
+
+function closeCsvLineEditor(tr) {
+  if (tr.editorRow) tr.editorRow.remove();
+  tr.editorRow = null;
+  updateCsvLinesState(tr);
+}
+
+function renderCsvLineEditor(tr) {
+  if (!tr.editorRow) {
+    const row = document.createElement("tr");
+    row.className = "tlk-editor-row csv-editor-row";
+    row.addEventListener("input", (ev) => {
+      const lineRow = ev.target.closest("tr[data-lidx]");
+      if (!lineRow) return;
+      markCsvLinesCustom(tr);
+      const line = tr.lines[Number(lineRow.dataset.lidx)];
+      line.account_code = lineRow.querySelector(".csv-line-acc").value.trim();
+      line.side = lineRow.querySelector(".csv-line-side").value;
+      line.amount = lineRow.querySelector(".csv-line-amt").value.trim();
+      line.vat_code = lineRow.querySelector(".csv-line-vat").value || null;
+      line.description = lineRow.querySelector(".csv-line-desc").value;
+      updateCsvLinesState(tr);
+    });
+    row.addEventListener("click", (ev) => {
+      if (ev.target.closest(".csv-line-add")) {
+        markCsvLinesCustom(tr);
+        const { debitCents, creditCents } = checkCsvLines(tr);
+        tr.lines.push({ ...balancingLine(debitCents, creditCents), vat_code: null, vat_amount: null });
+        renderCsvLineEditor(tr);
+        row.querySelector("tr[data-lidx]:last-child .csv-line-acc").focus();
+      } else if (ev.target.closest(".csv-line-del")) {
+        markCsvLinesCustom(tr);
+        tr.lines.splice(Number(ev.target.closest("tr[data-lidx]").dataset.lidx), 1);
+        renderCsvLineEditor(tr);
+      } else if (ev.target.closest(".csv-lines-reset")) {
+        tr.customLines = false;
+        CSV_QUICK_FIELDS.forEach((sel, i) => {
+          const input = tr.querySelector(sel);
+          input.value = tr.quickValues[i];
+          input.disabled = false;
+        });
+        openCsvLineEditor(tr);
+      }
+    });
+    tr.after(row);
+    tr.editorRow = row;
+  }
+  const rowsHtml = tr.lines
+    .map(
+      (l, idx) => `<tr data-lidx="${idx}">
+        <td style="width: 120px;"><input type="text" list="account-datalist" class="csv-line-acc" value="${escapeHtml(l.account_code)}" placeholder="Tili" aria-label="Tili" /></td>
+        <td style="width: 105px;">
+          <select class="csv-line-side" aria-label="Puoli">
+            <option value="debit" ${l.side === "debit" ? "selected" : ""}>Debet</option>
+            <option value="credit" ${l.side === "credit" ? "selected" : ""}>Kredit</option>
+          </select>
+        </td>
+        <td style="width: 120px;"><input type="text" class="csv-line-amt num" value="${escapeHtml(String(l.amount).replace(".", ","))}" placeholder="0,00" aria-label="Summa €" /></td>
+        <td style="width: 170px;"><select class="csv-line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
+        <td><input type="text" class="csv-line-desc" value="${escapeHtml(l.description || "")}" placeholder="Riviselite (valinnainen)" aria-label="Riviselite" /></td>
+        <td style="width: 34px;"><button type="button" class="btn-icon csv-line-del" title="Poista vientirivi">&times;</button></td>
+      </tr>`
+    )
+    .join("");
+  tr.editorRow.innerHTML = `<td colspan="11">
+      <div class="tlk-line-editor-head">
+        <div class="btn-group">
+          <button type="button" class="btn btn-secondary btn-sm csv-line-add">+ Lisää rivi</button>
+          <button type="button" class="btn btn-ghost btn-sm csv-lines-reset" title="Hylkää rivien muutokset">Palauta</button>
+        </div>
+        <span class="csv-lines-totals"></span>
+      </div>
+      <table class="tlk-line-editor-table">
+        <thead><tr><th>Tili</th><th>Puoli</th><th class="num">Summa €</th><th>ALV-koodi</th><th>Riviselite</th><th></th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <span class="tlk-issue-text" role="status"></span>
+    </td>`;
+  tr.lines.forEach((l, idx) => {
+    tr.editorRow.querySelector(`tr[data-lidx="${idx}"] .csv-line-vat`).value = l.vat_code || "";
+  });
+  updateCsvLinesState(tr);
+}
+
+// Show the lines this row would be booked with. Rust splits the VAT and the payroll payment.
+async function openCsvLineEditor(tr) {
+  if (tr.customLines) return renderCsvLineEditor(tr);
+  // Lines made from the old field values must not be edited while the new ones load
+  if (tr.editorRow) tr.editorRow.inert = true;
+  const request = (tr.linesRequest || 0) + 1;
+  tr.linesRequest = request;
+  try {
+    const lines = await invoke("get_csv_event_lines", { event: csvEventPayload(tr) });
+    if (tr.linesRequest !== request || !tr.isConnected) return;
+    tr.lines = lines.map((l) => ({
+      account_code: l.account_code,
+      side: l.side,
+      amount: String(l.amount).replace(".", ","),
+      description: l.description || "",
+      vat_code: l.vat_code || null,
+      vat_amount: l.vat_amount || null,
+    }));
+    if (tr.editorRow) tr.editorRow.inert = false;
+    renderCsvLineEditor(tr);
+  } catch (err) {
+    if (tr.linesRequest !== request || !tr.isConnected) return;
+    closeCsvLineEditor(tr);
+    showToast(err.message || String(err), true);
+  }
+}
+
 function appendCsvEventRow(ev) {
   const tr = document.createElement("tr");
+  tr.className = "csv-event-row";
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
@@ -4373,6 +4583,7 @@ function appendCsvEventRow(ev) {
     <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
     <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
     <td><input type="text" class="csv-ev-ref" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
+    <td><button type="button" class="btn btn-ghost btn-sm csv-ev-lines" title="Muokkaa debet- ja kredit-rivejä">Muokkaa</button></td>
     <td><button type="button" class="btn-icon csv-ev-remove" title="Poista rivi tuonnista">&times;</button></td>
   `;
 
@@ -4406,7 +4617,23 @@ function appendCsvEventRow(ev) {
     }
   }
 
+  tr.querySelector(".csv-ev-lines").addEventListener("click", () => {
+    if (tr.editorRow) {
+      tr.linesRequest = (tr.linesRequest || 0) + 1;
+      closeCsvLineEditor(tr);
+    } else {
+      openCsvLineEditor(tr);
+    }
+  });
+  // Registered last, so that the VAT account and a dropped match are already updated
+  for (const sel of CSV_QUICK_FIELDS) {
+    tr.querySelector(sel).addEventListener("change", () => {
+      if (tr.editorRow) openCsvLineEditor(tr);
+    });
+  }
+
   tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
+    if (tr.editorRow) tr.editorRow.remove();
     tr.remove();
     updateCsvStagingSummary();
   });
@@ -4535,32 +4762,19 @@ $("btn-csv-commit").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
 
-  const rows = Array.from($("csv-events-tbody").children);
+  const rows = csvEventRows();
   if (!rows.length) return showToast("Ei kirjattavia tapahtumia.", true);
+  for (const tr of rows) {
+    const issue = tr.customLines ? checkCsvLines(tr).issue : null;
+    if (!issue) continue;
+    if (!tr.editorRow) renderCsvLineEditor(tr);
+    tr.editorRow.scrollIntoView({ block: "center" });
+    return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
+  }
 
   let events;
   try {
-    events = rows.map((tr) => ({
-      row_number: parseInt(tr.dataset.rowNumber, 10),
-      transaction_label: tr.dataset.txLabel || "",
-      direction: tr.dataset.direction,
-      entry_date: requireDateInputIso(
-        tr.querySelector(".csv-ev-date"),
-        `rivin ${tr.dataset.rowNumber} päivämäärä`
-      ),
-      gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
-      vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
-      vat_code: null,
-      source_account: tr.querySelector(".csv-ev-source").value.trim(),
-      target_account: tr.matchedPayroll
-        ? tr.matchedPayroll.lines[0].account_code
-        : tr.querySelector(".csv-ev-target").value.trim(),
-      vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
-      description: tr.querySelector(".csv-ev-desc").value.trim(),
-      reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
-      matched_invoice_id: tr.dataset.matchedInvoiceId || null,
-      matched_payroll: tr.matchedPayroll || null,
-    }));
+    events = rows.map(csvEventPayload);
   } catch (err) {
     return showToast(err.message || String(err), true);
   }

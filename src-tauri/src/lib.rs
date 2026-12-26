@@ -483,6 +483,21 @@ pub struct CsvCommitEventInput {
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// Lines edited by the user. They replace the accounts and VAT rate above.
+    #[serde(default)]
+    pub lines: Option<Vec<CsvLineInput>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CsvLineInput {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+    pub description: Option<String>,
+    pub vat_code: Option<String>,
+    /// From `get_csv_event_lines`, sent back unchanged.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    pub vat_amount: Option<Decimal>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2092,6 +2107,99 @@ fn preview_csv_statement(
     })
 }
 
+fn csv_event_draft(
+    ev: &CsvCommitEventInput,
+    fiscal_year_id: &str,
+    series_code: &str,
+    vat_codes: &[VatCode],
+) -> Result<VoucherDraft, String> {
+    let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
+        format!(
+            "Rivi {}: virheellinen summa '{}'",
+            ev.row_number, ev.gross_amount
+        )
+    })?;
+    let vat_rate = if ev.vat_rate.trim().is_empty() {
+        rust_decimal::Decimal::ZERO
+    } else {
+        parse_eur(&ev.vat_rate).map_err(|_| {
+            format!(
+                "Rivi {}: virheellinen ALV-% '{}'",
+                ev.row_number, ev.vat_rate
+            )
+        })?
+    };
+    let staging = CsvStagingEvent {
+        row_number: ev.row_number,
+        transaction_label: ev.transaction_label.clone(),
+        direction: ev.direction,
+        entry_date: ev.entry_date,
+        gross_amount,
+        vat_rate,
+        vat_code: ev.vat_code.clone(),
+        source_account: ev.source_account.clone(),
+        target_account: ev.target_account.clone(),
+        vat_account: ev.vat_account.clone(),
+        description: ev.description.clone(),
+        reference: ev.reference.clone(),
+        matched_invoice_id: ev.matched_invoice_id.clone(),
+        matched_invoice_number: None,
+        matched_invoice_buyer: None,
+        matched_invoice_confidence: None,
+        matched_payroll: ev.matched_payroll.clone(),
+        match_note: None,
+    };
+    let Some(ref inputs) = ev.lines else {
+        return staging
+            .to_voucher_draft(fiscal_year_id, series_code, vat_codes)
+            .map_err(|e| e.to_string());
+    };
+    let non_empty = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let lines = inputs
+        .iter()
+        .enumerate()
+        .map(|(idx, l)| {
+            let amount = parse_eur(&l.amount).map_err(|_| {
+                format!(
+                    "Rivi {}, vientirivi {}: virheellinen summa '{}'",
+                    ev.row_number,
+                    idx + 1,
+                    l.amount
+                )
+            })?;
+            Ok(VoucherLineDraft {
+                account_code: l.account_code.trim().to_string(),
+                side: l.side,
+                amount,
+                description: non_empty(&l.description),
+                vat_code: non_empty(&l.vat_code),
+                vat_rate: None,
+                vat_amount: l.vat_amount,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    staging
+        .to_voucher_draft_with_lines(fiscal_year_id, series_code, lines, vat_codes)
+        .map_err(|e| e.to_string())
+}
+
+/// The lines a CSV event would be booked with, as the starting point for editing them.
+#[tauri::command]
+fn get_csv_event_lines(
+    state: State<'_, AppState>,
+    event: CsvCommitEventInput,
+) -> Result<Vec<VoucherLineDraft>, String> {
+    let (_path, store) = open_active(&state)?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    // The fiscal year and series do not affect the lines
+    Ok(csv_event_draft(&event, "", "", &vat_codes)?.lines)
+}
+
 #[tauri::command]
 fn commit_csv_events(
     state: State<'_, AppState>,
@@ -2105,45 +2213,7 @@ fn commit_csv_events(
 
     let mut drafts = Vec::with_capacity(req.events.len());
     for ev in &req.events {
-        let gross_amount = parse_csv_amount(&ev.gross_amount).map_err(|_| {
-            format!(
-                "Rivi {}: virheellinen summa '{}'",
-                ev.row_number, ev.gross_amount
-            )
-        })?;
-        let vat_rate = if ev.vat_rate.trim().is_empty() {
-            rust_decimal::Decimal::ZERO
-        } else {
-            parse_eur(&ev.vat_rate).map_err(|_| {
-                format!(
-                    "Rivi {}: virheellinen ALV-% '{}'",
-                    ev.row_number, ev.vat_rate
-                )
-            })?
-        };
-        let staging = CsvStagingEvent {
-            row_number: ev.row_number,
-            transaction_label: ev.transaction_label.clone(),
-            direction: ev.direction,
-            entry_date: ev.entry_date,
-            gross_amount,
-            vat_rate,
-            vat_code: ev.vat_code.clone(),
-            source_account: ev.source_account.clone(),
-            target_account: ev.target_account.clone(),
-            vat_account: ev.vat_account.clone(),
-            description: ev.description.clone(),
-            reference: ev.reference.clone(),
-            matched_invoice_id: ev.matched_invoice_id.clone(),
-            matched_invoice_number: None,
-            matched_invoice_buyer: None,
-            matched_invoice_confidence: None,
-            matched_payroll: ev.matched_payroll.clone(),
-            match_note: None,
-        };
-        let draft = staging
-            .to_voucher_draft(&req.fiscal_year_id, &req.series_code, &vat_codes)
-            .map_err(|e| e.to_string())?;
+        let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
         drafts.push((
             ev.row_number,
             StatementVoucher {
@@ -3262,6 +3332,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         import_camt_file,
         inspect_csv_statement,
         preview_csv_statement,
+        get_csv_event_lines,
         commit_csv_events,
         check_integrity,
         lock_fiscal_year,

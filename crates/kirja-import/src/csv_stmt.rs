@@ -4,9 +4,10 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    canonical_reference_keys, format_fi_eur, match_reference_to_open_invoice, normalize_eur,
-    split_gross_to_net_and_vat, Invoice, MatchConfidence, PayrollPayables, PayrollPaymentMatch,
-    PayrollPaymentOutcome, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
+    normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, PayrollPayables,
+    PayrollPaymentMatch, PayrollPaymentOutcome, VatCode, VatDirection, VoucherDraft,
+    VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -501,14 +502,6 @@ impl CsvStagingEvent {
             )));
         }
 
-        let desc = self.description.trim();
-        if desc.is_empty() {
-            return Err(ImportError::Csv(format!(
-                "row {}: description (Selite) cannot be empty",
-                self.row_number
-            )));
-        }
-
         let lines = if let Some(ref m) = self.matched_payroll {
             if self.direction != CamtDirection::Dbit || !self.vat_rate.is_zero() {
                 return Err(ImportError::Csv(format!(
@@ -585,6 +578,65 @@ impl CsvStagingEvent {
             }
         };
 
+        self.voucher_with_lines(fiscal_year_id, series_code, lines)
+    }
+
+    /// Build the voucher from lines the user has edited instead of the event's accounts and VAT
+    /// rate. The VAT rate and amount of a line follow from its VAT code.
+    pub fn to_voucher_draft_with_lines(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        mut lines: Vec<VoucherLineDraft>,
+        vat_codes: &[VatCode],
+    ) -> Result<VoucherDraft, ImportError> {
+        if self.matched_payroll.is_some() {
+            return Err(ImportError::Csv(format!(
+                "row {}: edited lines cannot be combined with a payroll match",
+                self.row_number
+            )));
+        }
+        for line in &mut lines {
+            let kept_vat = line.vat_amount.take();
+            line.vat_rate = None;
+            let Some(ref code) = line.vat_code else {
+                continue;
+            };
+            let vc = vat_codes.iter().find(|v| v.code == *code).ok_or_else(|| {
+                ImportError::Csv(format!(
+                    "row {}: unknown VAT code '{code}'",
+                    self.row_number
+                ))
+            })?;
+            let computed = compute_vat_from_net(line.amount, vc.rate);
+            // VAT split from the gross amount can differ by a cent from VAT computed from the
+            // net amount. Keep it, so that it still equals the VAT account's line.
+            let vat = kept_vat
+                .map(|v| v.abs())
+                .filter(|v| {
+                    v.checked_sub(computed)
+                        .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
+                })
+                .unwrap_or(computed);
+            line.vat_rate = Some(vc.rate);
+            line.vat_amount = Some(vc.direction.signed_amount(line.side, vat));
+        }
+        self.voucher_with_lines(fiscal_year_id, series_code, lines)
+    }
+
+    fn voucher_with_lines(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        lines: Vec<VoucherLineDraft>,
+    ) -> Result<VoucherDraft, ImportError> {
+        let desc = self.description.trim();
+        if desc.is_empty() {
+            return Err(ImportError::Csv(format!(
+                "row {}: description (Selite) cannot be empty",
+                self.row_number
+            )));
+        }
         Ok(VoucherDraft {
             fiscal_year_id: fiscal_year_id.to_string(),
             series_code: series_code.to_string(),
