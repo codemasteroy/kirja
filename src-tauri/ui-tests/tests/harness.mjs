@@ -206,7 +206,29 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(opts.captureImport);
     },
     // "pending" leaves the question open.
-    ask_confirm: () => (state.confirm === "pending" ? new Promise(() => {}) : state.confirm),
+    ask_confirm: async () => {
+      if (state.beforeConfirm) await state.beforeConfirm();
+      return state.confirm === "pending" ? new Promise(() => {}) : state.confirm;
+    },
+    lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. ALV-kautta ei lukittu, yritä uudelleen.";
+      }
+      const lock = {
+        id: "vat-test", fiscal_year_id: fiscalYearId, start_date: startDate, end_date: endDate,
+        status: "locked", locked_at: "2026-03-01T09:00:00Z", net_vat_payable: "0.00",
+      };
+      state.snapshot.vat_periods.push(lock);
+      return clone(lock);
+    },
+    lock_fiscal_year: ({ ledgerPath, fiscalYearId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Tilikautta ei lukittu, yritä uudelleen.";
+      }
+      const fy = state.snapshot.fiscal_years.find((f) => f.id === fiscalYearId);
+      fy.status = "locked";
+      return clone(fy);
+    },
     check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
     save_staged_voucher: ({ draftId, input }) => ({
       ...clone(input),

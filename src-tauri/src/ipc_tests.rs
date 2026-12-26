@@ -570,12 +570,23 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     let suggest = || h.ok("suggest_reversal_date", json!({ "voucherId": v["id"] }));
     assert_eq!(suggest(), json!({ "date": "2026-01-31", "reason": null }));
 
-    h.ok(
-        "lock_vat_period",
-        json!({ "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
-    );
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" });
+    let fy_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy });
+    // Another ledger was opened after the user confirmed: nothing is locked.
+    let other = json!("/muu/kopio.kirja");
+    for (command, args) in [
+        ("lock_vat_period", vat_lock(&other)),
+        ("lock_fiscal_year", fy_lock(&other)),
+    ] {
+        let err = h.err(command, args);
+        assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+    }
+    assert_eq!(suggest()["date"], "2026-01-31");
+
+    h.ok("lock_vat_period", vat_lock(&ledger));
     assert_eq!(suggest()["date"], "2026-02-01");
-    h.ok("lock_fiscal_year", json!({ "fiscalYearId": fy }));
+    h.ok("lock_fiscal_year", fy_lock(&ledger));
     assert_eq!(suggest()["date"], Value::Null);
 
     h.ok(
@@ -587,7 +598,6 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
         } }),
     );
     assert_eq!(suggest()["date"], "2027-01-01");
-    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     let reverse = |date: &str| json!({ "ledgerPath": ledger, "voucherId": v["id"], "reversalDate": date, "customDescription": null });
     let err = h.err("reverse_voucher", reverse("2026-01-31"));
     assert!(err.contains("on lukitulla tilikaudella"), "{err}");
@@ -635,16 +645,20 @@ fn unbalanced_and_out_of_period_vouchers_are_rejected_over_ipc() {
         "commit_voucher",
         json!({ "draft": draft(&fy, "2026-01-10", "Tammikuu", "10.00"), "receiptPaths": [] }),
     );
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     h.ok(
         "lock_vat_period",
-        json!({ "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
+        json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
     );
     h.err(
         "commit_voucher",
         json!({ "draft": draft(&fy, "2026-01-20", "Lukittu", "10.00"), "receiptPaths": [] }),
     );
 
-    h.ok("lock_fiscal_year", json!({ "fiscalYearId": fy }));
+    h.ok(
+        "lock_fiscal_year",
+        json!({ "ledgerPath": ledger, "fiscalYearId": fy }),
+    );
     h.err(
         "commit_voucher",
         json!({ "draft": draft(&fy, "2026-06-01", "Suljettu", "10.00"), "receiptPaths": [] }),

@@ -1129,6 +1129,107 @@ test.describe("correcting voucher", () => {
   });
 });
 
+test.describe("locking a period", () => {
+  const fillVat = async ({ page, snapshot }, start = "1.1.2026", end = "31.1.2026") => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F7");
+    await page.locator("#lock-vat-start").fill(start);
+    await page.locator("#lock-vat-end").fill(end);
+  };
+  const holdConfirm = (page) =>
+    page.evaluate(() => {
+      window.__kirjaTest.beforeConfirm = () => new Promise((r) => (window.__answer = r));
+    });
+
+  test("a VAT period is locked only after confirming its dates", async ({ app }) => {
+    const { page, snapshot } = app;
+    await fillVat(app);
+    await holdConfirm(page);
+    const button = page.locator("#btn-lock-vat");
+    await button.click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args: question }] = await app.calls("ask_confirm");
+    expect(question.message).toContain("01.01.2026–31.01.2026 pysyvästi");
+    expect(question.message).toContain("ei voi perua");
+    expect(question.message).toContain("ei voi päivätä yhtään tositetta");
+    expect(question.message).not.toContain("luonnoksia");
+    expect(await app.calls("lock_vat_period")).toHaveLength(0);
+
+    // The question is not repeated, and the confirmed dates are locked, not the new ones.
+    await button.click();
+    await page.locator("#lock-vat-end").fill("31.12.2026");
+    await page.evaluate(() => window.__answer());
+    await expect(page.locator("#toast")).toContainText("01.01.2026–31.01.2026 lukittu pysyvästi");
+    expect(await app.calls("ask_confirm")).toHaveLength(1);
+    const locks = await app.calls("lock_vat_period");
+    expect(locks.map((c) => c.args)).toEqual([{
+      ledgerPath: snapshot.file_path,
+      fiscalYearId: snapshot.active_fiscal_year_id,
+      startDate: "2026-01-01",
+      endDate: "2026-01-31",
+    }]);
+  });
+
+  test("the question warns about drafts dated in the VAT period", async ({ app }) => {
+    // The draft in the fixture is dated on the last day.
+    await fillVat(app, "1.2.2026", "20.2.2026");
+    await app.page.locator("#btn-lock-vat").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("hyväksymättömiä luonnoksia: 1 kpl");
+  });
+
+  test("an invalid date is refused without a question", async ({ app }) => {
+    await fillVat(app, "1.1.2026", "31.2.2026");
+    await app.page.locator("#btn-lock-vat").click();
+    await expect(app.page.locator("#toast")).toContainText("ALV-kauden loppupäivä");
+    expect(await app.calls("ask_confirm")).toHaveLength(0);
+  });
+
+  test("a lock is reported when the view can't be refreshed", async ({ app }) => {
+    await fillVat(app);
+    await app.page.evaluate(() => (window.__kirjaTest.failRefresh = "levyvirhe"));
+    await app.page.locator("#btn-lock-vat").click();
+    await expect(app.page.locator("#toast")).toContainText(/lukittu pysyvästi.*ei voitu päivittää: levyvirhe/);
+  });
+
+  for (const [button, command] of [
+    ["#btn-lock-vat", "lock_vat_period"],
+    ["#btn-lock-fy", "lock_fiscal_year"],
+  ]) {
+    test(`${command} is not called when cancelled`, async ({ app }) => {
+      const { page } = app;
+      await fillVat(app);
+      await page.evaluate(() => (window.__kirjaTest.confirm = false));
+      await page.locator(button).click();
+      // Asking again works, so the first question has been handled.
+      await expect.poll(async () => {
+        await page.locator(button).click();
+        return (await app.calls("ask_confirm")).length;
+      }).toBeGreaterThan(1);
+      expect(await app.calls(command)).toHaveLength(0);
+    });
+
+    test(`${command} does not lock a ledger opened during the question`, async ({ app }) => {
+      const { page, snapshot } = app;
+      await fillVat(app);
+      await holdConfirm(page);
+      await page.locator(button).click();
+      await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/kopio.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        await switchLedger(path);
+        window.__answer();
+      });
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      const [{ args }] = await app.calls(command);
+      expect(args.ledgerPath).toBe(snapshot.file_path);
+    });
+  }
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",

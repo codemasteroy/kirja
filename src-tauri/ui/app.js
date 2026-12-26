@@ -5053,38 +5053,72 @@ $("btn-run-check").addEventListener("click", async () => {
   }
 });
 
+let lockInProgress = false;
+
+// Asks first, because a lock can't be undone. `lock` must use values read before the question, so
+// that changes made while it is open don't matter.
+async function confirmAndLock({ title, message, lock, done }) {
+  if (lockInProgress) return;
+  lockInProgress = true;
+  // Another ledger can be opened from the OS meanwhile.
+  const ledgerPath = snapshot.file_path;
+  const sameLedger = () => snapshot.file_path === ledgerPath;
+  try {
+    const ok = await invoke("ask_confirm", { title, message, confirmLabel: "Lukitse pysyvästi" });
+    if (!ok) return;
+    await lock(ledgerPath);
+    const locked = `${done} lukittu pysyvästi${sameLedger() ? "" : ` (${fileBasename(ledgerPath)})`}.`;
+    showToast(locked);
+    if (!sameLedger()) return;
+    try {
+      const fresh = await invoke("get_ledger_snapshot");
+      if (sameLedger() && fresh.file_path === ledgerPath) applySnapshot(fresh);
+    } catch (err) {
+      if (sameLedger()) showToast(`${locked} Näkymää ei voitu päivittää: ${err}`, true);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  } finally {
+    lockInProgress = false;
+  }
+}
+
 $("btn-lock-vat").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  let startDate;
+  let endDate;
   try {
-    const lock = await invoke("lock_vat_period", {
-      fiscalYearId: fy.id,
-      startDate: requireDateInputIso($("lock-vat-start"), "ALV-kauden alkupäivä"),
-      endDate: requireDateInputIso($("lock-vat-end"), "ALV-kauden loppupäivä"),
-    });
-    showToast(`ALV-kausi ${formatDateFi(lock.start_date)}–${formatDateFi(lock.end_date)} lukittu pysyvästi.`);
-    applySnapshot(await invoke("get_ledger_snapshot"));
+    startDate = requireDateInputIso($("lock-vat-start"), "ALV-kauden alkupäivä");
+    endDate = requireDateInputIso($("lock-vat-end"), "ALV-kauden loppupäivä");
   } catch (err) {
-    showToast(String(err), true);
+    return showToast(err.message, true);
   }
+  const period = `${formatDateFi(startDate)}–${formatDateFi(endDate)}`;
+  const drafts = snapshot.staged_vouchers.filter(
+    ({ draft }) => startDate <= draft.entry_date && draft.entry_date <= endDate,
+  ).length;
+  const draftWarning = drafts
+    ? `\n\nHuom! Kaudella on hyväksymättömiä luonnoksia: ${drafts} kpl. Niitä ei voi lukituksen jälkeen kirjata tälle kaudelle.`
+    : "";
+  await confirmAndLock({
+    title: "Lukitse ALV-kausi",
+    message: `Lukitaanko ALV-kausi ${period} pysyvästi? Toimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
+    lock: (ledgerPath) =>
+      invoke("lock_vat_period", { ledgerPath, fiscalYearId: fy.id, startDate, endDate }),
+    done: `ALV-kausi ${period}`,
+  });
 });
 
 $("btn-lock-fy").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
-  try {
-    const ok = await invoke("ask_confirm", {
-      title: "Lukitse tilikausi",
-      message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
-      confirmLabel: "Lukitse pysyvästi",
-    });
-    if (!ok) return;
-    await invoke("lock_fiscal_year", { fiscalYearId: fy.id });
-    showToast(`Tilikausi '${fy.name}' lukittu pysyvästi.`);
-    applySnapshot(await invoke("get_ledger_snapshot"));
-  } catch (err) {
-    showToast(String(err), true);
-  }
+  await confirmAndLock({
+    title: "Lukitse tilikausi",
+    message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
+    lock: (ledgerPath) => invoke("lock_fiscal_year", { ledgerPath, fiscalYearId: fy.id }),
+    done: `Tilikausi '${fy.name}'`,
+  });
 });
 
 // Global keyboard shortcuts (Tappio-style rapid bookkeeping)

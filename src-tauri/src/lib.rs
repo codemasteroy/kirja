@@ -571,6 +571,21 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
     Ok((path.clone(), store))
 }
 
+/// Opens the active ledger for a permanent action the user confirmed in `ledger_path`. A copy of
+/// it, with the same ids, can be opened from the OS while the confirmation is up, and must not be
+/// changed. `not_done` tells what was left undone.
+fn open_confirmed(
+    state: &State<'_, AppState>,
+    ledger_path: &str,
+    not_done: &str,
+) -> Result<LedgerStore, String> {
+    let (path, store) = open_active(state)?;
+    if path.display().to_string() != ledger_path {
+        return Err(format!("Kirjanpito vaihtui. {not_done}, yritä uudelleen."));
+    }
+    Ok(store)
+}
+
 fn checked_add_dec(a: Decimal, b: Decimal) -> Result<Decimal, String> {
     a.checked_add(b)
         .ok_or_else(|| "Aritmeettinen ylivuoto tiliotteiden laskennassa.".to_string())
@@ -1499,8 +1514,7 @@ fn suggest_reversal_date(
         .map_err(|e| e.to_string())
 }
 
-/// `ledger_path` is the ledger where the user confirmed the reversal. A copy of it, with the same
-/// voucher ids, can be opened from the OS while the dialog is up, and must not be booked to.
+/// `ledger_path` is the ledger where the user confirmed the reversal.
 #[tauri::command]
 fn reverse_voucher(
     state: State<'_, AppState>,
@@ -1509,10 +1523,7 @@ fn reverse_voucher(
     reversal_date: NaiveDate,
     custom_description: Option<String>,
 ) -> Result<Voucher, String> {
-    let (path, mut store) = open_active(&state)?;
-    if path.display().to_string() != ledger_path {
-        return Err("Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.".into());
-    }
+    let mut store = open_confirmed(&state, &ledger_path, "Korjaustositetta ei kirjattu")?;
     reverse_voucher_in_store(&mut store, &voucher_id, reversal_date, custom_description)
 }
 
@@ -2324,25 +2335,29 @@ fn check_integrity(state: State<'_, AppState>) -> Result<IntegrityCheckReport, S
     store.verify_integrity().map_err(|e| e.to_string())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the lock.
 #[tauri::command]
 fn lock_fiscal_year(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
 ) -> Result<FiscalYear, String> {
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tilikautta ei lukittu")?;
     store
         .lock_fiscal_year(&fiscal_year_id)
         .map_err(|e| e.to_string())
 }
 
+/// `ledger_path` is the ledger where the user confirmed the lock.
 #[tauri::command]
 fn lock_vat_period(
     state: State<'_, AppState>,
+    ledger_path: String,
     fiscal_year_id: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
 ) -> Result<PeriodLock, String> {
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "ALV-kautta ei lukittu")?;
     let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
         .map_err(|e| e.to_string())?;
     store
