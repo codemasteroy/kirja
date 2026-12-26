@@ -896,11 +896,12 @@ test.describe("correcting voucher", () => {
     const [{ args }] = await app.calls("reverse_voucher");
     expect(args).toEqual({ voucherId: v.id, reversalDate: v.entry_date, customDescription: null });
 
+    // Told at once, because no date would help.
     await button.click();
-    await expect(dialog.getByRole("alert")).toBeHidden();
-    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
     await expect(dialog.getByRole("alert")).toContainText("on jo peruttu");
-    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+    await app.page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
   });
 
   test("is not booked when cancelled", async ({ app }) => {
@@ -929,6 +930,87 @@ test.describe("correcting voucher", () => {
     });
     await expect(dialog).toBeHidden();
     expect(await app.calls("reverse_voucher")).toHaveLength(1);
+  });
+
+  test("gets the date the user types", async ({ app }) => {
+    const { v, dialog } = await open(app);
+    const date = dialog.getByLabel("Korjaustositteen päivä");
+    const submit = dialog.getByRole("button", { name: "Kirjaa korjaustosite" });
+    await expect(date).toHaveValue(v.entry_date.split("-").reverse().join("."));
+    await expect(dialog.getByRole("status")).toBeHidden();
+
+    await date.fill("31.2.2026");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("korjaustositteen päivä");
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+
+    // A refusal keeps the dialog and the date.
+    await app.page.evaluate(() => (window.__kirjaTest.failReverse = "Päivä on lukitulla ALV-kaudella."));
+    await date.fill("5.3.2026");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toContainText("lukitulla ALV-kaudella");
+    await expect(date).toHaveValue("05.03.2026");
+    await app.page.evaluate(() => (window.__kirjaTest.failReverse = null));
+    await date.fill("6.3.2026");
+    await date.press("Enter");
+    await expect(dialog).toBeHidden();
+    expect((await app.calls("reverse_voucher")).at(-1).args.reversalDate).toBe("2026-03-06");
+  });
+
+  test("can be cancelled before the date is known", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeSuggest = () => new Promise((r) => (window.__suggest = r));
+    });
+    const { dialog } = await open(app);
+    await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await page.evaluate(() => window.__suggest());
+    await expect(page.locator("#reverse-submit")).toBeDisabled();
+  });
+
+  test.describe("when the original's date is locked", () => {
+    const reason = "Päivä 15.1.2026 on lukitulla tilikaudella Tilikausi 2026.";
+    const year = (id, name, y, status) => ({
+      id, name, start_date: `${y}-01-01`, end_date: `${y}-12-31`, status, locked_at: null,
+    });
+    const active = "fy-00000000-0000-4000-8000-000000000001";
+
+    test.describe("and a later date is open", () => {
+      test.use({
+        backend: {
+          reversalSuggestion: { date: "2027-01-01", reason },
+          snapshot: {
+            fiscal_years: [
+              year(active, "Tilikausi 2026", 2026, "locked"),
+              year("fy-2", "Tilikausi 2027", 2027, "open"),
+            ],
+          },
+        },
+      });
+
+      test("suggests it, says why and names the other fiscal year", async ({ app }) => {
+        const { dialog } = await open(app);
+        await expect(dialog.getByRole("status")).toContainText(reason);
+        await expect(dialog.getByLabel("Korjaustositteen päivä")).toHaveValue("01.01.2027");
+        await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+        await expect(app.page.locator("#toast")).toContainText("luotu tilikaudelle Tilikausi 2027");
+        const [{ args }] = await app.calls("reverse_voucher");
+        expect(args.reversalDate).toBe("2027-01-01");
+      });
+    });
+
+    test.describe("and no later date is open", () => {
+      test.use({ backend: { reversalSuggestion: { date: null, reason } } });
+
+      test("tells to start a new fiscal year", async ({ app }) => {
+        const { dialog } = await open(app);
+        await expect(dialog.getByRole("status")).toContainText(reason);
+        await expect(dialog.getByRole("status")).toContainText("Aloita ensin uusi tilikausi");
+        await expect(dialog.getByRole("button", { name: "Kirjaa korjaustosite" })).toBeDisabled();
+      });
+    });
   });
 });
 

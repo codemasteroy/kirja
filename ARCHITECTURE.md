@@ -116,6 +116,8 @@ Unvalidated `VoucherDraft` values must pass `VoucherDraft::validate(&ValidationC
 
 A voucher can be fully reversed only once, and not on a date before its own. `kirja-storage` checks this inside the write transaction for every committed voucher, by comparing the lines (account, side and amount). To cancel a mistaken reversal, reverse that reversal. Other corrections may refer to the same voucher any number of times.
 
+`LedgerStore::reverse_voucher` books the reversal in the open fiscal year that contains the chosen date, with the next number of that year. So a voucher in a locked fiscal year is reversed in a later one. `suggest_reversal_date` gives the original's date, or the first later date that is not locked.
+
 ---
 
 ## 4. Single-File Storage Engine (`kirja-storage`)

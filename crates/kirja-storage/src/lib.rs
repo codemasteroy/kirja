@@ -11,7 +11,8 @@ pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     EarlierTappioImport, FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
     OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    SettledInvoice, StatementVoucher, TappioImportOutcome, TappioYearImport,
+    ReversalDateSuggestion, SettledInvoice, StatementVoucher, TappioImportOutcome,
+    TappioYearImport,
 };
 
 #[cfg(test)]
@@ -2934,6 +2935,96 @@ mod tests {
             .reverse_voucher(&restored.id, day(9), None, None)
             .unwrap();
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn reversals_move_past_locked_periods_to_the_right_fiscal_year() {
+        let (mut store, fy_id) = test_ledger();
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let mut book = |date: &str| {
+            let mut draft = simple_draft(&fy_id, "MY", 1);
+            draft.entry_date = day(date);
+            store.commit_voucher(draft).unwrap()
+        };
+        let january = book("2026-01-31");
+        let december = book("2026-12-31");
+        let march = book("2026-03-05");
+        let suggest = |s: &LedgerStore, id: &str| s.suggest_reversal_date(id).unwrap();
+
+        let open = suggest(&store, &january.id);
+        assert_eq!((open.date, open.reason), (Some(january.entry_date), None));
+
+        // January and February are locked: the first open day is 1.3.
+        for (start, end) in [
+            ("2026-01-01", "2026-01-31"),
+            ("2026-02-01", "2026-02-28"),
+            ("2026-12-01", "2026-12-31"),
+        ] {
+            store
+                .lock_vat_period(&fy_id, day(start), day(end), None)
+                .unwrap();
+        }
+        let s = suggest(&store, &january.id);
+        assert_eq!(s.date, Some(day("2026-03-01")));
+        assert!(s
+            .reason
+            .unwrap()
+            .contains("ALV-kaudella 1.1.2026–31.1.2026"));
+        let err = store
+            .reverse_voucher(&january.id, day("2026-02-10"), None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::ReversalInLockedVatPeriod { .. }
+        ));
+        let rev = store
+            .reverse_voucher(&january.id, day("2026-03-01"), None, None)
+            .unwrap();
+        assert_eq!(rev.fiscal_year_id, fy_id);
+        assert_eq!(rev.corrects_voucher_id, Some(january.id.clone()));
+        // Already reversed: no date is suggested, and that is the error for a locked date too.
+        for err in [
+            store.suggest_reversal_date(&january.id).unwrap_err(),
+            store
+                .reverse_voucher(&january.id, day("2026-02-10"), None, None)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, StorageError::AlreadyReversed { .. }), "{err}");
+        }
+
+        // No open date after the locked December, until there is a new fiscal year.
+        let s = suggest(&store, &december.id);
+        assert!(s.date.is_none() && s.reason.is_some());
+        let next_day = day("2027-01-01");
+        let err = store
+            .reverse_voucher(&december.id, next_day, None, None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::ReversalOutsideFiscalYears(_)));
+        let next = store
+            .create_fiscal_year("Tilikausi 2027", next_day, day("2027-12-31"))
+            .unwrap();
+        assert_eq!(suggest(&store, &december.id).date, Some(next_day));
+
+        // A voucher in a locked fiscal year is reversed in the open one, with that year's numbers.
+        store.lock_fiscal_year(&fy_id).unwrap();
+        let s = suggest(&store, &march.id);
+        assert_eq!(s.date, Some(next_day));
+        assert!(s.reason.unwrap().contains("tilikaudella Tilikausi 2026"));
+        let err = store
+            .reverse_voucher(&march.id, march.entry_date, None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::ReversalInLockedFiscalYear { .. }
+        ));
+        for (n, id) in [(1, &march.id), (2, &december.id)] {
+            let rev = store.reverse_voucher(id, next_day, None, None).unwrap();
+            assert_eq!(rev.fiscal_year_id, next.id);
+            assert_eq!(rev.voucher_number, n);
+        }
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 4);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
     }
 
     #[test]

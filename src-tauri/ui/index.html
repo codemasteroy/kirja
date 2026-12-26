@@ -1450,10 +1450,15 @@
     <form method="dialog" id="reverse-voucher-form">
       <h2 id="reverse-title">Korjaa tosite</h2>
       <p><strong id="reverse-voucher"></strong></p>
-      <p class="muted">Kirjataan korjaustosite, joka peruu tositteen kokonaan. Sen päivä on sama kuin alkuperäisen. Korjaustositetta ei voi muokata eikä poistaa.</p>
+      <p class="muted">Kirjataan korjaustosite, joka peruu tositteen kokonaan. Korjaustositetta ei voi muokata eikä poistaa.</p>
+      <p id="reverse-date-note" class="hidden" role="status"></p>
+      <label>
+        Korjaustositteen päivä
+        <input type="text" id="reverse-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required aria-describedby="reverse-date-note" />
+      </label>
       <p id="reverse-error" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="form-footer">
-        <button type="button" class="btn btn-secondary" id="reverse-cancel">Peruuta</button>
+        <button type="button" class="btn btn-secondary" id="reverse-cancel" autofocus>Peruuta</button>
         <button type="submit" class="btn btn-primary" id="reverse-submit">Kirjaa korjaustosite</button>
       </div>
     </form>

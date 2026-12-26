@@ -548,6 +548,44 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
+fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let v = h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-01-31", "Tarvikkeet", "12.40"), "receiptPaths": [] }),
+    );
+    let suggest = || h.ok("suggest_reversal_date", json!({ "voucherId": v["id"] }));
+    assert_eq!(suggest(), json!({ "date": "2026-01-31", "reason": null }));
+
+    h.ok(
+        "lock_vat_period",
+        json!({ "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
+    );
+    assert_eq!(suggest()["date"], "2026-02-01");
+    h.ok("lock_fiscal_year", json!({ "fiscalYearId": fy }));
+    assert_eq!(suggest()["date"], Value::Null);
+
+    h.ok(
+        "start_new_fiscal_year",
+        json!({ "req": {
+            "name": "Tilikausi 2027", "start_date": "2027-01-01", "end_date": "2027-12-31",
+            "carry_forward_from_fy_id": null, "retained_earnings_account": null,
+            "retained_earnings_account_name": null
+        } }),
+    );
+    assert_eq!(suggest()["date"], "2027-01-01");
+    let reverse = |date: &str| json!({ "voucherId": v["id"], "reversalDate": date, "customDescription": null });
+    let err = h.err("reverse_voucher", reverse("2026-01-31"));
+    assert!(err.contains("on lukitulla tilikaudella"), "{err}");
+    let rev = h.ok("reverse_voucher", reverse("2027-01-01"));
+    assert_ne!(rev["fiscal_year_id"], fy);
+    assert_eq!(rev["voucher_number"], 1);
+    assert_eq!(rev["corrects_voucher_id"], v["id"]);
+}
+
+#[test]
 fn unbalanced_and_out_of_period_vouchers_are_rejected_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

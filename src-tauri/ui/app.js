@@ -2048,12 +2048,37 @@ function renderJournal() {
 
 let pendingReversal = null;
 
-function openReverseVoucherDialog(v, num) {
-  pendingReversal = { voucherId: v.id, reversalDate: v.entry_date };
+async function openReverseVoucherDialog(v, num) {
+  const reversal = { voucherId: v.id };
+  pendingReversal = reversal;
   $("reverse-title").textContent = `Korjaa tosite ${num}`;
   $("reverse-voucher").textContent = `${num} · ${formatDateFi(v.entry_date)} · ${v.description}`;
+  setDateInputIso($("reverse-date"), "");
+  showReversalDateNote("");
   showReversalError("");
+  // Booking is possible once there is a date for it.
+  $("reverse-date").disabled = true;
+  $("reverse-submit").disabled = true;
   $("reverse-voucher-dialog").showModal();
+  try {
+    const { date, reason } = await invoke("suggest_reversal_date", { voucherId: v.id });
+    if (pendingReversal !== reversal) return;
+    if (!date) {
+      showReversalDateNote(`${reason} Myöhempää avointa päivää ei ole. Aloita ensin uusi tilikausi yläpalkin valikosta (Uusi tilikausi…).`);
+      return;
+    }
+    if (reason) showReversalDateNote(`${reason} Ehdotettu päivä on seuraava avoin päivä.`);
+    setDateInputIso($("reverse-date"), date);
+    $("reverse-date").disabled = false;
+    $("reverse-submit").disabled = false;
+  } catch (err) {
+    if (pendingReversal === reversal) showReversalError(String(err));
+  }
+}
+
+function showReversalDateNote(message) {
+  $("reverse-date-note").textContent = message;
+  $("reverse-date-note").classList.toggle("hidden", !message);
 }
 
 // Shown in the dialog, because the toast is behind it.
@@ -2064,28 +2089,44 @@ function showReversalError(message) {
 
 function setReversalBusy(busy) {
   $("reverse-submit").disabled = busy;
+  $("reverse-date").disabled = busy;
   $("reverse-cancel").disabled = busy;
 }
 
 $("reverse-cancel").addEventListener("click", () => $("reverse-voucher-dialog").close());
 // Esc must not close the dialog while the voucher is being booked.
 $("reverse-voucher-dialog").addEventListener("cancel", (e) => {
-  if ($("reverse-submit").disabled) e.preventDefault();
+  if ($("reverse-cancel").disabled) e.preventDefault();
+});
+$("reverse-voucher-dialog").addEventListener("close", () => {
+  pendingReversal = null;
+  closeFiDatePicker();
 });
 $("reverse-voucher-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!pendingReversal || $("reverse-submit").disabled) return;
-  setReversalBusy(true);
   showReversalError("");
+  let reversalDate;
+  try {
+    reversalDate = requireDateInputIso($("reverse-date"), "korjaustositteen päivä");
+  } catch (err) {
+    showReversalError(err.message);
+    return;
+  }
+  setReversalBusy(true);
   try {
     const rev = await invoke("reverse_voucher", {
       voucherId: pendingReversal.voucherId,
-      reversalDate: pendingReversal.reversalDate,
+      reversalDate,
       customDescription: null,
     });
-    pendingReversal = null;
     $("reverse-voucher-dialog").close();
-    showToast(`Korjaustosite ${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")} luotu.`);
+    const num = `${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")}`;
+    // The journal shows one fiscal year, so say where to find a voucher booked to another one.
+    const otherYear =
+      rev.fiscal_year_id !== snapshot.active_fiscal_year_id &&
+      snapshot.fiscal_years.find((f) => f.id === rev.fiscal_year_id);
+    showToast(`Korjaustosite ${num} luotu${otherYear ? ` tilikaudelle ${otherYear.name}` : ""}.`);
   } catch (err) {
     showReversalError(String(err));
     return;

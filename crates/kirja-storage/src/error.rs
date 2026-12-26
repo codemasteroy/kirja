@@ -99,6 +99,22 @@ pub enum StorageError {
         reversal_date: NaiveDate,
     },
 
+    #[error("Päivä {} on lukitulla tilikaudella {fiscal_year}. Korjaustositetta ei voi kirjata sille.", date.format("%-d.%-m.%Y"))]
+    ReversalInLockedFiscalYear {
+        date: NaiveDate,
+        fiscal_year: String,
+    },
+
+    #[error("Päivä {} on lukitulla ALV-kaudella {}–{}. Korjaustositetta ei voi kirjata sille.", date.format("%-d.%-m.%Y"), start.format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"))]
+    ReversalInLockedVatPeriod {
+        date: NaiveDate,
+        start: NaiveDate,
+        end: NaiveDate,
+    },
+
+    #[error("Päivä {} ei ole millään tilikaudella. Korjaustositetta ei voi kirjata sille.", .0.format("%-d.%-m.%Y"))]
+    ReversalOutsideFiscalYears(NaiveDate),
+
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {
         index: usize,

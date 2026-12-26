@@ -36,7 +36,8 @@ use kirja_reports::{
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport,
-    RetainedEarningsAccount, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    RetainedEarningsAccount, ReversalDateSuggestion, StatementVoucher, StorageError,
+    TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -1485,6 +1486,17 @@ fn get_mcp_config(
         &canon_dirs,
     );
     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn suggest_reversal_date(
+    state: State<'_, AppState>,
+    voucher_id: String,
+) -> Result<ReversalDateSuggestion, String> {
+    let (_path, store) = open_active(&state)?;
+    store
+        .suggest_reversal_date(&voucher_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3354,6 +3366,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         delete_staged_receipt,
         get_staged_receipt_preview,
         get_mcp_config,
+        suggest_reversal_date,
         reverse_voucher,
         attach_receipt_file,
         list_voucher_receipts,

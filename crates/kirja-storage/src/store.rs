@@ -67,6 +67,15 @@ pub struct OpenNewFiscalYearParams {
     pub retained_earnings_account: RetainedEarningsAccount,
 }
 
+/// The date to suggest for a correcting voucher, see [`LedgerStore::suggest_reversal_date`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReversalDateSuggestion {
+    /// `None` when the ledger has no open date on or after the original's date.
+    pub date: Option<NaiveDate>,
+    /// Why the original's own date can't be used, in Finnish; `None` when it can.
+    pub reason: Option<String>,
+}
+
 /// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
 /// It matters only when there is a result to carry forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1938,7 +1947,10 @@ impl LedgerStore {
         Ok((voucher, metas))
     }
 
-    /// Create and commit an explicit reversing/correcting voucher (*korjaustosite*) referencing `voucher_id`.
+    /// Build and commit an explicit reversing *korjaustosite* for `voucher_id` on `reversal_date`.
+    ///
+    /// The correcting voucher goes to the open fiscal year that contains the date, and gets the
+    /// next number there. That need not be the original's fiscal year, which may be locked.
     /// Refused if the voucher has already been reversed or is dated after `reversal_date`.
     pub fn reverse_voucher(
         &mut self,
@@ -1950,8 +1962,73 @@ impl LedgerStore {
         let original = self.get_voucher(voucher_id)?;
         let default_series = self.default_series("KO")?;
         let series = series_code.unwrap_or(&default_series);
-        let draft = original.build_reversal_draft(reversal_date, series, custom_description);
+        let mut draft = original.build_reversal_draft(reversal_date, series, custom_description);
+        let year = open_year_for_reversal(
+            &self.years_with_vat_periods()?,
+            &original.fiscal_year_id,
+            reversal_date,
+        );
+        draft.fiscal_year_id = match year {
+            Ok(id) => id,
+            Err(locked) => {
+                // No other date helps a voucher that is already reversed, so say that instead.
+                check_correction(&self.conn, &draft)?;
+                return Err(locked);
+            }
+        };
         self.commit_voucher(draft)
+    }
+
+    /// The date to suggest for reversing `voucher_id`: its own date if that is open, otherwise the
+    /// first later date in an open fiscal year and outside its locked VAT periods.
+    ///
+    /// Fails if the voucher has already been reversed.
+    pub fn suggest_reversal_date(
+        &self,
+        voucher_id: &str,
+    ) -> Result<ReversalDateSuggestion, StorageError> {
+        let original = self.get_voucher(voucher_id)?;
+        let own_date = original.entry_date;
+        check_correction(
+            &self.conn,
+            &original.build_reversal_draft(own_date, "KO", None),
+        )?;
+        let years = self.years_with_vat_periods()?;
+        let year_id = &original.fiscal_year_id;
+        let Err(reason) = open_year_for_reversal(&years, year_id, own_date) else {
+            return Ok(ReversalDateSuggestion {
+                date: Some(own_date),
+                reason: None,
+            });
+        };
+        // A date can become open only where a fiscal year starts or a locked VAT period has ended.
+        let mut candidates: Vec<NaiveDate> = years
+            .iter()
+            .flat_map(|(fy, periods)| {
+                periods
+                    .iter()
+                    .filter_map(|p| p.end_date.succ_opt())
+                    .chain([fy.start_date])
+            })
+            .filter(|d| *d > own_date)
+            .collect();
+        candidates.sort_unstable();
+        Ok(ReversalDateSuggestion {
+            date: candidates
+                .into_iter()
+                .find(|d| open_year_for_reversal(&years, year_id, *d).is_ok()),
+            reason: Some(reason.to_string()),
+        })
+    }
+
+    fn years_with_vat_periods(&self) -> Result<Vec<(FiscalYear, Vec<PeriodLock>)>, StorageError> {
+        self.list_fiscal_years()?
+            .into_iter()
+            .map(|fy| {
+                let periods = self.list_vat_periods(&fy.id)?;
+                Ok((fy, periods))
+            })
+            .collect()
     }
 
     /// Fetch a single committed voucher with all lines.
@@ -4911,6 +4988,43 @@ fn ensure_series_allowed(requested: &str, required: &str) -> Result<(), StorageE
             required: required.to_string(),
         })
     }
+}
+
+/// The id of the open fiscal year where a reversal dated `date` can be booked, or why there is none.
+///
+/// Old ledgers may have overlapping fiscal years; then the original's own year goes first.
+fn open_year_for_reversal(
+    years: &[(FiscalYear, Vec<PeriodLock>)],
+    original_year_id: &str,
+    date: NaiveDate,
+) -> Result<String, StorageError> {
+    let mut containing: Vec<_> = years
+        .iter()
+        .filter(|(fy, _)| fy.start_date <= date && date <= fy.end_date)
+        .collect();
+    containing.sort_by_key(|(fy, _)| fy.id != original_year_id);
+    let mut refusal = None;
+    for (fy, periods) in containing {
+        let locked_vat = periods.iter().find(|p| {
+            p.status == PeriodStatus::Locked && p.start_date <= date && date <= p.end_date
+        });
+        let reason = if fy.status != PeriodStatus::Open {
+            StorageError::ReversalInLockedFiscalYear {
+                date,
+                fiscal_year: fy.name.clone(),
+            }
+        } else if let Some(p) = locked_vat {
+            StorageError::ReversalInLockedVatPeriod {
+                date,
+                start: p.start_date,
+                end: p.end_date,
+            }
+        } else {
+            return Ok(fy.id.clone());
+        };
+        refusal.get_or_insert(reason);
+    }
+    Err(refusal.unwrap_or(StorageError::ReversalOutsideFiscalYears(date)))
 }
 
 /// Check the voucher that `v` corrects, if any: it must exist, and a full reversal of it must be the

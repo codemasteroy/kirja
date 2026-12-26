@@ -1809,3 +1809,75 @@ fn cli_repeated_tlk_import_needs_force() {
     assert!(!ok);
     assert!(err.contains("--force"), "{err}");
 }
+
+#[test]
+fn cli_reverses_a_voucher_of_a_locked_fiscal_year_in_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lukittu.kirja");
+    let f = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let ok = |args: &[&str]| {
+        let (success, text) = run(args);
+        assert!(success, "{args:?}: {text}");
+        text
+    };
+    ok(&[
+        "init",
+        f,
+        "--org",
+        "Esimerkki Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    let added = ok(&[
+        "voucher",
+        "add",
+        f,
+        "--date",
+        "2026-01-31",
+        "--desc",
+        "Tarvikkeet",
+        "--line",
+        "4000:D:10.00",
+        "--line",
+        "1910:C:10.00",
+    ]);
+    let id = added
+        .split("id=")
+        .nth(1)
+        .unwrap()
+        .split([')', ',', ']', ' '])
+        .next()
+        .unwrap();
+    ok(&["lock-period", f]);
+    ok(&[
+        "new-period",
+        f,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]);
+
+    let (success, text) = run(&["voucher", "reverse", f, "--id", id, "--date", "2026-01-31"]);
+    assert!(!success);
+    assert!(text.contains("on lukitulla tilikaudella 2026"), "{text}");
+    // MU-0001 of 2027 is the opening voucher.
+    let text = ok(&["voucher", "reverse", f, "--id", id, "--date", "2027-01-01"]);
+    assert!(text.contains("correcting voucher MU-0002"), "{text}");
+    assert!(ok(&["voucher", "list", f]).contains("Korjaustosite"));
+    ok(&["check", f]);
+}
