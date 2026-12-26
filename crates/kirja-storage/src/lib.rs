@@ -166,6 +166,23 @@ mod tests {
                 false,
                 true,
             ),
+            // An imported opening voucher with an overpaid liability
+            (
+                "Tilikauden avaus (Demo)",
+                vec![
+                    ("1910", "D", "50"),
+                    ("2939", "D", "50"),
+                    ("2921", "C", "100"),
+                ],
+                false,
+                true,
+            ),
+            (
+                "Tilikauden avaus (veromaksu)",
+                vec![("2921", "D", "100"), ("1910", "C", "100")],
+                false,
+                false,
+            ),
             // A payment described like an opening
             (
                 "Alkusaldon maksu",

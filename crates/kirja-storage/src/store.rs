@@ -5480,11 +5480,15 @@ fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, Accoun
         return false;
     }
     // An overpaid liability is a debit in the opening voucher, so known openings are also
-    // recognized by what kirja and the Tappio import write.
+    // recognized by what kirja and the Tappio import write. They debit assets as well, which a
+    // payment does not.
     let is_known = v.description.starts_with("Tilinavaus (loppusaldot")
         || v.description.starts_with("Tilikauden avaus (")
         || matches!(v.reference.as_deref(), Some("TLK-AVAUS" | "TLK-0"));
-    is_known
+    let debits_assets = v.lines.iter().any(|l| {
+        l.side == Side::Debit && types.get(l.account_code.as_str()) == Some(&AccountType::Asset)
+    });
+    (is_known && debits_assets)
         || v.lines.iter().all(|l| {
             types.get(l.account_code.as_str()).is_some_and(|t| {
                 t.is_balance_sheet() && !(*t == AccountType::Liability && l.side == Side::Debit)
