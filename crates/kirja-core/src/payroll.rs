@@ -177,6 +177,9 @@ struct AccountCredits {
 pub struct PayrollPayables {
     /// Sorted by date.
     vouchers: Vec<CreditVoucher>,
+    /// Indices of the payroll vouchers in `vouchers`, so by date as well.
+    payroll: Vec<usize>,
+    by_id: HashMap<String, usize>,
     /// What is left of [`MAX_WORK`].
     work: usize,
 }
@@ -304,8 +307,8 @@ impl PayrollPayables {
             .collect();
 
         let mut payables = Self {
-            vouchers: Vec::new(),
             work: MAX_WORK,
+            ..Self::default()
         };
         for v in &live {
             let lines: Vec<OpenLine> = v
@@ -334,6 +337,7 @@ impl PayrollPayables {
             }
         }
 
+        payables.index();
         let mut credits: HashMap<String, AccountCredits> = HashMap::new();
         for (vi, v) in payables.vouchers.iter().enumerate() {
             for (li, l) in v.lines.iter().enumerate() {
@@ -362,8 +366,20 @@ impl PayrollPayables {
             // Some payments were not taken into account, so nothing can be offered safely.
             payables.vouchers.clear();
         }
+        payables.index();
         payables.work = MAX_WORK;
         payables
+    }
+
+    fn index(&mut self) {
+        self.payroll = (0..self.vouchers.len())
+            .filter(|&vi| self.vouchers[vi].is_payroll)
+            .collect();
+        self.by_id = self
+            .payroll
+            .iter()
+            .map(|&vi| (self.vouchers[vi].id.clone(), vi))
+            .collect();
     }
 
     /// Count the work of looking at voucher `vi`. Returns `false` once the limit is reached.
@@ -385,11 +401,12 @@ impl PayrollPayables {
             .filter(|l| l.side == Side::Debit)
             .map(|l| (l.account_code.as_str(), l.amount))
             .collect();
-        for vi in window {
+        for pi in window {
+            let vi = self.payroll[pi];
             if !self.spend(vi) {
                 return false;
             }
-            if self.vouchers[vi].is_payroll && self.vouchers[vi].take(&debits) {
+            if self.vouchers[vi].take(&debits) {
                 return true;
             }
         }
@@ -420,14 +437,12 @@ impl PayrollPayables {
             }
         }
         // One debit for several lines, e.g. withheld tax + health insurance on one tax account.
-        for vi in self.window(date) {
+        for pi in self.window(date) {
+            let vi = self.payroll[pi];
             if !self.spend(vi) {
                 return;
             }
             let v = &self.vouchers[vi];
-            if !v.is_payroll {
-                continue;
-            }
             let open: Vec<(usize, Decimal)> = v
                 .lines
                 .iter()
@@ -460,12 +475,13 @@ impl PayrollPayables {
         }
     }
 
-    /// Vouchers that a payment on `date` can settle.
+    /// Positions in `self.payroll` of the vouchers that a payment on `date` can settle.
     fn window(&self, date: NaiveDate) -> std::ops::Range<usize> {
         let earliest = days_before(date, PAYMENT_LATE_DAYS);
         let latest = days_after(date, PAYMENT_EARLY_DAYS);
-        self.vouchers.partition_point(|v| v.date < earliest)
-            ..self.vouchers.partition_point(|v| v.date <= latest)
+        let date_of = |vi: &usize| self.vouchers[*vi].date;
+        self.payroll.partition_point(|vi| date_of(vi) < earliest)
+            ..self.payroll.partition_point(|vi| date_of(vi) <= latest)
     }
 
     /// Match outgoing payments, given as `(date, amount)`, to open payroll liabilities. The
@@ -486,7 +502,8 @@ impl PayrollPayables {
 
     fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
         let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
-        for vi in self.window(date) {
+        for pi in self.window(date) {
+            let vi = self.payroll[pi];
             if !self.spend(vi) {
                 return PayrollPaymentOutcome::NoMatch;
             }
@@ -496,7 +513,8 @@ impl PayrollPayables {
                 }
             }
         }
-        for vi in self.window(date) {
+        for pi in self.window(date) {
+            let vi = self.payroll[pi];
             let open: Vec<(usize, Decimal)> = self.vouchers[vi]
                 .lines
                 .iter()
@@ -552,7 +570,7 @@ impl PayrollPayables {
     /// Settle a match made earlier. Returns `false`, changing nothing, if any of its lines is no
     /// longer open, for example because the payment was booked after the preview.
     pub fn take(&mut self, m: &PayrollPaymentMatch) -> bool {
-        let Some(vi) = self.vouchers.iter().position(|v| v.id == m.voucher_id) else {
+        let Some(&vi) = self.by_id.get(&m.voucher_id) else {
             return false;
         };
         if !self.spend(vi) {

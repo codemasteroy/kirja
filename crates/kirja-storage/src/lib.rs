@@ -213,8 +213,20 @@ mod tests {
                 .unwrap();
             let mut d = draft(&opened.fiscal_year.id, "2027-01-01", description, &lines);
             d.corrects_voucher_id = opened.opening_voucher.map(|v| v.id);
-            store.commit_voucher(d).unwrap();
+            let last = store.commit_voucher(d).unwrap();
 
+            if description == "Alkusaldon maksu" {
+                // Reversed on the same first day: the liability is open again.
+                let mut reversed = store.payroll_payables().unwrap();
+                let pay = [(day("2027-01-12"), dec("100.00"))];
+                assert_eq!(reversed.match_payments(&pay), [NoMatch]);
+                store
+                    .reverse_voucher(&last.id, day("2027-01-01"), Some("MU"), None)
+                    .unwrap();
+                let mut open = store.payroll_payables().unwrap();
+                assert!(matches!(open.match_payments(&pay)[0], Matched(_)));
+                continue;
+            }
             let out = store
                 .payroll_payables()
                 .unwrap()

@@ -5475,13 +5475,21 @@ pub struct StatementVoucher {
 /// day, only balance sheet accounts and no liability debited. A payment always debits one, so it
 /// is never mistaken for an opening voucher.
 fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, AccountType>) -> bool {
-    v.entry_date == fy.start_date
-        && (v.description.starts_with("Tilinavaus (loppusaldot")
-            || v.lines.iter().all(|l| {
-                types.get(l.account_code.as_str()).is_some_and(|t| {
-                    t.is_balance_sheet() && !(*t == AccountType::Liability && l.side == Side::Debit)
-                })
-            }))
+    // A correction on the first day may be the reversal of a payment.
+    if v.entry_date != fy.start_date || v.corrects_voucher_id.is_some() {
+        return false;
+    }
+    // An overpaid liability is a debit in the opening voucher, so known openings are also
+    // recognized by what kirja and the Tappio import write.
+    let is_known = v.description.starts_with("Tilinavaus (loppusaldot")
+        || v.description.starts_with("Tilikauden avaus (")
+        || matches!(v.reference.as_deref(), Some("TLK-AVAUS" | "TLK-0"));
+    is_known
+        || v.lines.iter().all(|l| {
+            types.get(l.account_code.as_str()).is_some_and(|t| {
+                t.is_balance_sheet() && !(*t == AccountType::Liability && l.side == Side::Debit)
+            })
+        })
 }
 
 /// Account for the previous year's result when a new fiscal year carries balances forward, or
