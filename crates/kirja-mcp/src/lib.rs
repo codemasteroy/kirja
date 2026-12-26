@@ -2349,8 +2349,7 @@ impl McpServer {
             .open_store()
             .and_then(|s| Ok(s.payroll_payables()?))
             .unwrap_or_default();
-        let matched_payroll_count =
-            annotate_csv_events_with_payroll(&mut events, &defaults.debit_account, &mut payables);
+        let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
 
         Ok(json!({
             "encoding": stmt.encoding,
@@ -2401,7 +2400,6 @@ impl McpServer {
         let matched_payroll_count = match_camt_drafts_with_payroll(
             &mut reconciled,
             &bank_account,
-            &default_contra,
             &mut store.payroll_payables()?,
         );
         let matched_invoice_count = reconciled

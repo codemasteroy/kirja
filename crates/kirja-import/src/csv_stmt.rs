@@ -194,6 +194,9 @@ pub struct CsvStagingEvent {
     /// Human-readable Finnish match status note.
     #[serde(default)]
     pub match_note: Option<String>,
+    /// A keyword rule chose the contra account, even if it is the default one.
+    #[serde(skip)]
+    pub is_account_from_rule: bool,
 }
 
 impl CsvStatement {
@@ -253,6 +256,7 @@ impl CsvStatement {
                     })
                     .map(|r| r.contra_account.clone());
 
+                let is_account_from_rule = rule_contra.is_some();
                 let has_vat = defaults.default_vat_rate > Decimal::ZERO;
                 let (source_account, target_account, vat_account) = match entry.direction {
                     // Incoming money: Credit revenue/contra (source), Debit bank (target)
@@ -296,6 +300,7 @@ impl CsvStatement {
                     matched_invoice_confidence: None,
                     matched_payroll: None,
                     match_note: None,
+                    is_account_from_rule,
                 }
             })
             .collect()
@@ -424,13 +429,12 @@ pub fn annotate_csv_events_with_open_invoices(
 }
 
 /// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides
-/// `default_account`, and one payment can be split over several liability accounts. An account set
+/// the default account, and one payment can be split over several liability accounts. An account set
 /// by a keyword rule is kept unless the match debits it.
 /// Events with VAT are purchases and are never matched.
 /// Returns the number of matches.
 pub fn annotate_csv_events_with_payroll(
     events: &mut [CsvStagingEvent],
-    default_account: &str,
     payables: &mut PayrollPayables,
 ) -> usize {
     let outgoing: Vec<usize> = (0..events.len())
@@ -442,7 +446,7 @@ pub fn annotate_csv_events_with_payroll(
             date: events[i].entry_date,
             amount: events[i].gross_amount,
             fallback_account: Some(events[i].target_account.trim()),
-            is_account_chosen: events[i].target_account.trim() != default_account.trim(),
+            is_account_chosen: events[i].is_account_from_rule,
         })
         .collect();
     let outcomes = payables.match_payments(&payments);

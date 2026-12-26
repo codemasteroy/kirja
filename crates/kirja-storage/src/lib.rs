@@ -183,56 +183,123 @@ mod tests {
         assert_eq!(open(&store, "2027-02-12"), NoMatch);
     }
 
-    #[test]
-    fn a_statement_that_needs_too_many_payroll_recounts_is_refused() {
-        use kirja_core::PayrollPaymentOutcome::Matched;
-        let day = |s: &str| NaiveDate::from_str(s).unwrap();
-        let (mut store, fy) = test_ledger();
-        let draft = |date: &str, debit: &str, credit: &str, amount: &str| VoucherDraft {
-            fiscal_year_id: fy.clone(),
+    fn statement_draft(fy: &str, date: &str, lines: &[(&str, &str, &str)]) -> VoucherDraft {
+        VoucherDraft {
+            fiscal_year_id: fy.into(),
             series_code: "MU".into(),
-            entry_date: day(date),
+            entry_date: NaiveDate::from_str(date).unwrap(),
             description: "x".into(),
             reference: None,
             corrects_voucher_id: None,
-            lines: vec![
-                VoucherLineDraft::debit(debit, dec(amount)),
-                VoucherLineDraft::credit(credit, dec(amount)),
-            ],
-        };
-        // The small payments come out of this older debt, so every match stays open
-        store
-            .commit_voucher(draft("2026-01-02", "1910", "2921", "900.00"))
-            .unwrap();
-        for _ in 0..51 {
+            lines: lines
+                .iter()
+                .map(|(account, side, amount)| match *side {
+                    "D" => VoucherLineDraft::debit(*account, dec(amount)),
+                    _ => VoucherLineDraft::credit(*account, dec(amount)),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_ledger_books_what_the_preview_matched() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let (mut store, fy) = test_ledger();
+        for (date, lines) in [
+            (
+                "2026-01-15",
+                vec![
+                    ("5000", "D", "1400"),
+                    ("2921", "C", "600"),
+                    ("2921", "C", "500"),
+                    ("2921", "C", "300"),
+                ],
+            ),
+            (
+                "2026-01-16",
+                vec![
+                    ("5000", "D", "1500"),
+                    ("2921", "C", "700"),
+                    ("2921", "C", "100"),
+                    ("2922", "C", "700"),
+                ],
+            ),
+            // Already booked, but later than the payments of the statement
+            (
+                "2026-02-08",
+                vec![
+                    ("2921", "D", "800"),
+                    ("2922", "D", "100"),
+                    ("1910", "C", "900"),
+                ],
+            ),
+        ] {
             store
-                .commit_voucher(draft("2026-01-15", "5000", "2921", "100.00"))
+                .commit_voucher(statement_draft(&fy, date, &lines))
                 .unwrap();
         }
-        let batch = |pairs: usize| -> Vec<StatementVoucher> {
-            store
+        let pay = |amount: &str| kirja_core::OutgoingPayment {
+            amount: dec(amount),
+            fallback_account: Some("2921"),
+            ..outgoing(NaiveDate::from_str("2026-02-05").unwrap())
+        };
+        let outcomes = store
+            .payroll_payables()
+            .unwrap()
+            .match_payments(&[pay("300"), pay("700")]);
+        let [NoMatch, Matched(m)] = outcomes.as_slice() else {
+            panic!("{outcomes:?}");
+        };
+        let item = |amount: &str, payroll| StatementVoucher {
+            draft: statement_draft(
+                &fy,
+                "2026-02-05",
+                &[("2921", "D", amount), ("1910", "C", amount)],
+            ),
+            invoice_id: None,
+            payroll,
+        };
+        store
+            .commit_statement_vouchers(vec![item("300", None), item("700", Some(m.clone()))])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_match_is_refused_when_an_older_payroll_voucher_would_be_settled_instead() {
+        use kirja_core::PayrollPaymentOutcome::Matched;
+        let (mut store, fy) = test_ledger();
+        let payroll =
+            |date: &str| statement_draft(&fy, date, &[("5000", "D", "100"), ("2921", "C", "100")]);
+        store.commit_voucher(payroll("2026-01-15")).unwrap();
+        let date = NaiveDate::from_str("2026-02-12").unwrap();
+        let first_match = |store: &LedgerStore| {
+            let mut out = store
                 .payroll_payables()
                 .unwrap()
-                .match_payments(&vec![outgoing(day("2026-02-12")); pairs])
-                .into_iter()
-                .flat_map(|o| {
-                    let Matched(m) = o else {
-                        panic!("no match");
-                    };
-                    let item = |amount: &str, payroll| StatementVoucher {
-                        draft: draft("2026-02-12", "2921", "1910", amount),
-                        invoice_id: None,
-                        payroll,
-                    };
-                    [item("1.00", None), item("100.00", Some(m))]
-                })
-                .collect()
+                .match_payments(&[outgoing(date)]);
+            let Matched(m) = out.remove(0) else {
+                panic!("no match");
+            };
+            StatementVoucher {
+                draft: statement_draft(
+                    &fy,
+                    "2026-02-12",
+                    &[("2921", "D", "100"), ("1910", "C", "100")],
+                ),
+                invoice_id: None,
+                payroll: Some(m),
+            }
         };
-        let (too_many, few) = (batch(51), batch(3));
-        let err = store.commit_statement_vouchers(too_many).unwrap_err();
-        assert!(err.to_string().contains("pienemmissä osissa"), "{err}");
-        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 52);
-        store.commit_statement_vouchers(few).unwrap();
+        let previewed = first_match(&store);
+        // Another program books an older voucher with the same posting
+        store.commit_voucher(payroll("2026-01-10")).unwrap();
+        let err = store
+            .commit_statement_vouchers(vec![previewed])
+            .unwrap_err();
+        assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
+        let again = first_match(&store);
+        store.commit_statement_vouchers(vec![again]).unwrap();
     }
 
     #[test]

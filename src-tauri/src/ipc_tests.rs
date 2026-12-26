@@ -968,10 +968,10 @@ fn payroll_voucher(fy: &str) -> Value {
 }
 
 fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
-    preview_payroll_csv_with_vat(h, dir, "0")
+    preview_payroll_csv_with(h, dir, "0", json!([]))
 }
 
-fn preview_payroll_csv_with_vat(h: &Harness, dir: &Path, vat_rate: &str) -> Value {
+fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
     let csv = dir.join("tiliote.csv");
     std::fs::write(
         &csv,
@@ -989,7 +989,7 @@ fn preview_payroll_csv_with_vat(h: &Harness, dir: &Path, vat_rate: &str) -> Valu
         json!({ "req": {
             "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
-            "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": []
+            "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
         }}),
     )
 }
@@ -1005,9 +1005,15 @@ fn csv_payments_settle_a_typed_payroll_voucher_once() {
     );
 
     // Rows with VAT are purchases
-    let with_vat = preview_payroll_csv_with_vat(&h, dir.path(), "25.5");
+    let with_vat = preview_payroll_csv_with(&h, dir.path(), "25.5", json!([]));
     assert_eq!(with_vat["matched_payroll_count"], 0);
     assert_eq!(with_vat["events"][0]["vat_rate"], "25.5");
+
+    // An account from a keyword rule is kept, also when it is the default one
+    let rules = json!([{ "keyword": "verohallinto", "contra_account": "2990" }]);
+    let by_rule = preview_payroll_csv_with(&h, dir.path(), "0", rules);
+    assert_eq!(by_rule["matched_payroll_count"], 1);
+    assert_eq!(by_rule["events"][0]["target_account"], "2990");
 
     let preview = preview_payroll_csv(&h, dir.path());
     assert_eq!(preview["matched_payroll_count"], 2);
@@ -1156,7 +1162,7 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     };
     let import = |commit: bool| h.ok("import_camt_file", args(commit, Value::Null));
     // An account from a keyword rule is not replaced, unless the match debits it
-    for (account, matches) in [("4000", 0), ("2921", 1)] {
+    for (account, matches) in [("4000", 0), ("2990", 0), ("2921", 1)] {
         let mut by_rule = args(false, Value::Null);
         by_rule["rules"] = json!([{ "keyword": "pankkitapahtuma", "contra_account": account }]);
         let res = h.ok("import_camt_file", by_rule);

@@ -79,6 +79,9 @@ pub struct CamtReconciledDraft {
     /// Open payroll liabilities that this outgoing payment settles.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
+    /// A keyword rule chose the contra account, even if it is the default one.
+    #[serde(skip)]
+    pub is_account_from_rule: bool,
 }
 
 /// Match outgoing payments in `drafts` to open payroll liabilities. A match replaces the contra
@@ -87,7 +90,6 @@ pub struct CamtReconciledDraft {
 pub fn match_camt_drafts_with_payroll(
     drafts: &mut [CamtReconciledDraft],
     bank_account: &str,
-    default_contra_account: &str,
     payables: &mut PayrollPayables,
 ) -> usize {
     // The draft builder ends an outgoing payment with one credit to the bank account.
@@ -117,7 +119,7 @@ pub fn match_camt_drafts_with_payroll(
                 date: drafts[i].draft.entry_date,
                 amount,
                 fallback_account: account,
-                is_account_chosen: account != Some(default_contra_account),
+                is_account_chosen: drafts[i].is_account_from_rule,
             }
         })
         .collect();
@@ -357,6 +359,7 @@ impl CamtStatement {
                                         draft: pay_draft,
                                         matched_invoice: Some(m),
                                         matched_payroll: None,
+                                        is_account_from_rule: false,
                                     });
                                     continue;
                                 }
@@ -386,6 +389,7 @@ impl CamtStatement {
                                 },
                                 matched_invoice: Some(m),
                                 matched_payroll: None,
+                                is_account_from_rule: false,
                             });
                             continue;
                         }
@@ -401,11 +405,11 @@ impl CamtStatement {
             )
             .to_ascii_lowercase();
 
-            let contra = rules
+            let rule_contra = rules
                 .iter()
                 .find(|r| haystack.contains(&r.keyword.to_ascii_lowercase()))
-                .map(|r| r.contra_account.as_str())
-                .unwrap_or(default_contra_account);
+                .map(|r| r.contra_account.as_str());
+            let contra = rule_contra.unwrap_or(default_contra_account);
 
             let lines = match entry.direction {
                 CamtDirection::Crdt => vec![
@@ -433,6 +437,7 @@ impl CamtStatement {
                 },
                 matched_invoice: None,
                 matched_payroll: None,
+                is_account_from_rule: rule_contra.is_some(),
             });
         }
 

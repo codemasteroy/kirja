@@ -960,6 +960,23 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
   });
 
+  test("changing the date while the lines load drops the payroll split", async ({ app }) => {
+    const { page, row, editor, line } = await openReview(app);
+    await row.locator(".csv-ev-lines").click();
+    await expect(editor).toHaveCount(0);
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeCsvLines = (event) =>
+        event.matched_payroll ? new Promise((r) => (window.__release = r)) : null;
+    });
+    await row.locator(".csv-ev-lines").click();
+    // Not blurred: only the input event is fired
+    await row.locator(".csv-ev-date").fill("1.1.2026");
+    await expect(row.locator(".csv-payroll-pill")).toHaveCount(0);
+    await page.evaluate(() => window.__release());
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+    await expect(line(0).locator(".led-acc")).toHaveValue(/^2921/);
+  });
+
   test("changing the payment date drops the match, also after a line edit", async ({ app }) => {
     const { row, editor, line } = await openReview(app);
     await line(0).locator(".led-desc").fill("Vero");
@@ -982,6 +999,14 @@ test.describe("payroll payments in a CSV statement", () => {
     await page.locator("#btn-camt-preview").click();
     await expect.poll(plans).toEqual([null]);
     await expect(page.locator("#import-output")).toContainText("plan-1");
+    // Another account would give other postings than the ones on the screen
+    const contra = page.locator("#imp-camt-contra");
+    const account = await contra.inputValue();
+    await contra.fill("4000");
+    await page.locator("#btn-camt-commit").click();
+    await expect(page.getByText("Esikatsele tiliote uudelleen")).toBeVisible();
+    expect(await plans()).toEqual([null]);
+    await contra.fill(account);
     await page.locator("#btn-camt-commit").click();
     await expect.poll(plans).toEqual([null, "plan-1"]);
   });

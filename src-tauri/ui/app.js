@@ -4361,7 +4361,10 @@ async function runCamtImport(commit) {
     const defaultContra = $("imp-camt-contra").value.trim() || "2990";
     const key = JSON.stringify([snapshot.file_path, xmlPath, fy.id, bankAccount, defaultContra]);
     // Refuse to book anything else than what was previewed
-    const expectedPlan = commit && camtPreview && camtPreview.key === key ? camtPreview.plan : null;
+    if (commit && camtPreview && camtPreview.key !== key) {
+      return showToast("Tiedosto tai tilit ovat muuttuneet esikatselun jälkeen. Esikatsele tiliote uudelleen.", true);
+    }
+    const expectedPlan = commit && camtPreview ? camtPreview.plan : null;
     const res = await invoke("import_camt_file", {
       xmlPath,
       fiscalYearId: fy.id,
@@ -4719,7 +4722,7 @@ function appendCsvEventRow(ev) {
       } else if (targetInput.value === targetText) {
         targetInput.value = ev.target_account;
       }
-      if (tr.editorRow && !tr.customLines) openCsvLineEditor(tr);
+      if ((tr.editorRow || tr.linesPending) && !tr.customLines) openCsvLineEditor(tr);
     };
     for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput, tr.querySelector(".csv-ev-date")]) {
       el.addEventListener("input", dropMatch);

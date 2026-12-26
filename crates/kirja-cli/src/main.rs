@@ -1337,7 +1337,6 @@ fn run_cli(cli: Cli) -> Result<()> {
             let payroll_match_count = match_camt_drafts_with_payroll(
                 &mut reconciled,
                 &bank_account,
-                &default_contra,
                 &mut store.payroll_payables()?,
             );
             let exact_match_count = reconciled
@@ -1584,11 +1583,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             let vat_codes = store.list_vat_codes()?;
             let open_invoices = store.list_open_invoices(None)?;
             let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
-            let payroll_count = annotate_csv_events_with_payroll(
-                &mut events,
-                &defaults.debit_account,
-                &mut store.payroll_payables()?,
-            );
+            let payroll_count =
+                annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
 
             let mut drafts = Vec::with_capacity(events.len());
             for ev in &events {

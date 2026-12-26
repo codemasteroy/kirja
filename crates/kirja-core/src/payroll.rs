@@ -152,6 +152,7 @@ struct CreditVoucher {
 
 impl CreditVoucher {
     /// Settle one open line for each `(account, amount)`, or change nothing and return `false`.
+    /// Like in matching, a salary is not combined with other lines.
     fn take(&mut self, wanted: &[(&str, Decimal)]) -> bool {
         // Also bounds the search for vouchers with very many lines
         if wanted.is_empty() || wanted.len() > MAX_COMBINED_LINES {
@@ -160,7 +161,10 @@ impl CreditVoucher {
         let mut picked: Vec<usize> = Vec::new();
         for (account, amount) in wanted {
             let Some(li) = self.lines.iter().enumerate().position(|(li, l)| {
-                l.is_open() && !picked.contains(&li) && l.account == *account && l.amount == *amount
+                (l.is_combinable() || (wanted.len() == 1 && l.is_open()))
+                    && !picked.contains(&li)
+                    && l.account == *account
+                    && l.amount == *amount
             }) else {
                 return false;
             };
@@ -190,7 +194,6 @@ pub struct PayrollPayables {
     vouchers: Vec<CreditVoucher>,
     /// Indices of the payroll vouchers in `vouchers`, so by date as well.
     payroll: Vec<usize>,
-    by_id: HashMap<String, usize>,
     /// The credits of `vouchers` by account.
     credits: HashMap<String, AccountCredits>,
     /// What is left of [`MAX_WORK`].
@@ -390,11 +393,6 @@ impl PayrollPayables {
         self.payroll = (0..self.vouchers.len())
             .filter(|&vi| self.vouchers[vi].is_payroll)
             .collect();
-        self.by_id = self
-            .payroll
-            .iter()
-            .map(|&vi| (self.vouchers[vi].id.clone(), vi))
-            .collect();
     }
 
     /// Count the work of looking at voucher `vi`. Returns `false` once the limit is reached.
@@ -409,17 +407,11 @@ impl PayrollPayables {
     /// Apply the debits of a payment, committed or in the statement being matched. The lines of one
     /// payroll voucher that equal all the debits come first, the way [`Self::match_payments`]
     /// chooses them.
-    fn settle_debits(&mut self, date: NaiveDate, debits: &[(&str, Decimal)]) {
-        if debits.iter().all(|(a, _)| self.credits.contains_key(*a)) {
-            for pi in self.window(date) {
-                let vi = self.payroll[pi];
-                if !self.spend(vi) {
-                    break;
-                }
-                if self.vouchers[vi].take(debits) {
-                    return;
-                }
-            }
+    pub fn settle_debits(&mut self, date: NaiveDate, debits: &[(&str, Decimal)]) {
+        if debits.iter().all(|(a, _)| self.credits.contains_key(*a))
+            && self.take_oldest(date, debits).is_some()
+        {
+            return;
         }
         for &(account, amount) in debits {
             // A damaged file can hold negative amounts, which would add to a credit and overflow
@@ -617,29 +609,32 @@ impl PayrollPayables {
         })
     }
 
-    /// Settle a match made earlier with a payment on `date`. Returns `false`, changing nothing, if
-    /// any of its lines is no longer open, for example because the payment was booked after the
-    /// preview, or if the voucher is too far from `date` to be matched.
+    /// Settle a match made earlier with a payment on `date`. Returns `false` if its lines are no
+    /// longer the oldest open ones with the same postings: the payment was booked after the preview,
+    /// an older payroll voucher was added, or the voucher is too far from `date` to be matched.
     pub fn take(&mut self, m: &PayrollPaymentMatch, date: NaiveDate) -> bool {
-        let Some(&vi) = self.by_id.get(&m.voucher_id) else {
-            return false;
-        };
-        let voucher_date = self.vouchers[vi].date;
-        if voucher_date < days_before(date, PAYMENT_LATE_DAYS)
-            || voucher_date > days_after(date, PAYMENT_EARLY_DAYS)
-        {
-            return false;
-        }
-        if !self.spend(vi) {
-            return false;
-        }
-        let voucher = &mut self.vouchers[vi];
         let wanted: Vec<(&str, Decimal)> = m
             .lines
             .iter()
             .map(|l| (l.account_code.as_str(), l.amount))
             .collect();
-        voucher.take(&wanted)
+        // Once booked, the payment is seen only as debits, which settle the oldest voucher
+        self.take_oldest(date, &wanted)
+            .is_some_and(|vi| self.vouchers[vi].id == m.voucher_id)
+    }
+
+    /// Settle the lines of the oldest payroll voucher that equal all of `wanted`.
+    fn take_oldest(&mut self, date: NaiveDate, wanted: &[(&str, Decimal)]) -> Option<usize> {
+        for pi in self.window(date) {
+            let vi = self.payroll[pi];
+            if !self.spend(vi) {
+                return None;
+            }
+            if self.vouchers[vi].take(wanted) {
+                return Some(vi);
+            }
+        }
+        None
     }
 }
 
