@@ -423,12 +423,14 @@ pub fn annotate_csv_events_with_open_invoices(
     exact_matches
 }
 
-/// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides the
-/// default and keyword accounts, and one payment can be split over several liability accounts.
+/// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides
+/// `default_account`, and one payment can be split over several liability accounts. An account set
+/// by a keyword rule is kept unless the match debits it.
 /// Events with VAT are purchases and are never matched.
 /// Returns the number of matches.
 pub fn annotate_csv_events_with_payroll(
     events: &mut [CsvStagingEvent],
+    default_account: &str,
     payables: &mut PayrollPayables,
 ) -> usize {
     let outgoing: Vec<usize> = (0..events.len())
@@ -440,6 +442,7 @@ pub fn annotate_csv_events_with_payroll(
             date: events[i].entry_date,
             amount: events[i].gross_amount,
             fallback_account: Some(events[i].target_account.trim()),
+            is_account_chosen: events[i].target_account.trim() != default_account.trim(),
         })
         .collect();
     let outcomes = payables.match_payments(&payments);

@@ -31,6 +31,7 @@ mod tests {
             date,
             amount: dec("100.00"),
             fallback_account: None,
+            is_account_chosen: false,
         }
     }
 

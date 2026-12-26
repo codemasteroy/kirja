@@ -106,6 +106,8 @@ pub struct OutgoingPayment<'a> {
     pub amount: Decimal,
     /// Account debited when no payroll voucher matches.
     pub fallback_account: Option<&'a str>,
+    /// The user chose the account, e.g. with a keyword rule: only a match that debits it fits.
+    pub is_account_chosen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,7 +520,8 @@ impl PayrollPayables {
         let mut out = vec![PayrollPaymentOutcome::NoMatch; payments.len()];
         for i in order {
             let p = &payments[i];
-            out[i] = self.match_payment(p.date, p.amount);
+            let chosen = p.fallback_account.filter(|_| p.is_account_chosen);
+            out[i] = self.match_payment(p.date, p.amount, chosen);
             let is_matched = matches!(out[i], PayrollPaymentOutcome::Matched(_));
             // A payment that matched nothing can still pay part of a payroll liability
             if let Some(account) = p.fallback_account {
@@ -530,7 +533,12 @@ impl PayrollPayables {
         out
     }
 
-    fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
+    fn match_payment(
+        &mut self,
+        date: NaiveDate,
+        amount: Decimal,
+        chosen_account: Option<&str>,
+    ) -> PayrollPaymentOutcome {
         let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut all_searched = true;
         for pi in self.window(date) {
@@ -557,6 +565,13 @@ impl PayrollPayables {
                 Some(c) => found.extend(c.into_iter().map(|c| (vi, c))),
                 None => all_searched = false,
             }
+        }
+
+        if let Some(account) = chosen_account {
+            found.retain(|(vi, lis)| {
+                lis.iter()
+                    .any(|&li| self.vouchers[*vi].lines[li].account == account)
+            });
         }
 
         // Candidates that post the same amounts to the same accounts are interchangeable, such as
@@ -648,6 +663,7 @@ mod tests {
             date: day(date),
             amount,
             fallback_account: None,
+            is_account_chosen: false,
         }
     }
 
@@ -1043,6 +1059,23 @@ mod tests {
             other.match_payments(&[tax, part("4000")])[0],
             PayrollPaymentOutcome::Matched(_)
         ));
+    }
+
+    #[test]
+    fn a_chosen_account_is_kept_unless_the_match_debits_it() {
+        let chosen = |account| OutgoingPayment {
+            fallback_account: Some(account),
+            is_account_chosen: true,
+            ..pay("2026-02-12", dec("656.10"))
+        };
+        let p = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart());
+        assert_eq!(
+            p.clone().match_payments(&[chosen("4000")]),
+            [PayrollPaymentOutcome::NoMatch]
+        );
+        // The tax payment is still split
+        let out = p.clone().match_payments(&[chosen("2921")]);
+        assert!(matches!(&out[0], PayrollPaymentOutcome::Matched(m) if m.lines.len() == 2));
     }
 
     #[test]

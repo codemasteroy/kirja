@@ -1155,6 +1155,13 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
                 "defaultContra": "2990", "rules": [], "commit": commit, "expectedPlan": plan })
     };
     let import = |commit: bool| h.ok("import_camt_file", args(commit, Value::Null));
+    // An account from a keyword rule is not replaced, unless the match debits it
+    for (account, matches) in [("4000", 0), ("2921", 1)] {
+        let mut by_rule = args(false, Value::Null);
+        by_rule["rules"] = json!([{ "keyword": "pankkitapahtuma", "contra_account": account }]);
+        let res = h.ok("import_camt_file", by_rule);
+        assert_eq!(res["payroll_matches"].as_array().unwrap().len(), matches);
+    }
     let plan = import(false)["plan_sha256"].clone();
     // The postings are no longer those of the preview
     let e = h.err("import_camt_file", args(true, json!("0".repeat(64))));

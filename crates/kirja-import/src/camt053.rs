@@ -82,11 +82,12 @@ pub struct CamtReconciledDraft {
 }
 
 /// Match outgoing payments in `drafts` to open payroll liabilities. A match replaces the contra
-/// account lines, and one payment can be split over several liability accounts. Returns the number
-/// of matches.
+/// account lines, and one payment can be split over several liability accounts. An account set by a
+/// keyword rule is kept unless the match debits it. Returns the number of matches.
 pub fn match_camt_drafts_with_payroll(
     drafts: &mut [CamtReconciledDraft],
     bank_account: &str,
+    default_contra_account: &str,
     payables: &mut PayrollPayables,
 ) -> usize {
     // The draft builder ends an outgoing payment with one credit to the bank account.
@@ -106,14 +107,18 @@ pub fn match_camt_drafts_with_payroll(
         .collect();
     let payments: Vec<_> = outgoing
         .iter()
-        .map(|&(i, amount)| OutgoingPayment {
-            date: drafts[i].draft.entry_date,
-            amount,
-            fallback_account: drafts[i]
+        .map(|&(i, amount)| {
+            let account = drafts[i]
                 .draft
                 .lines
                 .first()
-                .map(|l| l.account_code.as_str()),
+                .map(|l| l.account_code.as_str());
+            OutgoingPayment {
+                date: drafts[i].draft.entry_date,
+                amount,
+                fallback_account: account,
+                is_account_chosen: account != Some(default_contra_account),
+            }
         })
         .collect();
     let outcomes = payables.match_payments(&payments);

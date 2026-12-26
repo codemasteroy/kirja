@@ -1996,6 +1996,7 @@ fn import_camt_into_store(
     match_camt_drafts_with_payroll(
         &mut reconciled,
         bank_account,
+        default_contra,
         &mut store.payroll_payables().map_err(|e| e.to_string())?,
     );
     let plan: Vec<_> = reconciled
@@ -2118,7 +2119,8 @@ fn preview_csv_statement(
         .ok()
         .and_then(|(_p, s)| s.payroll_payables().ok())
         .unwrap_or_default();
-    let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
+    let matched_payroll_count =
+        annotate_csv_events_with_payroll(&mut events, &defaults.debit_account, &mut payables);
     Ok(CsvPreviewResponse {
         encoding: stmt.encoding,
         delimiter: stmt.delimiter,
