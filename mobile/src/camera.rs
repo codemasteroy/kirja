@@ -76,10 +76,8 @@ fn is_attached(store: &Store, dir: &Path, id: &str) -> Result<bool> {
     if !store.draft_receipts()?.iter().any(|r| r.id == receipt_id) {
         return Ok(false);
     }
-    match store.draft_receipt_content(receipt_id) {
-        Ok(bytes) => Ok(sha256_hex(&bytes) == expected_sha256),
-        Err(_) => Ok(false),
-    }
+    let bytes = store.draft_receipt_content(receipt_id)?;
+    Ok(sha256_hex(&bytes) == expected_sha256)
 }
 
 /// Remove an already-attached capture; if removal fails, durably mark its note as `done` so
@@ -119,9 +117,13 @@ pub fn pending(store: &Store, dir: &Path) -> Result<Vec<String>> {
         if !has_content(&entry.path()) {
             continue;
         }
-        if is_attached(store, dir, id)? {
-            finish_attached(dir, id);
-            continue;
+        match is_attached(store, dir, id) {
+            Ok(true) => {
+                finish_attached(dir, id);
+                continue;
+            }
+            Ok(false) => {}
+            Err(_) => continue,
         }
         let taken = entry
             .metadata()
@@ -177,8 +179,51 @@ pub fn discard(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// On start: delete what holds no photo or is already a receipt.
+/// True when `path` holds a complete JPEG, PNG, or WebP image (used only to recover a fallback
+/// `.jpg.tmp` whose atomic rename was interrupted right after `sync()`).
+fn is_complete_image(path: &Path) -> bool {
+    const MAX_TMP_CHECK_BYTES: u64 = 200 * 1024 * 1024;
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 12 || meta.len() > MAX_TMP_CHECK_BYTES {
+        return false;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && bytes.ends_with(&[0xFF, 0xD9]);
+    let is_png =
+        bytes.starts_with(b"\x89PNG\r\n\x1A\n") && bytes.ends_with(b"IEND\xAE\x42\x60\x82");
+    let is_webp = bytes.starts_with(b"RIFF")
+        && bytes.get(8..12) == Some(b"WEBP")
+        && bytes
+            .get(4..8)
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_le_bytes)
+            .is_some_and(|size| u64::from(size) + 8 == bytes.len() as u64);
+    is_jpeg || is_png || is_webp
+}
+
+/// On start: recover any complete fallback `.jpg.tmp` whose rename was interrupted, and delete
+/// what holds no photo or is already a receipt.
 pub fn tidy(store: &Store, dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .filter(|n| is_valid_id(n))
+        else {
+            continue;
+        };
+        let target = dir.join(id);
+        if !has_content(&target) && is_complete_image(&path) && fs::rename(&path, &target).is_ok() {
+            continue;
+        }
+        let _ = fs::remove_file(path);
+    }
     let _ = pending(store, dir);
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -352,5 +397,53 @@ mod tests {
         assert_eq!(attach(&store, &dir, B, JPEG.to_vec()).unwrap(), None);
         assert!(store.draft_receipts().unwrap().is_empty());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn tidy_recovers_complete_fallback_tmp_and_deletes_truncated_tmp() {
+        let (_root, store, dir) = setup();
+        let complete_jpeg = b"\xFF\xD8\xFF\xE0 photo data \xFF\xD9";
+        let truncated_jpeg = b"\xFF\xD8\xFF\xE0 truncated";
+
+        // Completed fallback write interrupted before rename over empty placeholder -> recovered.
+        fs::write(dir.join(A), b"").unwrap();
+        fs::write(dir.join(format!("{A}.tmp")), complete_jpeg).unwrap();
+        // Truncated fallback write -> deleted, leaving empty placeholder intact if fresh.
+        fs::write(dir.join(B), b"").unwrap();
+        fs::write(dir.join(format!("{B}.tmp")), truncated_jpeg).unwrap();
+
+        tidy(&store, &dir);
+        assert_eq!(pending(&store, &dir).unwrap(), [A]);
+        assert_eq!(fs::read(dir.join(A)).unwrap(), complete_jpeg);
+        assert!(!dir.join(format!("{A}.tmp")).exists());
+        assert!(!dir.join(format!("{B}.tmp")).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_draft_receipt_blocks_duplicate_attach() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_root, store, dir) = setup();
+        fs::write(dir.join(A), JPEG).unwrap();
+        let receipt_id = attach(&store, &dir, A, JPEG.to_vec()).unwrap().unwrap();
+        let digest = sha256_hex(JPEG);
+        let draft_path = store.draft_file(receipt_id).unwrap();
+
+        // Simulate interrupted cleanup + unreadable existing draft receipt.
+        fs::write(dir.join(A), JPEG).unwrap();
+        fs::write(note_path(&dir, A), format!("{receipt_id} {digest}")).unwrap();
+        fs::write(dir.join(B), JPEG).unwrap();
+        fs::set_permissions(&draft_path, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // `pending` skips the unreadable capture without blocking other pending captures,
+        // and `attach` refuses to duplicate it.
+        assert_eq!(pending(&store, &dir).unwrap(), [B]);
+        assert!(attach(&store, &dir, A, JPEG.to_vec()).is_err());
+        assert_eq!(store.draft_receipts().unwrap().len(), 1);
+
+        fs::set_permissions(&draft_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(pending(&store, &dir).unwrap(), [B]);
+        assert!(!dir.join(A).exists());
     }
 }

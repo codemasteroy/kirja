@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -223,6 +224,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
             try {
                 val uri = data.data
                 if (uri != null) {
+                    // Only read content:// URIs from external providers, never file:// or our own
+                    // FileProvider paths.
+                    if (uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                        uri.authority == "${context.packageName}.fileprovider"
+                    ) {
+                        return
+                    }
                     var wrote = false
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(tmp).use { output ->
