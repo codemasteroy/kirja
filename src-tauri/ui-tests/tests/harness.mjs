@@ -201,6 +201,23 @@ function installFakeTauri({ snapshot, opts }) {
       id: draftId ?? "draft-test",
       updated_at: "2026-03-02T09:00:00Z",
     }),
+    // Like the backend: a voucher is reversed only once.
+    reverse_voucher: async ({ voucherId, reversalDate }) => {
+      if (state.beforeReverse) await state.beforeReverse();
+      const { vouchers } = state.snapshot;
+      if (vouchers.some((v) => v.corrects_voucher_id === voucherId)) {
+        throw "Tosite on jo peruttu korjaustositteella.";
+      }
+      const rev = {
+        ...clone(vouchers.find((v) => v.id === voucherId)),
+        id: `v-test-${state.nextNumber}`,
+        voucher_number: state.nextNumber++,
+        entry_date: reversalDate,
+        corrects_voucher_id: voucherId,
+      };
+      vouchers.push(rev);
+      return clone(rev);
+    },
     commit_staged_voucher: () => {
       throw "fake backend: approval refused";
     },

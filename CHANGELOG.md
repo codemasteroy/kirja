@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-26
+
+### Fixed
+- **Correcting Vouchers Are Confirmed and Booked Once:** *Korjaa* in *Päiväkirja* (`F3`) names the voucher and asks before booking the permanent correcting voucher. The desktop app, `kirja voucher reverse`, drafts and the MCP server refuse to fully reverse a voucher that has already been reversed, and a full reversal dated before the original. A mistaken reversal is undone by reversing it. Other corrections can still refer to the same voucher, and ledgers with repeated reversals work as before.
+
 ## [0.16.1] - 2026-12-26
 
 ### Fixed

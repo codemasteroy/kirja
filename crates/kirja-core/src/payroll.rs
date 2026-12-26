@@ -210,19 +210,29 @@ fn days_before(date: NaiveDate, days: u64) -> NaiveDate {
 
 /// Whether `v` is an exact reversal of `original`.
 pub fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
-    let key = |v: &Voucher, flip: bool| {
-        let mut lines: Vec<(String, bool, Decimal)> = v
-            .lines
+    fn key(v: &Voucher) -> impl Iterator<Item = (&str, Side, Decimal)> {
+        v.lines
             .iter()
-            .map(|l| {
-                let is_debit = (l.side == Side::Debit) != flip;
-                (l.account_code.clone(), is_debit, l.amount)
-            })
-            .collect();
-        lines.sort();
-        lines
-    };
-    v.lines.len() == original.lines.len() && key(v, true) == key(original, false)
+            .map(|l| (l.account_code.as_str(), l.side, l.amount))
+    }
+    lines_reverse(key(v), key(original))
+}
+
+/// Whether `lines` are the lines of `original` with every side swapped, in any order. A line is its
+/// account, side and amount.
+pub fn lines_reverse<'a>(
+    lines: impl Iterator<Item = (&'a str, Side, Decimal)>,
+    original: impl Iterator<Item = (&'a str, Side, Decimal)>,
+) -> bool {
+    let mut lines: Vec<_> = lines
+        .map(|(account, side, amount)| (account, side == Side::Credit, amount))
+        .collect();
+    let mut original: Vec<_> = original
+        .map(|(account, side, amount)| (account, side == Side::Debit, amount))
+        .collect();
+    lines.sort();
+    original.sort();
+    lines == original
 }
 
 /// Ids of vouchers that cancel each other out, so that a reversed payment reopens the liability.

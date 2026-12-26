@@ -6,15 +6,15 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
-    generate_invoice_reference, is_full_reversal, normalize_eur, normalize_finnish_iban,
-    normalize_reference, round_eur, validate_account, Account, AccountType, Contact, ContactInput,
-    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
-    OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
-    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    TemplateKind, ValidationContext, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine,
-    VoucherSeries, MAX_RECEIPT_BYTES,
+    generate_invoice_reference, is_full_reversal, lines_reverse, normalize_eur,
+    normalize_finnish_iban, normalize_reference, round_eur, validate_account, Account, AccountType,
+    Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice,
+    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus,
+    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
+    ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, TemplateKind, ValidationContext, VatCode, VatDirection, Voucher,
+    VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1741,18 +1741,7 @@ impl LedgerStore {
             return Err(StorageError::UnknownSeries(v.series_code));
         }
 
-        if let Some(ref orig_id) = v.corrects_voucher_id {
-            let orig_exists: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-                [orig_id],
-                |r| r.get(0),
-            )?;
-            if !orig_exists {
-                return Err(StorageError::NotFound(format!(
-                    "corrects_voucher_id '{orig_id}'"
-                )));
-            }
-        }
+        check_correction(&self.conn, &v)?;
 
         Ok(v)
     }
@@ -1919,18 +1908,7 @@ impl LedgerStore {
             if !series_set.contains(&v.series_code) {
                 return Err(wrap(StorageError::UnknownSeries(v.series_code)));
             }
-            if let Some(ref orig_id) = v.corrects_voucher_id {
-                let orig_exists: bool = self.conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-                    [orig_id],
-                    |r| r.get(0),
-                )?;
-                if !orig_exists {
-                    return Err(wrap(StorageError::NotFound(format!(
-                        "corrects_voucher_id '{orig_id}'"
-                    ))));
-                }
-            }
+            check_correction(&self.conn, &v).map_err(wrap)?;
             validated.push(v);
         }
         Ok(validated)
@@ -1961,6 +1939,7 @@ impl LedgerStore {
     }
 
     /// Create and commit an explicit reversing/correcting voucher (*korjaustosite*) referencing `voucher_id`.
+    /// Refused if the voucher has already been reversed or is dated after `reversal_date`.
     pub fn reverse_voucher(
         &mut self,
         voucher_id: &str,
@@ -4934,6 +4913,133 @@ fn ensure_series_allowed(requested: &str, required: &str) -> Result<(), StorageE
     }
 }
 
+/// Check the voucher that `v` corrects, if any: it must exist, and a full reversal of it must be the
+/// first one and not dated before it.
+///
+/// Only vouchers that swap every line of the original count. Any other correction, such as one that
+/// moves part of the amount to another account, may refer to the same voucher many times. A
+/// reversal counts even after it has itself been reversed: the way to cancel the original again is
+/// to reverse that second reversal, so each voucher is reversed at most once and the chain can't
+/// cancel an amount twice.
+fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageError> {
+    let Some(orig_id) = &v.corrects_voucher_id else {
+        return Ok(());
+    };
+    let original: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+            [orig_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((series, number, entry_date)) = original else {
+        return Err(StorageError::NotFound(format!(
+            "corrects_voucher_id '{orig_id}'"
+        )));
+    };
+
+    let original_lines = posting_lines(conn, orig_id)?;
+    let draft_lines = v
+        .lines
+        .iter()
+        .map(|l| (l.account_code.as_str(), l.side, l.amount));
+    // A voucher without lines has nothing to reverse.
+    if original_lines.is_empty() || !lines_reverse(draft_lines, borrow_lines(&original_lines)) {
+        return Ok(());
+    }
+
+    let voucher = format!("{series}-{number:04}");
+    let voucher_date = parse_date(&entry_date)?;
+    if v.entry_date < voucher_date {
+        return Err(StorageError::ReversalBeforeOriginal {
+            voucher,
+            voucher_date,
+            reversal_date: v.entry_date,
+        });
+    }
+
+    let Some(first) = find_reversal(conn, orig_id, &original_lines)? else {
+        return Ok(());
+    };
+    let reversed_by = first.number.clone();
+    // Name the last reversal in the chain: the earlier ones can't be reversed again either.
+    // A damaged file could have a loop, so each voucher is visited once.
+    let mut last = first;
+    let mut visited = std::collections::HashSet::from([orig_id.clone(), last.id.clone()]);
+    while let Some(next) = find_reversal(conn, &last.id, &last.lines)? {
+        if !visited.insert(next.id.clone()) {
+            break;
+        }
+        last = next;
+    }
+    Err(StorageError::AlreadyReversed {
+        voucher,
+        reversed_by,
+        last_in_chain: last.number,
+    })
+}
+
+struct Reversal {
+    id: String,
+    number: String,
+    lines: Vec<PostingLine>,
+}
+
+/// The first committed full reversal of the voucher `voucher_id`, whose lines are `lines`.
+fn find_reversal(
+    conn: &Connection,
+    voucher_id: &str,
+    lines: &[PostingLine],
+) -> Result<Option<Reversal>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, series_code, voucher_number FROM vouchers
+         WHERE corrects_voucher_id = ?1 ORDER BY rowid",
+    )?;
+    let mut rows = stmt.query([voucher_id])?;
+    while let Some(r) = rows.next()? {
+        let (id, series, number): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let correction = posting_lines(conn, &id)?;
+        if lines_reverse(borrow_lines(&correction), borrow_lines(lines)) {
+            return Ok(Some(Reversal {
+                id,
+                number: format!("{series}-{number:04}"),
+                lines: correction,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+type PostingLine = (String, Side, Decimal);
+
+fn borrow_lines(lines: &[PostingLine]) -> impl Iterator<Item = (&str, Side, Decimal)> {
+    lines.iter().map(|(a, s, amount)| (a.as_str(), *s, *amount))
+}
+
+/// Account, side and amount of each line of a committed voucher.
+fn posting_lines(conn: &Connection, voucher_id: &str) -> Result<Vec<PostingLine>, StorageError> {
+    let mut stmt =
+        conn.prepare("SELECT account_code, side, amount FROM voucher_lines WHERE voucher_id = ?1")?;
+    let rows = stmt.query_map([voucher_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (account, side, amount) = row?;
+        let side = Side::parse(&side)
+            .ok_or_else(|| StorageError::CorruptedData(format!("invalid line side: {side}")))?;
+        Ok((
+            account,
+            side,
+            parse_dec_col(&amount, "voucher_lines.amount")?,
+        ))
+    })
+    .collect()
+}
+
 fn commit_validated_voucher_in_tx(
     tx: &Transaction<'_>,
     v: VoucherDraft,
@@ -4964,18 +5070,7 @@ fn commit_validated_voucher_in_tx(
         return Err(StorageError::UnknownSeries(v.series_code));
     }
 
-    if let Some(ref orig_id) = v.corrects_voucher_id {
-        let orig_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
-            [orig_id],
-            |r| r.get(0),
-        )?;
-        if !orig_exists {
-            return Err(StorageError::NotFound(format!(
-                "corrects_voucher_id '{orig_id}'"
-            )));
-        }
-    }
+    check_correction(tx, &v)?;
 
     // Gapless monotonic voucher number per (fiscal_year_id, series_code)
     let next_number: i64 = tx.query_row(

@@ -36,8 +36,8 @@ pub use money::{
     split_gross_to_net_and_vat, MAX_EUR_AMOUNT,
 };
 pub use payroll::{
-    is_full_reversal, OutgoingPayment, PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome,
-    PayrollSettlementLine,
+    is_full_reversal, lines_reverse, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
+    PayrollPaymentOutcome, PayrollSettlementLine,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};

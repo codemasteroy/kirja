@@ -871,6 +871,67 @@ test.describe("voucher entry", () => {
   });
 });
 
+test.describe("correcting voucher", () => {
+  const open = async ({ page, snapshot }) => {
+    const v = snapshot.vouchers[0];
+    const num = `${v.series_code}-${String(v.voucher_number).padStart(4, "0")}`;
+    await page.keyboard.press("F3");
+    const button = page
+      .locator("tbody", { has: page.locator(".voucher-num", { hasText: num }) })
+      .getByRole("button", { name: "Korjaa" });
+    await button.click();
+    return { v, num, button, dialog: page.locator("#reverse-voucher-dialog") };
+  };
+
+  test("is booked only after confirming, and only once", async ({ app }) => {
+    const { v, num, button, dialog } = await open(app);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(num);
+    await expect(dialog).toContainText(v.description);
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(app.page.locator("#toast")).toContainText("luotu");
+    const [{ args }] = await app.calls("reverse_voucher");
+    expect(args).toEqual({ voucherId: v.id, reversalDate: v.entry_date, customDescription: null });
+
+    await button.click();
+    await expect(dialog.getByRole("alert")).toBeHidden();
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("on jo peruttu");
+    await expect(dialog).toBeVisible();
+  });
+
+  test("is not booked when cancelled", async ({ app }) => {
+    const { button, dialog } = await open(app);
+    await dialog.getByRole("button", { name: "Peruuta" }).click();
+    await expect(dialog).toBeHidden();
+    await button.click();
+    await app.page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    expect(await app.calls("reverse_voucher")).toHaveLength(0);
+  });
+
+  test("is sent once while the booking is running", async ({ app }) => {
+    const { page } = app;
+    const { dialog } = await open(app);
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeReverse = () => new Promise((r) => (window.__finish = r));
+    });
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(page.locator("#reverse-submit")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => {
+      document.getElementById("reverse-voucher-form").dispatchEvent(new Event("submit", { cancelable: true }));
+      window.__finish();
+    });
+    await expect(dialog).toBeHidden();
+    expect(await app.calls("reverse_voucher")).toHaveLength(1);
+  });
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",

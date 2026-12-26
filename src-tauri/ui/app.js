@@ -1976,7 +1976,7 @@ function renderJournal() {
             <div class="btn-group">
               <button type="button" class="btn btn-ghost btn-sm btn-export-voucher-pdf" data-id="${escapeHtml(v.id)}" data-num="${escapeHtml(num)}">Vie PDF</button>
               <button type="button" class="btn btn-ghost btn-sm btn-attach-receipt" data-id="${escapeHtml(v.id)}">Liitä kuitti</button>
-              <button type="button" class="btn btn-ghost btn-sm btn-reverse" data-id="${escapeHtml(v.id)}" data-date="${escapeHtml(v.entry_date)}" title="Luo korjaustosite">Korjaa</button>
+              <button type="button" class="btn btn-ghost btn-sm btn-reverse" title="Luo korjaustosite">Korjaa</button>
             </div>
           </div>
         </th>
@@ -2040,25 +2040,64 @@ function renderJournal() {
         showToast(String(err), true);
       }
     });
-    card.querySelector(".btn-reverse").addEventListener("click", async (ev) => {
-      const id = ev.currentTarget.dataset.id;
-      const date = ev.currentTarget.dataset.date;
-      try {
-        const rev = await invoke("reverse_voucher", {
-          voucherId: id,
-          reversalDate: date,
-          customDescription: null,
-        });
-        showToast(`Korjaustosite ${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")} luotu.`);
-        applySnapshot(await invoke("get_ledger_snapshot"));
-      } catch (err) {
-        showToast(String(err), true);
-      }
-    });
+    card.querySelector(".btn-reverse").addEventListener("click", () => openReverseVoucherDialog(v, num));
     table.insertBefore(card, tfoot);
   }
   list.appendChild(table);
 }
+
+let pendingReversal = null;
+
+function openReverseVoucherDialog(v, num) {
+  pendingReversal = { voucherId: v.id, reversalDate: v.entry_date };
+  $("reverse-title").textContent = `Korjaa tosite ${num}`;
+  $("reverse-voucher").textContent = `${num} · ${formatDateFi(v.entry_date)} · ${v.description}`;
+  showReversalError("");
+  $("reverse-voucher-dialog").showModal();
+}
+
+// Shown in the dialog, because the toast is behind it.
+function showReversalError(message) {
+  $("reverse-error").textContent = message;
+  $("reverse-error").classList.toggle("hidden", !message);
+}
+
+function setReversalBusy(busy) {
+  $("reverse-submit").disabled = busy;
+  $("reverse-cancel").disabled = busy;
+}
+
+$("reverse-cancel").addEventListener("click", () => $("reverse-voucher-dialog").close());
+// Esc must not close the dialog while the voucher is being booked.
+$("reverse-voucher-dialog").addEventListener("cancel", (e) => {
+  if ($("reverse-submit").disabled) e.preventDefault();
+});
+$("reverse-voucher-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!pendingReversal || $("reverse-submit").disabled) return;
+  setReversalBusy(true);
+  showReversalError("");
+  try {
+    const rev = await invoke("reverse_voucher", {
+      voucherId: pendingReversal.voucherId,
+      reversalDate: pendingReversal.reversalDate,
+      customDescription: null,
+    });
+    pendingReversal = null;
+    $("reverse-voucher-dialog").close();
+    showToast(`Korjaustosite ${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")} luotu.`);
+  } catch (err) {
+    showReversalError(String(err));
+    return;
+  } finally {
+    setReversalBusy(false);
+  }
+  try {
+    applySnapshot(await invoke("get_ledger_snapshot"));
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
 
 function loadDraftIntoEntryForm(item) {
   const d = item.draft;

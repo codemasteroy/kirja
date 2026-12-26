@@ -114,6 +114,8 @@ Unvalidated `VoucherDraft` values must pass `VoucherDraft::validate(&ValidationC
 ### Reversals (*Korjaustosite*)
 `Voucher::build_reversal_draft` creates a new `VoucherDraft` with every line's `Side` flipped (`Debit <-> Credit`), `vat_amount` negated, and `corrects_voucher_id = Some(original.id)`.
 
+A voucher can be fully reversed only once, and not on a date before its own. `kirja-storage` checks this inside the write transaction for every committed voucher, by comparing the lines (account, side and amount). To cancel a mistaken reversal, reverse that reversal. Other corrections may refer to the same voucher any number of times.
+
 ---
 
 ## 4. Single-File Storage Engine (`kirja-storage`)

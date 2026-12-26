@@ -85,6 +85,20 @@ pub enum StorageError {
     #[error("Tositteen {0} palkkavelka on jo maksettu tai muuttunut, maksupäivä on liian kaukana tositteesta tai vanhempi samansuuruinen palkkavelka on vielä avoinna. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen tai valitse maksun tili itse.")]
     PayrollAlreadySettled(String),
 
+    #[error("Tosite {voucher} on jo peruttu korjaustositteella {reversed_by}. Saman tositteen voi perua vain kerran. Jos kirjanpito on silti väärin, korjaa ketjun viimeinen tosite {last_in_chain}.")]
+    AlreadyReversed {
+        voucher: String,
+        reversed_by: String,
+        last_in_chain: String,
+    },
+
+    #[error("Korjaustositteen päivä {} on ennen perutun tositteen {voucher} päivää {}. Käytä samaa tai myöhempää päivää.", reversal_date.format("%-d.%-m.%Y"), voucher_date.format("%-d.%-m.%Y"))]
+    ReversalBeforeOriginal {
+        voucher: String,
+        voucher_date: NaiveDate,
+        reversal_date: NaiveDate,
+    },
+
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {
         index: usize,

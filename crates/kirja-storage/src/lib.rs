@@ -2846,6 +2846,162 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_voucher_is_fully_reversed_only_once() {
+        let (mut store, fy_id) = test_ledger();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
+        let mut original = simple_draft(&fy_id, "MY", 5);
+        original.entry_date = day(5);
+        let v = store.commit_voucher(original).unwrap();
+        let count = |s: &LedgerStore| s.list_vouchers(&fy_id, None, None).unwrap().len();
+
+        // Dated before the original.
+        let err = store
+            .reverse_voucher(&v.id, day(4), None, None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::ReversalBeforeOriginal { .. }));
+        assert!(err.to_string().contains("4.3.2026"), "{err}");
+
+        // Corrections that are not full reversals can refer to the voucher any number of times.
+        let mut partial = v.build_reversal_draft(day(5), "KO", None);
+        for l in &mut partial.lines {
+            l.amount = dec("0.10");
+        }
+        store.commit_voucher(partial.clone()).unwrap();
+        store.commit_voucher(partial.clone()).unwrap();
+
+        let rev = store.reverse_voucher(&v.id, day(5), None, None).unwrap();
+        let before = count(&store);
+        let err = store
+            .reverse_voucher(&v.id, day(6), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { voucher, reversed_by, last_in_chain }
+                if *voucher == v.display_number()
+                    && *reversed_by == rev.display_number()
+                    && last_in_chain == reversed_by),
+            "{err}"
+        );
+
+        // The same rule in the other ways to commit, also with the lines in another order.
+        let mut again = v.build_reversal_draft(day(7), "KO", None);
+        again.lines.reverse();
+        let refused = |e: StorageError| match e {
+            StorageError::AlreadyReversed { .. } => true,
+            StorageError::BatchVoucherValidation { source, .. } => {
+                matches!(*source, StorageError::AlreadyReversed { .. })
+            }
+            _ => false,
+        };
+        assert!(refused(store.validate_voucher_draft(&again).unwrap_err()));
+        assert!(refused(
+            store
+                .commit_vouchers_batch(vec![again.clone()])
+                .unwrap_err()
+        ));
+        let staged = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: again.fiscal_year_id,
+                series_code: again.series_code,
+                entry_date: again.entry_date,
+                description: again.description,
+                reference: None,
+                corrects_voucher_id: again.corrects_voucher_id,
+                source: Some("test".into()),
+                notes: None,
+                lines: again.lines,
+            })
+            .unwrap();
+        assert!(refused(
+            store.commit_staged_voucher(&staged.id).unwrap_err()
+        ));
+        assert_eq!(count(&store), before);
+        store.commit_voucher(partial).unwrap();
+
+        // Reversing the reversal brings the original back. It still can't be reversed again
+        // itself; the newest reversal is reversed instead.
+        let restored = store.reverse_voucher(&rev.id, day(8), None, None).unwrap();
+        let err = store
+            .reverse_voucher(&v.id, day(9), None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { reversed_by, last_in_chain, .. }
+                if *reversed_by == rev.display_number()
+                    && *last_in_chain == restored.display_number()),
+            "{err}"
+        );
+        store
+            .reverse_voucher(&restored.id, day(9), None, None)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_long_chain_of_reversals_is_followed_to_its_end() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let mut last = v.clone();
+        for _ in 0..102 {
+            let mut draft = last.build_reversal_draft(v.entry_date, "KO", None);
+            draft.description = "Peruutus".into();
+            last = store.commit_voucher(draft).unwrap();
+        }
+        let err = store
+            .reverse_voucher(&v.id, v.entry_date, None, None)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::AlreadyReversed { last_in_chain, .. }
+                if *last_in_chain == last.display_number()),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn two_reversals_of_a_voucher_in_one_batch_are_refused() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        let rev = v.build_reversal_draft(v.entry_date, "KO", None);
+        assert!(matches!(
+            store
+                .commit_vouchers_batch(vec![rev.clone(), rev])
+                .unwrap_err(),
+            StorageError::AlreadyReversed { .. }
+        ));
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ledgers_with_repeated_reversals_still_work() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();
+        store
+            .reverse_voucher(&v.id, v.entry_date, None, None)
+            .unwrap();
+        // What an earlier version could book.
+        store
+            .connection()
+            .execute_batch(&format!(
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at)
+                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at
+                 FROM vouchers WHERE corrects_voucher_id = '{id}';
+                 INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
+                 SELECT 'old-' || l.line_no, 'v-old', l.line_no, l.account_code, l.side, l.amount
+                 FROM voucher_lines l JOIN vouchers r ON r.id = l.voucher_id
+                 WHERE r.corrects_voucher_id = '{id}' AND r.id <> 'v-old';",
+                id = v.id
+            ))
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        assert!(store
+            .reverse_voucher(&v.id, v.entry_date, None, None)
+            .is_err());
+        // The extra reversal can be reversed.
+        store
+            .reverse_voucher("v-old", v.entry_date, None, None)
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
     fn capture(id: u128, date: &str) -> kirja_capture::Capture {
         kirja_capture::Capture {
             id: uuid::Uuid::from_u128(id),

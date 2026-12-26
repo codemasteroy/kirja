@@ -536,6 +536,11 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
     );
     assert_eq!(reversal["voucher_number"], 3);
     assert_eq!(reversal["corrects_voucher_id"], v["id"]);
+    let err = h.err(
+        "reverse_voucher",
+        json!({ "voucherId": v["id"], "reversalDate": "2026-02-03", "customDescription": null }),
+    );
+    assert!(err.contains("MU-0001 on jo peruttu"), "{err}");
 
     assert_eq!(voucher_count(&h), 3);
     let integrity = h.ok("check_integrity", json!({}));
