@@ -2023,6 +2023,20 @@ test.describe("opening balances that no longer match", () => {
       expect((await app.calls("select_fiscal_year"))[0].args).toEqual(call.args);
       expect(await app.calls("commit_staged_voucher")).toEqual([]);
     });
+
+    test("tells that the draft was made even if it can't be shown", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-opening-show").click();
+      for (const [error, message] of [
+        ["Kirjanpito vaihtui. Tilikautta ei vaihdettu, yritä uudelleen.", /^Luonnos tehtiin, mutta kirjanpito vaihtui/],
+        ["Levyvirhe", /^Luonnos tehtiin \(F8\).*Levyvirhe$/],
+      ]) {
+        await page.evaluate((e) => (window.__kirjaTest.failSelectYear = e), error);
+        await page.locator(".btn-draft-opening").click();
+        await expect(page.locator("#toast")).toHaveText(message);
+        await expect(page.locator("#toast")).not.toHaveClass(/error/);
+      }
+    });
   });
 
   test.describe("in a locked year", () => {

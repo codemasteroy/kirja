@@ -5260,14 +5260,28 @@ async function draftOpeningDifference(d) {
   const ledgerPath = snapshot.file_path;
   try {
     await invoke("draft_opening_difference", { ledgerPath, fiscalYearId: d.to_fiscal_year_id });
+  } catch (err) {
+    showToast(String(err), true);
+    return;
+  }
+  // From here on the draft exists, whatever happens.
+  const savedElsewhere = "Luonnos tehtiin, mutta kirjanpito vaihtui. Luonnos on edellisessä kirjanpidossa (F8).";
+  try {
     // The draft is in the new year, which need not be the one on screen.
     const fresh = await invoke("select_fiscal_year", { ledgerPath, fiscalYearId: d.to_fiscal_year_id });
-    if (snapshot.file_path !== ledgerPath || fresh.file_path !== ledgerPath) return;
+    if (snapshot.file_path !== ledgerPath || fresh.file_path !== ledgerPath) {
+      showToast(savedElsewhere);
+      return;
+    }
     applySnapshot(fresh, { preserveEntryForm: true });
     switchView("drafts");
     showToast("Luonnos tehty. Tarkista ja hyväksy se.");
   } catch (err) {
-    showToast(String(err), true);
+    showToast(
+      String(err).startsWith("Kirjanpito vaihtui")
+        ? savedElsewhere
+        : `Luonnos tehtiin (F8), mutta sitä ei voitu avata: ${err}`,
+    );
   }
 }
 

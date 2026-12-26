@@ -90,7 +90,10 @@ function installFakeTauri({ snapshot, opts }) {
       if (state.failRefresh) throw state.failRefresh;
       return clone(state.snapshot);
     },
-    select_fiscal_year: () => clone(state.snapshot),
+    select_fiscal_year: () => {
+      if (state.failSelectYear) throw state.failSelectYear;
+      return clone(state.snapshot);
+    },
     preview_tlk_file: () => clone(opts.tlkPlan),
     // Like the backend: a repeated import must send back the `repeat` it was asked to confirm.
     // A target file becomes the active ledger; without one, a ledger must be open.
