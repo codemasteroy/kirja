@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Invoice Drafts Are Finalized as Shown:** *Viimeistele* in *Laskutus* (`F9`) refuses an invoice draft that another program, such as an MCP assistant, has changed since the window was opened, also when another credit note has changed its amounts. Saving and deleting refuse a changed draft too. In the desktop app, the CLI and the MCP server, the stored PDF is always made from the draft that is finalized.
 - **Changes Go to the Ledger on Screen:** If another ledger, such as a copy of the same one, is opened from the file manager at the same moment, vouchers, drafts, receipts, invoices, payments, credit notes, customers, accounts, billing details and fiscal years are no longer saved in it by mistake. The app says that the ledger changed, and nothing is saved.
 - ***Avoimet* Lists Only Unpaid Invoices:** The filter in *Laskutus* (`F9`) no longer lists finalized credit notes, which need no payment.
+- **MCP Tools Refuse Unknown Argument Names:** A misspelled argument, also inside `lines`, `receipts` and `rules`, is an error that names it and lists the right names. Before, it was dropped and the default was used without telling the caller, for example with `payment_term_days` in `create_invoice_draft`. A file path sent to a server without `--allow-dir` is refused with a message that says so. `rules` no longer accepts the undocumented name `contra_account` for `account_code`.
 
 ## [0.16.2] - 2026-12-26
 

@@ -493,6 +493,7 @@
           },
           "rules": {
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "account_code": {
                   "type": "string"
@@ -547,6 +548,7 @@
           },
           "rules": {
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "account_code": {
                   "type": "string"

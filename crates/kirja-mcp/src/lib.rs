@@ -623,7 +623,8 @@ impl McpServer {
                                         "keyword": { "type": "string" },
                                         "account_code": { "type": "string" }
                                     },
-                                    "required": ["keyword", "account_code"]
+                                    "required": ["keyword", "account_code"],
+                                    "additionalProperties": false
                                 }
                             }
                         },
@@ -649,7 +650,8 @@ impl McpServer {
                                         "keyword": { "type": "string" },
                                         "account_code": { "type": "string" }
                                     },
-                                    "required": ["keyword", "account_code"]
+                                    "required": ["keyword", "account_code"],
+                                    "additionalProperties": false
                                 }
                             }
                         },
@@ -942,10 +944,23 @@ impl McpServer {
         let tool = tools["tools"]
             .as_array()
             .and_then(|tools| tools.iter().find(|tool| tool["name"] == name));
-        match tool {
-            Some(tool) => args::check_args(&tool["inputSchema"], &args),
-            None => Ok(args),
+        let Some(tool) = tool else {
+            return Ok(args);
+        };
+        // The descriptions name these arguments, but the schema has them only with --allow-dir.
+        if !self.config.has_allowed_dirs() {
+            let path_argument = match name {
+                "create_staged_voucher" | "update_staged_voucher" => Some("receipt_paths"),
+                "attach_staged_receipt" | "attach_receipt" => Some("file_path"),
+                _ => None,
+            };
+            if let Some(key) = path_argument.filter(|key| args.get(key).is_some()) {
+                bail!(
+                    "'{key}' needs the server option --allow-dir; without it, send the content of the receipt as base64"
+                );
+            }
         }
+        args::check_args(&tool["inputSchema"], &args)
     }
 
     fn dispatch_tool(&self, name: &str, args: &Value) -> Result<Value> {
@@ -2637,7 +2652,6 @@ fn parse_rules_from_args(args: &Value) -> Result<Vec<CamtMappingRule>> {
                 .ok_or_else(|| anyhow!("rule missing 'keyword'"))?;
             let account = item
                 .get("account_code")
-                .or_else(|| item.get("contra_account"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("rule missing 'account_code'"))?;
             out.push(CamtMappingRule {

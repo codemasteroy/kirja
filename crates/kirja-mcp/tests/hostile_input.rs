@@ -579,6 +579,81 @@ fn a_value_of_the_wrong_type_is_an_error_in_every_argument_of_every_tool() {
     assert_integrity(&mut server);
 }
 
+/// The objects in a tool's input schema, with their paths as in [`typed_arguments`].
+fn objects(schema: &Value, path: &str) -> Vec<String> {
+    let mut found = vec![path.to_string()];
+    for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+        if field["items"]["type"] == "object" {
+            found.extend(objects(&field["items"], &format!("{path}{name}[0].")));
+        }
+    }
+    found
+}
+
+#[test]
+fn an_unknown_argument_name_is_an_error_in_every_tool() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let tools = rpc(&mut server, "tools/list", json!({}))["result"]["tools"].clone();
+    let mut nested = 0;
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        for path in objects(&tool["inputSchema"], "") {
+            nested += usize::from(!path.is_empty());
+            // Also `null` is a mistake, because the name can't have been meant.
+            for value in [json!("x"), Value::Null] {
+                let r = call(
+                    &mut server,
+                    name,
+                    arguments_with(&format!("{path}tuntematon"), value),
+                );
+                assert_eq!(r["isError"], true, "{name} accepted {path}tuntematon");
+                assert!(
+                    text(&r).starts_with("unknown argument \"tuntematon\""),
+                    "{name} {path}: {}",
+                    text(&r)
+                );
+            }
+        }
+    }
+    assert!(nested >= 6, "{nested}");
+
+    let r = call(
+        &mut server,
+        "create_invoice_draft",
+        json!({ "payment_term_days": 30, "lines": [] }),
+    );
+    assert!(text(&r).contains("payment_terms_days"), "{}", text(&r));
+    let r = call(
+        &mut server,
+        "create_staged_voucher",
+        json!({ "lines": [{ "account": "1910" }] }),
+    );
+    assert!(
+        text(&r).starts_with("unknown argument \"account\" in 'lines[0]'; known arguments: "),
+        "{}",
+        text(&r)
+    );
+    // Named in the descriptions, but available only with --allow-dir.
+    let mut no_dir = fx.server(Mode::Staging);
+    for (tool, argument) in [
+        ("create_staged_voucher", "receipt_paths"),
+        ("update_staged_voucher", "receipt_paths"),
+        ("attach_staged_receipt", "file_path"),
+    ] {
+        let r = call(&mut no_dir, tool, json!({ argument: null }));
+        assert!(
+            text(&r).starts_with(&format!("'{argument}' needs the server option --allow-dir")),
+            "{}",
+            text(&r)
+        );
+    }
+    let long = "ä".repeat(100_000);
+    let r = call(&mut server, "list_vouchers", json!({ long: 1 }));
+    assert!(text(&r).len() < 1_000, "{}", text(&r).len());
+    assert_integrity(&mut server);
+}
+
 #[test]
 fn numbers_and_booleans_sent_as_text_are_used() {
     let fx = Fixture::new();

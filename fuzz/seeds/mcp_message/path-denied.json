@@ -1,1 +1,1 @@
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"preview_csv_statement","arguments":{"file_path":"/etc/passwd"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"preview_csv_statement","arguments":{"csv_path":"/etc/passwd"}}}
