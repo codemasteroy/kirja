@@ -122,6 +122,12 @@ pub enum StorageError {
     #[error("Päivä {} ei ole millään tilikaudella. Korjaustositetta ei voi kirjata sille.", .0.format("%-d.%-m.%Y"))]
     ReversalOutsideFiscalYears(NaiveDate),
 
+    #[error("Tilinavaus vastaa jo edellisen tilikauden loppusaldoja. Luonnosta ei tehty.")]
+    NoOpeningDifference,
+
+    #[error("{0}")]
+    OpeningDifferenceBlocked(String),
+
     #[error("batch voucher #{index} ({label}) failed validation: {source}")]
     BatchVoucherValidation {
         index: usize,

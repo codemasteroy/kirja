@@ -36,8 +36,8 @@ use kirja_reports::{
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
-    RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion, StatementOutcome,
-    StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
+    StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -332,6 +332,8 @@ pub struct LedgerSnapshot {
     pub default_sales_account: Option<String>,
     pub default_bank_account: Option<String>,
     pub default_retained_earnings_account: Option<String>,
+    /// Years whose opening balances no longer match the year before, over the whole ledger.
+    pub opening_differences: Vec<OpeningDifference>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -912,6 +914,10 @@ fn build_snapshot(
     let default_retained_earnings_account =
         find_retained_earnings_account(&accounts).map(|a| a.code.clone());
 
+    // Damaged data in another year must not keep the ledger from opening; the integrity check
+    // reports it.
+    let opening_differences = store.opening_differences().unwrap_or_default();
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
@@ -934,6 +940,7 @@ fn build_snapshot(
         default_sales_account,
         default_bank_account,
         default_retained_earnings_account,
+        opening_differences,
     })
 }
 
@@ -1413,6 +1420,19 @@ fn commit_all_staged_vouchers(
 
     let allowed_ids = staged_voucher_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
     commit_staged_vouchers_in_store(&mut store, &target_fy_id, allowed_ids.as_ref())
+}
+
+/// `ledger_path` is the ledger where the user saw the difference.
+#[tauri::command]
+fn draft_opening_difference(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    fiscal_year_id: String,
+) -> Result<StagedVoucher, String> {
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei tehty")?;
+    store
+        .draft_opening_difference(&fiscal_year_id)
+        .map_err(|e| e.to_string())
 }
 
 /// `ledger_path` is the ledger where the user confirmed the deletion.
@@ -3479,6 +3499,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         save_staged_voucher,
         commit_staged_voucher,
         commit_all_staged_vouchers,
+        draft_opening_difference,
         delete_staged_voucher,
         attach_staged_receipt_file,
         import_captures,

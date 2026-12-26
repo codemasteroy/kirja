@@ -1968,3 +1968,89 @@ test.describe("update notice", () => {
     expect(layout.metaBorderTop).toBe("0px");
   });
 });
+
+test.describe("opening balances that no longer match", () => {
+  const difference = {
+    from_fiscal_year_id: "fy-old",
+    from_fiscal_year_name: "2025 <b>x</b>",
+    to_fiscal_year_id: "fy-new",
+    to_fiscal_year_name: "2026",
+    opening_voucher_id: "v-opening",
+    rows: [
+      { account_code: "2280", account_name: "Voitto", closing: "899.50", opened: "1000.00", difference: "-100.50" },
+      { account_code: "2960", account_name: "Siirtovelat", closing: "100.50", opened: "0.00", difference: "100.50" },
+    ],
+    fix_date: "2026-01-01",
+    obstacle: null,
+    pending_draft_id: null,
+  };
+
+  test("a booking brings up the notice, and later changes bring it back", async ({ app }) => {
+    const { page } = app;
+    const banner = page.locator("#opening-banner");
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await expect(banner).toBeHidden();
+    const change = (d) =>
+      page.evaluate(async (found) => {
+        window.__kirjaTest.snapshot.opening_differences = [found];
+        await refreshSnapshotIfChanged();
+      }, d);
+    await change(difference);
+    await expect(banner).toContainText("Tilikauden '2025 <b>x</b>' saldot ovat muuttuneet");
+    await page.locator("#btn-opening-dismiss").click();
+    await expect(banner).toBeHidden();
+    // A new draft is not a new change.
+    await change({ ...difference, pending_draft_id: "draft-1" });
+    await expect(page.locator(".btn-draft-opening")).toHaveText("Päivitä ja avaa luonnos");
+    await expect(banner).toBeHidden();
+    await change({ ...difference, rows: difference.rows.slice(1) });
+    await expect(banner).toBeVisible();
+  });
+
+  test.describe("in Tarkistus", () => {
+    test.use({ backend: { snapshot: { opening_differences: [difference] } } });
+    test("lists the accounts and makes a draft", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-opening-show").click();
+      const card = page.locator("#opening-differences .card");
+      await expect(card.locator("h2")).toHaveText("Tilinavauksen erotus: 2025 <b>x</b> → 2026");
+      await expect(card.locator("tbody tr").first()).toContainText(/2280 Voitto.*899,50.*1.000,00.*-100,50/);
+      await expect(card).toContainText("01.01.2026");
+      await card.locator(".btn-draft-opening").click();
+      await expect(page.locator("#view-drafts")).toHaveClass(/active/);
+      const [call] = await app.calls("draft_opening_difference");
+      expect(call.args).toEqual({ ledgerPath: app.snapshot.file_path, fiscalYearId: "fy-new" });
+      expect((await app.calls("select_fiscal_year"))[0].args.fiscalYearId).toBe("fy-new");
+      expect(await app.calls("commit_staged_voucher")).toEqual([]);
+    });
+  });
+
+  test.describe("in a locked year", () => {
+    const obstacle = "Tilikausi '2026' on lukittu";
+    test.use({
+      backend: {
+        snapshot: { opening_differences: [{ ...difference, fix_date: null, obstacle }] },
+      },
+    });
+    test("tells why there is no draft", async ({ app }) => {
+      const { page } = app;
+      await page.keyboard.press("F7");
+      await expect(page.locator("#opening-differences")).toContainText(obstacle);
+      await expect(page.locator(".btn-draft-opening")).toHaveCount(0);
+    });
+  });
+});
+
+test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ app }) => {
+  const { page } = app;
+  await page.evaluate(async () => {
+    window.__kirjaTest.snapshot.staged_vouchers[0].draft.corrects_voucher_id = "v-opening";
+    await refreshSnapshotIfChanged();
+  });
+  await page.keyboard.press("F8");
+  await page.locator(".btn-edit-draft").first().click();
+  await page.locator("#btn-save-draft").click();
+  await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(1);
+  const [call] = await app.calls("save_staged_voucher");
+  expect(call.args.input.corrects_voucher_id).toBe("v-opening");
+});

@@ -247,6 +247,15 @@ function installFakeTauri({ snapshot, opts }) {
       fy.status = "locked";
       return clone(fy);
     },
+    draft_opening_difference: ({ ledgerPath, fiscalYearId }) => {
+      if (ledgerPath !== state.snapshot.file_path) {
+        throw "Kirjanpito vaihtui. Luonnosta ei tehty, yritä uudelleen.";
+      }
+      state.snapshot.opening_differences.find(
+        (d) => d.to_fiscal_year_id === fiscalYearId,
+      ).pending_draft_id = "draft-opening";
+      return { id: "draft-opening" };
+    },
     delete_staged_voucher: ({ ledgerPath, stagedVoucherId }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. Luonnosta ei poistettu, yritä uudelleen.";

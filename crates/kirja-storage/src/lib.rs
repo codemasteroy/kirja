@@ -3,10 +3,12 @@
 
 pub mod error;
 pub mod migrations;
+mod opening;
 pub mod store;
 
 pub use error::StorageError;
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
+pub use opening::{OpeningDifference, OpeningDifferenceRow};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     CommittedDrafts, DuplicateAction, DuplicateChoice, EarlierTappioImport, FinalizedInvoice,

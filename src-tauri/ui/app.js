@@ -14,6 +14,7 @@ let mcpAllowedDirs = [];
 let editingDraftId = null;
 let editingDraftSource = null;
 let editingDraftNotes = null;
+let editingDraftCorrects = null;
 // `updated_at` of the opened draft: saving is refused if someone else has changed it since.
 let editingDraftVersion = null;
 // The rows as suggested, if they still lack accounts or amounts (see entryRowsState).
@@ -1033,6 +1034,7 @@ function clearDraftEditingState() {
   editingDraftId = null;
   editingDraftSource = null;
   editingDraftNotes = null;
+  editingDraftCorrects = null;
   editingDraftVersion = null;
   unfinishedSuggestion = null;
   const banner = $("editing-draft-banner");
@@ -1172,6 +1174,7 @@ function applySnapshot(data, opts = {}) {
   }
   renderJournal();
   renderDrafts();
+  renderOpeningDifferences();
   renderInvoices();
   refreshMcpConfig();
   if (!preserveEntryForm) {
@@ -1379,7 +1382,7 @@ async function saveCurrentAsDraft() {
     entry_date: entryDate,
     description: $("v-desc").value.trim(),
     reference: $("v-ref").value.trim() || null,
-    corrects_voucher_id: null,
+    corrects_voucher_id: editingDraftCorrects,
     source: editingDraftSource || "desktop",
     notes: editingDraftNotes || null,
     lines,
@@ -1450,7 +1453,7 @@ async function submitVoucher(e) {
           entry_date: entryDate,
           description: $("v-desc").value.trim(),
           reference: $("v-ref").value.trim() || null,
-          corrects_voucher_id: null,
+          corrects_voucher_id: editingDraftCorrects,
           source: editingDraftSource || "desktop",
           notes: editingDraftNotes || null,
           lines,
@@ -2165,6 +2168,7 @@ function loadDraftIntoEntryForm(item) {
   editingDraftId = d.id;
   editingDraftSource = d.source || "desktop";
   editingDraftNotes = d.notes || null;
+  editingDraftCorrects = d.corrects_voucher_id || null;
   editingDraftVersion = d.updated_at;
   unfinishedSuggestion = null;
   pendingReceiptPaths = [];
@@ -5197,6 +5201,83 @@ $("btn-run-check").addEventListener("click", async () => {
   }
 });
 
+// Differences the user has put off with Myöhemmin. New changes bring the banner back.
+let dismissedOpeningDifferences = null;
+
+function openingDifferencesKey() {
+  return JSON.stringify([
+    snapshot.file_path,
+    snapshot.opening_differences.map((d) => [d.to_fiscal_year_id, d.rows]),
+  ]);
+}
+
+function renderOpeningDifferences() {
+  const found = snapshot.opening_differences;
+  $("opening-banner").classList.toggle(
+    "hidden",
+    !found.length || dismissedOpeningDifferences === openingDifferencesKey(),
+  );
+  $("opening-banner-text").textContent = found
+    .map(
+      (d) =>
+        `Tilikauden '${d.from_fiscal_year_name}' saldot ovat muuttuneet sen jälkeen, kun ne siirrettiin tilikaudelle '${d.to_fiscal_year_name}'.`,
+    )
+    .join(" ");
+
+  const box = $("opening-differences");
+  box.classList.toggle("hidden", !found.length);
+  box.innerHTML = "";
+  const money = (d) => escapeHtml(formatDecimalFi(d));
+  for (const d of found) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const next = d.obstacle
+      ? `<p>${escapeHtml(d.obstacle)}</p>`
+      : `<p class="muted">Erotuksesta tehdään luonnos, joka päivätään ${escapeHtml(formatDateFi(d.fix_date))}. Se kirjataan vasta, kun hyväksyt sen (F8).</p>
+         <button type="button" class="btn btn-primary btn-draft-opening">${d.pending_draft_id ? "Päivitä ja avaa luonnos" : "Tee luonnos erotuksesta"}</button>`;
+    card.innerHTML = `
+      <h2>Tilinavauksen erotus: ${escapeHtml(d.from_fiscal_year_name)} → ${escapeHtml(d.to_fiscal_year_name)}</h2>
+      <p class="muted">Tilikauden ${escapeHtml(d.from_fiscal_year_name)} loppusaldot ovat muuttuneet tilinavauksen jälkeen.</p>
+      <table class="data-table">
+        <thead><tr><th>Tili</th><th class="num">Loppusaldo €</th><th class="num">Avattu saldo €</th><th class="num">Erotus €</th></tr></thead>
+        <tbody>${d.rows
+          .map(
+            (r) =>
+              `<tr><td>${escapeHtml(`${r.account_code} ${r.account_name}`.trim())}</td><td class="num">${money(r.closing)}</td><td class="num">${money(r.opened)}</td><td class="num">${money(r.difference)}</td></tr>`,
+          )
+          .join("")}</tbody>
+      </table>
+      ${next}`;
+    card.querySelector(".btn-draft-opening")?.addEventListener("click", () => draftOpeningDifference(d));
+    box.appendChild(card);
+  }
+}
+
+async function draftOpeningDifference(d) {
+  const ledgerPath = snapshot.file_path;
+  try {
+    await invoke("draft_opening_difference", { ledgerPath, fiscalYearId: d.to_fiscal_year_id });
+    // The draft is in the new year, which need not be the one on screen.
+    const fresh = await invoke("select_fiscal_year", { fiscalYearId: d.to_fiscal_year_id });
+    if (snapshot.file_path !== ledgerPath || fresh.file_path !== ledgerPath) return;
+    applySnapshot(fresh, { preserveEntryForm: true });
+    switchView("drafts");
+    showToast("Luonnos tehty. Tarkista ja hyväksy se.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+$("btn-opening-show").addEventListener("click", () => {
+  switchView("audit");
+  $("opening-differences").scrollIntoView({ block: "nearest" });
+});
+
+$("btn-opening-dismiss").addEventListener("click", () => {
+  dismissedOpeningDifferences = openingDifferencesKey();
+  $("opening-banner").classList.add("hidden");
+});
+
 let confirmedActionInProgress = false;
 
 // Asks before a lock or a deletion, because it can't be undone. `run` must use values read before
@@ -5260,10 +5341,13 @@ $("btn-lock-vat").addEventListener("click", async () => {
 $("btn-lock-fy").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const difference = snapshot.opening_differences.some((d) => d.to_fiscal_year_id === fy.id)
+    ? "\n\nHuom! Tilinavaus ei vastaa edellisen tilikauden loppusaldoja. Erotusta ei voi lukituksen jälkeen kirjata tälle tilikaudelle."
+    : "";
   await confirmAndRun({
     title: "Lukitse tilikausi",
     confirmLabel: "Lukitse pysyvästi",
-    message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.`,
+    message: `Lukitaanko tilikausi '${fy.name}' pysyvästi? Toimintoa ei voi perua.${difference}`,
     run: (ledgerPath) => invoke("lock_fiscal_year", { ledgerPath, fiscalYearId: fy.id }),
     done: `Tilikausi '${fy.name}' lukittu pysyvästi`,
   });

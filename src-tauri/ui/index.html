@@ -139,6 +139,13 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btn-pending-captures-dismiss">Peruuta</button>
           </span>
         </div>
+        <div id="opening-banner" class="update-banner hidden" role="status">
+          <span id="opening-banner-text" class="update-banner-text"></span>
+          <span class="update-banner-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-opening-show">Näytä erotus</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-opening-dismiss">Myöhemmin</button>
+          </span>
+        </div>
         <div id="update-banner" class="update-banner hidden" role="status">
           <span id="update-banner-text" class="update-banner-text"></span>
           <span class="update-banner-actions">
@@ -745,6 +752,7 @@
           <div id="audit-result" class="card">
             <p class="muted" style="margin: 0;">Tarkistaa, että tositteet täsmäävät, numerointi on aukoton, kirjattujen tositteiden muutosesto on käytössä ja kuitit ovat ennallaan.</p>
           </div>
+          <div id="opening-differences" class="stack hidden" style="margin-top: 16px;"></div>
 
           <div class="grid-2" style="margin-top: 16px;">
             <div class="card">

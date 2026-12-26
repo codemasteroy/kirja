@@ -1914,6 +1914,83 @@ fn cli_reverses_a_voucher_of_a_locked_fiscal_year_in_the_next_one() {
 }
 
 #[test]
+fn cli_reports_opening_balances_that_no_longer_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {err}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
+    };
+    let buy = |fy: &str, date: &str| {
+        let years = kirja_storage::LedgerStore::open(db)
+            .unwrap()
+            .list_fiscal_years()
+            .unwrap();
+        let fy = &years.iter().find(|y| y.name == fy).unwrap().id;
+        run(&[
+            "voucher",
+            "add",
+            db,
+            "--fy",
+            fy,
+            "--date",
+            date,
+            "--desc",
+            "Osto",
+            "--line",
+            "4000:D:10.00",
+            "--line",
+            "1910:C:10.00",
+        ])
+        .1
+    };
+    run(&[
+        "init",
+        db,
+        "--org",
+        "Testi Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    assert_eq!(buy("2026", "2026-05-01"), "");
+    run(&[
+        "new-period",
+        db,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]);
+    assert_eq!(buy("2027", "2027-05-01"), "");
+    assert!(!run(&["check", db]).0.contains("NOTE"));
+
+    assert!(buy("2026", "2026-12-31").contains("already carried forward to '2027'"));
+    // A difference is not an integrity error.
+    let (out, _) = run(&["check", db]);
+    assert!(out.starts_with("OK:"), "{out}");
+    assert!(
+        out.contains("closing -20,00 € / opened -10,00 € / difference -10,00 €"),
+        "{out}"
+    );
+    let (json, _) = run(&["check", db, "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(
+        json["opening_differences"][0]["rows"][0]["difference"],
+        "-10.00"
+    );
+}
+
+#[test]
 fn a_statement_is_not_booked_twice_without_a_flag() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.kirja");

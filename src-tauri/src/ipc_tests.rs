@@ -914,6 +914,68 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
 }
 
 #[test]
+fn an_opening_difference_becomes_a_draft_and_is_gone_once_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("avaus.kirja");
+    let old = h.create_ledger(&path);
+    let commit = |d: Value| h.ok("commit_voucher", json!({ "draft": d, "receiptPaths": [] }));
+    commit(draft(&old, "2026-03-01", "Osto", "100.00"));
+    let res = h.ok(
+        "start_new_fiscal_year",
+        json!({ "req": {
+            "name": "Tilikausi 2027", "start_date": "2027-01-01", "end_date": "2027-12-31",
+            "carry_forward_from_fy_id": old, "retained_earnings_account": "2280",
+            "retained_earnings_account_name": null
+        }}),
+    );
+    assert_eq!(res["snapshot"]["opening_differences"], json!([]));
+    let new = res["snapshot"]["active_fiscal_year_id"].clone();
+    let mut late = draft(&old, "2026-12-31", "Myöhässä", "25.50");
+    late["lines"][0]["vat_code"] = json!("OSTO24");
+    commit(late);
+
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let difference = &snap["opening_differences"][0];
+    assert_eq!(difference["rows"][0]["account_code"], "1910");
+    assert_eq!(difference["rows"][0]["difference"], "-25.50");
+    assert_eq!(difference["fix_date"], "2027-01-01");
+
+    let err = h.err(
+        "draft_opening_difference",
+        json!({ "ledgerPath": "/muu.kirja", "fiscalYearId": new }),
+    );
+    assert!(err.contains("Luonnosta ei tehty"), "{err}");
+    let made = h.ok(
+        "draft_opening_difference",
+        json!({ "ledgerPath": snap["file_path"], "fiscalYearId": new }),
+    );
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["staged_vouchers"][0]["validation_error"], Value::Null);
+    assert_eq!(
+        snap["opening_differences"][0]["pending_draft_id"],
+        made["id"]
+    );
+    h.ok(
+        "commit_staged_voucher",
+        json!({ "stagedVoucherId": made["id"] }),
+    );
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["opening_differences"], json!([]));
+
+    // The correction is not a purchase, although the voucher behind it is.
+    let vat_rows = |year: &Value| {
+        let report = h.ok(
+            "preview_report",
+            json!({ "fiscalYearId": year, "reportType": "alv", "startDate": null, "endDate": null }),
+        );
+        report["json"]["rows"].as_array().unwrap().len()
+    };
+    assert_eq!(vat_rows(&json!(old)), 1);
+    assert_eq!(vat_rows(&new), 0);
+}
+
+#[test]
 fn repeated_tappio_import_changes_nothing_until_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let tlk = dir.path().join("a.tlk");

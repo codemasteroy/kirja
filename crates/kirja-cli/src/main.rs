@@ -31,8 +31,9 @@ use kirja_reports::{
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
-    LedgerStore, OpenNewFiscalYearParams, RepeatedTappioImport, RetainedEarningsAccount,
-    StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    RetainedEarningsAccount, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
+    TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -1798,6 +1799,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     v.entry_date,
                     format_fi_eur(v.total_debit())
                 );
+                warn_if_carried_forward(&store, &[v]);
             }
 
             VoucherCommands::Reverse {
@@ -1816,6 +1818,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     rev.entry_date
                 );
+                warn_if_carried_forward(&store, &[rev]);
             }
 
             VoucherCommands::List { file, fy } => {
@@ -2122,8 +2125,12 @@ fn run_cli(cli: Cli) -> Result<()> {
         Commands::Check { file, json } => {
             let store = LedgerStore::open_read_only(&file)?;
             let report = store.verify_integrity()?;
+            // Damaged data is the integrity check's to report.
+            let differences = store.opening_differences().unwrap_or_default();
             if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                let mut value = serde_json::to_value(&report)?;
+                value["opening_differences"] = serde_json::to_value(&differences)?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
             } else if report.ok {
                 println!(
                     "OK: '{}' passed all Kirjanpitolaki integrity checks ({} vouchers, {} receipts, {} triggers verified).",
@@ -2136,6 +2143,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 eprintln!("INTEGRITY CHECK FAILED for '{}':", file.display());
                 for issue in &report.issues {
                     eprintln!("  [{}] {}", issue.check, issue.message);
+                }
+            }
+            if !json {
+                for d in &differences {
+                    print_opening_difference(d);
                 }
             }
             if !report.ok {
@@ -2476,7 +2488,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     for id in result.skipped {
                         println!("Skipped {id}: phone receipt without posting lines");
                     }
-                    for (id, v) in result.committed {
+                    for (id, v) in &result.committed {
                         println!(
                             "Committed draft {id} -> {} ({}) {} — {} €",
                             v.display_number(),
@@ -2485,6 +2497,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(v.total_debit())
                         );
                     }
+                    let vouchers: Vec<Voucher> =
+                        result.committed.into_iter().map(|(_, v)| v).collect();
+                    warn_if_carried_forward(&store, &vouchers);
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
                     let v = store.commit_staged_voucher(&draft_id)?;
@@ -2497,6 +2512,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(v.total_debit()),
                         v.id
                     );
+                    warn_if_carried_forward(&store, &[v]);
                 }
             }
 
@@ -3270,7 +3286,49 @@ fn commit_statement(
             skipped.len()
         );
     }
+    warn_if_carried_forward(store, &vouchers);
     Ok(())
+}
+
+/// Not an integrity error: the books of both years are sound, but the later one opened with other
+/// balances than the earlier one now ends with.
+fn print_opening_difference(d: &OpeningDifference) {
+    println!(
+        "NOTE: the opening balances of '{}' differ from the closing balances of '{}':",
+        d.to_fiscal_year_name, d.from_fiscal_year_name
+    );
+    for r in &d.rows {
+        println!(
+            "  {} {}: closing {} € / opened {} € / difference {} €",
+            r.account_code,
+            r.account_name,
+            format_fi_eur(r.closing),
+            format_fi_eur(r.opened),
+            format_fi_eur(r.difference)
+        );
+    }
+    match (&d.obstacle, d.fix_date) {
+        (Some(obstacle), _) => println!("  {obstacle}"),
+        (None, Some(date)) => println!(
+            "  Tarkistus (F7) in the desktop app makes a draft that books the difference on {date}."
+        ),
+        (None, None) => {}
+    }
+}
+
+/// Tell the user if a year they booked in has been carried forward and no longer matches.
+fn warn_if_carried_forward(store: &LedgerStore, booked: &[Voucher]) {
+    for d in store.opening_differences().unwrap_or_default() {
+        if booked
+            .iter()
+            .any(|v| v.fiscal_year_id == d.from_fiscal_year_id)
+        {
+            eprintln!(
+                "Note: the balances of '{}' were already carried forward to '{}', which no longer matches. Run `kirja check` to see the difference.",
+                d.from_fiscal_year_name, d.to_fiscal_year_name
+            );
+        }
+    }
 }
 
 fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {

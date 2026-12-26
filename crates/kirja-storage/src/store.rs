@@ -30,6 +30,9 @@ use crate::migrations::{
     harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
     INVOICE_V11_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
+use crate::opening::{
+    ClosingBalances, DIFFERENCE_DESCRIPTION, OPENING_DESCRIPTION, RESULT_LINE_DESCRIPTION,
+};
 use crate::StorageError;
 
 /// Parameters for creating a brand-new `.kirja` ledger file.
@@ -543,7 +546,7 @@ impl LedgerStore {
         Ok(Self { conn })
     }
 
-    fn has_table(&self, name: &str) -> Result<bool, StorageError> {
+    pub(crate) fn has_table(&self, name: &str) -> Result<bool, StorageError> {
         let exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [name],
@@ -1514,55 +1517,25 @@ impl LedgerStore {
             source_fy_name = Some(prev_fy.name.clone());
 
             let accounts_vec = self.list_accounts()?;
-            let accounts_map: HashMap<String, Account> = accounts_vec
+            let types: HashMap<&str, AccountType> = accounts_vec
                 .iter()
-                .map(|a| (a.code.clone(), a.clone()))
+                .map(|a| (a.code.as_str(), a.account_type))
                 .collect();
-
-            let prev_vouchers = self.list_vouchers(prev_fy_id, None, None)?;
-
-            // Compute exact Decimal (credit - debit) per account
-            let mut net_c_minus_d: BTreeMap<String, Decimal> = BTreeMap::new();
-            for v in &prev_vouchers {
+            let mut closing = ClosingBalances::default();
+            for v in &self.list_vouchers(prev_fy_id, None, None)? {
                 for l in &v.lines {
-                    let bal = net_c_minus_d
-                        .entry(l.account_code.clone())
-                        .or_insert(Decimal::ZERO);
-                    *bal = match l.side {
-                        Side::Credit => bal
-                            .checked_add(l.amount)
-                            .ok_or(DomainError::ArithmeticOverflow)?,
-                        Side::Debit => bal
-                            .checked_sub(l.amount)
-                            .ok_or(DomainError::ArithmeticOverflow)?,
-                    };
+                    closing.add(&types, &l.account_code, l.side, l.amount)?;
+                }
+            }
+            for (code, balance) in &closing.accounts {
+                if balance.is_sign_negative() {
+                    opening_lines.push(kirja_core::VoucherLineDraft::debit(code, balance.abs()));
+                } else if !balance.is_zero() {
+                    opening_lines.push(kirja_core::VoucherLineDraft::credit(code, *balance));
                 }
             }
 
-            let mut prior_net_profit = Decimal::ZERO;
-            for (code, c_minus_d) in &net_c_minus_d {
-                let Some(acc) = accounts_map.get(code) else {
-                    continue;
-                };
-                if acc.account_type.is_income_statement() {
-                    prior_net_profit = prior_net_profit
-                        .checked_add(*c_minus_d)
-                        .ok_or(DomainError::ArithmeticOverflow)?;
-                } else if acc.account_type.is_balance_sheet() && !c_minus_d.is_zero() {
-                    if c_minus_d.is_sign_negative() {
-                        // Debit balance (Debit > Credit)
-                        opening_lines.push(kirja_core::VoucherLineDraft::debit(
-                            &acc.code,
-                            c_minus_d.abs(),
-                        ));
-                    } else {
-                        // Credit balance (Credit > Debit)
-                        opening_lines
-                            .push(kirja_core::VoucherLineDraft::credit(&acc.code, *c_minus_d));
-                    }
-                }
-            }
-
+            let prior_net_profit = closing.result;
             if !prior_net_profit.is_zero() {
                 let re_acc = resolve_retained_earnings_account(
                     &accounts_vec,
@@ -1570,10 +1543,10 @@ impl LedgerStore {
                 )?;
                 let line = if prior_net_profit.is_sign_positive() {
                     kirja_core::VoucherLineDraft::credit(&re_acc.code, prior_net_profit)
-                        .with_description("Edellisen tilikauden voitto")
+                        .with_description(format!("{RESULT_LINE_DESCRIPTION}voitto"))
                 } else {
                     kirja_core::VoucherLineDraft::debit(&re_acc.code, prior_net_profit.abs())
-                        .with_description("Edellisen tilikauden tappio")
+                        .with_description(format!("{RESULT_LINE_DESCRIPTION}tappio"))
                 };
                 opening_lines.push(line);
                 retained_earnings_account = Some(re_acc);
@@ -1586,7 +1559,7 @@ impl LedgerStore {
             let opening_series = self.default_series("TP")?;
             self.ensure_voucher_series(&opening_series, "Tilinpäätöstosite")?;
             let desc = match source_fy_name {
-                Some(ref prev) => format!("Tilinavaus (loppusaldot kaudelta {prev})"),
+                Some(ref prev) => format!("{OPENING_DESCRIPTION}{prev})"),
                 None => "Tilinavaus".into(),
             };
             let draft = self.validate_voucher_draft_internal(&VoucherDraft {
@@ -4778,19 +4751,22 @@ impl LedgerStore {
             .map(|a| (a.code.as_str(), a.account_type))
             .collect();
         // The credits behind an opening balance are already in the earlier year, so the opening
-        // voucher and any full reversal of it are left out.
+        // voucher, later changes carried to it and any full reversal of them are left out.
         let mut carried_forward: HashMap<String, Voucher> = HashMap::new();
         for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
             let mut in_year = self.list_vouchers(&fy.id, None, None)?;
             // A correction is always committed after the voucher it corrects.
             in_year.sort_by_key(|v| (v.committed_at, v.voucher_number));
             for v in in_year {
-                let reverses_carried = v
+                let adjusts_carried = v
                     .corrects_voucher_id
                     .as_ref()
                     .and_then(|id| carried_forward.get(id))
-                    .is_some_and(|original| is_full_reversal(&v, original));
-                if reverses_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
+                    .is_some_and(|original| {
+                        is_full_reversal(&v, original)
+                            || v.description.starts_with(DIFFERENCE_DESCRIPTION)
+                    });
+                if adjusts_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
                     carried_forward.insert(v.id.clone(), v);
                 } else {
                     vouchers.push(v);
@@ -4991,7 +4967,7 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
+pub(crate) fn parse_dec_col(raw: &str, label: &str) -> Result<Decimal, StorageError> {
     Decimal::from_str(raw).map_err(|e| {
         StorageError::CorruptedData(format!("invalid decimal in {label} '{raw}': {e}"))
     })
@@ -5373,7 +5349,7 @@ fn booked_transactions(
 
 /// Ids of the committed vouchers that a full reversal cancels, and of those reversals. Reversing a
 /// reversal brings the original back.
-fn cancelled_vouchers(
+pub(crate) fn cancelled_vouchers(
     conn: &Connection,
 ) -> Result<std::collections::HashSet<String>, StorageError> {
     let mut stmt = conn.prepare(
@@ -6037,7 +6013,7 @@ fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, Accoun
     // An overpaid liability is a debit in the opening voucher, so known openings are also
     // recognized by what kirja and the Tappio import write. A payment only credits
     // assets, whatever its description says.
-    let is_known = v.description.starts_with("Tilinavaus (loppusaldot")
+    let is_known = v.description.starts_with(OPENING_DESCRIPTION)
         || v.description.starts_with("Tilikauden avaus (")
         || matches!(v.reference.as_deref(), Some("TLK-AVAUS" | "TLK-0"));
     let has_asset = |side: Side| {
