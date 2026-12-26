@@ -152,6 +152,81 @@ mod tests {
     }
 
     #[test]
+    fn opening_vouchers_of_any_wording_are_not_payroll_credits_but_payments_count() {
+        use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        // What happens on or after the new year's first day, and whether December's taxes are
+        // still open for a payment of 100.00 afterwards.
+        type Lines<'a> = Vec<(&'a str, &'a str, &'a str)>;
+        let cases: Vec<(&str, Lines, bool, bool)> = vec![
+            // Tappio's opening event
+            (
+                "alkusaldot",
+                vec![("1910", "D", "100"), ("2921", "C", "100")],
+                false,
+                true,
+            ),
+            // A payment described like an opening
+            (
+                "Alkusaldon maksu",
+                vec![("2921", "D", "100"), ("1910", "C", "100")],
+                false,
+                false,
+            ),
+            // A partial correction of the opening voucher still reduces the liability
+            (
+                "Oikaisu",
+                vec![("2921", "D", "25"), ("2250", "C", "25")],
+                true,
+                false,
+            ),
+        ];
+        for (description, lines, corrects_opening, still_open) in cases {
+            let (mut store, old_fy) = test_ledger();
+            let draft = |fy: &str, date: &str, text: &str, lines: &Lines| VoucherDraft {
+                fiscal_year_id: fy.into(),
+                series_code: "MU".into(),
+                entry_date: day(date),
+                description: text.into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: lines
+                    .iter()
+                    .map(|(code, side, amount)| match *side {
+                        "D" => VoucherLineDraft::debit(*code, dec(amount)),
+                        _ => VoucherLineDraft::credit(*code, dec(amount)),
+                    })
+                    .collect(),
+            };
+            let payroll = vec![("5000", "D", "100"), ("2921", "C", "100")];
+            store
+                .commit_voucher(draft(&old_fy, "2026-12-15", "Palkat", &payroll))
+                .unwrap();
+            let opened = store
+                .open_new_fiscal_year(OpenNewFiscalYearParams {
+                    name: "2027".into(),
+                    start_date: day("2027-01-01"),
+                    end_date: day("2027-12-31"),
+                    carry_forward_from_fy_id: corrects_opening.then_some(old_fy),
+                    retained_earnings_account: RetainedEarningsAccount::Automatic,
+                })
+                .unwrap();
+            let mut d = draft(&opened.fiscal_year.id, "2027-01-01", description, &lines);
+            d.corrects_voucher_id = opened.opening_voucher.map(|v| v.id);
+            store.commit_voucher(d).unwrap();
+
+            let out = store
+                .payroll_payables()
+                .unwrap()
+                .match_payments(&[(day("2027-01-12"), dec("100.00"))]);
+            match &out[0] {
+                Matched(_) => assert!(still_open, "{description}"),
+                other => assert!(!still_open && *other == NoMatch, "{description}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn new_ledgers_default_to_single_mu_series() {
         let store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Uusi Oy".into(),

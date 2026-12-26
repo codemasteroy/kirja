@@ -190,7 +190,7 @@ fn days_before(date: NaiveDate, days: u64) -> NaiveDate {
 }
 
 /// Whether `v` is an exact reversal of `original`.
-fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
+pub fn is_full_reversal(v: &Voucher, original: &Voucher) -> bool {
     let key = |v: &Voucher, flip: bool| {
         let mut lines: Vec<(String, bool, Decimal)> = v
             .lines

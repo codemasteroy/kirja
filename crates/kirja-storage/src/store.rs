@@ -6,10 +6,10 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, compute_receivables_summary, derive_fi_vat_id, format_iban,
-    generate_invoice_reference, normalize_eur, normalize_finnish_iban, normalize_reference,
-    round_eur, validate_account, Account, AccountType, Contact, ContactInput, DomainError,
-    FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
+    generate_invoice_reference, is_full_reversal, normalize_eur, normalize_finnish_iban,
+    normalize_reference, round_eur, validate_account, Account, AccountType, Contact, ContactInput,
+    DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceStatus, Organization,
     OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus,
     Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
     StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
@@ -4520,26 +4520,32 @@ impl LedgerStore {
     /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
     pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
         let mut vouchers = Vec::new();
+        let accounts = self.list_accounts()?;
+        let types: HashMap<&str, AccountType> = accounts
+            .iter()
+            .map(|a| (a.code.as_str(), a.account_type))
+            .collect();
         // The credits behind an opening balance are already in the earlier year, so the opening
-        // voucher and any reversal of it are left out.
-        let mut carried_forward: std::collections::HashSet<String> = Default::default();
+        // voucher and any full reversal of it are left out.
+        let mut carried_forward: HashMap<String, Voucher> = HashMap::new();
         for (idx, fy) in self.list_fiscal_years()?.iter().enumerate() {
             let mut in_year = self.list_vouchers(&fy.id, None, None)?;
             // A correction is always committed after the voucher it corrects.
             in_year.sort_by_key(|v| (v.committed_at, v.voucher_number));
             for v in in_year {
-                let corrects_carried = v
+                let reverses_carried = v
                     .corrects_voucher_id
                     .as_ref()
-                    .is_some_and(|id| carried_forward.contains(id));
-                if corrects_carried || (idx > 0 && is_carried_forward(&v, fy)) {
-                    carried_forward.insert(v.id);
+                    .and_then(|id| carried_forward.get(id))
+                    .is_some_and(|original| is_full_reversal(&v, original));
+                if reverses_carried || (idx > 0 && is_carried_forward(&v, fy, &types)) {
+                    carried_forward.insert(v.id.clone(), v);
                 } else {
                     vouchers.push(v);
                 }
             }
         }
-        Ok(PayrollPayables::new(&vouchers, &self.list_accounts()?))
+        Ok(PayrollPayables::new(&vouchers, &accounts))
     }
 
     /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the
@@ -5464,14 +5470,18 @@ pub struct StatementVoucher {
     pub payroll: Option<PayrollPaymentMatch>,
 }
 
-/// Whether `v` repeats balances of an earlier fiscal year in the same file.
-fn is_carried_forward(v: &Voucher, fy: &FiscalYear) -> bool {
-    // Only what `open_new_fiscal_year` and the Tappio import write: a payment the user described
-    // with similar words must still settle its liability.
+/// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older
+/// versions describe their opening vouchers in different ways, so the lines decide: on the first
+/// day, only balance sheet accounts and no liability debited. A payment always debits one, so it
+/// is never mistaken for an opening voucher.
+fn is_carried_forward(v: &Voucher, fy: &FiscalYear, types: &HashMap<&str, AccountType>) -> bool {
     v.entry_date == fy.start_date
-        && (v.description == "Tilinavaus"
-            || v.description.starts_with("Tilinavaus (")
-            || v.reference.as_deref() == Some("TLK-AVAUS"))
+        && (v.description.starts_with("Tilinavaus (loppusaldot")
+            || v.lines.iter().all(|l| {
+                types.get(l.account_code.as_str()).is_some_and(|t| {
+                    t.is_balance_sheet() && !(*t == AccountType::Liability && l.side == Side::Debit)
+                })
+            }))
 }
 
 /// Account for the previous year's result when a new fiscal year carries balances forward, or
