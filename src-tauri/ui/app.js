@@ -2589,6 +2589,27 @@ function addDaysIso(isoDate, days) {
   return dt.toISOString().slice(0, 10);
 }
 
+// Suggested fiscal year when there is no earlier one: the calendar year of the user's local date
+function currentCalendarFiscalYear() {
+  const year = new Date().getFullYear();
+  return { name: `Tilikausi ${year}`, start: `${year}-01-01`, end: `${year}-12-31` };
+}
+
+// Values the user has typed are kept when the window is closed and opened again.
+function suggestFirstFiscalYear() {
+  const fy = currentCalendarFiscalYear();
+  const suggested = [
+    [$("nl-fy-name"), fy.name],
+    [$("nl-fy-start"), formatDateFi(fy.start)],
+    [$("nl-fy-end"), formatDateFi(fy.end)],
+  ];
+  if (suggested.some(([el]) => el.value !== el.defaultValue)) return;
+  for (const [el, value] of suggested) {
+    el.defaultValue = value;
+    el.value = value;
+  }
+}
+
 function openNewFiscalYearDialog() {
   if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
   const lastFy = snapshot.fiscal_years[snapshot.fiscal_years.length - 1];
@@ -2600,9 +2621,10 @@ function openNewFiscalYearDialog() {
     setDateInputIso($("nfy-start"), nextStart);
     setDateInputIso($("nfy-end"), nextEnd);
   } else {
-    $("nfy-name").value = "Tilikausi 2026";
-    setDateInputIso($("nfy-start"), "2026-01-01");
-    setDateInputIso($("nfy-end"), "2026-12-31");
+    const fy = currentCalendarFiscalYear();
+    $("nfy-name").value = fy.name;
+    setDateInputIso($("nfy-start"), fy.start);
+    setDateInputIso($("nfy-end"), fy.end);
   }
 
   const srcSel = $("nfy-source-fy");
@@ -2682,6 +2704,7 @@ $("new-fy-form").addEventListener("submit", async (e) => {
 
 $("btn-new-ledger").addEventListener("click", () => {
   closeLedgerMenu();
+  suggestFirstFiscalYear();
   $("new-ledger-dialog").showModal();
 });
 $("nl-cancel").addEventListener("click", () => $("new-ledger-dialog").close());

@@ -310,6 +310,7 @@ impl LedgerStore {
     /// Create a brand-new `.kirja` file on disk with embedded Finnish templates and initial fiscal year.
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
+        FiscalYear::check_length(params.fiscal_year_start, params.fiscal_year_end)?;
         let (provisional, store) = Self::create_provisional(path, params)?;
         let fiscal_year_id = first_fiscal_year_id(&store.conn)?;
         provisional.publish(store)?;
@@ -331,6 +332,8 @@ impl LedgerStore {
     }
 
     /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
+    ///
+    /// For importing old books, so the fiscal year may be longer than 18 months.
     pub fn create_provisional(
         path: impl AsRef<Path>,
         params: InitLedgerParams,
@@ -348,6 +351,7 @@ impl LedgerStore {
 
     /// Create an in-memory `.kirja` ledger (for tests and previews).
     pub fn create_in_memory(params: InitLedgerParams) -> Result<Self, StorageError> {
+        FiscalYear::check_length(params.fiscal_year_start, params.fiscal_year_end)?;
         let conn = Connection::open_in_memory()?;
         Self::initialize_connection(conn, params)
     }
@@ -1159,13 +1163,15 @@ impl LedgerStore {
         }
     }
 
-    /// Create an additional fiscal year. Its dates must not overlap an existing one.
+    /// Create an additional fiscal year of at most 18 months. Its dates must not overlap an
+    /// existing one.
     pub fn create_fiscal_year(
         &self,
         name: &str,
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<FiscalYear, StorageError> {
+        FiscalYear::check_length(start_date, end_date)?;
         // Check and insert under one write lock, so another process cannot add a year in between.
         let tx = begin_immediate(&self.conn)?;
         let fy = self.insert_fiscal_year(name, start_date, end_date)?;
@@ -1179,6 +1185,9 @@ impl LedgerStore {
     /// Everything, including the check for an earlier import, runs under one write lock. So two
     /// imports at the same time cannot both find the year empty, and a failed one leaves no
     /// fiscal year behind, which could not be deleted and would block a corrected import.
+    ///
+    /// The year may be longer than 18 months: it is what the old books say, and refusing it would
+    /// keep the user from them.
     pub fn import_tappio_year(
         &mut self,
         import: TappioYearImport,
@@ -1252,7 +1261,9 @@ impl LedgerStore {
         })
     }
 
-    /// Insert a fiscal year after checking its dates. The caller holds the write lock.
+    /// Insert a fiscal year after checking its dates, but not its length: unless it comes from old
+    /// books, the caller does that with [`FiscalYear::check_length`]. The caller holds the write
+    /// lock.
     fn insert_fiscal_year(
         &self,
         name: &str,
@@ -1462,11 +1473,13 @@ impl LedgerStore {
     }
 
     /// Open a new fiscal year (*Uuden tilikauden aloitus*) and optionally carry forward closing
-    /// balance-sheet balances plus the previous period's net profit/loss as an opening voucher (`TP`).
+    /// balance-sheet balances plus the previous period's net profit/loss as an opening voucher
+    /// (in the ledger's single series, or `TP` in a multi-series ledger).
     pub fn open_new_fiscal_year(
         &mut self,
         params: OpenNewFiscalYearParams,
     ) -> Result<OpenedFiscalYear, StorageError> {
+        FiscalYear::check_length(params.start_date, params.end_date)?;
         // The year and its opening voucher are written together or not at all: a year left without
         // its opening balances could not be deleted and would block a retry with the same dates.
         let tx = begin_immediate(&self.conn)?;

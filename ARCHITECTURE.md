@@ -177,6 +177,8 @@ Schema v4 adds 5 finalized-invoice immutability triggers (`26` triggers total in
 Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft as a voucher without posting lines. `verify_integrity` checks it in ledgers on v10 or later.
 
 ### Multi-Period Carry-Forward (`open_new_fiscal_year`)
+A new fiscal year can be at most 18 months long (KPL 1:4 §). `FiscalYear::check_length` is called by `create`, `create_fiscal_year` and `open_new_fiscal_year`. A Tappio import may bring in a longer year, with a warning, because the books already exist, and ledgers that have one from versions before 0.16.1 work as before.
+
 When opening a new fiscal year with `carry_forward_from_fy_id`:
 1. Computes closing balances for every balance-sheet account (`Asset`, `Liability`, `Equity`) from the source fiscal year.
 2. Computes prior-year net profit/loss (`Revenue - Expense`) and rolls it into the retained earnings account (given explicitly, or the first active equity account found among `2280`, `2250`, `2010`, with a name-based fallback for custom charts). The name must say retained earnings even for a known code, and share capital, funds and the current year's result are never picked: if no account fits, it returns `NoRetainedEarningsAccount` and the user must choose one. A chosen account must be of type `Equity`.

@@ -1405,7 +1405,9 @@ fn cli_new_ledgers_use_single_series_and_reject_other_series() {
             "--org",
             "Yksi Sarja Oy",
             "--template",
-            "liikekirjuri"
+            "liikekirjuri",
+            "--fy-start",
+            "2026-01-01"
         ])
         .output()
         .unwrap()
@@ -1582,6 +1584,77 @@ fn cli_refuses_overlapping_fiscal_years() {
 
     let (ok, _, err) = run(&["check", db]);
     assert!(ok, "{err}");
+}
+
+#[test]
+fn cli_refuses_new_fiscal_years_over_18_months_but_imports_old_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let db = path("a.kirja");
+    let init = |end: &str| {
+        run(&[
+            "init",
+            &db,
+            "--org",
+            "Esimerkki Oy",
+            "--fy-start",
+            "2026-07-01",
+            "--fy-end",
+            end,
+        ])
+    };
+    let (ok, _, err) = init("2028-01-01");
+    assert!(!ok && err.contains("2027-12-31"), "{err}");
+    assert!(!std::path::Path::new(&db).exists());
+    let (ok, _, err) = init("2027-12-31");
+    assert!(ok, "{err}");
+    let new_period = |end: &str| {
+        run(&[
+            "new-period",
+            &db,
+            "--name",
+            "Toinen",
+            "--start",
+            "2028-01-01",
+            "--end",
+            end,
+        ])
+    };
+    let (ok, _, err) = new_period("2029-07-01");
+    assert!(!ok && err.contains("18 months"), "{err}");
+    let (ok, _, err) = new_period("2029-06-30");
+    assert!(ok, "{err}");
+
+    let tlk = path("old.tlk");
+    std::fs::write(
+        &tlk,
+        r#"(identity "Tappio" version "versio 0.22" finances
+ (fiscal-year "Vanha" (date 2020 1 1) (date 2021 12 31)
+  ((asset "1910" "Bank") (equity "2001" "Share capital"))
+  ((document 1 (date 2021 11 1) "Share capital" (entry "1910" (money 250000)) (entry "2001" (money -250000))))))"#,
+    )
+    .unwrap();
+    let old = path("old.kirja");
+    let (ok, _, err) = run(&["import-tlk", &old, "--input", &tlk, "--create"]);
+    assert!(
+        ok && err.contains("1.1.2020–31.12.2021 on yli 18 kuukautta"),
+        "{err}"
+    );
+    let year = run(&["import-tlk", &db, "--input", &tlk]);
+    assert!(year.0, "{}", year.2);
+    for file in [&db, &old] {
+        let (ok, _, err) = run(&["check", file]);
+        assert!(ok, "{err}");
+    }
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -454,6 +454,35 @@ pub struct FiscalYear {
     pub end_date: NaiveDate,
     pub status: PeriodStatus,
     pub locked_at: Option<DateTime<Utc>>,
+}
+
+impl FiscalYear {
+    /// The longest fiscal year the Accounting Act allows (*KPL 1:4 §*).
+    pub const MAX_MONTHS: u32 = 18;
+
+    /// Last day a fiscal year starting on `start_date` can end on: the day before the same day of
+    /// the month 18 months later, or the last day of that month if it has no such day.
+    pub fn latest_end(start_date: NaiveDate) -> NaiveDate {
+        match start_date.checked_add_months(Months::new(Self::MAX_MONTHS)) {
+            Some(day) if day.day() == start_date.day() => day.pred_opt().unwrap_or(day),
+            Some(month_end) => month_end,
+            None => NaiveDate::MAX,
+        }
+    }
+
+    /// Refuse a new fiscal year longer than 18 months. Existing ledgers and imported old books may
+    /// have longer ones, so this is only for creating a year.
+    pub fn check_length(start_date: NaiveDate, end_date: NaiveDate) -> Result<(), DomainError> {
+        let latest_end = Self::latest_end(start_date);
+        if end_date > latest_end {
+            return Err(DomainError::FiscalYearTooLong {
+                start_date,
+                end_date,
+                latest_end,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Period lock for a VAT reporting period (*ALV-verokausi*).

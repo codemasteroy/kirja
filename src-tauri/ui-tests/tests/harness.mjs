@@ -105,7 +105,10 @@ function installFakeTauri({ snapshot, opts }) {
       }
       return {
         snapshot: clone(state.snapshot),
-        opening_voucher: { series_code: "MU", voucher_number: 1 },
+        opening_voucher: {
+          series_code: state.snapshot.organization.single_series_code || "TP",
+          voucher_number: 1,
+        },
         retained_earnings_account: clone(
           state.snapshot.accounts.find((a) => a.code === req.retained_earnings_account) ?? null,
         ),

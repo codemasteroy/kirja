@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    from_cents, Account, AccountType, ReportGroup, Side, VoucherDraft, VoucherLineDraft,
-    MAX_EUR_AMOUNT,
+    from_cents, Account, AccountType, FiscalYear, ReportGroup, Side, VoucherDraft,
+    VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -903,6 +903,13 @@ fn parse_fiscal_year_node(
 
     let mut documents = Vec::new();
     let mut warnings = Vec::new();
+    if FiscalYear::check_length(start_date, end_date).is_err() {
+        warnings.push(format!(
+            "Tilikausi {}–{} on yli 18 kuukautta, joka on kirjanpitolain enimmäispituus. Se tuodaan sellaisenaan.",
+            start_date.format("%-d.%-m.%Y"),
+            end_date.format("%-d.%-m.%Y")
+        ));
+    }
     let mut fallback_doc_no = 1u64;
     for (idx, node) in journal_raw.iter().enumerate() {
         if let Some(doc) = parse_document_node(node, &mut fallback_doc_no)? {

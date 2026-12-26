@@ -49,6 +49,61 @@ test.describe("keyboard navigation", () => {
   });
 });
 
+test.describe("suggested first fiscal year", () => {
+  // The last minute of 2026 and the first of 2027 in Finland. In UTC both are still in 2026.
+  const turnOfYear = [
+    ["2026-12-31T21:59:00Z", 2026],
+    ["2026-12-31T22:00:00Z", 2027],
+  ];
+  const expectYear = async (page, prefix, year) => {
+    await expect(page.locator(`#${prefix}-name`)).toHaveValue(`Tilikausi ${year}`);
+    await expect(page.locator(`#${prefix}-start`)).toHaveValue(`01.01.${year}`);
+    await expect(page.locator(`#${prefix}-end`)).toHaveValue(`31.12.${year}`);
+  };
+  const openNewLedger = async (page) => {
+    await page.locator("#btn-ledger-menu").click();
+    await page.locator("#btn-new-ledger").click();
+    await expect(page.locator("#new-ledger-dialog")).toBeVisible();
+  };
+  test.use({ timezoneId: "Europe/Helsinki" });
+
+  test("follows the local date each time the new ledger window opens", async ({ app }) => {
+    const { page } = app;
+    for (const [now, year] of turnOfYear) {
+      await page.clock.setFixedTime(new Date(now));
+      await openNewLedger(page);
+      await expectYear(page, "nl-fy", year);
+      await page.locator("#nl-cancel").click();
+    }
+  });
+
+  test("keeps dates the user has typed", async ({ app }) => {
+    const { page } = app;
+    await page.clock.setFixedTime(new Date(turnOfYear[1][0]));
+    await openNewLedger(page);
+    await page.locator("#nl-fy-end").fill("30.06.2028");
+    await page.locator("#nl-cancel").click();
+    await openNewLedger(page);
+    await expect(page.locator("#nl-fy-start")).toHaveValue("01.01.2027");
+    await expect(page.locator("#nl-fy-end")).toHaveValue("30.06.2028");
+  });
+
+  test.describe("in a ledger without fiscal years", () => {
+    test.use({ backend: { snapshot: { fiscal_years: [] } } });
+    test("follows the local date in the new fiscal year window", async ({ app }) => {
+      const { page } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+      await page.keyboard.press("F7");
+      for (const [now, year] of turnOfYear) {
+        await page.clock.setFixedTime(new Date(now));
+        await page.locator("#btn-audit-new-fy").click();
+        await expectYear(page, "nfy", year);
+        await page.locator("#nfy-cancel").click();
+      }
+    });
+  });
+});
+
 test.describe("new fiscal year", () => {
   const openDialog = async ({ page, snapshot }) => {
     await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
@@ -64,6 +119,22 @@ test.describe("new fiscal year", () => {
     await page.locator("#new-fy-form button[type=submit]").click();
     await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
   });
+
+  for (const [series, single_series_code] of [["MU", "MU"], ["TP", null]]) {
+    test.describe(`when the opening voucher goes to ${series}`, () => {
+      test.use({ backend: { snapshot: { organization: { name: "Demo Oy", single_series_code } } } });
+      test("names the voucher only once it is booked", async ({ app }) => {
+        const { page } = app;
+        await expect(page.locator("#org-subtitle")).toHaveText("Demo Oy");
+        await page.keyboard.press("F7");
+        await page.locator("#btn-audit-new-fy").click();
+        await expect(page.locator("#new-fy-dialog")).toContainText("tilinavaustositteeksi");
+        await expect(page.locator("#new-fy-dialog")).not.toContainText(/\b[A-Z]{2}-\d+/);
+        await page.locator("#new-fy-form button[type=submit]").click();
+        await expect(page.locator("#toast")).toContainText(`tilinavaustosite ${series}-0001`);
+      });
+    });
+  }
 
   test.describe("when the suggested account is not in the list", () => {
     test.use({ backend: { snapshot: { default_retained_earnings_account: "9999" } } });
