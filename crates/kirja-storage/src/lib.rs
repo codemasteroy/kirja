@@ -3078,6 +3078,53 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_is_not_passed_through_an_overlapping_fiscal_year() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for lock_year in [true, false] {
+            let (mut store, fy_id) = test_ledger();
+            let v = store.commit_voucher(simple_draft(&fy_id, "MY", 5)).unwrap();
+            // Older versions accepted overlapping years.
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO fiscal_years (id, name, start_date, end_date, status, locked_at)
+                     VALUES ('fy-overlap', 'Vanha', '2026-03-01', '2027-02-28', 'open', NULL)",
+                    [],
+                )
+                .unwrap();
+            if lock_year {
+                store.lock_fiscal_year(&fy_id).unwrap();
+            } else {
+                store
+                    .lock_vat_period(&fy_id, day("2026-03-01"), day("2026-03-31"), None)
+                    .unwrap();
+            }
+            let err = store
+                .reverse_voucher(&v.id, v.entry_date, None, None)
+                .unwrap_err();
+            assert_eq!(
+                lock_year,
+                matches!(err, StorageError::ReversalInLockedFiscalYear { .. }),
+                "{err}"
+            );
+            assert_eq!(
+                !lock_year,
+                matches!(err, StorageError::ReversalInLockedVatPeriod { .. }),
+                "{err}"
+            );
+            let (date, year) = if lock_year {
+                ("2027-01-01", "fy-overlap")
+            } else {
+                ("2026-04-01", fy_id.as_str())
+            };
+            let suggested = store.suggest_reversal_date(&v.id).unwrap().date;
+            assert_eq!(suggested, Some(day(date)));
+            let rev = store.reverse_voucher(&v.id, day(date), None, None).unwrap();
+            assert_eq!(rev.fiscal_year_id, year);
+        }
+    }
+
+    #[test]
     fn a_long_chain_of_reversals_is_followed_to_its_end() {
         let (mut store, fy_id) = test_ledger();
         let v = store.commit_voucher(simple_draft(&fy_id, "MY", 1)).unwrap();

@@ -920,6 +920,53 @@ test.describe("correcting voucher", () => {
     expect(args.ledgerPath).toBe(app.snapshot.file_path);
   });
 
+  test("is reported as booked when the view can't be refreshed", async ({ app }) => {
+    const { dialog } = await open(app);
+    await app.page.evaluate(() => (window.__kirjaTest.failRefresh = "levyvirhe"));
+    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(app.page.locator("#toast")).toContainText(/luotu.*ei voitu päivittää: levyvirhe/);
+  });
+
+  for (const fails of [false, true]) {
+    test(`a late ${fails ? "refusal" : "success"} leaves another ledger's dialog alone`, async ({ app }) => {
+      const { page } = app;
+      const { dialog } = await open(app);
+      await page.evaluate((fails) => {
+        const t = window.__kirjaTest;
+        t.beforeReverse = async () => {
+          await new Promise((r) => (window.__finish = r));
+          // The backend books in the first ledger.
+          if (fails) throw "hylätty";
+          t.snapshot = window.__first;
+        };
+        window.__first = t.snapshot;
+      }, fails);
+      await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+      await expect(page.locator("#reverse-submit")).toBeDisabled();
+
+      // Another ledger is opened from the OS, and its voucher is about to be corrected.
+      await page.evaluate(async () => {
+        const t = window.__kirjaTest;
+        const path = "/muu/toinen.kirja";
+        t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+        await switchLedger(path);
+      });
+      await expect(dialog).toBeHidden();
+      await open(app);
+      await expect(page.locator("#reverse-submit")).toBeEnabled();
+      await expect(page.locator("#reverse-cancel")).toBeEnabled();
+
+      await page.evaluate(() => window.__finish());
+      const toast = page.locator("#toast");
+      await expect(toast).toContainText(fails ? "ei kirjattu" : "luotu");
+      await expect(toast).toContainText(app.snapshot.file_path.split("/").pop());
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("alert")).toBeHidden();
+      await expect(page.locator("#reverse-submit")).toBeEnabled();
+    });
+  }
+
   test("is still possible after a partial correction", async ({ app }) => {
     await app.page.evaluate(() => {
       const { vouchers } = window.__kirjaTest.snapshot;
@@ -983,8 +1030,13 @@ test.describe("correcting voucher", () => {
     await page.evaluate(() => {
       window.__kirjaTest.beforeReverse = () => new Promise((r) => (window.__finish = r));
     });
-    await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+    const calendar = dialog.getByRole("button", { name: "Valitse päivämäärä kalenterista" });
+    await calendar.click();
+    await expect(page.locator("#fi-datepicker")).toBeVisible();
+    await dialog.getByLabel("Korjaustositteen päivä").press("Enter");
     await expect(page.locator("#reverse-submit")).toBeDisabled();
+    await expect(calendar).toBeDisabled();
+    await expect(page.locator("#fi-datepicker")).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
     await page.evaluate(() => {

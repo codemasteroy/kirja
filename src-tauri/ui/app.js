@@ -2058,8 +2058,8 @@ async function openReverseVoucherDialog(v, num) {
   showReversalDateNote("");
   showReversalError("");
   // Booking is possible once there is a date for it.
-  $("reverse-date").disabled = true;
-  $("reverse-submit").disabled = true;
+  setReversalBusy(true);
+  $("reverse-cancel").disabled = false;
   $("reverse-voucher-dialog").showModal();
   try {
     const { date, reason } = await invoke("suggest_reversal_date", { voucherId: v.id });
@@ -2070,8 +2070,7 @@ async function openReverseVoucherDialog(v, num) {
     }
     if (reason) showReversalDateNote(`${reason} Ehdotettu päivä on seuraava avoin päivä.`);
     setDateInputIso($("reverse-date"), date);
-    $("reverse-date").disabled = false;
-    $("reverse-submit").disabled = false;
+    setReversalBusy(false);
   } catch (err) {
     if (pendingReversal === reversal) showReversalError(String(err));
   }
@@ -2089,9 +2088,12 @@ function showReversalError(message) {
 }
 
 function setReversalBusy(busy) {
-  $("reverse-submit").disabled = busy;
-  $("reverse-date").disabled = busy;
-  $("reverse-cancel").disabled = busy;
+  const date = $("reverse-date");
+  const calendar = date.closest(".fi-date-wrap")?.querySelector(".fi-date-btn");
+  for (const el of [date, calendar, $("reverse-submit"), $("reverse-cancel")]) {
+    if (el) el.disabled = busy;
+  }
+  if (busy) closeFiDatePicker();
 }
 
 $("reverse-cancel").addEventListener("click", () => $("reverse-voucher-dialog").close());
@@ -2115,30 +2117,44 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
     return;
   }
   setReversalBusy(true);
+  const reversal = pendingReversal;
+  let rev = null;
+  let error = null;
   try {
-    const rev = await invoke("reverse_voucher", {
-      ledgerPath: pendingReversal.ledgerPath,
-      voucherId: pendingReversal.voucherId,
+    rev = await invoke("reverse_voucher", {
+      ledgerPath: reversal.ledgerPath,
+      voucherId: reversal.voucherId,
       reversalDate,
       customDescription: null,
     });
-    $("reverse-voucher-dialog").close();
-    const num = `${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")}`;
-    // The journal shows one fiscal year, so say where to find a voucher booked to another one.
-    const otherYear =
-      rev.fiscal_year_id !== snapshot.active_fiscal_year_id &&
-      snapshot.fiscal_years.find((f) => f.id === rev.fiscal_year_id);
-    showToast(`Korjaustosite ${num} luotu${otherYear ? ` tilikaudelle ${otherYear.name}` : ""}.`);
   } catch (err) {
-    showReversalError(String(err));
-    return;
-  } finally {
-    setReversalBusy(false);
+    error = err;
   }
+  // Opening another ledger closes the dialog, and it may already be open for another voucher.
+  const ownsDialog = pendingReversal === reversal;
+  if (ownsDialog) setReversalBusy(false);
+  const sameLedger = () => snapshot.file_path === reversal.ledgerPath;
+  const inLedger = sameLedger() ? "" : ` (${fileBasename(reversal.ledgerPath)})`;
+  if (!rev) {
+    if (ownsDialog) showReversalError(String(error));
+    else showToast(`Korjaustositetta ei kirjattu${inLedger}: ${error}`, true);
+    return;
+  }
+  if (ownsDialog) $("reverse-voucher-dialog").close();
+  const num = `${rev.series_code}-${String(rev.voucher_number).padStart(4, "0")}`;
+  // The journal shows one fiscal year, so say where to find a voucher booked to another one.
+  const otherYear =
+    sameLedger() &&
+    rev.fiscal_year_id !== snapshot.active_fiscal_year_id &&
+    snapshot.fiscal_years.find((f) => f.id === rev.fiscal_year_id);
+  const booked = `Korjaustosite ${num} luotu${otherYear ? ` tilikaudelle ${otherYear.name}` : ""}${inLedger}.`;
+  showToast(booked);
+  if (!sameLedger()) return;
   try {
-    applySnapshot(await invoke("get_ledger_snapshot"));
+    const fresh = await invoke("get_ledger_snapshot");
+    if (sameLedger() && fresh.file_path === reversal.ledgerPath) applySnapshot(fresh);
   } catch (err) {
-    showToast(String(err), true);
+    if (sameLedger()) showToast(`${booked} Näkymää ei voitu päivittää: ${err}`, true);
   }
 });
 

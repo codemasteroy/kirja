@@ -2010,7 +2010,8 @@ impl LedgerStore {
                 reason: None,
             });
         };
-        // A date can become open only where a fiscal year starts or a locked VAT period has ended.
+        // A date can become open only where a fiscal year starts, a locked VAT period has ended or,
+        // when fiscal years overlap, the original's own year has ended.
         let mut candidates: Vec<NaiveDate> = years
             .iter()
             .flat_map(|(fy, periods)| {
@@ -2018,6 +2019,7 @@ impl LedgerStore {
                     .iter()
                     .filter_map(|p| p.end_date.succ_opt())
                     .chain([fy.start_date])
+                    .chain(fy.end_date.succ_opt())
             })
             .filter(|d| *d > own_date)
             .collect();
@@ -5041,7 +5043,8 @@ fn ensure_series_allowed(requested: &str, required: &str) -> Result<(), StorageE
 
 /// The id of the open fiscal year where a reversal dated `date` can be booked, or why there is none.
 ///
-/// Old ledgers may have overlapping fiscal years; then the original's own year goes first.
+/// Old ledgers may have overlapping fiscal years. On a date in the original's own year only that year
+/// counts, so that a lock on it can't be passed by booking the same date in another year.
 fn open_year_for_reversal(
     years: &[(FiscalYear, Vec<PeriodLock>)],
     original_year_id: &str,
@@ -5051,7 +5054,12 @@ fn open_year_for_reversal(
         .iter()
         .filter(|(fy, _)| fy.start_date <= date && date <= fy.end_date)
         .collect();
-    containing.sort_by_key(|(fy, _)| fy.id != original_year_id);
+    if let Some(own) = containing
+        .iter()
+        .position(|(fy, _)| fy.id == original_year_id)
+    {
+        containing = vec![containing[own]];
+    }
     let mut refusal = None;
     for (fy, periods) in containing {
         let locked_vat = periods.iter().find(|p| {
