@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - **Tappio Review Lines Look Like Tositesyöttö:** The line editor of the Tappio import has the same debit and credit columns, totals and shortcuts (`Alt+N`, `Alt+B`) as `F2`, and the focus stays in the editor while lines are edited.
-- **Bank Statement Commits Are All or Nothing:** The desktop app and the CLI book a statement's vouchers, invoice payments and payroll payments in one transaction. If an invoice or payroll liability was settled by another program after the preview, nothing is booked.
+- **Bank Statement Commits Are All or Nothing:** The desktop app and the CLI book a statement's vouchers, invoice payments and payroll payments in one transaction. In the desktop app, nothing is booked if an invoice or payroll liability in the preview has been settled by another program in the meantime.
 
 ## [0.15.5] - 2026-12-26
 

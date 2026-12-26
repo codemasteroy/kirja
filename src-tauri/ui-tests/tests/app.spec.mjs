@@ -960,6 +960,32 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
   });
 
+  test("changing the payment date drops the match, also after a line edit", async ({ app }) => {
+    const { row, editor, line } = await openReview(app);
+    await line(0).locator(".led-desc").fill("Vero");
+    await row.locator(".csv-ev-date").fill("1.1.2026");
+    await row.locator(".csv-ev-date").blur();
+    await expect(row.locator(".csv-payroll-pill")).toHaveCount(0);
+    await expect(line(0).locator(".led-desc")).toHaveValue("Vero");
+    await editor.locator(".csv-lines-reset").click();
+    await expect(row.locator(".csv-ev-target")).toHaveValue("2921");
+    await expect(editor.locator("tr[data-lidx]")).toHaveCount(2);
+  });
+
+  test("a CAMT statement is booked only as previewed", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator('[data-import-tab="camt"]').click();
+    await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+    const plans = async () => (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
+    await page.locator("#btn-camt-preview").click();
+    await expect.poll(plans).toEqual([null]);
+    await expect(page.locator("#import-output")).toContainText("plan-1");
+    await page.locator("#btn-camt-commit").click();
+    await expect.poll(plans).toEqual([null, "plan-1"]);
+  });
+
   test("open lines follow the row's own fields until they are edited", async ({ app }) => {
     const { row, editor, line } = await openReview(app);
     await row.locator(".csv-ev-amount").fill("400,00");

@@ -26,6 +26,14 @@ mod tests {
         Decimal::from_str(s).unwrap()
     }
 
+    fn outgoing(date: NaiveDate) -> kirja_core::OutgoingPayment<'static> {
+        kirja_core::OutgoingPayment {
+            date,
+            amount: dec("100.00"),
+            fallback_account: None,
+        }
+    }
+
     fn test_ledger() -> (LedgerStore, String) {
         let store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Esimerkki Oy".into(),
@@ -113,7 +121,7 @@ mod tests {
         let open = |s: &LedgerStore, date: &str| {
             s.payroll_payables()
                 .unwrap()
-                .match_payments(&[(day(date), dec("100.00"))])
+                .match_payments(&[outgoing(day(date))])
                 .remove(0)
         };
         let item = |date: &str, m: &kirja_core::PayrollPaymentMatch| {
@@ -145,8 +153,31 @@ mod tests {
             panic!("January's taxes are open");
         };
         assert_ne!(january.voucher_id, december.voucher_id);
+        // A part payment earlier in the same batch, or a payment date far from the voucher
+        let part = |date: &str| StatementVoucher {
+            draft: draft(
+                &fy,
+                date,
+                vec![
+                    VoucherLineDraft::debit("2921", dec("50.00")),
+                    VoucherLineDraft::credit("1910", dec("50.00")),
+                ],
+            ),
+            invoice_id: None,
+            payroll: None,
+        };
+        let before = store.list_vouchers(&fy, None, None).unwrap().len();
+        for batch in [
+            vec![item("2027-02-12", &january), part("2027-02-10")],
+            vec![item("2027-01-03", &january)],
+        ] {
+            let err = store.commit_statement_vouchers(batch).unwrap_err();
+            assert!(matches!(err, StorageError::PayrollAlreadySettled(_)));
+        }
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), before);
         store
-            .commit_statement_vouchers(vec![item("2027-02-12", &january)])
+            // A later part payment does not touch the match
+            .commit_statement_vouchers(vec![part("2027-02-20"), item("2027-02-12", &january)])
             .unwrap();
         assert_eq!(open(&store, "2027-02-12"), NoMatch);
     }
@@ -242,7 +273,7 @@ mod tests {
             if description == "Alkusaldon maksu" {
                 // Reversed on the same first day: the liability is open again.
                 let mut reversed = store.payroll_payables().unwrap();
-                let pay = [(day("2027-01-12"), dec("100.00"))];
+                let pay = [outgoing(day("2027-01-12"))];
                 assert_eq!(reversed.match_payments(&pay), [NoMatch]);
                 store
                     .reverse_voucher(&last.id, day("2027-01-01"), Some("MU"), None)
@@ -254,7 +285,7 @@ mod tests {
             let out = store
                 .payroll_payables()
                 .unwrap()
-                .match_payments(&[(day("2027-01-12"), dec("100.00"))]);
+                .match_payments(&[outgoing(day("2027-01-12"))]);
             match &out[0] {
                 Matched(_) => assert!(still_open, "{description}"),
                 other => assert!(!still_open && *other == NoMatch, "{description}: {other:?}"),

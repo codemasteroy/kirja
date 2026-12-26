@@ -438,6 +438,8 @@ pub struct CamtPreviewSummary {
     pub invoices_matched: usize,
     pub invoices_reconciled: usize,
     pub payroll_matches: Vec<PayrollPaymentMatch>,
+    /// Identifies the postings of this preview, to be sent back when they are booked.
+    pub plan_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1937,6 +1939,7 @@ fn import_camt_file(
     default_contra: String,
     rules: Vec<CamtMappingRule>,
     commit: bool,
+    expected_plan: Option<String>,
 ) -> Result<CamtPreviewSummary, String> {
     let (_path, mut store) = open_active(&state)?;
     let xml_pb = require_approved_read_path(&state, &xml_path)?;
@@ -1951,9 +1954,11 @@ fn import_camt_file(
         &default_contra,
         &rules,
         commit,
+        expected_plan.as_deref(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn import_camt_into_store(
     store: &mut LedgerStore,
     xml: &str,
@@ -1962,6 +1967,7 @@ fn import_camt_into_store(
     default_contra: &str,
     rules: &[CamtMappingRule],
     commit: bool,
+    expected_plan: Option<&str>,
 ) -> Result<CamtPreviewSummary, String> {
     let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
 
@@ -1991,6 +1997,18 @@ fn import_camt_into_store(
         bank_account,
         &mut store.payroll_payables().map_err(|e| e.to_string())?,
     );
+    let plan: Vec<_> = reconciled
+        .iter()
+        .map(|r| (&r.draft, &r.matched_invoice, &r.matched_payroll))
+        .collect();
+    let plan_sha256 = compute_sha256_hex(&serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
+    if commit && expected_plan.is_some_and(|expected| expected != plan_sha256) {
+        return Err(
+            "Laskujen tai palkkavelkojen täsmäytys on muuttunut esikatselun jälkeen. \
+             Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
+                .into(),
+        );
+    }
     let payroll_matches: Vec<PayrollPaymentMatch> = reconciled
         .iter()
         .filter_map(|r| r.matched_payroll.clone())
@@ -2043,6 +2061,7 @@ fn import_camt_into_store(
         invoices_matched,
         invoices_reconciled,
         payroll_matches,
+        plan_sha256,
     })
 }
 
@@ -3528,9 +3547,17 @@ mod tests {
                 })
                 .unwrap();
 
-            let summary =
-                import_camt_into_store(&mut store, CAMT_SAMPLE, &fy_id, "1910", "2990", &[], true)
-                    .expect("CAMT.053 import");
+            let summary = import_camt_into_store(
+                &mut store,
+                CAMT_SAMPLE,
+                &fy_id,
+                "1910",
+                "2990",
+                &[],
+                true,
+                None,
+            )
+            .expect("CAMT.053 import");
             assert_eq!(summary.vouchers_committed, 1);
             let imported = store.list_vouchers(&fy_id, None, None).unwrap().remove(0);
             assert_eq!(imported.display_number(), expected_camt);

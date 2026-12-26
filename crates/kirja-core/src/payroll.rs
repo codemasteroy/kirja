@@ -19,8 +19,8 @@ const PAYMENT_EARLY_DAYS: u64 = 7;
 const PAYMENT_LATE_DAYS: u64 = 92;
 /// One payment settles at most this many lines, e.g. withheld tax + health insurance.
 const MAX_COMBINED_LINES: usize = 3;
-/// Larger vouchers are only matched line by line, which keeps the search small.
-const MAX_COMBINABLE_LINES: usize = 12;
+/// With more lines than this, sums of several lines are not searched for.
+const MAX_COMBINABLE_LINES: usize = 20;
 /// Limit for the lines looked at when settling, and again when matching. A real ledger stays far
 /// below it; a hostile file gets no matches instead of freezing the app.
 const MAX_WORK: usize = 50_000_000;
@@ -97,6 +97,15 @@ impl PayrollPaymentMatch {
             codes.join(" + ")
         )
     }
+}
+
+/// An outgoing bank payment to look up with [`PayrollPayables::match_payments`].
+#[derive(Debug, Clone, Copy)]
+pub struct OutgoingPayment<'a> {
+    pub date: NaiveDate,
+    pub amount: Decimal,
+    /// Account debited when no payroll voucher matches.
+    pub fallback_account: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +189,8 @@ pub struct PayrollPayables {
     /// Indices of the payroll vouchers in `vouchers`, so by date as well.
     payroll: Vec<usize>,
     by_id: HashMap<String, usize>,
+    /// Liability accounts credited by the payroll vouchers.
+    accounts: HashSet<String>,
     /// What is left of [`MAX_WORK`].
     work: usize,
 }
@@ -241,8 +252,9 @@ fn reversed_pairs(vouchers: &[Voucher]) -> HashSet<&str> {
     cancelled
 }
 
-/// Indices of 2 or 3 lines that add up to `target`, one entry per combination.
-fn combinations(lines: &[(usize, Decimal)], target: Decimal) -> Vec<Vec<usize>> {
+/// Indices of 2 or 3 lines that add up to `target`, one entry per combination, or `None` if there
+/// are too many lines to search.
+fn combinations(lines: &[(usize, Decimal)], target: Decimal) -> Option<Vec<Vec<usize>>> {
     fn search(
         lines: &[(usize, Decimal)],
         rest: Decimal,
@@ -264,11 +276,13 @@ fn combinations(lines: &[(usize, Decimal)], target: Decimal) -> Vec<Vec<usize>> 
             picked.pop();
         }
     }
-    let mut out = Vec::new();
-    if lines.len() <= MAX_COMBINABLE_LINES {
-        search(lines, target, &mut Vec::new(), &mut out);
+    let smaller: Vec<_> = lines.iter().copied().filter(|l| l.1 < target).collect();
+    if smaller.len() > MAX_COMBINABLE_LINES {
+        return None;
     }
-    out
+    let mut out = Vec::new();
+    search(&smaller, target, &mut Vec::new(), &mut out);
+    Some(out)
 }
 
 impl PayrollPayables {
@@ -385,12 +399,18 @@ impl PayrollPayables {
             .iter()
             .map(|&vi| (self.vouchers[vi].id.clone(), vi))
             .collect();
+        self.accounts = self
+            .payroll
+            .iter()
+            .flat_map(|&vi| &self.vouchers[vi].lines)
+            .map(|l| l.account.clone())
+            .collect();
     }
 
     /// Count the work of looking at voucher `vi`. Returns `false` once the limit is reached.
     fn spend(&mut self, vi: usize) -> bool {
         let lines = self.vouchers[vi].lines.len();
-        // Up to 12 lines are also searched for combinations of three.
+        // Small vouchers are also searched for combinations of three.
         let combinations = lines.min(MAX_COMBINABLE_LINES).pow(3) / 6;
         self.work = self.work.saturating_sub(1 + lines + combinations);
         self.work > 0
@@ -455,7 +475,11 @@ impl PayrollPayables {
                 .filter(|(_, l)| l.account == account && l.is_combinable())
                 .map(|(li, l)| (li, l.amount))
                 .collect();
-            if let Some(combo) = combinations(&open, amount).into_iter().next() {
+            if let Some(combo) = combinations(&open, amount)
+                .unwrap_or_default()
+                .into_iter()
+                .next()
+            {
                 for li in combo {
                     self.vouchers[vi].lines[li].remaining = Decimal::ZERO;
                 }
@@ -489,24 +513,63 @@ impl PayrollPayables {
             ..self.payroll.partition_point(|vi| date_of(vi) <= latest)
     }
 
-    /// Match outgoing payments, given as `(date, amount)`, to open payroll liabilities. The
-    /// outcomes are in the order of `payments`, and no liability is used twice.
-    pub fn match_payments(
-        &mut self,
-        payments: &[(NaiveDate, Decimal)],
-    ) -> Vec<PayrollPaymentOutcome> {
+    /// Match outgoing payments to open payroll liabilities. The outcomes are in the order of
+    /// `payments`, and no liability is used twice.
+    pub fn match_payments(&mut self, payments: &[OutgoingPayment]) -> Vec<PayrollPaymentOutcome> {
         // Bank files often list the newest payment first.
         let mut order: Vec<usize> = (0..payments.len()).collect();
-        order.sort_by_key(|&i| payments[i].0);
+        order.sort_by_key(|&i| payments[i].date);
         let mut out = vec![PayrollPaymentOutcome::NoMatch; payments.len()];
         for i in order {
-            out[i] = self.match_payment(payments[i].0, payments[i].1);
+            let p = &payments[i];
+            out[i] = self.match_payment(p.date, p.amount);
+            if let (false, Some(account)) = (
+                matches!(out[i], PayrollPaymentOutcome::Matched(_)),
+                p.fallback_account,
+            ) {
+                self.consume(p.date, account, p.amount);
+            }
         }
         out
     }
 
+    /// Take a payment that matched nothing, but is booked to a payroll liability account anyway,
+    /// into account: a part payment closes the line for later payments of the same statement.
+    fn consume(&mut self, date: NaiveDate, account: &str, amount: Decimal) {
+        if !self.accounts.contains(account) || amount <= Decimal::ZERO {
+            return;
+        }
+        let latest = days_after(date, PAYMENT_EARLY_DAYS);
+        let end = self
+            .payroll
+            .partition_point(|&vi| self.vouchers[vi].date <= latest);
+        let mut rest = amount;
+        // An equal line first, then the oldest ones
+        for exact in [true, false] {
+            for pi in 0..end {
+                let vi = self.payroll[pi];
+                self.work = self.work.saturating_sub(1 + self.vouchers[vi].lines.len());
+                if self.work == 0 {
+                    return;
+                }
+                for l in &mut self.vouchers[vi].lines {
+                    if l.account != account || (exact && !(l.is_open() && l.amount == amount)) {
+                        continue;
+                    }
+                    let used = rest.min(l.remaining);
+                    l.remaining -= used;
+                    rest -= used;
+                    if rest.is_zero() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     fn match_payment(&mut self, date: NaiveDate, amount: Decimal) -> PayrollPaymentOutcome {
         let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut all_searched = true;
         for pi in self.window(date) {
             let vi = self.payroll[pi];
             if !self.spend(vi) {
@@ -527,7 +590,10 @@ impl PayrollPayables {
                 .filter(|(_, l)| l.is_combinable())
                 .map(|(li, l)| (li, l.amount))
                 .collect();
-            found.extend(combinations(&open, amount).into_iter().map(|c| (vi, c)));
+            match combinations(&open, amount) {
+                Some(c) => found.extend(c.into_iter().map(|c| (vi, c))),
+                None => all_searched = false,
+            }
         }
 
         // Candidates that post the same amounts to the same accounts are interchangeable, such as
@@ -547,7 +613,8 @@ impl PayrollPayables {
             return PayrollPaymentOutcome::NoMatch;
         };
         let expected = postings(first);
-        if found.iter().any(|c| postings(c) != expected) {
+        // Without a full search, another posting could fit as well
+        if !all_searched || found.iter().any(|c| postings(c) != expected) {
             return PayrollPaymentOutcome::Ambiguous;
         }
 
@@ -572,12 +639,19 @@ impl PayrollPayables {
         })
     }
 
-    /// Settle a match made earlier. Returns `false`, changing nothing, if any of its lines is no
-    /// longer open, for example because the payment was booked after the preview.
-    pub fn take(&mut self, m: &PayrollPaymentMatch) -> bool {
+    /// Settle a match made earlier with a payment on `date`. Returns `false`, changing nothing, if
+    /// any of its lines is no longer open, for example because the payment was booked after the
+    /// preview, or if the voucher is too far from `date` to be matched.
+    pub fn take(&mut self, m: &PayrollPaymentMatch, date: NaiveDate) -> bool {
         let Some(&vi) = self.by_id.get(&m.voucher_id) else {
             return false;
         };
+        let voucher_date = self.vouchers[vi].date;
+        if voucher_date < days_before(date, PAYMENT_LATE_DAYS)
+            || voucher_date > days_after(date, PAYMENT_EARLY_DAYS)
+        {
+            return false;
+        }
         if !self.spend(vi) {
             return false;
         }
@@ -604,6 +678,14 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::from_str(s).unwrap()
+    }
+
+    fn pay(date: &str, amount: Decimal) -> OutgoingPayment<'static> {
+        OutgoingPayment {
+            date: day(date),
+            amount,
+            fallback_account: None,
+        }
     }
 
     fn account(code: &str, name: &str, kind: AccountType, group: ReportGroup) -> Account {
@@ -726,7 +808,7 @@ mod tests {
 
     fn outcome(vouchers: &[Voucher], date: &str, amount: &str) -> PayrollPaymentOutcome {
         PayrollPayables::new(vouchers, &chart())
-            .match_payments(&[(day(date), dec(amount))])
+            .match_payments(&[pay(date, dec(amount))])
             .remove(0)
     }
 
@@ -780,9 +862,9 @@ mod tests {
         // Newest first, as in many bank files
         let net = dec("2167.80");
         let out = p.match_payments(&[
-            (day("2026-03-01"), net),
-            (day("2026-02-13"), net),
-            (day("2026-01-15"), net),
+            pay("2026-03-01", net),
+            pay("2026-02-13", net),
+            pay("2026-01-15", net),
         ]);
         let ids: Vec<_> = out
             .iter()
@@ -836,7 +918,7 @@ mod tests {
             a.is_active = a.code != "2922";
         }
         let out = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart)
-            .match_payments(&[(day("2026-02-12"), dec("656.10"))]);
+            .match_payments(&[pay("2026-02-12", dec("656.10"))]);
         assert_eq!(out, [PayrollPaymentOutcome::NoMatch]);
     }
 
@@ -861,7 +943,7 @@ mod tests {
         let mut v: Vec<Voucher> = (0..3_000).map(|n| payroll(n, "2026-01-15")).collect();
         v.extend((3_000..6_000).map(|n| payment(n, "2026-01-15", &[("2921", "0.01")])));
         let mut p = PayrollPayables::new(&v, &chart());
-        let payments = vec![(day("2026-01-15"), dec("0.01")); 100_000];
+        let payments = vec![pay("2026-01-15", dec("0.01")); 100_000];
         assert!(p
             .match_payments(&payments)
             .iter()
@@ -870,7 +952,7 @@ mod tests {
         let mut p = PayrollPayables::new(&v[..1], &chart());
         p.work = 0;
         assert_eq!(
-            p.match_payments(&[(day("2026-01-15"), dec("2167.80"))]),
+            p.match_payments(&[pay("2026-01-15", dec("2167.80"))]),
             [PayrollPaymentOutcome::NoMatch]
         );
     }
@@ -913,14 +995,18 @@ mod tests {
         let mut p = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart());
         let mut fresh = p.clone();
         let PayrollPaymentOutcome::Matched(m) = p
-            .match_payments(&[(day("2026-02-12"), dec("656.10"))])
+            .match_payments(&[pay("2026-02-12", dec("656.10"))])
             .remove(0)
         else {
             panic!("no match");
         };
-        assert!(!p.take(&m));
-        assert!(fresh.take(&m));
-        assert!(!fresh.take(&m));
+        let date = day("2026-02-12");
+        assert!(!p.take(&m, date));
+        // Outside the matching window
+        assert!(!fresh.take(&m, day("2026-01-01")));
+        assert!(!fresh.take(&m, day("2026-06-01")));
+        assert!(fresh.take(&m, date));
+        assert!(!fresh.take(&m, date));
         assert_eq!(m.debit_lines(dec("656.10")).unwrap().len(), 2);
         assert!(m.debit_lines(dec("656.11")).is_err());
     }
@@ -947,5 +1033,52 @@ mod tests {
             ),
         ];
         assert_eq!(matched(&v, "2026-01-17", "10.00"), None);
+    }
+
+    #[test]
+    fn a_match_needs_a_full_search_for_alternatives() {
+        let lines = |extra: usize, amount: &str| {
+            let mut l = vec![
+                VoucherLineDraft::debit("5000", dec("1.00")),
+                VoucherLineDraft::credit("2921", dec("100.00")),
+                VoucherLineDraft::credit("2922", dec("40.00")),
+                VoucherLineDraft::credit("2960", dec("60.00")),
+            ];
+            l.extend((0..extra).map(|_| VoucherLineDraft::credit("2960", dec(amount))));
+            [voucher(1, "2026-01-15", l)]
+        };
+        let ambiguous = PayrollPaymentOutcome::Ambiguous;
+        // Larger lines cannot be part of the sum, however many there are
+        assert_eq!(
+            outcome(&lines(30, "1000.00"), "2026-01-16", "100.00"),
+            ambiguous
+        );
+        // Too many smaller lines to rule out another posting
+        assert_eq!(
+            outcome(&lines(30, "7.00"), "2026-01-16", "100.00"),
+            ambiguous
+        );
+    }
+
+    #[test]
+    fn an_unmatched_part_payment_closes_the_line_for_the_same_statement() {
+        let part = |account| OutgoingPayment {
+            fallback_account: Some(account),
+            ..pay("2026-02-10", dec("50.00"))
+        };
+        let tax = pay("2026-02-12", dec("600.00"));
+        let mut p = PayrollPayables::new(&[payroll(1, "2026-01-15")], &chart());
+        let mut other = p.clone();
+        assert_eq!(
+            p.match_payments(&[tax, part("2921")]),
+            [
+                PayrollPaymentOutcome::NoMatch,
+                PayrollPaymentOutcome::NoMatch
+            ]
+        );
+        assert!(matches!(
+            other.match_payments(&[tax, part("4000")])[0],
+            PayrollPaymentOutcome::Matched(_)
+        ));
     }
 }

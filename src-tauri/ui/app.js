@@ -4340,20 +4340,30 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
   }
 });
 
+// The last CAMT preview: what was asked for and the postings it showed
+let camtPreview = null;
+
 async function runCamtImport(commit) {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Syötä CAMT.053 XML -polku.", true);
   try {
+    const bankAccount = $("imp-camt-bank").value.trim() || "1910";
+    const defaultContra = $("imp-camt-contra").value.trim() || "2990";
+    const key = JSON.stringify([snapshot.file_path, xmlPath, fy.id, bankAccount, defaultContra]);
+    // Refuse to book anything else than what was previewed
+    const expectedPlan = commit && camtPreview && camtPreview.key === key ? camtPreview.plan : null;
     const res = await invoke("import_camt_file", {
       xmlPath,
       fiscalYearId: fy.id,
-      bankAccount: $("imp-camt-bank").value.trim() || "1910",
-      defaultContra: $("imp-camt-contra").value.trim() || "2990",
+      bankAccount,
+      defaultContra,
       rules: [],
       commit,
+      expectedPlan,
     });
+    camtPreview = commit ? null : { key, plan: res.plan_sha256 };
     $("import-output").classList.remove("hidden");
     $("import-output").textContent = JSON.stringify(res, null, 2);
     if (commit) {
@@ -4690,14 +4700,20 @@ function appendCsvEventRow(ev) {
   if (ev.matched_payroll) {
     tr.matchedPayroll = ev.matched_payroll;
     const targetInput = tr.querySelector(".csv-ev-target");
-    // The match holds only for this amount and these accounts
+    // The match holds only for this date, amount and these accounts
     const dropMatch = () => {
       if (!tr.matchedPayroll) return;
       tr.matchedPayroll = null;
       tr.querySelector(".csv-payroll-pill").remove();
-      if (targetInput.value === targetText) targetInput.value = ev.target_account;
+      if (tr.customLines) {
+        // Shown again if the line edits are undone
+        tr.quickValues[CSV_QUICK_FIELDS.indexOf(".csv-ev-target")] = ev.target_account;
+      } else if (targetInput.value === targetText) {
+        targetInput.value = ev.target_account;
+      }
+      if (tr.editorRow && !tr.customLines) openCsvLineEditor(tr);
     };
-    for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput]) {
+    for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput, tr.querySelector(".csv-ev-date")]) {
       el.addEventListener("input", dropMatch);
       el.addEventListener("change", dropMatch);
     }

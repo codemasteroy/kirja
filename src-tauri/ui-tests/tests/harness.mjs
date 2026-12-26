@@ -150,6 +150,14 @@ function installFakeTauri({ snapshot, opts }) {
         : [line(event.target_account, "debit", amount)];
       return [...debits, line(event.source_account, "credit", amount)];
     },
+    import_camt_file: ({ commit }) => ({
+      vouchers_committed: commit ? 1 : 0,
+      invoices_matched: 0,
+      invoices_reconciled: 0,
+      payroll_matches: [],
+      skipped_entries: [],
+      plan_sha256: "plan-1",
+    }),
     commit_csv_events: ({ req }) => ({
       vouchers_committed: req.events.length,
       invoices_reconciled: 0,

@@ -968,6 +968,10 @@ fn payroll_voucher(fy: &str) -> Value {
 }
 
 fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
+    preview_payroll_csv_with_vat(h, dir, "0")
+}
+
+fn preview_payroll_csv_with_vat(h: &Harness, dir: &Path, vat_rate: &str) -> Value {
     let csv = dir.join("tiliote.csv");
     std::fs::write(
         &csv,
@@ -985,7 +989,7 @@ fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
         json!({ "req": {
             "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
-            "vat_credit_account": "2939", "default_vat_rate": "0", "rules": []
+            "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": []
         }}),
     )
 }
@@ -999,6 +1003,11 @@ fn csv_payments_settle_a_typed_payroll_voucher_once() {
         "commit_voucher",
         json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
     );
+
+    // Rows with VAT are purchases
+    let with_vat = preview_payroll_csv_with_vat(&h, dir.path(), "25.5");
+    assert_eq!(with_vat["matched_payroll_count"], 0);
+    assert_eq!(with_vat["events"][0]["vat_rate"], "25.5");
 
     let preview = preview_payroll_csv(&h, dir.path());
     assert_eq!(preview["matched_payroll_count"], 2);
@@ -1141,14 +1150,17 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     )
     .unwrap();
     h.approve_read(&xml);
-    let import = |commit: bool| {
-        h.ok(
-            "import_camt_file",
-            json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
-                    "defaultContra": "2990", "rules": [], "commit": commit }),
-        )
+    let args = |commit: bool, plan: Value| {
+        json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
+                "defaultContra": "2990", "rules": [], "commit": commit, "expectedPlan": plan })
     };
-    let res = import(true);
+    let import = |commit: bool| h.ok("import_camt_file", args(commit, Value::Null));
+    let plan = import(false)["plan_sha256"].clone();
+    // The postings are no longer those of the preview
+    let e = h.err("import_camt_file", args(true, json!("0".repeat(64))));
+    assert!(e.contains("esikatselun jälkeen"), "{e}");
+    assert_eq!(voucher_count(&h), 1);
+    let res = h.ok("import_camt_file", args(true, plan.clone()));
     assert_eq!(
         res["payroll_matches"][0]["lines"][1]["account_code"],
         "2922"
@@ -1157,6 +1169,9 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     assert_eq!(snap["account_summaries"]["2921"]["balance"], "0.00");
     assert_eq!(snap["account_summaries"]["2922"]["balance"], "0.00");
     assert_eq!(import(false)["payroll_matches"], json!([]));
+    // The liability has been settled since that preview, so it is not booked to 2990 instead
+    h.err("import_camt_file", args(true, plan));
+    assert_eq!(voucher_count(&h), 2);
 }
 
 #[test]

@@ -5,9 +5,9 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
-    normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, PayrollPayables,
-    PayrollPaymentMatch, PayrollPaymentOutcome, VatCode, VatDirection, VoucherDraft,
-    VoucherLineDraft,
+    normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, OutgoingPayment,
+    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, VatCode, VatDirection,
+    VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -425,20 +425,26 @@ pub fn annotate_csv_events_with_open_invoices(
 
 /// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides the
 /// default and keyword accounts, and one payment can be split over several liability accounts.
+/// Events with VAT are purchases and are never matched.
 /// Returns the number of matches.
 pub fn annotate_csv_events_with_payroll(
     events: &mut [CsvStagingEvent],
     payables: &mut PayrollPayables,
 ) -> usize {
     let outgoing: Vec<usize> = (0..events.len())
-        .filter(|&i| events[i].direction == CamtDirection::Dbit)
+        .filter(|&i| events[i].direction == CamtDirection::Dbit && events[i].vat_rate.is_zero())
         .collect();
     let payments: Vec<_> = outgoing
         .iter()
-        .map(|&i| (events[i].entry_date, events[i].gross_amount))
+        .map(|&i| OutgoingPayment {
+            date: events[i].entry_date,
+            amount: events[i].gross_amount,
+            fallback_account: Some(events[i].target_account.trim()),
+        })
         .collect();
+    let outcomes = payables.match_payments(&payments);
     let mut matches = 0;
-    for (i, outcome) in outgoing.into_iter().zip(payables.match_payments(&payments)) {
+    for (i, outcome) in outgoing.into_iter().zip(outcomes) {
         let ev = &mut events[i];
         match outcome {
             PayrollPaymentOutcome::NoMatch => {}

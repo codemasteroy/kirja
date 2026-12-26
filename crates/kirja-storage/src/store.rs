@@ -1780,16 +1780,7 @@ impl LedgerStore {
         items: Vec<StatementVoucher>,
     ) -> Result<Vec<Voucher>, StorageError> {
         let tx = begin_immediate(&self.conn)?;
-        if items.iter().any(|i| i.payroll.is_some()) {
-            let mut payables = self.payroll_payables()?;
-            for m in items.iter().filter_map(|i| i.payroll.as_ref()) {
-                if !payables.take(m) {
-                    return Err(StorageError::PayrollAlreadySettled(
-                        m.voucher_number.clone(),
-                    ));
-                }
-            }
-        }
+        self.check_payroll_matches(&items)?;
         let (drafts, invoice_ids): (Vec<_>, Vec<_>) =
             items.into_iter().map(|i| (i.draft, i.invoice_id)).unzip();
         let mut committed = Vec::with_capacity(drafts.len());
@@ -1822,6 +1813,45 @@ impl LedgerStore {
         }
         tx.commit()?;
         Ok(committed)
+    }
+
+    /// Check that the payroll liabilities of `items` are open when their payments are booked in
+    /// date order. Other items of the batch can pay the same accounts.
+    fn check_payroll_matches(&self, items: &[StatementVoucher]) -> Result<(), StorageError> {
+        let matched_accounts: std::collections::HashSet<&str> = items
+            .iter()
+            .filter_map(|i| i.payroll.as_ref())
+            .flat_map(|m| &m.lines)
+            .map(|l| l.account_code.as_str())
+            .collect();
+        if matched_accounts.is_empty() {
+            return Ok(());
+        }
+        let (mut vouchers, accounts) = self.payroll_history()?;
+        let mut payables = PayrollPayables::new(&vouchers, &accounts);
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by_key(|&i| items[i].draft.entry_date);
+        let mut is_stale = false;
+        for i in order {
+            let item = &items[i];
+            if let Some(m) = &item.payroll {
+                if is_stale {
+                    payables = PayrollPayables::new(&vouchers, &accounts);
+                    is_stale = false;
+                }
+                if !payables.take(m, item.draft.entry_date) {
+                    return Err(StorageError::PayrollAlreadySettled(
+                        m.voucher_number.clone(),
+                    ));
+                }
+            } else if item.draft.lines.iter().any(|l| {
+                l.side == Side::Debit && matched_accounts.contains(l.account_code.as_str())
+            }) {
+                is_stale = true;
+            }
+            vouchers.push(uncommitted_voucher(i, &item.draft));
+        }
+        Ok(())
     }
 
     /// Validate every draft before any of them is written.
@@ -4519,6 +4549,12 @@ impl LedgerStore {
 
     /// Payroll liabilities that no committed voucher has settled yet, over all fiscal years.
     pub fn payroll_payables(&self) -> Result<PayrollPayables, StorageError> {
+        let (vouchers, accounts) = self.payroll_history()?;
+        Ok(PayrollPayables::new(&vouchers, &accounts))
+    }
+
+    /// The accounts, and the vouchers of all fiscal years without carried-forward balances.
+    fn payroll_history(&self) -> Result<(Vec<Voucher>, Vec<Account>), StorageError> {
         let mut vouchers = Vec::new();
         let accounts = self.list_accounts()?;
         let types: HashMap<&str, AccountType> = accounts
@@ -4545,7 +4581,7 @@ impl LedgerStore {
                 }
             }
         }
-        Ok(PayrollPayables::new(&vouchers, &accounts))
+        Ok((vouchers, accounts))
     }
 
     /// Atomically settle an open `Issued` invoice as `Paid` on `paid_at`, optionally committing the
@@ -5468,6 +5504,38 @@ pub struct StatementVoucher {
     pub invoice_id: Option<String>,
     /// Open payroll liabilities that `draft` debits.
     pub payroll: Option<PayrollPaymentMatch>,
+}
+
+/// The voucher that `draft`, the `index`th of a batch, will become. Its number is not known yet.
+fn uncommitted_voucher(index: usize, draft: &VoucherDraft) -> Voucher {
+    let id = format!("batch-{index}");
+    Voucher {
+        fiscal_year_id: draft.fiscal_year_id.clone(),
+        series_code: draft.series_code.clone(),
+        voucher_number: index as u64,
+        entry_date: draft.entry_date,
+        description: draft.description.clone(),
+        reference: draft.reference.clone(),
+        corrects_voucher_id: draft.corrects_voucher_id.clone(),
+        committed_at: Utc::now(),
+        lines: draft
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| VoucherLine {
+                id: format!("{id}-{i}"),
+                line_no: i as u32 + 1,
+                account_code: l.account_code.clone(),
+                side: l.side,
+                amount: l.amount,
+                description: l.description.clone(),
+                vat_code: l.vat_code.clone(),
+                vat_rate: l.vat_rate,
+                vat_amount: l.vat_amount,
+            })
+            .collect(),
+        id,
+    }
 }
 
 /// Whether `v` repeats balances of an earlier fiscal year in the same file. Imports and older

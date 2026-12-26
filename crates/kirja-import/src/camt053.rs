@@ -4,7 +4,7 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use kirja_core::{
     canonical_reference_keys, match_reference_to_open_invoice, normalize_eur, Invoice,
-    InvoicePaymentMatch, MatchConfidence, PayrollPayables, PayrollPaymentMatch,
+    InvoicePaymentMatch, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
     PayrollPaymentOutcome, Side, VatCode, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
 };
 use quick_xml::events::Event;
@@ -106,10 +106,19 @@ pub fn match_camt_drafts_with_payroll(
         .collect();
     let payments: Vec<_> = outgoing
         .iter()
-        .map(|&(i, amount)| (drafts[i].draft.entry_date, amount))
+        .map(|&(i, amount)| OutgoingPayment {
+            date: drafts[i].draft.entry_date,
+            amount,
+            fallback_account: drafts[i]
+                .draft
+                .lines
+                .first()
+                .map(|l| l.account_code.as_str()),
+        })
         .collect();
+    let outcomes = payables.match_payments(&payments);
     let mut matches = 0;
-    for ((i, amount), outcome) in outgoing.into_iter().zip(payables.match_payments(&payments)) {
+    for ((i, amount), outcome) in outgoing.into_iter().zip(outcomes) {
         let PayrollPaymentOutcome::Matched(m) = outcome else {
             continue;
         };
