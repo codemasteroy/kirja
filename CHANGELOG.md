@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-26
+
+### Changed
+- **GitHub Actions Artifact Retention:** Capped all workflow `upload-artifact` `retention-days` settings across `build.yml`, `ci.yml`, and `fuzz.yml` to `1` day (including intermediate Linux, Windows, and macOS release artifacts) to match the tightened repository artifact and log retention limit.
+
 ## [0.15.3] - 2026-12-26
 
 ### Fixed

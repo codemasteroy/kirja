@@ -218,7 +218,7 @@ CI logs in to Google with GitHub OIDC, so no Google key is stored in GitHub. Do 
 If Google Play answers that only draft releases are allowed, the app has not been published yet. Set the variable `GOOGLE_PLAY_RELEASE_STATUS` of the `release` environment to `draft`: CI then uploads a draft, which you roll out in Play Console. Delete the variable later.
 
 ### Upload by Hand
-1. Open the workflow run in **Actions** and download the artifact `android-signed`. It is kept for 30 days. Unzip it to get `kirja-kuitti.aab`.
+1. Open the workflow run in **Actions** and download the artifact `android-signed`. It is kept for 1 day. Unzip it to get `kirja-kuitti.aab`.
 2. In [Play Console](https://play.google.com/console), create a release under **Test and release → Testing → Internal testing** and upload the file. Keep automatic protection off: it adds code that is not in this repository.
 
 Google Play accepts each version only once.
@@ -266,10 +266,10 @@ In App Store Connect, the build then appears in **TestFlight** once Apple has pr
 2. After merging a PR that bumps the version (see [Cutting a Release](../README.md#cutting-a-release)), tag `main` and push the tag (`git push origin vX.Y.Z`) to publish the signed GitHub Release. The build fails if the tag does not match `Cargo.toml`, both `tauri.conf.json` files and a non-empty section in `CHANGELOG.md`.
 
 ## If a Release Fails
-The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The unsigned Windows, Android and iOS builds passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
+The tag exists, but no GitHub Release is published. Fix the cause, then open the failed run in **Actions** and choose **Re-run failed jobs**: the release is published once every job has succeeded. The builds passed between jobs are kept for one day, so after that choose **Re-run all jobs**. Also choose **Re-run all jobs** if the `release` job refused the files, for example because Linux files were signed with the wrong key: re-running only the failed job checks the same files again. If the fix needs a code or workflow change, release a new patch version, because a re-run uses the workflow from the tag. If the publishing step itself stopped halfway and left a draft release, delete the draft before you re-run.
 
-If only `publish-testflight` failed, the GitHub Release is already out. Check in App Store Connect that the build is not there, then choose **Re-run failed jobs** within seven days. App Store Connect accepts each version only once.
+If only `publish-testflight` failed, the GitHub Release is already out. Check in App Store Connect that the build is not there, then choose **Re-run failed jobs** within one day. App Store Connect accepts each version only once.
 
-If only `publish-google-play` failed, the GitHub Release is also out. An upload that fails changes nothing in Google Play. Check in Play Console that the version is not there, fix the cause and choose **Re-run failed jobs** within 30 days, or upload the file [by hand](#upload-by-hand).
+If only `publish-google-play` failed, the GitHub Release is also out. An upload that fails changes nothing in Google Play. Check in Play Console that the version is not there, fix the cause and choose **Re-run failed jobs** within one day, or upload the file [by hand](#upload-by-hand).
 
 Never run or re-run this workflow on a tag up to `v0.10.0`. Those tags contain the old workflow, which can replace the signed files of a published release with unsigned ones.

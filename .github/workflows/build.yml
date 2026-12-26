@@ -146,6 +146,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kirja-linux-x86_64
+          retention-days: 1
           path: |
             dist/kirja-linux-x86_64.tar.gz
             dist/kirja-linux-x86_64.deb
@@ -238,6 +239,7 @@ jobs:
         with:
           name: kirja-linux-x86_64-signatures
           if-no-files-found: error
+          retention-days: 1
           path: |
             dist/kirja-linux-x86_64.deb.asc
             dist/kirja-linux-x86_64.tar.gz.asc
@@ -468,6 +470,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kirja-windows-x86_64
+          retention-days: 1
           path: |
             dist/kirja-windows-x86_64.zip
             dist/kirja-windows-x86_64-setup.exe
@@ -738,6 +741,7 @@ jobs:
         with:
           name: kirja-macos-arm64
           if-no-files-found: error
+          retention-days: 1
           path: |
             dist/kirja-macos-arm64.dmg
             dist/kirja-macos-arm64.tar.gz
@@ -891,7 +895,7 @@ jobs:
         with:
           name: android-signed
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
           path: dist/kirja-kuitti.aab
 
   build-ios:
@@ -1105,7 +1109,7 @@ jobs:
         with:
           name: ios-signed
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           path: ios/signed/kirja-kuitti.ipa
 
   release:
