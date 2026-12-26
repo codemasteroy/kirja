@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Default Payment Terms of 0 Days:** *Oletusmaksuehto* in *Laskutustiedot* (`F9`) can be set to 0 days, so that new invoices are due on the invoice date. Before, 0 was saved as 14. An empty field still means 14.
 - **Refused Invoices Say Why:** When an invoice can't be finalized, the reason is shown in the *Viimeistele* window instead of behind it.
 - **Invoice Actions Fit in the Window:** All actions of an invoice in *Laskutus* (`F9`) can be used at the default window size without scrolling sideways. A row shows the next step (*Viimeistele*, *Muokkaa* or *Kirjaa maksu*) and *PDF*, and its new `⋯` menu has the rest: the Finvoice file, the virtual barcode, *Luo hyvityslasku* and *Poista luonnos*. The menu also works with the keyboard, and in a narrower window the buttons stay in view.
+- **The Number on *Laskutus* Leaves Out Finished Credit Notes:** The number on the *Laskutus* (`F9`) button counts only drafts and unpaid invoices. Before, it also counted every finalized credit note.
 
 ## [0.16.2] - 2026-12-26
 

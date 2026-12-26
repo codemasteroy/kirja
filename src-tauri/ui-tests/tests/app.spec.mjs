@@ -1830,6 +1830,25 @@ for (const width of [1280, 960]) {
   });
 }
 
+test("the number on the Laskutus button counts drafts and unpaid invoices only", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const show = (rows) => page.evaluate(async (rows) => {
+    window.__kirjaTest.snapshot.invoices = rows.map(([kind, status], n) => ({
+      id: `inv-${n}`, invoice_number: 1001 + n, kind, status, buyer_name: "Asiakas Oy",
+      issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016", total_gross: "10.00", lines: [],
+    }));
+    await refreshSnapshotIfChanged({ force: true });
+  }, rows);
+  await show([
+    ["invoice", "draft"], ["credit_note", "draft"], ["invoice", "issued"],
+    ["credit_note", "issued"], ["invoice", "paid"], ["invoice", "credited"],
+  ]);
+  await expect(page.locator("#invoices-badge")).toHaveText("3");
+  await show([["credit_note", "issued"]]);
+  await expect(page.locator("#invoices-badge")).toBeHidden();
+});
+
 test("the invoice row menu works with the keyboard", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

@@ -6061,7 +6061,10 @@ function renderInvoices() {
     if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua · ${fiscalYearLabel(activeFyId)}`;
   }
 
-  const openCount = allInvoices.filter((i) => i.status === "draft" || i.status === "issued").length;
+  // A finalized credit note stays `issued`, but needs no action.
+  const openCount = allInvoices.filter(
+    (i) => i.status === "draft" || (i.status === "issued" && i.kind !== "credit_note")
+  ).length;
   const badge = $("invoices-badge");
   if (badge) {
     badge.textContent = String(openCount);
