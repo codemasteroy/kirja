@@ -929,7 +929,7 @@
                   "type": "string"
                 },
                 "vat_rate": {
-                  "description": "Optional VAT percentage (auto-filled from vat_code if omitted).",
+                  "description": "Optional VAT percentage. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused.",
                   "type": "string"
                 }
               },

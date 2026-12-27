@@ -425,6 +425,31 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
         );
         assert_eq!(r["isError"], true, "terms={bad_terms}: {}", text(&r));
     }
+    let rate = "9".repeat(28);
+    for (vat, expected) in [
+        (json!({ "vat_rate": "25" }), "Verokannalle 25 % ei ole"),
+        (
+            json!({ "vat_rate": "-25.5" }),
+            "Verokannalle -25,5 % ei ole",
+        ),
+        (json!({ "vat_rate": rate }), "ei ole ALV-koodia"),
+        (
+            json!({ "vat_rate": "10", "vat_code": "ALV255" }),
+            "verokanta on 25,5 %, ei 10 %",
+        ),
+    ] {
+        let mut line = json!({ "description": "Palvelu", "unit_price_net": "100.00" });
+        line.as_object_mut()
+            .unwrap()
+            .extend(vat.as_object().unwrap().clone());
+        let r = call(
+            &mut server,
+            "create_invoice_draft",
+            json!({ "buyer_name": "Asiakas Oy", "issue_date": "2026-04-01", "lines": [line] }),
+        );
+        assert_eq!(r["isError"], true, "{vat}");
+        assert!(text(&r).contains(expected), "{}", text(&r));
+    }
     for bad_vat_id in ["SE".repeat(100_000), "ÄÖ€\u{0}123".into(), "SE-- ..".into()] {
         let r = call(
             &mut server,

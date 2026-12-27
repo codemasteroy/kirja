@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-26
+
 ### Fixed
 - **CSV Import Refuses VAT Rates Without a VAT Code:** A mistyped rate, such as 25 instead of 25,5, was booked to the VAT account but left out of the *ALV-laskelma*. The desktop app, `kirja import-csv` and the MCP preview now refuse a rate that no VAT code has before anything is booked, and list the rates that can be used. Vouchers that are already booked are not changed.
+- **Every Invoice Line With VAT Has a VAT Code:** VAT on an invoice line that had a rate but no VAT code was missing from the *ALV-laskelma*, and a line could have a rate that is not the rate of its code. `kirja invoice create`, the MCP server and the desktop app now choose the sales code from the rate, and refuse a rate that has no code or does not match its code. A line with 0 % can still be without a code. A draft from an earlier version gets the missing code when it is saved or finalized, or is refused with a list of the rates that can be used. The editor in *Laskutus* (`F9`) shows the rate of such a line as it was saved. Finalized invoices are not changed, and crediting them uses the VAT they were made with. When the payment of an unbooked invoice is booked, sales without a code now get it.
 
 ## [0.17.0] - 2026-12-26
 

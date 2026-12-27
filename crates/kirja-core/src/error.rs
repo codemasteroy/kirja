@@ -53,6 +53,13 @@ pub enum DomainError {
     #[error("Verokannalla {} % on useita ALV-koodeja: {codes}. Valitse niistä yksi.", format_vat_rate(*.rate))]
     AmbiguousVatRate { rate: Decimal, codes: String },
 
+    #[error("ALV-koodin {code} verokanta on {} %, ei {} %. Valitse ALV-koodi uudelleen.", format_vat_rate(*.code_rate), format_vat_rate(*.rate))]
+    VatRateNotOfCode {
+        code: String,
+        code_rate: Decimal,
+        rate: Decimal,
+    },
+
     #[error("Summa on liian suuri laskettavaksi.")]
     ArithmeticOverflow,
 

@@ -49,6 +49,18 @@ pub fn vat_code_for_rate<'a>(
     }
 }
 
+/// Refuse a rate that is not the rate of its code.
+pub fn check_vat_code_rate(vat_code: &VatCode, rate: Decimal) -> Result<(), DomainError> {
+    if vat_code.rate == rate {
+        return Ok(());
+    }
+    Err(DomainError::VatRateNotOfCode {
+        code: vat_code.code.clone(),
+        code_rate: vat_code.rate,
+        rate,
+    })
+}
+
 /// Whether a Finnish VAT rate that has changed was in force on `date`. True for all other rates.
 fn is_rate_in_force(rate: Decimal, date: NaiveDate) -> bool {
     let month = (date.year(), date.month());
@@ -83,7 +95,7 @@ mod tests {
         s.parse().unwrap()
     }
 
-    pub(super) fn codes() -> Vec<VatCode> {
+    fn codes() -> Vec<VatCode> {
         [
             ("ALV0", "0", VatDirection::Exempt),
             ("VEROTON", "0", VatDirection::Exempt),
@@ -145,6 +157,18 @@ mod tests {
         // No codes at all.
         let err = vat_code_for_rate(&[], VatDirection::Sales, dec("10"), date("2026-01-01"));
         assert!(err.unwrap_err().to_string().ends_with("verokannat: 0 %."));
+    }
+
+    #[test]
+    fn a_rate_must_be_the_rate_of_its_code() {
+        let alv255 = &codes()[6];
+        check_vat_code_rate(alv255, dec("25.50")).unwrap();
+        assert_eq!(
+            check_vat_code_rate(alv255, dec("10.0"))
+                .unwrap_err()
+                .to_string(),
+            "ALV-koodin ALV255 verokanta on 25,5 %, ei 10 %. Valitse ALV-koodi uudelleen."
+        );
     }
 
     #[test]

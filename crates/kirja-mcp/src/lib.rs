@@ -2818,7 +2818,7 @@ fn invoice_input_schema() -> Value {
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
                         "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused." },
-                        "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
+                        "vat_rate": { "type": "string", "description": "Optional VAT percentage. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
                     "required": ["description", "unit_price_net"],

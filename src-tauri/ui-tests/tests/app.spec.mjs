@@ -1722,10 +1722,31 @@ test("invoice lines offer only VAT codes for sales and show a wrong one on a dra
   await expect(error).toBeHidden();
   expect(await saved(2)).toEqual(["ALV255", "ALV255", "VANHA"]);
 
+  // A rate that is not the code's, or has no code, stays until the user chooses another code.
+  await page.evaluate(async () => {
+    const inv = window.__kirjaTest.snapshot.invoices[1];
+    inv.lines = [{ vat_code: null, vat_rate: "25.5" }, { vat_code: "ALV255", vat_rate: "10" }, { vat_code: null, vat_rate: "0" }]
+      .map((vat) => ({ ...inv.lines[0], ...vat }));
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  const savedVat = async (n) => {
+    await saved(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req.lines.map((l) => [l.vat_code, l.vat_rate]);
+  };
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(codes.nth(0).locator("option:checked")).toHaveText("25,5 %, ei koodia");
+  await expect(codes.nth(1).locator("option:checked")).toHaveText("ALV255, rivillä 10 %");
+  await expect(codes.nth(2).locator("option:checked")).toHaveText("ALV 0 %");
+  await expect(page.locator(".inv-l-gross").nth(1)).toHaveText("11,00 €");
+  expect(await savedVat(3)).toEqual([[null, "25.5"], ["ALV255", "10"], [null, "0"]]);
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await codes.nth(1).selectOption({ label: "ALV255 (25,5 %)" });
+  expect(await savedVat(4)).toEqual([[null, "25.5"], ["ALV255", "25.5"], [null, "0"]]);
+
   // A credit note has the code of its invoice.
   await rows.nth(0).locator(".inv-act-edit").click();
   await expect(error).toBeHidden();
-  expect(await saved(3)).toEqual(["OSTO255"]);
+  expect(await saved(5)).toEqual(["OSTO255"]);
 });
 
 test("late interest is set per invoice and may be empty", async ({ app }) => {

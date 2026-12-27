@@ -2482,3 +2482,44 @@ fn import_csv_refuses_a_vat_rate_without_a_code() {
         "{text}"
     );
 }
+
+#[test]
+fn invoice_vat_given_as_a_rate_is_in_the_vat_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    #[rustfmt::skip]
+    let init = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(init.0, "{}", init.1);
+    let create = |rate: &str| {
+        let line = format!("Työ|1|h|100|{rate}|3000");
+        #[rustfmt::skip]
+        let args = ["invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01", "--line", &line];
+        run(&args)
+    };
+    let (ok, text) = create("25");
+    assert!(!ok && text.contains("Rivi 1: Verokannalle 25 %"), "{text}");
+    let (ok, text) = create("25,5 %");
+    assert!(ok, "{text}");
+    let id = text
+        .split("[id=")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap();
+    let (ok, text) = run(&["invoice", "finalize", db, "--id", id, "--booking", "commit"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["report", db, "--type", "alv"]);
+    assert!(
+        ok && text.contains("ALV255") && text.contains("25,50"),
+        "{text}"
+    );
+}

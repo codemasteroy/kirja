@@ -102,6 +102,13 @@ pub enum StorageError {
     #[error("Rivin {line_no} ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")]
     PurchaseVatCode { line_no: i64, code: String },
 
+    #[error("Rivi {line_no}: {source}")]
+    InvoiceLineVat {
+        line_no: i64,
+        #[source]
+        source: DomainError,
+    },
+
     #[error("Laskulla #{invoice_number} on ostojen ALV-koodi {code}, joten maksutositetta ei kirjattu. Hyvitä lasku ja tee uusi, tai merkitse se maksetuksi ilman tositetta.")]
     PaymentWithPurchaseVatCode { invoice_number: i64, code: String },
 

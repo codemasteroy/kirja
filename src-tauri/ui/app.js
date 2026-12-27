@@ -5680,8 +5680,18 @@ function showInvoiceVatCodeError() {
   $("inv-vat-code-error").classList.toggle("hidden", !wrong.length);
 }
 
-function buildInvoiceVatOptions(selectedCode = "") {
+/// `rate` is the one saved on the line. If it is not the rate of the code, the line keeps both until
+/// the user chooses another code, so that opening a draft does not change its VAT.
+function buildInvoiceVatOptions(selectedCode = "", rate = null) {
+  const percent = (r) => `${escapeHtml(String(r).replace(".", ","))} %`;
   const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
+  const savedCode = snapshot && snapshot.vat_codes.find((vc) => vc.code === selectedCode);
+  if (rate !== null && Number(rate) !== Number(savedCode ? savedCode.rate : 0)) {
+    const label = selectedCode ? `${escapeHtml(selectedCode)}, rivillä ${percent(rate)}` : `${percent(rate)}, ei koodia`;
+    const purchase = savedCode && !isSalesVatCode(savedCode) ? " data-purchase" : "";
+    opts.push(`<option value="${escapeHtml(selectedCode)}" data-rate="${escapeHtml(rate)}"${purchase} selected>${label}</option>`);
+    selectedCode = "";
+  }
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
       const selected = vc.code === selectedCode;
@@ -5689,7 +5699,7 @@ function buildInvoiceVatOptions(selectedCode = "") {
       // A code already on the line is shown even if it can't be chosen, or saving would change it.
       if (!selected && !(vc.is_active && forSales)) continue;
       opts.push(
-        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${percent(vc.rate)})</option>`
       );
     }
   }
@@ -5707,7 +5717,7 @@ function addInvoiceLineRow(prefill = {}) {
     <td><input type="text" class="inv-l-qty num" value="${escapeHtml(prefill.quantity || "1")}" /></td>
     <td><input type="text" class="inv-l-unit" value="${escapeHtml(prefill.unit || "kpl")}" /></td>
     <td><input type="text" class="inv-l-price num" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
-    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat)}</select></td>
+    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat, prefill.vat_rate)}</select></td>
     <td><input type="text" class="inv-l-acc" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
     <td class="num money-lead inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
     <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi">&times;</button></td>
@@ -5947,6 +5957,7 @@ function openInvoiceEditor(existingInvoice = null) {
         unit: l.unit,
         unit_price_net: formatDecimalFi(l.unit_price_net),
         vat_code: l.vat_code || "",
+        vat_rate: l.vat_rate,
         account_code: l.account_code,
       });
     }

@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, find_country, normalize_eur, round_eur, AccountType, DomainError,
-    Organization, VatCode, VoucherDraft, VoucherLineDraft,
+    compute_vat_from_net, find_country, normalize_eur, round_eur, vat_code_for_rate, AccountType,
+    DomainError, Organization, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -2251,7 +2251,31 @@ impl Invoice {
         }
 
         // Cash-basis: recognize sales + VAT directly against the bank account on payment date
-        let mut cash_invoice = self.clone();
+        // An earlier version may have finalized an invoice with VAT but no VAT code. Its sales are
+        // reported from this voucher, unless a credit note has already been booked without the code.
+        let can_add_codes = !self.credit_notes.iter().any(|n| {
+            n.is_booked_credit()
+                && n.lines
+                    .iter()
+                    .any(|l| l.vat_code.is_none() && !l.line_vat.is_zero())
+        });
+        let with_codes = |inv: &Invoice| {
+            let mut inv = inv.clone();
+            if !can_add_codes {
+                return inv;
+            }
+            for line in inv.lines.iter_mut().filter(|l| l.vat_code.is_none()) {
+                let code = vat_code_for_rate(
+                    vat_codes.values(),
+                    VatDirection::Sales,
+                    line.vat_rate,
+                    paid_at,
+                );
+                line.vat_code = code.ok().flatten().map(|v| v.code.clone());
+            }
+            inv
+        };
+        let mut cash_invoice = with_codes(self);
         cash_invoice.fiscal_year_id = fiscal_year_id.to_string();
         cash_invoice.issue_date = paid_at;
         cash_invoice.receivable_account_code = bank.to_string();
@@ -2266,7 +2290,7 @@ impl Invoice {
             if note.total_gross <= Decimal::ZERO {
                 continue;
             }
-            draft.lines.extend(note.credit_lines(
+            draft.lines.extend(with_codes(note).credit_lines(
                 vat_codes,
                 default_vat_payable_account,
                 series_code,

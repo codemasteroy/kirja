@@ -6516,6 +6516,177 @@ mod tests {
         assert!(store.verify_integrity().unwrap().ok);
     }
 
+    /// As an earlier version could save it: a line with any code and rate, and 10,00 € of VAT.
+    fn set_line_vat(store: &LedgerStore, invoice_id: &str, code: Option<&str>, rate: &str) {
+        store
+            .connection()
+            .execute(
+                "UPDATE invoice_lines SET vat_code = ?2, vat_rate = ?3, line_vat = '10.00',
+                        line_gross = '110.00' WHERE invoice_id = ?1",
+                [Some(invoice_id), code, Some(rate)],
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET total_vat = '10.00', total_gross = '110.00' WHERE id = ?1",
+                [invoice_id],
+            )
+            .unwrap();
+    }
+
+    fn coded_lines(voucher: &kirja_core::Voucher) -> Vec<(&str, String)> {
+        voucher
+            .lines
+            .iter()
+            .filter_map(|l| Some((l.vat_code.as_deref()?, l.vat_amount?.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn an_invoice_line_with_only_a_rate_gets_its_sales_code_or_is_refused() {
+        let (mut store, fy) = test_ledger();
+        let lines = vec![
+            line("100", "25.5"),
+            line("100", "13.50"),
+            line("100", "14"),
+            line("100", "0"),
+        ];
+        let inv = store.create_invoice(&sales_input(&fy, lines)).unwrap();
+        let codes: Vec<_> = inv.lines.iter().map(|l| l.vat_code.as_deref()).collect();
+        assert_eq!(codes, [Some("ALV255"), Some("ALV135"), Some("ALV14"), None]);
+
+        let bad = [
+            (
+                line("100", "25"),
+                "Rivi 2: Verokannalle 25 % ei ole ALV-koodia. Mahdolliset verokannat: \
+                 25,5 % (ALV255), 13,5 % (ALV135), 10 % (ALV10), 0 %.",
+            ),
+            (
+                with_code("100", "10", "ALV255"),
+                "Rivi 2: ALV-koodin ALV255 verokanta on 25,5 %, ei 10 %. Valitse ALV-koodi uudelleen.",
+            ),
+            (
+                with_code("100", "10", "ALV0"),
+                "Rivi 2: ALV-koodin ALV0 verokanta on 0 %, ei 10 %. Valitse ALV-koodi uudelleen.",
+            ),
+        ];
+        for (bad_line, expected) in bad {
+            let mut input = sales_input(&fy, vec![line("1", "0"), bad_line]);
+            assert_eq!(
+                store.create_invoice(&input).unwrap_err().to_string(),
+                expected
+            );
+            let err = store.update_invoice(&inv.id, &input).unwrap_err();
+            assert_eq!(err.to_string(), expected);
+            // The list has the rates of the delivery date.
+            input.delivery_date = Some(date("2025-12-31"));
+            let err = store.create_invoice(&input).unwrap_err().to_string();
+            assert_eq!(
+                err.contains("14 % (ALV14)"),
+                expected.contains("13,5 %"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_draft_is_not_finalized_with_vat_that_the_report_would_miss() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100", "10")]);
+        for (code, rate) in [(None, "8"), (Some("ALV255"), "10")] {
+            let id = store.create_invoice(&input).unwrap().id;
+            set_line_vat(&store, &id, code, rate);
+            for mode in [
+                InvoiceBookingMode::CommitVoucher,
+                InvoiceBookingMode::StageVoucher,
+                InvoiceBookingMode::None,
+            ] {
+                assert!(matches!(
+                    store.finalize_invoice(&id, mode, None),
+                    Err(StorageError::InvoiceLineVat { line_no: 1, .. })
+                ));
+            }
+            assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Draft);
+            store.update_invoice(&id, &input).unwrap();
+            book(&mut store, &id).unwrap();
+        }
+        // The code is clear from the rate, so finalizing adds it.
+        let id = store.create_invoice(&input).unwrap().id;
+        set_line_vat(&store, &id, None, "10");
+        let done = book(&mut store, &id).unwrap();
+        assert_eq!(done.invoice.lines[0].vat_code.as_deref(), Some("ALV10"));
+        assert_eq!(
+            coded_lines(&done.voucher.unwrap()),
+            [("ALV10", "10.00".into())]
+        );
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn an_invoice_finalized_with_wrong_vat_is_credited_with_the_same_vat() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100", "10")]);
+        for (code, rate) in [(None, "10"), (None, "8"), (Some("ALV255"), "10")] {
+            let id = store.create_invoice(&input).unwrap().id;
+            set_line_vat(&store, &id, code, rate);
+            set_issued(&store, &id);
+            let original = store.get_invoice(&id).unwrap();
+            let note = store
+                .create_credit_note_draft(&id, input.issue_date, None)
+                .unwrap();
+            let mut credit = original.build_credit_note_input(input.issue_date, None);
+            store.update_invoice(&note.id, &credit).unwrap();
+            // Only what is on the invoice.
+            credit.lines[0].vat_rate = dec("9");
+            assert!(store.update_invoice(&note.id, &credit).is_err());
+
+            let done = book(&mut store, &note.id).unwrap();
+            assert_eq!(done.invoice.lines[0].vat_code.as_deref(), code);
+            assert_eq!(done.invoice.lines[0].vat_rate, dec(rate));
+            assert_eq!(store.get_invoice(&id).unwrap().lines, original.lines);
+        }
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn payment_of_an_unbooked_invoice_without_vat_codes_is_booked_with_them() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100", "10")]);
+        let day = date("2026-04-10");
+        let mut pay = |rate: &str, credit: Option<InvoiceBookingMode>| {
+            let id = store.create_invoice(&input).unwrap().id;
+            set_line_vat(&store, &id, None, rate);
+            set_issued(&store, &id);
+            if let Some(mode) = credit {
+                let original = store.get_invoice(&id).unwrap();
+                let mut credit = original.build_credit_note_input(day, None);
+                credit.lines[0].unit_price_net = dec("40");
+                let note = store.create_invoice(&credit).unwrap().id;
+                store.finalize_invoice(&note, mode, None).unwrap();
+            }
+            let paid = store
+                .record_invoice_payment(&id, day, None, true, None)
+                .unwrap();
+            assert_eq!(paid.invoice.status, InvoiceStatus::Paid);
+            assert_eq!(paid.invoice.lines[0].vat_code, None);
+            let voucher = paid.payment_voucher.unwrap();
+            coded_lines(&voucher)
+                .into_iter()
+                .map(|(code, vat)| (code.to_string(), vat))
+                .collect::<Vec<_>>()
+        };
+        let line = |vat: &str| ("ALV10".to_string(), vat.to_string());
+        assert_eq!(pay("10", None), [line("10.00")]);
+        assert_eq!(
+            pay("10", Some(InvoiceBookingMode::None)),
+            [line("10.00"), line("-4.00")]
+        );
+        // The credit note is already in the ledger without a code, so the sale must match it.
+        assert!(pay("10", Some(InvoiceBookingMode::CommitVoucher)).is_empty());
+        assert!(pay("8", None).is_empty());
+    }
+
     #[test]
     fn payment_does_not_book_unbooked_sales_with_a_purchase_code() {
         let (mut store, fy) = test_ledger();
