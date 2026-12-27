@@ -3126,6 +3126,7 @@ mod tests {
             WHERE code IN ('EU-PALV0', 'EU-TAV0', 'EU-PALV255', 'EU-TAV255', 'ULKO-PALV255');
         UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
             WHERE code = 'EU-OSTO255';
+        ALTER TABLE invoice_lines DROP COLUMN vat_reason;
         DELETE FROM schema_migrations WHERE version >= 14;";
 
     fn ledger_file(path: &std::path::Path, template: TemplateKind) -> LedgerStore {
@@ -4121,6 +4122,7 @@ mod tests {
                  ALTER TABLE contacts DROP COLUMN vat_id;
                  ALTER TABLE invoices DROP COLUMN buyer_vat_id;
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
+                 ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  DELETE FROM schema_migrations WHERE version >= 13;",
                 crate::migrations::INVOICE_V13_TRIGGER_DEF.0
             ))
@@ -6291,7 +6293,7 @@ mod tests {
 
     #[test]
     fn eu_service_sales_need_the_buyers_vat_id_to_be_finalized() {
-        use kirja_core::ReverseChargeIssue as Issue;
+        use kirja_core::BuyerVatIdIssue as Issue;
         let (mut store, fy) = test_ledger();
         let mut input = sales_input(&fy, vec![eu_service("500.00")]);
         // Everything can be saved as a draft.
@@ -6322,7 +6324,9 @@ mod tests {
             store.update_invoice(&draft.id, &input).unwrap();
             for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
                 match store.finalize_invoice(&draft.id, mode, None) {
-                    Err(StorageError::ReverseCharge(issue)) => assert_eq!(issue, expected),
+                    Err(StorageError::BuyerVatIdNeeded { issue, .. }) => {
+                        assert_eq!(issue, expected)
+                    }
                     other => panic!("{vat_id:?} {country:?}: {other:?}"),
                 }
             }
@@ -6431,9 +6435,15 @@ mod tests {
         };
         let draft = store.create_invoice(&input).unwrap();
         assert_eq!(marks(&draft), [true, false, false, true]);
+        let reasons: Vec<_> = draft.lines.iter().map(|l| l.vat_reason).collect();
+        let (service, goods) = (
+            Some(kirja_core::VatReason::EuService),
+            Some(kirja_core::VatReason::EuGoods),
+        );
+        assert_eq!(reasons, [service, goods, None, service]);
         assert!(matches!(
             book(&mut store, &draft.id),
-            Err(StorageError::ReverseCharge(_))
+            Err(StorageError::BuyerVatIdNeeded { .. })
         ));
         input.buyer_vat_id = Some("SE556677889901".into());
         input.buyer_country = Some("SE".into());
@@ -6448,6 +6458,160 @@ mod tests {
         book(&mut store, &note.id).unwrap();
         let report = store.verify_integrity().unwrap();
         assert!(report.ok && report.warnings.is_empty());
+    }
+
+    #[test]
+    fn each_reason_for_0_percent_needs_its_own_buyer_details() {
+        use kirja_core::{BuyerVatIdIssue as Issue, VatReason as Reason};
+        let (mut store, fy) = test_ledger();
+        let (y, fi, se) = (
+            Some("1234567-1"),
+            Some("FI12345671"),
+            Some("SE556677889901"),
+        );
+        for (code, reason, id, vat_id, country, expected) in [
+            (
+                "EU-TAV0",
+                Reason::EuGoods,
+                y,
+                None,
+                Some("SE"),
+                Some(Issue::NoVatId),
+            ),
+            (
+                "EU-TAV0",
+                Reason::EuGoods,
+                y,
+                fi,
+                Some("FI"),
+                Some(Issue::VatIdNotFromOtherEuCountry),
+            ),
+            (
+                "EU-TAV0",
+                Reason::EuGoods,
+                None,
+                se,
+                Some("FI"),
+                Some(Issue::BuyerCountry),
+            ),
+            ("EU-TAV0", Reason::EuGoods, None, se, Some("SE"), None),
+            // Northern Ireland follows the EU rules for goods, but not for services.
+            (
+                "EU-TAV0",
+                Reason::EuGoods,
+                None,
+                Some("XI123456789"),
+                Some("GB"),
+                None,
+            ),
+            (
+                "EU-PALV0",
+                Reason::EuService,
+                None,
+                Some("XI123456789"),
+                Some("GB"),
+                Some(Issue::VatIdNotFromOtherEuCountry),
+            ),
+        ] {
+            let mut input = sales_input(
+                &fy,
+                vec![kirja_core::InvoiceLineInput {
+                    vat_code: Some(code.into()),
+                    account_code: "3100".into(),
+                    ..eu_service("100.00")
+                }],
+            );
+            input.buyer_business_id = id.map(Into::into);
+            input.buyer_vat_id = vat_id.map(Into::into);
+            input.buyer_country = country.map(Into::into);
+            let draft = store.create_invoice(&input).unwrap();
+            match (book(&mut store, &draft.id), expected) {
+                (Ok(booked), None) => {
+                    // The reason is stored, so later changes to the rules don't change the invoice.
+                    let line = &booked.invoice.lines[0];
+                    assert_eq!(line.vat_reason, Some(reason));
+                    assert_eq!(line.reverse_charge, reason != Reason::EuGoods);
+                    let stored: String = store
+                        .connection()
+                        .query_row(
+                            "SELECT vat_reason FROM invoice_lines WHERE id = ?1",
+                            [&line.id],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(stored, reason.as_str());
+                    let note = store
+                        .create_credit_note_draft(&draft.id, booked.invoice.issue_date, None)
+                        .unwrap();
+                    let note = book(&mut store, &note.id).unwrap().invoice;
+                    assert_eq!(note.lines[0].vat_reason, Some(reason));
+                }
+                (Err(StorageError::BuyerVatIdNeeded { reason: r, issue }), Some(expected)) => {
+                    assert_eq!((r, issue), (reason, expected), "{code} {vat_id:?}");
+                }
+                (other, _) => panic!("{code} {id:?} {vat_id:?} {country:?}: {other:?}"),
+            }
+        }
+        let err = store
+            .connection()
+            .execute("UPDATE invoice_lines SET vat_reason = NULL", [])
+            .unwrap_err();
+        assert!(err.to_string().contains("finalized"), "{err}");
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    /// The reason for 0 % VAT of an invoice finalized by an earlier version is not known, so nothing
+    /// is added to it.
+    #[test]
+    fn invoices_from_before_the_reason_for_0_percent_stay_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v13.kirja");
+        let mut store = ledger_file(&path, TemplateKind::Liikekirjuri);
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        store
+            .connection()
+            .execute_batch(
+                "ALTER TABLE invoice_lines DROP COLUMN vat_reason;
+                 DELETE FROM schema_migrations WHERE version >= 14;",
+            )
+            .unwrap();
+        let goods = kirja_core::InvoiceLineInput {
+            vat_code: Some("EU-TAV0".into()),
+            account_code: "3100".into(),
+            ..eu_service("100.00")
+        };
+        let mut input = sales_input(&fy, vec![goods, eu_service("50.00")]);
+        input.buyer_vat_id = Some("SE556677889901".into());
+        input.buyer_country = Some("SE".into());
+        let old = store.create_invoice(&input).unwrap().id;
+        let draft = store.create_invoice(&input).unwrap().id;
+        // As version 13 finalized it: only the mark of the service is stored.
+        store
+            .connection()
+            .execute_batch(&format!(
+                "UPDATE invoice_lines SET reverse_charge = 1 WHERE invoice_id = '{old}' AND line_no = 2;
+                 UPDATE invoices SET status = 'issued', issued_at = created_at WHERE id = '{old}';"
+            ))
+            .unwrap();
+        drop(store);
+
+        use kirja_core::VatReason::{EuGoods, EuService};
+        let reasons = |inv: Invoice| inv.lines.iter().map(|l| l.vat_reason).collect::<Vec<_>>();
+        let read_only = LedgerStore::open_read_only(&path).unwrap();
+        let before = read_only.get_invoice(&old).unwrap();
+        assert_eq!(reasons(before.clone()), [None, Some(EuService)]);
+        drop(read_only);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert_eq!(store.get_invoice(&old).unwrap(), before);
+        let both = [Some(EuGoods), Some(EuService)];
+        assert_eq!(reasons(store.get_invoice(&draft).unwrap()), both);
+        assert_eq!(reasons(book(&mut store, &draft).unwrap().invoice), both);
+        let note = store
+            .create_credit_note_draft(&old, before.issue_date, None)
+            .unwrap();
+        assert_eq!(reasons(book(&mut store, &note.id).unwrap().invoice), both);
+        assert!(store.verify_integrity().unwrap().ok);
     }
 
     #[test]
@@ -6468,7 +6632,8 @@ mod tests {
         let expected = "Rivi 2: 0 %:n myynnille on valittava ALV-koodi. Vaihtoehdot: \
             ALV0 (Nollaverokannan alainen myynti 0 %), \
             EU-PALV0 (EU-palvelumyynti 0 % (käännetty verovelvollisuus)), \
-            EU-TAV0 (EU-tavaramyynti 0 % (yhteisömyynti)), VEROTON (Arvonlisäveroton tapahtuma).";
+            EU-TAV0 (EU-tavaramyynti 0 % (yhteisömyynti)), \
+            VEROTON (Arvonlisäveroton tapahtuma).";
         let mut input = sales_input(&fy, vec![line("10.00", "25.5"), no_code()]);
         assert_eq!(
             store.create_invoice(&input).unwrap_err().to_string(),
@@ -6617,6 +6782,7 @@ mod tests {
                  ALTER TABLE contacts DROP COLUMN vat_id;
                  ALTER TABLE invoices DROP COLUMN buyer_vat_id;
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
+                 ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  DELETE FROM schema_migrations WHERE version >= 13;
                  UPDATE contacts SET country = 'Suomi';
                  UPDATE invoices SET buyer_country = 'Suomi';",
@@ -6646,7 +6812,7 @@ mod tests {
         assert_eq!(inv.buyer_country.as_deref(), Some("Suomi"));
         assert!(matches!(
             book(&mut store, &draft),
-            Err(StorageError::ReverseCharge(_))
+            Err(StorageError::BuyerVatIdNeeded { .. })
         ));
 
         // The credit note gets what is missing from the customer.

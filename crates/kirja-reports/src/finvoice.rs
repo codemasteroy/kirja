@@ -15,12 +15,13 @@ use std::fmt::{self, Write as _};
 
 use kirja_core::{
     derive_fi_vat_id, find_country, normalize_finnish_iban, Contact, Invoice, InvoiceKind,
-    InvoiceLine, LateInterest, Organization, ReferenceFormat,
+    InvoiceLine, LateInterest, Organization, ReferenceFormat, VatReason,
 };
 use rust_decimal::Decimal;
 
 use crate::typst_engine::{
-    late_interest_percent, reverse_charge_text, statutory_interest_text, InvoiceLabels,
+    late_interest_percent, missing_vat_reason_texts, statutory_interest_text, vat_reason_text,
+    InvoiceLabels,
 };
 use crate::ReportError;
 
@@ -841,12 +842,18 @@ pub fn generate_finvoice_xml(
         fmt_finvoice_amount(sign(invoice.total_gross))
     );
 
-    // VAT specification by rate and category: reverse charge is separate from other 0 % sales
+    // VAT specification by rate, category and reason: reverse charge is separate from other 0 % sales
     let vat_rows = invoice
-        .vat_breakdown_by(|line| (line.vat_rate.normalize(), finvoice_vat_category(line)))
+        .vat_breakdown_by(|line| {
+            let category = finvoice_vat_category(line);
+            // Lines of earlier versions can have the category without a stored reason.
+            let reason = line
+                .vat_reason
+                .or((category == "AE").then_some(VatReason::EuService));
+            (line.vat_rate.normalize(), category, reason)
+        })
         .map_err(|_| ReportError::ArithmeticOverflow)?;
-    let reverse_charge = reverse_charge_text(invoice.language);
-    for ((_, cat), row) in vat_rows {
+    for ((_, cat, reason), row) in vat_rows {
         let _ = writeln!(xml, "    <VatSpecificationDetails>");
         let _ = writeln!(
             xml,
@@ -864,15 +871,20 @@ pub fn generate_finvoice_xml(
             "      <VatRateAmount AmountCurrencyIdentifier=\"EUR\">{}</VatRateAmount>",
             fmt_finvoice_amount(sign(row.vat_amount))
         );
-        if cat == "AE" {
-            let _ = writeln!(xml, "      <VatFreeText>{reverse_charge}</VatFreeText>");
+        if let Some(reason) = reason {
+            let _ = writeln!(
+                xml,
+                "      <VatFreeText>{}</VatFreeText>",
+                xml_esc(vat_reason_text(reason, invoice.language))
+            );
         }
         let _ = writeln!(xml, "    </VatSpecificationDetails>");
     }
-    if invoice.has_reverse_charge() {
+    for text in missing_vat_reason_texts(org, invoice) {
         let _ = writeln!(
             xml,
-            "    <InvoiceFreeText>{reverse_charge}</InvoiceFreeText>"
+            "    <InvoiceFreeText>{}</InvoiceFreeText>",
+            xml_esc(text)
         );
     }
 
@@ -1073,6 +1085,7 @@ mod tests {
                 line_vat: Decimal::ZERO,
                 line_gross: Decimal::ONE,
                 reverse_charge,
+                vat_reason: None,
             })
         };
         // An invoice from an earlier version, or its credit note: the buyer was charged VAT.

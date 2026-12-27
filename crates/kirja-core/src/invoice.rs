@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     compute_vat_from_net, find_country, normalize_eur, round_eur, vat_code_for_rate, AccountType,
-    DomainError, Organization, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -724,15 +724,17 @@ pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
     Ok(id)
 }
 
-/// Why an invoice with reverse charge lines can't be finalized.
+/// Why an invoice with a [`VatReason`] can't be finalized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReverseChargeIssue {
+pub enum BuyerVatIdIssue {
     NoVatId,
-    /// The number is not from another EU country. Services sold to Northern Ireland (`XI`) are
-    /// treated as sales outside the EU.
+    /// The number is not from another EU country. Northern Ireland (`XI`) counts as one for goods,
+    /// but services sold there are sales outside the EU.
     VatIdNotFromOtherEuCountry,
     /// The country of the buyer is missing or Finland.
     BuyerCountry,
+    /// A domestic sale needs the Finnish business ID or VAT number of the buyer.
+    NotFinnish,
 }
 
 /// Auto-detect the Finnish bank display name from a BIC/SWIFT code and/or Finnish IBAN.
@@ -1349,10 +1351,20 @@ pub struct InvoiceLine {
     pub line_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub line_gross: Decimal,
-    /// The buyer is liable for the VAT. Follows the VAT code and account while the invoice is a draft,
-    /// see [`crate::is_eu_service_sale`], and is stored when the invoice is finalized.
+    /// The buyer is liable for the VAT, see [`VatReason::is_reverse_charge`].
     #[serde(default)]
     pub reverse_charge: bool,
+    /// Follows the VAT code and account while the invoice is a draft, see
+    /// [`VatReason::of_zero_rated_sale`], and is stored when the invoice is finalized.
+    #[serde(default)]
+    pub vat_reason: Option<VatReason>,
+}
+
+impl InvoiceLine {
+    pub fn set_vat_reason(&mut self, reason: Option<VatReason>) {
+        self.vat_reason = reason;
+        self.reverse_charge = reason.is_some_and(VatReason::is_reverse_charge);
+    }
 }
 
 /// Whether 0 % sales on this account are services to businesses in other EU countries, for which
@@ -1862,28 +1874,66 @@ impl Invoice {
         self.lines.iter().any(|l| l.reverse_charge)
     }
 
-    /// What reverse charge lines still need before the invoice can be finalized.
-    pub fn reverse_charge_issue(&self) -> Option<ReverseChargeIssue> {
-        if !self.has_reverse_charge() {
-            return None;
-        }
+    /// The reasons for 0 % VAT that the invoice must state, each once.
+    pub fn vat_reasons(&self) -> BTreeSet<VatReason> {
+        self.lines.iter().filter_map(|l| l.vat_reason).collect()
+    }
+
+    /// What the buyer's details still need before the invoice can be finalized, and the reason that
+    /// needs it.
+    pub fn buyer_vat_id_issue(&self) -> Option<(VatReason, BuyerVatIdIssue)> {
+        self.vat_reasons().into_iter().find_map(|reason| {
+            let issue = match reason {
+                VatReason::EuService | VatReason::EuGoods => self.eu_buyer_issue(reason)?,
+                VatReason::Construction | VatReason::ScrapMetal => {
+                    self.domestic_buyer_issue(reason)?
+                }
+            };
+            Some((reason, issue))
+        })
+    }
+
+    fn eu_buyer_issue(&self, reason: VatReason) -> Option<BuyerVatIdIssue> {
         let Some(vat_id) = self.buyer_vat_id.as_deref() else {
-            return Some(ReverseChargeIssue::NoVatId);
+            return Some(BuyerVatIdIssue::NoVatId);
         };
         let other_eu = normalize_vat_id(vat_id).is_ok_and(|id| {
             !id.starts_with("FI")
-                && !id.starts_with("XI")
+                && (reason == VatReason::EuGoods || !id.starts_with("XI"))
                 && EU_VAT_FORMATS.iter().any(|(p, _)| id.starts_with(p))
         });
         if !other_eu {
-            return Some(ReverseChargeIssue::VatIdNotFromOtherEuCountry);
+            return Some(BuyerVatIdIssue::VatIdNotFromOtherEuCountry);
         }
         match self.buyer_country.as_deref().map(str::trim) {
-            None | Some("") => Some(ReverseChargeIssue::BuyerCountry),
+            None | Some("") => Some(BuyerVatIdIssue::BuyerCountry),
             Some(c) if find_country(c).is_some_and(|c| c.code == "FI") => {
-                Some(ReverseChargeIssue::BuyerCountry)
+                Some(BuyerVatIdIssue::BuyerCountry)
             }
             Some(_) => None,
+        }
+    }
+
+    /// In domestic trade the business ID is the VAT number (vero.fi, guide 48625, 5.1). The buyer of
+    /// construction services can also be a foreign business that isn't registered in Finland
+    /// (same guide, 4), but the buyer of scrap metal always is (guide 48512, 4).
+    fn domestic_buyer_issue(&self, reason: VatReason) -> Option<BuyerVatIdIssue> {
+        let (country, vat_id) = (self.buyer_country.as_deref(), self.buyer_vat_id.as_deref());
+        let vat_id_fits = vat_id.is_some_and(|id| {
+            normalize_vat_id(id)
+                .is_ok_and(|id| reason == VatReason::Construction || id.starts_with("FI"))
+        });
+        let business_id_fits = buyer_has_finnish_business_id(country, vat_id)
+            && self
+                .buyer_business_id
+                .as_deref()
+                .is_some_and(|id| normalize_business_id(id).is_ok());
+        if vat_id_fits || business_id_fits {
+            None
+        } else if vat_id.is_some() {
+            Some(BuyerVatIdIssue::NotFinnish)
+        } else {
+            Some(BuyerVatIdIssue::NoVatId)
         }
     }
 
@@ -2885,6 +2935,7 @@ mod tests {
                 line_vat: vat,
                 line_gross: gross,
                 reverse_charge: false,
+                vat_reason: None,
             }],
         };
 
@@ -3012,6 +3063,7 @@ mod tests {
                     line_vat: dec(vat),
                     line_gross: dec(gross),
                     reverse_charge: false,
+                    vat_reason: None,
                 }],
             }
         };
@@ -3364,6 +3416,7 @@ mod tests {
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
                     reverse_charge: false,
+                    vat_reason: None,
                 },
                 InvoiceLine {
                     id: "l2".into(),
@@ -3379,6 +3432,7 @@ mod tests {
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
                     reverse_charge: false,
+                    vat_reason: None,
                 },
             ],
         };

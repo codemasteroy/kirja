@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 use kirja_core::{
-    is_eu_service_sale, is_eu_service_sales_account, Account, AccountType, FiscalYear,
-    Organization, ReportGroup, Side, VatCode, VatDirection, VatReturnGroup, Voucher,
+    is_eu_service_sales_account, Account, AccountType, FiscalYear, Organization, ReportGroup, Side,
+    VatCode, VatDirection, VatReturnGroup, Voucher,
 };
 use kirja_storage::LedgerStore;
 use rust_decimal::Decimal;
@@ -755,7 +755,7 @@ pub fn build_alv_laskelma(
                 let is_eu_account = accounts
                     .get(&l.account_code)
                     .is_some_and(|a| is_eu_service_sales_account(a.account_type, &a.name));
-                if is_eu_service_sale(Some(code), is_eu_account) {
+                if is_eu_account {
                     eu_services_by_account = checked_add(eu_services_by_account, signed_base)?;
                 }
             }

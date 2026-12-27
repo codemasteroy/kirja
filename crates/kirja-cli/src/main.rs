@@ -14,7 +14,8 @@ use kirja_core::{
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     InvoiceStatus, LateInterest, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
     PossibleDuplicate, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, VatReason, Voucher, VoucherDraft,
+    VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -893,8 +894,8 @@ struct InvoiceCreateArgs {
     buyer: Option<String>,
     #[arg(long)]
     buyer_id: Option<String>,
-    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU
-    /// service sales (reverse charge). Only the format is checked, not VIES
+    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing sales
+    /// of services or goods to businesses in other EU countries. Only the format is checked, not VIES
     #[arg(long)]
     buyer_vat_id: Option<String>,
     #[arg(long)]
@@ -947,7 +948,8 @@ struct InvoiceCreateArgs {
     #[arg(long)]
     notes: Option<String>,
     /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable).
-    /// At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0 or VEROTON
+    /// At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0, RAK0,
+    /// ROMU0 or VEROTON
     #[arg(long = "line", required = true)]
     lines: Vec<String>,
 }
@@ -3081,10 +3083,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                             l.vat_rate,
                             format_fi_eur(l.line_gross),
                             l.account_code,
-                            if l.reverse_charge {
-                                " reverse charge"
-                            } else {
-                                ""
+                            match l.vat_reason {
+                                Some(VatReason::EuService) => " reverse charge",
+                                Some(VatReason::EuGoods) => " intra-Community supply",
+                                Some(VatReason::Construction) => {
+                                    " reverse charge (construction)"
+                                }
+                                Some(VatReason::ScrapMetal) => " reverse charge (scrap metal)",
+                                None => "",
                             }
                         );
                     }

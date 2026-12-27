@@ -769,7 +769,7 @@ Options:
       --buyer-id <BUYER_ID>
           
       --buyer-vat-id <BUYER_VAT_ID>
-          Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU service sales (reverse charge). Only the format is checked, not VIES
+          Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing sales of services or goods to businesses in other EU countries. Only the format is checked, not VIES
       --buyer-address <BUYER_ADDRESS>
           
       --buyer-postal-code <BUYER_POSTAL_CODE>
@@ -807,7 +807,7 @@ Options:
       --notes <NOTES>
           
       --line <LINES>
-          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable). At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0 or VEROTON
+          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable). At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0, RAK0, ROMU0 or VEROTON
   -h, --help
           Print help
 

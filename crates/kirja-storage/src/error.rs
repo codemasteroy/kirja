@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use kirja_core::{format_fi_eur, DomainError, ReverseChargeIssue};
+use kirja_core::{format_fi_eur, BuyerVatIdIssue, DomainError, VatReason};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -96,8 +96,11 @@ pub enum StorageError {
     #[error("Laskua ei voi viimeistellä, koska yrityksen laskutustiedoissa on virhe. {0} Korjaa se kohdassa Laskutus → Laskutustiedot tai komennolla kirja org update.")]
     SellerDetails(DomainError),
 
-    #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
-    ReverseCharge(ReverseChargeIssue),
+    #[error("Laskua ei voi viimeistellä. {}", buyer_vat_id_advice(.reason, .issue))]
+    BuyerVatIdNeeded {
+        reason: VatReason,
+        issue: BuyerVatIdIssue,
+    },
 
     #[error("Rivin {line_no} ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")]
     PurchaseVatCode { line_no: i64, code: String },
@@ -245,18 +248,35 @@ pub enum StorageError {
     },
 }
 
-fn reverse_charge_advice(issue: &ReverseChargeIssue) -> &'static str {
-    match issue {
-        ReverseChargeIssue::NoVatId => {
+fn buyer_vat_id_advice(reason: &VatReason, issue: &BuyerVatIdIssue) -> String {
+    let sale = match reason {
+        VatReason::EuService => "EU-palvelumyynnissä (käännetty verovelvollisuus)",
+        VatReason::EuGoods => "EU-tavaramyynnissä (yhteisömyynti)",
+        VatReason::Construction => "Rakentamispalvelun myynnissä (käännetty verovelvollisuus)",
+        VatReason::ScrapMetal => "Metalliromun myynnissä (käännetty verovelvollisuus)",
+    };
+    let is_domestic = matches!(reason, VatReason::Construction | VatReason::ScrapMetal);
+    let advice = match issue {
+        BuyerVatIdIssue::NoVatId if is_domestic => {
+            "laskulla on oltava ostajan Y-tunnus tai ALV-tunnus. Lisää se laskuluonnokseen."
+        }
+        BuyerVatIdIssue::NoVatId => {
             "laskulla on oltava ostajan ALV-tunnus. Lisää se laskuluonnokseen."
         }
-        ReverseChargeIssue::VatIdNotFromOtherEuCountry => {
+        BuyerVatIdIssue::NotFinnish => {
+            "ostajalla on oltava suomalainen Y-tunnus tai ALV-tunnus. Myynnille toiseen EU-maahan on ALV-koodi EU-TAV0."
+        }
+        BuyerVatIdIssue::VatIdNotFromOtherEuCountry if *reason == VatReason::EuGoods => {
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Myynnille Suomeen ja EU:n ulkopuolelle on oma ALV-koodi."
+        }
+        BuyerVatIdIssue::VatIdNotFromOtherEuCountry => {
             "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille ja ALV-koodille."
         }
-        ReverseChargeIssue::BuyerCountry => {
+        BuyerVatIdIssue::BuyerCountry => {
             "ostajan maa ei voi olla Suomi tai puuttua. Korjaa se laskuluonnokseen."
         }
-    }
+    };
+    format!("{sale} {advice}")
 }
 
 fn reversal_advice(last_in_chain: &Option<String>) -> String {

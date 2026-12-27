@@ -8,19 +8,19 @@ use kirja_core::{
     build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
     canonical_reference_keys, check_vat_code_rate, compute_receivables_summary, derive_fi_vat_id,
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
-    is_eu_service_sale, is_eu_service_sales_account, is_full_reversal, lines_reverse,
-    normalize_bic, normalize_business_id, normalize_eur, normalize_finnish_iban,
-    normalize_reference, normalize_vat_id, parse_late_interest, round_eur, validate_account,
-    vat_code_for_rate, vat_code_on_date, zero_rate_without_code, Account, AccountType,
-    BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
-    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
-    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
-    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
-    VatChecker, VatCode, VatDirection, VatLine, VatPosting, VatWarning, Voucher, VoucherDraft,
-    VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
+    normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
+    normalize_vat_id, parse_late_interest, round_eur, validate_account, vat_code_for_rate,
+    vat_code_on_date, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
+    ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
+    Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
+    InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
+    PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt,
+    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    StatementRow, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
+    VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
+    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -4524,6 +4524,7 @@ impl LedgerStore {
                 line_gross,
                 // Set from the VAT code and account when the draft is read.
                 reverse_charge: false,
+                vat_reason: None,
             });
         }
 
@@ -4912,8 +4913,8 @@ impl LedgerStore {
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        if let Some(issue) = inv.reverse_charge_issue() {
-            return Err(StorageError::ReverseCharge(issue));
+        if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
+            return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
         settle_late_interest(&mut inv)?;
         let org = self.organization()?;
@@ -5012,12 +5013,14 @@ impl LedgerStore {
                 )?;
             }
         }
-        // From here on the mark no longer follows the account.
-        for line in inv.lines.iter().filter(|l| l.reverse_charge) {
-            tx.execute(
-                "UPDATE invoice_lines SET reverse_charge = 1 WHERE id = ?1",
-                [&line.id],
-            )?;
+        // From here on the reason no longer follows the VAT code and account.
+        for line in &inv.lines {
+            if let Some(reason) = line.vat_reason {
+                tx.execute(
+                    "UPDATE invoice_lines SET reverse_charge = ?1, vat_reason = ?2 WHERE id = ?3",
+                    params![line.reverse_charge, reason.as_str(), line.id],
+                )?;
+            }
         }
         if inv.kind == InvoiceKind::CreditNote {
             check_credit_limit(&tx, &inv)?;
@@ -5406,13 +5409,15 @@ impl LedgerStore {
         let mut input = orig.build_credit_note_input(issue_date, notes);
         // An invoice finalized before version 0.17 has no VAT number and may have the wrong
         // country, but the credit note needs them.
-        if input.buyer_vat_id.is_none() && !orig.has_reverse_charge() {
+        if input.buyer_vat_id.is_none() && orig.vat_reasons().is_empty() {
             let eu_service_accounts = eu_service_sales_accounts(&self.conn)?;
             let contact = input.contact_id.as_deref().map(|id| self.get_contact(id));
             if let Some(Ok(contact)) = contact {
                 let needed = input.lines.iter().any(|l| {
                     let is_eu_account = eu_service_accounts.contains(&l.account_code);
-                    l.vat_rate.is_zero() && is_eu_service_sale(l.vat_code.as_deref(), is_eu_account)
+                    l.vat_rate.is_zero()
+                        && VatReason::of_zero_rated_sale(l.vat_code.as_deref(), is_eu_account)
+                            .is_some()
                 });
                 if needed && contact.vat_id.is_some() {
                     input.buyer_vat_id = contact.vat_id;
@@ -5500,31 +5505,36 @@ fn query_invoices(
         ))?
         .query_map(params, map_invoice_header_row)?
         .collect::<Result<Vec<_>, _>>()?;
-    let mark_col = if has_column(conn, "invoice_lines", "reverse_charge")? {
-        "reverse_charge"
+    // Version 0.17 stored only the mark, which was for EU services.
+    let reason_col = if has_column(conn, "invoice_lines", "vat_reason")? {
+        "COALESCE(vat_reason, CASE reverse_charge WHEN 1 THEN 'eu_service' END)"
+    } else if has_column(conn, "invoice_lines", "reverse_charge")? {
+        "CASE reverse_charge WHEN 1 THEN 'eu_service' END"
     } else {
-        "0"
+        "NULL"
     };
     let eu_service_accounts = eu_service_sales_accounts(conn)?;
     headers
         .into_iter()
         .map(|header| {
             let mut inv = header?;
-            inv.lines = load_invoice_lines(conn, &inv.id, mark_col)?;
+            inv.lines = load_invoice_lines(conn, &inv.id, reason_col)?;
             if inv.status == InvoiceStatus::Draft {
                 let credited = match inv.credits_invoice_id.as_deref() {
-                    Some(id) if inv.kind == InvoiceKind::CreditNote && mark_col != "0" => {
-                        reverse_charge_lines(conn, id)?
+                    Some(id) if inv.kind == InvoiceKind::CreditNote => {
+                        credited_vat_reasons(conn, id, reason_col)?
                     }
-                    _ => HashSet::new(),
+                    _ => HashMap::new(),
                 };
                 for line in &mut inv.lines {
                     let vat_code = line.vat_code.as_deref();
                     let is_eu_account = eu_service_accounts.contains(&line.account_code);
-                    line.reverse_charge = line.vat_rate.is_zero()
-                        && (is_eu_service_sale(vat_code, is_eu_account)
-                            || credited
-                                .contains(&(line.account_code.clone(), line.vat_code.clone())));
+                    let reason =
+                        VatReason::of_zero_rated_sale(vat_code, is_eu_account).or_else(|| {
+                            let key = (line.account_code.clone(), line.vat_code.clone());
+                            credited.get(&key).copied()
+                        });
+                    line.set_vat_reason(reason.filter(|_| line.vat_rate.is_zero()));
                 }
             }
             Ok(inv)
@@ -5532,18 +5542,25 @@ fn query_invoices(
         .collect()
 }
 
-/// The accounts and VAT codes of the lines that have reverse charge on a finalized invoice. Its
-/// credit note has it on the same ones, also if the accounts have been renamed since.
-fn reverse_charge_lines(
+/// The reasons for 0 % VAT on the lines of a finalized invoice by account and VAT code. Its credit
+/// note has them on the same ones, also if the accounts have been renamed since.
+fn credited_vat_reasons(
     conn: &Connection,
     invoice_id: &str,
-) -> Result<HashSet<(String, Option<String>)>, StorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT l.account_code, l.vat_code FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-         WHERE i.id = ?1 AND i.kind = 'invoice' AND i.status != 'draft' AND l.reverse_charge = 1",
+    reason_col: &'static str,
+) -> Result<HashMap<(String, Option<String>), VatReason>, StorageError> {
+    let is_finalized: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM invoices WHERE id = ?1 AND kind = 'invoice' AND status != 'draft')",
+        [invoice_id],
+        |r| r.get(0),
     )?;
-    let lines = stmt.query_map([invoice_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(lines.collect::<Result<_, _>>()?)
+    if !is_finalized {
+        return Ok(HashMap::new());
+    }
+    Ok(load_invoice_lines(conn, invoice_id, reason_col)?
+        .into_iter()
+        .filter_map(|l| Some(((l.account_code, l.vat_code), l.vat_reason?)))
+        .collect())
 }
 
 /// Codes of the accounts for which [`is_eu_service_sales_account`] is true.
@@ -5930,11 +5947,11 @@ fn ensure_open(inv: &Invoice) -> Result<(), StorageError> {
 fn load_invoice_lines(
     conn: &Connection,
     invoice_id: &str,
-    mark_col: &'static str,
+    reason_col: &'static str,
 ) -> Result<Vec<InvoiceLine>, StorageError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT id, line_no, description, quantity, unit, unit_price_net,
-                vat_code, vat_rate, account_code, line_net, line_vat, line_gross, {mark_col}
+                vat_code, vat_rate, account_code, line_net, line_vat, line_gross, {reason_col}
          FROM invoice_lines
          WHERE invoice_id = ?1
          ORDER BY line_no ASC"
@@ -5954,7 +5971,7 @@ fn load_invoice_lines(
                 r.get::<_, String>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, String>(11)?,
-                r.get::<_, bool>(12)?,
+                r.get::<_, Option<String>>(12)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -5973,9 +5990,10 @@ fn load_invoice_lines(
         net_s,
         vat_s,
         gross_s,
-        reverse_charge,
+        vat_reason,
     ) in rows
     {
+        let vat_reason = vat_reason.as_deref().and_then(VatReason::parse);
         lines.push(InvoiceLine {
             id,
             line_no,
@@ -5989,7 +6007,8 @@ fn load_invoice_lines(
             line_net: parse_dec_col(&net_s, "line_net")?,
             line_vat: parse_dec_col(&vat_s, "line_vat")?,
             line_gross: parse_dec_col(&gross_s, "line_gross")?,
-            reverse_charge,
+            reverse_charge: vat_reason.is_some_and(VatReason::is_reverse_charge),
+            vat_reason,
         });
     }
     Ok(lines)

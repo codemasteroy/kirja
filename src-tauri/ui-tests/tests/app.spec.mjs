@@ -1734,7 +1734,7 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
       { id: "c-3", name: "Muu Ltd", country: "Atlantis" },
     ];
     s.invoices = [
-      { ...base, id: "inv-3", invoice_number: 1003, buyer_country: "Ruotsi", buyer_vat_id: "SE556677889901", lines: [{ ...line, reverse_charge: true }] },
+      { ...base, id: "inv-3", invoice_number: 1003, buyer_country: "Ruotsi", buyer_vat_id: "SE556677889901", lines: [{ ...line, reverse_charge: true, vat_reason: "eu_service" }] },
       { ...base, id: "inv-2", invoice_number: 1002, buyer_country: null, buyer_vat_id: "SE556677889901", lines: [{ ...line, account_code: "3100" }] },
       { ...base, id: "inv-1", invoice_number: 1001, buyer_country: "FI", lines: [line] },
     ];
@@ -1776,6 +1776,14 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
     if (text) await expect(note).toContainText(text);
     else await expect(note).toBeHidden();
     await page.locator("#fin-inv-cancel").click();
+  }
+  const noteFor = (reason) => page.evaluate((r) => buyerVatNote({
+    buyer_vat_id: "SE556677889901", lines: [{ vat_rate: "0", vat_reason: r, reverse_charge: r !== "eu_goods" }],
+  }), reason);
+  expect(await noteFor("eu_goods")).toMatch(/^Laskulle tulee merkintä yhteisömyynnistä\. .*VIES-palvelussa\.$/);
+  for (const [reason, check] of [["construction", "myy rakentamispalveluja"], ["scrap_metal", "arvonlisäverovelvollisten rekisterissä"]]) {
+    expect(await noteFor(reason)).toContain(check);
+    expect(await noteFor(reason)).not.toContain("VIES");
   }
 
   await page.locator("#btn-open-contacts").click();

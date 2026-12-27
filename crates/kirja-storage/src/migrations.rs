@@ -1154,6 +1154,13 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     if !v14_applied {
         tx.execute_batch(MIGRATION_V14_VAT_CODES)?;
         add_v14_accounts(&tx)?;
+        // Invoices finalized before this have no value, and stay so.
+        add_column_if_missing(
+            &tx,
+            "invoice_lines",
+            "vat_reason",
+            "TEXT CHECK (vat_reason IN ('eu_service', 'eu_goods', 'construction', 'scrap_metal'))",
+        )?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
             [chrono::Utc::now().to_rfc3339()],

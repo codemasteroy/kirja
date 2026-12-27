@@ -1043,7 +1043,7 @@
             "type": "string"
           },
           "buyer_vat_id": {
-            "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (VAT code EU-PALV0, or another 0 % code on an account named EU-palvelu..., 3300 in Liikekirjuri) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES.",
+            "description": "Buyer VAT number with its country code (e.g. SE556677889901). Sales of services (VAT code EU-PALV0, or another 0 % code on an account named EU-palvelu..., 3300 in Liikekirjuri) and goods (EU-TAV0) to other EU countries can't be finalized without it. Construction services (RAK0) and scrap metal (ROMU0) with reverse charge need the buyer's Finnish business ID or VAT number. The invoice gets the required text on the reason for 0 % VAT automatically, so don't add it to notes. Only the format is checked, not VIES.",
             "type": "string"
           },
           "contact_id": {
@@ -1106,7 +1106,7 @@
                   "type": "string"
                 },
                 "vat_code": {
-                  "description": "Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Required at 0 % if the seller is VAT registered: ask the user which one is right. Codes with direction purchase or reverse_charge are refused.",
+                  "description": "Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, RAK0 for construction services and ROMU0 for scrap metal with reverse charge, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Required at 0 % if the seller is VAT registered: ask the user which one is right. Codes with direction purchase or reverse_charge are refused.",
                   "type": "string"
                 },
                 "vat_rate": {

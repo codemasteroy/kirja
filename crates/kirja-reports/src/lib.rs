@@ -1097,6 +1097,81 @@ mod tests {
         assert!(xml.contains(">70,00</VatBaseAmount>"));
         assert!(xml.contains("<VatCode>Z</VatCode>"));
 
+        // Every reason has its text, once for each kind, and the lines tell which is which.
+        for (language, texts) in [
+            (
+                InvoiceLanguage::Fi,
+                ["Käännetty verovelvollisuus", "ALV 0 % yhteisömyynti"],
+            ),
+            (
+                InvoiceLanguage::En,
+                ["Reverse charge", "VAT 0 % Intra-Community supply"],
+            ),
+            (
+                InvoiceLanguage::Sv,
+                [
+                    "Omvänd betalningsskyldighet",
+                    "Moms 0 % gemenskapsintern försäljning",
+                ],
+            ),
+        ] {
+            let mut input = input.clone();
+            input.language = language;
+            input.lines = ["EU-PALV0", "EU-TAV0", "ALV0"]
+                .map(|code| InvoiceLineInput {
+                    vat_code: Some(code.into()),
+                    ..line("3100", "10.00")
+                })
+                .into();
+            let all = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &all).unwrap();
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            for text in texts {
+                let in_pdf = text.replace('-', "\\-");
+                assert_eq!(src.matches(&format!("*{in_pdf}*")).count(), 1, "{text}");
+                assert_eq!(src.matches(&format!("[{in_pdf}]")).count(), 1, "{text}");
+                for tag in ["VatFreeText", "InvoiceFreeText"] {
+                    let element = format!("<{tag}>{text}</{tag}>");
+                    assert_eq!(xml.matches(&element).count(), 1, "{element}");
+                }
+            }
+            assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 3);
+            assert_eq!(xml.matches("<VatCode>AE</VatCode>").count(), 1);
+            assert_eq!(xml.matches("<VatCode>K</VatCode>").count(), 1);
+            assert!(generate_invoice_pdf(&store, &inv.id)
+                .unwrap()
+                .starts_with(b"%PDF-"));
+
+            // Only goods: the lines need no mark, and the user's own text is enough.
+            input.lines = vec![InvoiceLineInput {
+                vat_code: Some("EU-TAV0".into()),
+                ..line("3310", "10.00")
+            }];
+            let goods = texts[1];
+            let in_pdf = goods.replace('-', "\\-");
+            let own = goods.split_once("% ").unwrap().1.to_uppercase();
+            for (notes, automatic) in [
+                (None, 1),
+                (Some("Kiitos tilauksesta".to_string()), 1),
+                (Some(format!("{goods}.")), 0),
+                (Some(own.replace('-', " ")), 0),
+            ] {
+                input.notes = notes.clone();
+                let inv = store.update_invoice(&inv.id, &input).unwrap();
+                let src = build_invoice_typst_source(&org, &inv).unwrap();
+                assert_eq!(
+                    src.matches(&format!("*{in_pdf}*")).count(),
+                    automatic,
+                    "{notes:?}"
+                );
+                assert!(!src.contains(&format!("[{in_pdf}]")));
+                let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+                let element = format!("<InvoiceFreeText>{goods}</InvoiceFreeText>");
+                assert_eq!(xml.matches(&element).count(), automatic, "{notes:?}");
+                assert!(xml.contains(&format!("<VatFreeText>{goods}</VatFreeText>")));
+            }
+        }
+
         // No other country becomes Finland. Linked, because the customer is in Germany.
         input.contact_id = Some(contact.id);
         input.lines.truncate(1);

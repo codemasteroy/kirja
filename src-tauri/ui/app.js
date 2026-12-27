@@ -6649,16 +6649,23 @@ function deliveryYearNote(inv) {
 /// What to check before an invoice to another EU country is locked.
 function buyerVatNote(inv) {
   const lines = inv.lines || [];
-  if (lines.some((l) => l.reverse_charge)) {
-    return "Laskulle tulee merkintä käännetystä verovelvollisuudesta. kirja tarkistaa vain ostajan ALV-tunnuksen muodon. " +
-      "Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.";
+  const reasons = new Set(lines.map((l) => l.vat_reason).filter(Boolean));
+  const notes = [];
+  if (lines.some((l) => l.reverse_charge)) notes.push("Laskulle tulee merkintä käännetystä verovelvollisuudesta.");
+  if (reasons.has("eu_goods")) notes.push("Laskulle tulee merkintä yhteisömyynnistä.");
+  if (reasons.has("eu_service") || reasons.has("eu_goods")) {
+    notes.push("kirja tarkistaa vain ostajan ALV-tunnuksen muodon. Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.");
   }
+  if (reasons.has("construction")) {
+    notes.push("Tarkista, että ostaja myy rakentamispalveluja muutenkin kuin satunnaisesti. Muuten myyntiin lisätään ALV.");
+  }
+  if (reasons.has("scrap_metal")) notes.push("Tarkista, että ostaja on arvonlisäverovelvollisten rekisterissä.");
+  if (notes.length) return notes.join(" ");
   const prefix = (inv.buyer_vat_id || "").slice(0, 2);
   const isEu = ["EL", "XI"].includes(prefix) || countries.some((c) => c.is_eu && c.code === prefix);
   if (prefix === "FI" || !isEu || !lines.some((l) => Number(l.vat_rate) === 0)) return "";
-  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää käännetystä verovelvollisuudesta. " +
-    "Jos myyt palvelua, valitse riville ALV-koodi EU-PALV0. " +
-    "Jos myyt tavaraa yhteisömyyntinä, valitse EU-TAV0 ja kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
+  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää verottomuuden syystä. " +
+    "Jos myyt palvelua, valitse riville ALV-koodi EU-PALV0. Jos myyt tavaraa yhteisömyyntinä, valitse EU-TAV0.";
 }
 
 function openFinalizeInvoiceModal(inv) {

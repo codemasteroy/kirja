@@ -587,6 +587,7 @@ mod tests {
                 line_vat: dec("25.50"),
                 line_gross: dec("125.50"),
                 reverse_charge: false,
+                vat_reason: None,
             }],
         };
 

@@ -18,6 +18,11 @@ pub const EU_SERVICE_SALES_CODE: &str = "EU-PALV0";
 /// Sales of goods to businesses in other EU countries.
 pub const EU_GOODS_SALES_CODE: &str = "EU-TAV0";
 
+/// Construction services sold to a buyer who is liable for the VAT.
+pub const CONSTRUCTION_SALES_CODE: &str = "RAK0";
+/// Scrap metal sold to a buyer who is liable for the VAT.
+pub const SCRAP_METAL_SALES_CODE: &str = "ROMU0";
+
 /// How the VAT return in OmaVero wants the sales or purchases of a VAT code.
 ///
 /// Source: vero.fi, "Näin ilmoitat arvonlisäveron" (updated 27 November 2026).
@@ -55,14 +60,60 @@ impl VatReturnGroup {
     }
 }
 
-/// Whether a 0 % sale is a service to a business in another EU country. The VAT code decides if it
-/// tells. Codes such as `ALV0` don't, and then the account does, see
-/// [`crate::is_eu_service_sales_account`].
-pub fn is_eu_service_sale(vat_code: Option<&str>, is_eu_service_account: bool) -> bool {
-    match vat_code {
-        Some(EU_SERVICE_SALES_CODE) => true,
-        Some(EU_GOODS_SALES_CODE) => false,
-        _ => is_eu_service_account,
+/// Why a 0 % sale has no VAT, when the invoice must state it and have the VAT number of the buyer.
+///
+/// Source: vero.fi, VAT invoice requirements, 5.1.4, 5.1.12 and 5.1.19.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VatReason {
+    /// Services to a business in another EU country.
+    EuService,
+    /// Goods to a business in another EU country.
+    EuGoods,
+    /// Construction services, section 8 c of the VAT Act.
+    Construction,
+    /// Scrap metal, section 8 d of the VAT Act.
+    ScrapMetal,
+}
+
+impl VatReason {
+    /// The reason of a 0 % sale. The VAT code decides if it tells. Codes such as `ALV0` don't, and
+    /// then the account does, see [`crate::is_eu_service_sales_account`].
+    pub fn of_zero_rated_sale(vat_code: Option<&str>, is_eu_service_account: bool) -> Option<Self> {
+        match vat_code {
+            Some(EU_SERVICE_SALES_CODE) => Some(Self::EuService),
+            Some(EU_GOODS_SALES_CODE) => Some(Self::EuGoods),
+            Some(CONSTRUCTION_SALES_CODE) => Some(Self::Construction),
+            Some(SCRAP_METAL_SALES_CODE) => Some(Self::ScrapMetal),
+            _ => is_eu_service_account.then_some(Self::EuService),
+        }
+    }
+
+    /// Whether the buyer is liable for the VAT.
+    pub fn is_reverse_charge(self) -> bool {
+        self != Self::EuGoods
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EuService => "eu_service",
+            Self::EuGoods => "eu_goods",
+            Self::Construction => "construction",
+            Self::ScrapMetal => "scrap_metal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            Self::EuService,
+            Self::EuGoods,
+            Self::Construction,
+            Self::ScrapMetal,
+        ]
+        .into_iter()
+        .find(|r| r.as_str() == s)
     }
 }
 
@@ -969,15 +1020,20 @@ mod tests {
     }
 
     #[test]
-    fn the_code_tells_an_eu_service_sale_before_the_account() {
+    fn the_code_tells_the_reason_for_0_percent_before_the_account() {
+        use VatReason::*;
         for (code, by_account, expected) in [
-            (Some("EU-PALV0"), false, true),
-            (Some("EU-TAV0"), true, false),
-            (Some("ALV0"), true, true),
-            (Some("ALV0"), false, false),
-            (None, true, true),
+            (Some("EU-PALV0"), false, Some(EuService)),
+            (Some("EU-TAV0"), true, Some(EuGoods)),
+            (Some("RAK0"), true, Some(Construction)),
+            (Some("ROMU0"), false, Some(ScrapMetal)),
+            (Some("ALV0"), true, Some(EuService)),
+            (Some("ALV0"), false, None),
+            (None, true, Some(EuService)),
         ] {
-            assert_eq!(is_eu_service_sale(code, by_account), expected, "{code:?}");
+            let reason = VatReason::of_zero_rated_sale(code, by_account);
+            assert_eq!(reason, expected, "{code:?}");
+            assert_eq!(reason.and_then(|r| VatReason::parse(r.as_str())), expected);
         }
     }
 
