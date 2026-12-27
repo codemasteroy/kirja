@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-27
+
 ### Added
 - **Your Own Reports:** *Raportit* (`F5`) has a new button *Uusi oma raportti*. You name the rows and choose what each one adds up: accounts and ranges (`3000-3999, 4100`), the net amounts or the VAT of VAT codes, or rows above it. The sign of a row can be turned. The template is saved in the `.kirja` file, and the report can be made for any period within a fiscal year, with a comparison period from any year next to it, as PDF, CSV, JSON or TXT.
   - Amounts and signs are those of *tuloslaskelma*, *tase* and *ALV-laskelma*: income is positive and costs negative, and balance sheet accounts show their balance at the end of the period.
