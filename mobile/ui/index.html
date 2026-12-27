@@ -14,6 +14,11 @@
         <span class="version" hidden></span>
       </header>
 
+      <div id="editing" class="editing" hidden>
+        <p>Muokkaat tallennettua pakettia. Se säilyy ennallaan, kunnes tallennat muutokset.</p>
+        <button type="button" id="btn-cancel-edit" class="btn btn-wide">Peruuta muokkaus</button>
+      </div>
+
       <fieldset id="kind" class="kind" aria-label="Mitä tallennetaan" disabled>
         <label><input type="radio" name="kind" id="kind-purchase" checked /> <span>Kuitti</span></label>
         <label><input type="radio" name="kind" id="kind-trip" /> <span>Matka</span></label>
@@ -134,8 +139,8 @@
     <form method="dialog">
       <p id="confirm-text"></p>
       <div class="add">
-        <button class="btn" value="cancel">Peruuta</button>
-        <button class="btn btn-danger" value="ok">Poista</button>
+        <button class="btn" id="confirm-cancel" value="cancel">Peruuta</button>
+        <button class="btn btn-danger" id="confirm-ok" value="ok">Poista</button>
       </div>
     </form>
   </dialog>

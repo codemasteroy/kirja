@@ -9,6 +9,7 @@ The phone app collects receipts and the facts of work trips into `.kuitti` packa
 - Depend only on `kirja-core`, `kirja-capture` and the share plugin. No SQLite, no ledger.
 - Never use the network. The Android release build has no `INTERNET` permission; keep it that way.
 - Never lose a receipt. Receipts are written to disk when they are added, and a package is deleted only when the user confirms it.
+- A finished package can be opened and saved again only while no copy can have left the phone, because kirja skips an id it has already imported. `packages/<id>.sharing` is on disk before the share sheet opens and goes away only when the sheet was closed without sharing, not after an error. While a package is open in the form (`draft/edit`), it can't be shared or deleted.
 - A trip has only facts: who, why, where, when, the kilometres, the free meals and what the traveller paid. Never show or store rates or allowances on the phone: they change every year, and the phone may have an old version. Rust counts the travel days (`travel_days`).
 - Photos are redrawn in `ui/app.js` before they are stored, which removes their metadata (such as location). Don't add a path around it.
 - A photo from the Android camera (`src/camera.rs`) stays in `files/camera` until it is stored as a receipt or the user confirms deleting it. An error, its age or the next photo never deletes it.

@@ -135,6 +135,19 @@ pub fn pending(store: &Store, dir: &Path) -> Result<Vec<String>> {
     Ok(found.into_iter().map(|(_, id)| id).collect())
 }
 
+/// A waiting photo is added to whatever the form shows, so another package must not be opened
+/// there before the photo is stored or deleted.
+pub fn refuse_waiting(store: &Store, dir: &Path) -> Result<()> {
+    if pending(store, dir)?.is_empty() {
+        return Ok(());
+    }
+    Err(
+        "Kameran kuva odottaa lisäämistä kuittiin. Sulje sovellus ja avaa se uudelleen, \
+         niin kuva yritetään lisätä."
+            .to_string(),
+    )
+}
+
 /// Store the redrawn `content` of a capture as a receipt and delete the capture. Returns the
 /// receipt's id, or `None` if the capture had already been stored. After an interruption at any
 /// point the photo is either still pending or stored once.
@@ -309,6 +322,17 @@ mod tests {
         assert!(fresh_empty.exists(), "the camera may still be open");
         assert!(!old_empty.exists());
         assert!(!orphan_note.exists());
+    }
+
+    #[test]
+    fn a_waiting_photo_keeps_a_package_from_being_opened() {
+        let (_root, store, dir) = setup();
+        refuse_waiting(&store, &dir).unwrap();
+        refuse_waiting(&store, &dir.join("missing")).unwrap();
+        fs::write(dir.join(A), JPEG).unwrap();
+        assert!(refuse_waiting(&store, &dir).is_err());
+        attach(&store, &dir, A, JPEG.to_vec()).unwrap();
+        refuse_waiting(&store, &dir).unwrap();
     }
 
     #[test]

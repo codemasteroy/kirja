@@ -281,6 +281,40 @@ fn save_package<R: Runtime>(
     Ok(id)
 }
 
+/// Whether the form shows a finished package opened with `edit_package`.
+#[tauri::command(async)]
+fn is_editing(state: State<AppState>) -> Result<bool, String> {
+    state.store().is_editing()
+}
+
+#[tauri::command(async)]
+fn edit_package<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: Uuid,
+) -> Result<(), String> {
+    let store = state.store();
+    // The old version may be leaving the phone right now.
+    if state.sharing.load(Ordering::Acquire) {
+        return Err("Jakaminen on jo käynnissä.".to_string());
+    }
+    if state.capturing.load(Ordering::Acquire) {
+        return Err("Kamera on jo auki.".to_string());
+    }
+    camera::refuse_waiting(&store, &camera_dir(&app)?)?;
+    store.edit_package(id)
+}
+
+/// Close the opened package without saving. Only when the user has confirmed it.
+#[tauri::command(async)]
+fn cancel_edit<R: Runtime>(app: AppHandle<R>, state: State<AppState>) -> Result<(), String> {
+    let store = state.store();
+    if let Ok(dir) = camera_dir(&app) {
+        camera::reconcile_attached(&store, &dir);
+    }
+    store.cancel_edit()
+}
+
 #[tauri::command(async)]
 fn packages(state: State<AppState>) -> Result<Packages, String> {
     state.store().packages()
@@ -307,8 +341,14 @@ fn share_packages<R: Runtime>(
     // Isolate each share attempt in its own subdirectory so cancelling or failing a re-share
     // never removes the backing file of an earlier successful share (e.g. a queued mail attachment).
     let attempt_dir = dir.join(Uuid::new_v4().to_string());
-    let files = match state.store().export_packages(&ids, &attempt_dir) {
-        Ok(files) => files,
+    let exported = {
+        let store = state.store();
+        store
+            .export_packages(&ids, &attempt_dir)
+            .and_then(|files| Ok((files, store.note_sharing(&ids)?)))
+    };
+    let (files, noted) = match exported {
+        Ok(exported) => exported,
         Err(e) => {
             let _ = fs::remove_dir_all(&attempt_dir);
             return Err(e);
@@ -323,8 +363,10 @@ fn share_packages<R: Runtime>(
         }
         Ok(false) => {
             let _ = fs::remove_dir_all(&attempt_dir);
+            state.store().forget_sharing(&noted);
             Ok(false)
         }
+        // The note stays: the chosen app may have got the files before the error.
         Err(e) => {
             let _ = fs::remove_dir_all(&attempt_dir);
             Err(e)
@@ -392,6 +434,9 @@ fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         read_draft_receipt,
         suggest_description,
         save_package,
+        is_editing,
+        edit_package,
+        cancel_edit,
         packages,
         share_packages,
         delete_package,

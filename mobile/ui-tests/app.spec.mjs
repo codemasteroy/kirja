@@ -30,7 +30,7 @@ async function open(page, {
     packages, chooseTarget, saveError, shareError, nativeCamera, cameraCapture, pendingCameraPhotos, capturing,
   }) => {
     const state = {
-      receipts: [], nextId: 1, packages, calls: [],
+      receipts: [], nextId: 1, packages, calls: [], editing: null,
       camera: structuredClone(pendingCameraPhotos), capturing,
     };
     window.backend = state;
@@ -65,6 +65,21 @@ async function open(page, {
       },
       discard_camera_photo({ id }) { state.camera = state.camera.filter((c) => c.id !== id); },
       draft_receipts: list,
+      is_editing: () => state.editing !== null,
+      // A package in these tests may have the `details` and `receipts` it was made of.
+      edit_package({ id }) {
+        const stored = JSON.parse(localStorage.getItem("details"));
+        if (state.receipts.length || stored?.description) throw "Lomakkeella on keskeneräinen kuitti tai matka.";
+        const opened = state.packages.find((p) => p.id === id);
+        state.editing = id;
+        state.receipts = structuredClone(opened.receipts ?? []);
+        localStorage.setItem("details", JSON.stringify({ ...noDetails, ...opened.details }));
+      },
+      cancel_edit() {
+        state.editing = null;
+        state.receipts = [];
+        localStorage.removeItem("details");
+      },
       draft_details() {
         if (window.detailsError) throw window.detailsError;
         return ({ ...noDetails, ...JSON.parse(localStorage.getItem("details")) });
@@ -89,19 +104,26 @@ async function open(page, {
       },
       save_package({ details }) {
         if (saveError) throw saveError;
+        const id = state.editing ?? "new";
+        state.packages = state.packages.filter((p) => p.id !== id);
+        state.editing = null;
         state.packages.unshift({
-          id: "new", date: details.date || "2026-12-24", amount: details.amount || null,
+          id, date: details.date || "2026-12-24", amount: details.amount || null,
           description: details.is_trip ? `Matka: ${details.trip.destination}` : details.description || null,
           receipt_count: state.receipts.length, shared: false,
         });
         state.receipts = [];
         localStorage.removeItem("details");
         if (window.errorAfterSave) throw window.errorAfterSave;
-        return "new";
+        return id;
       },
       packages() {
         if (window.packagesError) throw window.packagesError;
-        return { packages: state.packages, unreadable: 0 };
+        const shown = state.packages.map((p) => {
+          const editing = p.id === state.editing;
+          return { editable: !p.shared && !editing, ...p, editing };
+        });
+        return { packages: shown, unreadable: 0 };
       },
       share_packages({ ids }) {
         if (chooseTarget) state.packages.filter((p) => ids.includes(p.id)).forEach((p) => { p.shared = true; });
@@ -823,5 +845,211 @@ test("the trip form fits a narrow phone", async ({ page }) => {
   await page.getByLabel("Hae päivärahat").check();
   await expect(page.locator("#days label")).toHaveCount(2);
   await page.getByRole("button", { name: "Lisää kulu" }).click();
+  expect(await page.evaluate(() => document.querySelector("main").scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+const openPackages = (page) => page.getByRole("button", { name: /^Paketit/ }).click();
+const noTrip = {
+  traveller: "", purpose: "", destination: "", route: "", transport: "",
+  start_date: "", start_time: "", end_date: "", end_time: "", kilometres: "", passengers: "",
+  per_diem: false, free_meals: [], costs: [],
+};
+const purchase = {
+  receipts: [
+    { id: 101, filename: "kuitti.jpg", mime_type: "image/jpeg", content: PNG.toString("base64") },
+    { id: 102, filename: "lasku.pdf", mime_type: "application/pdf", content: pdf.buffer.toString("base64") },
+  ],
+  details: {
+    date: "2026-12-01", amount: "12,50", description: "Kahvi", note: "Muistiinpano",
+    is_trip: false, trip: noTrip, meals_by_day: {},
+  },
+};
+
+test("a saved purchase is opened, changed and saved again", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase), pkg("b")] });
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).first().click();
+  await expect(page.getByRole("heading", { name: "Muokkaa kuittia" })).toBeVisible();
+  await expect(page.getByText("Muokkaat tallennettua pakettia.")).toBeVisible();
+  await expect(page.getByLabel("Kuitin päivä")).toHaveValue("2026-12-01");
+  await expect(page.getByLabel("Summa, €")).toHaveValue("12,50");
+  await expect(page.getByLabel("Selite")).toHaveValue("Kahvi");
+  await expect(page.getByLabel("Muistiinpano")).toHaveValue("Muistiinpano");
+  await expect(page.locator("#receipts li")).toHaveCount(2);
+
+  // The opened package can be neither shared nor deleted, and the others can still be shared.
+  await openPackages(page);
+  const item = page.locator("#packages li").first();
+  await expect(item).toContainText("Muokkaus kesken");
+  await expect(item.getByRole("button")).toHaveText(["Jatka muokkausta"]);
+  await expect(page.getByRole("button", { name: /^Jaa kaikki/ })).toBeHidden();
+  await item.getByRole("button", { name: "Jatka muokkausta" }).click();
+
+  // What the package has was not read from its photo again.
+  expect(await calls(page, "read_draft_receipt")).toEqual([]);
+  expect(await calls(page, "add_draft_receipt")).toEqual([]);
+  await page.getByLabel("Summa, €").fill("13,50");
+  await page.getByRole("button", { name: "Poista kuitti 2" }).click();
+  await page.locator("#confirm").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.locator("#input-files").setInputFiles(pdf);
+  await expect(page.locator("#receipts li")).toHaveCount(2);
+  await page.getByRole("button", { name: "Tallenna muutokset" }).click();
+
+  await expect(page.locator("#toast")).toHaveText("Muutokset on tallennettu. Jaa paketti seuraavaksi.");
+  await expect(page.locator("#packages li")).toHaveCount(2);
+  await expect(page.locator("#packages li").first()).toContainText("13,50 €");
+  await expect(page.locator("#packages li").first()).toContainText("Jakamatta");
+  const [{ details }] = await calls(page, "save_package");
+  expect(details).toEqual({ ...purchase.details, amount: "13,50" });
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByRole("heading", { name: "Uusi kuitti" })).toBeVisible();
+  await expect(page.locator("#editing")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Tallenna paketti" })).toBeDisabled();
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+});
+
+test("a saved trip is opened with its days, meals and costs", async ({ page }) => {
+  const trip = {
+    traveller: "Testi Matkaaja", purpose: "Asiakastapaaminen", destination: "Tampere", route: "",
+    transport: "Oma auto", start_date: "2026-03-03", start_time: "08:00", end_date: "2026-03-04",
+    end_time: "12:05", kilometres: "120,5", passengers: "1", per_diem: true, free_meals: ["2", ""],
+    costs: [{ description: "Hotelli", amount: "113,50" }],
+  };
+  const details = {
+    date: "", amount: "", description: "", note: "", is_trip: true, trip,
+    meals_by_day: { "2026-03-03": "2", "2026-03-04": "" },
+  };
+  await open(page, { packages: [pkg("a", { details, receipt_count: 0 })] });
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect(page.getByRole("heading", { name: "Muokkaa matkaa" })).toBeVisible();
+  await expect(page.getByLabel("3.3. klo 8.00")).toHaveValue("2");
+  await expect(page.locator(".cost-description")).toHaveValue("Hotelli");
+  await page.getByLabel("Omalla autolla, km").fill("130");
+  await page.getByRole("button", { name: "Tallenna muutokset" }).click();
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  const [saved] = await calls(page, "save_package");
+  expect(saved.details).toEqual({ ...details, trip: { ...trip, kilometres: "130" } });
+});
+
+test("a cancelled edit is confirmed and leaves the package and the next purchase alone", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase)] });
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect(page.getByLabel("Selite")).toHaveValue("Kahvi");
+  const cancel = page.getByRole("button", { name: "Peruuta muokkaus" });
+  await cancel.click();
+  await page.locator("#confirm").getByRole("button", { name: "Jatka muokkausta" }).click();
+  expect(await calls(page, "cancel_edit")).toEqual([]);
+
+  // Typed just before cancelling, and a photo that is still being read.
+  await page.getByLabel("Selite").fill("");
+  await page.evaluate(() => {
+    window.reading = { description: "Neste" };
+    window.backend.hold = { suggest_description: new Promise((r) => { window.release = r; }) };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect.poll(() => calls(page, "suggest_description")).toHaveLength(1);
+  await page.getByLabel("Muistiinpano").fill("Muutos");
+  await cancel.click();
+  await page.locator("#confirm").getByRole("button", { name: "Hylkää muutokset" }).click();
+  await expect(page.locator("#packages li")).toContainText("Jakamatta");
+  await expect(page.locator("#packages li")).toContainText("Ostos a");
+  await release(page);
+  await page.evaluate(() => new Promise((r) => { setTimeout(r, 400); }));
+  const names = await page.evaluate(() => window.backend.calls.map((c) => c.name));
+  expect(names.lastIndexOf("save_draft_details")).toBeLessThan(names.indexOf("cancel_edit"));
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByRole("heading", { name: "Uusi kuitti" })).toBeVisible();
+  await expect(page.locator("#receipts li")).toHaveCount(0);
+  await expect(page.getByLabel("Selite")).toHaveValue("");
+  await expect(page.getByLabel("Muistiinpano")).toHaveValue("");
+
+  // The dialog has its usual buttons again.
+  await openPackages(page);
+  await page.locator("#packages").getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm button")).toHaveText(["Peruuta", "Poista"]);
+});
+
+test("a package is not opened over an unfinished purchase", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase)] });
+  // Typed so recently that it is not stored yet.
+  await page.getByLabel("Selite").fill("Lounas");
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect(page.locator("#toast")).toContainText("Lomakkeella on keskeneräinen kuitti tai matka.");
+  await expect(page.getByRole("heading", { name: "Paketit" })).toBeVisible();
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByLabel("Selite")).toBeEnabled();
+  await expect(page.getByLabel("Selite")).toHaveValue("Lounas");
+  await expect(page.locator("#editing")).toBeHidden();
+});
+
+test("a shared package can't be changed", async ({ page }) => {
+  await open(page, { packages: [pkg("a", { shared: true })] });
+  await openPackages(page);
+  await expect(page.locator("#packages").getByRole("button")).toHaveText(["Jaa uudelleen", "Poista"]);
+});
+
+test("a package whose sharing was interrupted says so", async ({ page }) => {
+  await open(page, { packages: [pkg("a", { editable: false })] });
+  await openPackages(page);
+  const item = page.locator("#packages li");
+  await expect(item).toContainText("Jakaminen jäi kesken");
+  await expect(item.getByRole("button")).toHaveText(["Jaa", "Poista"]);
+  await item.getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm-text")).toContainText("Varmista ensin, että se on tuotu kirjaan.");
+});
+
+test("a refused opening doesn't lose what is being read from a new photo", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase)] });
+  await page.evaluate(() => {
+    window.reading = { date: "2026-12-05", amount: "8,20" };
+    window.backend.hold = {
+      read_draft_receipt: new Promise((r) => { window.release = r; }),
+      edit_package: new Promise((r) => { window.releaseEdit = r; }),
+    };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect.poll(() => calls(page, "read_draft_receipt")).toHaveLength(1);
+  await page.getByLabel("Muistiinpano").fill("Oma");
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect.poll(() => calls(page, "edit_package")).toHaveLength(1);
+  // The reading finishes while Rust is still deciding.
+  await release(page);
+  await expect(page.locator("#details [name=amount]")).toHaveValue("8,20");
+  await page.evaluate(() => window.releaseEdit());
+  await expect(page.locator("#toast")).toContainText("Lomakkeella on keskeneräinen");
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByLabel("Kuitin päivä")).toHaveValue("2026-12-05");
+  await expect(page.getByLabel("Summa, €")).toHaveValue("8,20");
+  await expect(page.getByLabel("Muistiinpano")).toHaveValue("Oma");
+});
+
+test("an open edit is shown as one after a restart", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase)] });
+  await page.addInitScript(() => {
+    const { invoke } = window.__TAURI__.core;
+    window.__TAURI__.core.invoke = (name, args) => (name === "is_editing" ? Promise.resolve(true) : invoke(name, args));
+    localStorage.setItem("details", JSON.stringify({ description: "Muutettu" }));
+  });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Muokkaa kuittia" })).toBeVisible();
+  await expect(page.getByLabel("Selite")).toHaveValue("Muutettu");
+  await expect(page.getByRole("button", { name: "Peruuta muokkaus" })).toBeVisible();
+});
+
+test("the buttons of a package fit a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page, { packages: [pkg("a", purchase)] });
+  await openPackages(page);
+  const heights = await page.locator("#packages .btn").evaluateAll((all) => all.map((b) => b.offsetHeight));
+  expect(heights).toEqual([48, 48, 48]);
+  const tops = await page.locator("#packages .btn").evaluateAll((all) => all.map((b) => b.offsetTop));
+  expect(new Set(tops).size).toBe(1);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect(page.locator("#editing")).toBeVisible();
   expect(await page.evaluate(() => document.querySelector("main").scrollWidth)).toBeLessThanOrEqual(320);
 });
