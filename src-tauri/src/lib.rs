@@ -2655,17 +2655,20 @@ fn commit_csv_events(
         return Err("Ei kirjattavia tapahtumia.".into());
     }
     let (mut store, choice) = open_for_statement(&state, req.duplicate_choice.clone())?;
+    let mut checked_version = None;
     if let Some(previewed) = &req.camt {
         let xml = read_camt_file(&state, &previewed.request.xml_path)?;
+        checked_version = Some(store.data_version().map_err(|e| e.to_string())?);
         check_camt_preview(&store, &xml, previewed)?;
     }
-    commit_events_into_store(&mut store, &req, &choice)
+    commit_events_into_store(&mut store, &req, &choice, checked_version)
 }
 
 fn commit_events_into_store(
     store: &mut LedgerStore,
     req: &CommitCsvEventsRequest,
     choice: &DuplicateChoice,
+    checked_version: Option<i64>,
 ) -> Result<CommitCsvEventsResponse, String> {
     let series = match &req.series_code {
         Some(series) => series.clone(),
@@ -2690,7 +2693,7 @@ fn commit_events_into_store(
         .map(|i| i.invoice.as_ref().is_some_and(|inv| !inv.is_partial))
         .collect();
     let outcome = store
-        .commit_statement_vouchers(items, choice)
+        .commit_statement_vouchers_if_unchanged(items, choice, checked_version)
         .map_err(|e| {
             statement_error(e, |i| {
                 let row = req.events.get(i).map_or(i + 1, |ev| ev.row_number);
@@ -4085,8 +4088,8 @@ mod tests {
                 seen: Vec::new(),
                 left_out: Vec::new(),
             };
-            let summary =
-                commit_events_into_store(&mut store, &request, &choice).expect("CAMT.053 import");
+            let summary = commit_events_into_store(&mut store, &request, &choice, None)
+                .expect("CAMT.053 import");
             assert_eq!(summary.vouchers_committed, 1);
             let imported = store.list_vouchers(&fy_id, None, None).unwrap().remove(0);
             assert_eq!(imported.display_number(), expected_camt);

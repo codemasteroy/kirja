@@ -3680,6 +3680,48 @@ test.describe("invoice payments in a CSV statement", () => {
     expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(["inv-1", mixed]);
   });
 
+  test("come back when the original amount is typed again", async ({ app }) => {
+    const rows = await preview(app);
+    const first = rows.first();
+    const [amount, source] = [first.locator(".csv-ev-amount"), first.locator(".csv-ev-source")];
+    await amount.fill("22");
+    await expect(source).toHaveValue("2990");
+    await amount.fill("225.50");
+    await expect(first.locator(".csv-invoice-pill")).toBeVisible();
+    await expect(source).toHaveValue("3000 + 3010 + 2939");
+    // An account that the user chose stays.
+    const second = rows.nth(1);
+    await second.locator(".csv-ev-source").fill("3100");
+    await second.locator(".csv-ev-amount").fill("1");
+    await second.locator(".csv-ev-amount").fill("125,50");
+    await expect(second.locator(".csv-ev-source")).toHaveValue("3100");
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.matched_invoice_lines])).toEqual([
+      ["inv-1", mixed],
+      ["inv-2", null],
+    ]);
+  });
+
+  test("are partial payments of a booked invoice after the amount changes", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name === "preview_csv_statement") res.events[1].matched_invoice_basis = "booked:1701";
+        return res;
+      };
+    });
+    const rows = await preview(app);
+    for (const i of [0, 1]) await rows.nth(i).locator(".csv-ev-amount").fill("50,00");
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.partial_invoice_id])).toEqual([
+      [null, null],
+      [null, "inv-2"],
+    ]);
+  });
+
   test("are shown also when the invoice has no lines for the bank account", async ({ app }) => {
     const { page } = app;
     await page.evaluate(() => {

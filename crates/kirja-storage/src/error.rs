@@ -25,6 +25,9 @@ pub enum StorageError {
     #[error("'{given}' voi tarkoittaa useaa tositetta. Anna oikean tositteen koko tunnus. Mitään ei tehty:\n{}", .matches.join("\n"))]
     AmbiguousVoucher { given: String, matches: Vec<String> },
 
+    #[error("Toinen ohjelma muutti kirjanpitoa samalla hetkellä. Mitään ei kirjattu. Esikatsele tiliote uudelleen.")]
+    LedgerChangedMeanwhile,
+
     #[error("Pankkitili puuttuu. Mitään ei kirjattu.")]
     BankAccountMissing,
 

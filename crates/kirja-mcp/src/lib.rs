@@ -2479,12 +2479,18 @@ impl McpServer {
             })
             .collect::<Result<_>>()?;
         let blocked_count = mark_blocked(&store, &mut events, &items)?;
+        let bookable_draft = |ev: &CsvStagingEvent, item: &'_ Result<StatementVoucher, _>| {
+            item.as_ref()
+                .ok()
+                .filter(|_| ev.blocked.is_none())
+                .map(|i| i.draft.clone())
+        };
         let reconciled: Vec<Value> = events
             .iter()
             .zip(&items)
             .map(|(ev, item)| {
                 json!({
-                    "draft": item.as_ref().ok().map(|i| &i.draft),
+                    "draft": bookable_draft(ev, item),
                     "matched_invoice": ev.invoice_match,
                     "matched_payroll": ev.matched_payroll,
                     "possible_duplicate": ev.possible_duplicate,
@@ -2492,7 +2498,11 @@ impl McpServer {
                 })
             })
             .collect();
-        let drafts: Vec<_> = items.iter().flatten().map(|i| &i.draft).collect();
+        let drafts: Vec<_> = events
+            .iter()
+            .zip(&items)
+            .filter_map(|(ev, item)| bookable_draft(ev, item))
+            .collect();
 
         Ok(json!({
             "skipped_entries": stmt.skipped_entries(),

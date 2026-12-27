@@ -1890,10 +1890,31 @@ impl LedgerStore {
     /// They are looked for inside the transaction, so another program can't change them in between.
     pub fn commit_statement_vouchers(
         &mut self,
-        mut items: Vec<StatementVoucher>,
+        items: Vec<StatementVoucher>,
         choice: &DuplicateChoice,
     ) -> Result<StatementOutcome, StorageError> {
+        self.commit_statement_vouchers_if_unchanged(items, choice, None)
+    }
+
+    /// A number that is another one after another connection has written to the ledger.
+    pub fn data_version(&self) -> Result<i64, StorageError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    /// Like [`Self::commit_statement_vouchers`], but refused if the ledger is no longer at
+    /// `seen_version`, the [`Self::data_version`] that the items were checked with.
+    pub fn commit_statement_vouchers_if_unchanged(
+        &mut self,
+        mut items: Vec<StatementVoucher>,
+        choice: &DuplicateChoice,
+        seen_version: Option<i64>,
+    ) -> Result<StatementOutcome, StorageError> {
         let tx = begin_immediate(&self.conn)?;
+        if seen_version.is_some_and(|seen| self.data_version().ok() != Some(seen)) {
+            return Err(StorageError::LedgerChangedMeanwhile);
+        }
         let mut row_items = Vec::with_capacity(items.len());
         let mut rows = Vec::with_capacity(items.len());
         for (i, row) in items.iter().enumerate() {

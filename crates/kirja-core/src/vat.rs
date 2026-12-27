@@ -1049,14 +1049,34 @@ impl VatChecker {
             };
             let is_revenue = |account: &str| self.revenue_accounts.contains(account);
             let is_taxed = |account: &str| self.taxed_accounts.contains(account);
+            // An account without a default VAT code doesn't tell, but VAT by a rate does.
+            let has_vat_by_rate = |vat: Decimal, side: Side| {
+                let base: Option<Decimal> = lines
+                    .iter()
+                    .filter(|l| {
+                        l.side == side
+                            && self.result_accounts.contains(l.account_code)
+                            && !self.untaxed_accounts.contains(l.account_code)
+                    })
+                    .try_fold(Decimal::ZERO, |sum, l| sum.checked_add(l.amount));
+                base.is_some_and(|base| {
+                    self.vat_codes.values().any(|c| {
+                        c.rate > Decimal::ZERO
+                            && base
+                                .checked_mul(c.rate / Decimal::ONE_HUNDRED)
+                                .and_then(|exact| exact.checked_sub(vat))
+                                .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
+                    })
+                })
+            };
             return (totals.posted_input < Decimal::ZERO
-                && has_more_than(-totals.posted_input, Side::Credit, &|a| {
+                && (has_more_than(-totals.posted_input, Side::Credit, &|a| {
                     !is_revenue(a) || is_taxed(a)
-                }))
+                }) || has_vat_by_rate(-totals.posted_input, Side::Credit)))
                 || (totals.posted_output < Decimal::ZERO
-                    && has_more_than(-totals.posted_output, Side::Debit, &|a| {
+                    && (has_more_than(-totals.posted_output, Side::Debit, &|a| {
                         is_revenue(a) || is_taxed(a)
-                    }))
+                    }) || has_vat_by_rate(-totals.posted_output, Side::Debit)))
                 || (!other.is_zero()
                     && (has_more_than(other.abs(), other_side, &|a| {
                         !self.untaxed_accounts.contains(a)
@@ -1560,8 +1580,9 @@ mod tests {
             &["29391:D:100", "2940:C:99.99", "3000:C:0.01"],
             &["29391:D:100", "2940:C:100.01", "3000:D:0.01"],
             &["2940:D:60", "1910:C:60"],
-            // Paid with a larger late fee, and returned with larger interest.
-            &["2939:D:5", "7600:D:50", "1910:C:55"],
+            // Paid with a larger late fee, and returned with larger interest. On an account without
+            // a default VAT code only if the amounts don't fit a VAT rate.
+            &["2939:D:5.10", "7600:D:50", "1910:C:55.10"],
             &["2939:D:45", "1763:C:40", "9500:D:50", "1910:C:55"],
             &["2940:D:5", "9500:D:50", "1910:C:55"],
             &["1910:D:55", "1763:C:5", "9050:C:50"],
@@ -1580,7 +1601,7 @@ mod tests {
         let sale = ["1910:D:125.50", "3000:C:100", "2939:C:25.50"];
         let expected = "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia.";
         for lines in [
-            &sale,
+            &sale[..],
             &["7600:D:100", "1763:D:25.50", "1910:C:125.50"],
             // Their refunds.
             &["1910:C:125.50", "3000:D:100", "2939:D:25.50"],
@@ -1593,6 +1614,9 @@ mod tests {
             &["1160:D:1000", "29391:D:255", "1910:C:1255"],
             // A purchase with its VAT on the account of sales.
             &["7650:D:100", "2939:D:25.50", "1910:C:125.50"],
+            // Also when the cost account has no default VAT code, and on two lines.
+            &["7600:D:100", "2939:D:25.50", "1910:C:125.50"],
+            &["7600:D:60", "7600:D:40", "2939:D:25.50", "1910:C:125.50"],
         ] {
             let found = warnings(lines);
             assert!(

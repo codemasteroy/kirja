@@ -472,6 +472,9 @@ fn statement_previews_mark_what_may_already_be_booked() {
     assert_eq!(camt["blocked_count"], 1, "{}", text(&res));
     let reason = camt["reconciled_entries"][0]["blocked"].as_str().unwrap();
     assert!(reason.contains("9999"), "{reason}");
+    assert!(camt["reconciled_entries"][0]["draft"].is_null());
+    assert_eq!(camt["suggested_drafts"], json!([]));
+    assert_eq!(camt["suggested_draft_count"], 0);
     let res = call(
         &mut server,
         "preview_csv_statement",

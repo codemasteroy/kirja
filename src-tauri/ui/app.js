@@ -5237,7 +5237,7 @@ function csvEventPayload(tr) {
     statement_text: tr.statementText,
     matched_invoice_id: invoice ? invoice.id : null,
     matched_invoice_basis: invoice ? invoice.basis : null,
-    partial_invoice_id: tr.partialInvoiceId,
+    partial_invoice_id: tr.partialInvoiceId || (invoice ? null : tr.receivableInvoiceId),
     matched_invoice_lines: custom ? null : tr.invoiceLines || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
@@ -5372,6 +5372,9 @@ function appendCsvEventRow(ev) {
   tr.matchedInvoice = ev.matched_invoice_id ? { id: ev.matched_invoice_id, basis: ev.matched_invoice_basis || null } : null;
   tr.invoiceLines = ev.matched_invoice_lines || null;
   tr.partialInvoiceId = ev.partial_invoice_id || null;
+  // With another amount it is a partial payment of the receivable, see csvEventPayload
+  const isReceivable = (ev.matched_invoice_basis || "").startsWith("booked:");
+  tr.receivableInvoiceId = isReceivable ? ev.matched_invoice_id : null;
   tr.vatCode = ev.vat_code || null;
   tr.statementText = ev.statement_text || null;
 
@@ -5465,16 +5468,27 @@ function appendCsvEventRow(ev) {
   if (tr.matchedInvoice) {
     const sourceInput = tr.querySelector(".csv-ev-source");
     const pill = tr.querySelector(".csv-invoice-pill");
-    // The lines of the invoice hold only for the fields they were made for. After a change the row
-    // is booked with its own fields.
-    const onEdit = () => {
-      const hasLines = tr.invoiceLines || (ev.needs_invoice_lines && tr.matchedInvoice);
-      if (hasLines && !tr.customLines && CSV_QUICK_FIELDS.some((sel) => csvFieldIsChanged(tr, sel))) {
-        tr.invoiceLines = null;
+    // The lines of the invoice hold only for the fields they were made for. While they are changed,
+    // the row is booked with its own fields.
+    const { matchedInvoice, invoiceLines } = tr;
+    let sourceIsReset = false;
+    const onEdit = ({ target }) => {
+      if (target === sourceInput) sourceIsReset = false;
+      if (!tr.customLines) {
+        const isChanged = CSV_QUICK_FIELDS.some(
+          (sel) => csvFieldIsChanged(tr, sel) && !(sel === ".csv-ev-source" && sourceIsReset)
+        );
+        tr.invoiceLines = isChanged ? null : invoiceLines;
         if (ev.needs_invoice_lines) {
           // One account and VAT rate are not the payment of this invoice
-          tr.matchedInvoice = null;
-          if (sourceInput.value === sourceText) sourceInput.value = ev.source_account;
+          tr.matchedInvoice = isChanged ? null : matchedInvoice;
+          if (isChanged && sourceInput.value === sourceText) {
+            sourceInput.value = ev.source_account;
+            sourceIsReset = true;
+          } else if (!isChanged) {
+            sourceInput.value = sourceText;
+            sourceIsReset = false;
+          }
         }
       }
       pill.classList.toggle("hidden", !csvRowPaysInvoice(tr));

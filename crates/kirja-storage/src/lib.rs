@@ -66,6 +66,59 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_is_not_booked_if_another_program_wrote_after_the_check() {
+        let day = |s: &str| NaiveDate::from_str(s).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Pankki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: day("2026-01-01"),
+                fiscal_year_end: day("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let draft = statement_draft(
+            &fy,
+            "2026-02-10",
+            &[("1910", "D", "10"), ("3000", "C", "10")],
+        );
+        let items = || {
+            vec![StatementVoucher {
+                draft: draft.clone(),
+                invoice: None,
+                payroll: None,
+                bank_row: None,
+            }]
+        };
+        let ask = DuplicateChoice {
+            action: DuplicateAction::Ask,
+            seen: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let checked = store.data_version().unwrap();
+        LedgerStore::open(&path)
+            .unwrap()
+            .commit_voucher(draft.clone())
+            .unwrap();
+        let refused = store.commit_statement_vouchers_if_unchanged(items(), &ask, Some(checked));
+        assert!(matches!(refused, Err(StorageError::LedgerChangedMeanwhile)));
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 1);
+
+        let checked = store.data_version().unwrap();
+        store
+            .commit_statement_vouchers_if_unchanged(items(), &ask, Some(checked))
+            .unwrap();
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 2);
+    }
+
+    #[test]
     fn statement_vouchers_settle_payroll_once_across_connections_and_years() {
         use kirja_core::PayrollPaymentOutcome::{Matched, NoMatch};
         let day = |s: &str| NaiveDate::from_str(s).unwrap();

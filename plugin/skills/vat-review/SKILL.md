@@ -24,7 +24,7 @@ If the period is locked, say so: corrections then go into an open period.
 
 ## 3. Check
 
-1. **Integrity.** Any failure comes first in the report. Newer versions also return `warnings`, which name the months and vouchers where the VAT report and the VAT accounts differ: use them in steps 3 and 6. They leave out vouchers imported from Tappio.
+1. **Integrity.** Any failure comes first in the report. Newer versions also return `warnings`, which name the months and vouchers where the VAT report and the VAT accounts differ: use them in steps 3 and 6. They leave out vouchers imported from Tappio. A warning whose `check` is `invoice_draft_deleted` is something else: a finalized invoice or credit note that may be missing from the books and the VAT report, although the check passes and no draft waits. Look for its sale in the vouchers of the period of its date and of its payment. If it is not there, or you can't tell, put it under "Fix before filing" or "Check", and don't call the period ready.
 2. **Pending drafts** dated in the period. They are missing from the VAT figures until approved.
 3. **Report against VAT accounts.** Compare the period's movements, not closing balances:
    - Sales and reverse-charge VAT against the net credit on the VAT payable account.

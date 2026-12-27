@@ -29,9 +29,10 @@ pub enum ImportError {
         source: DomainError,
     },
 
-    #[error("Summa '{0}' ei kelpaa. Oikea muoto on esimerkiksi 12,50.")]
+    // The examples suit CAMT.053 too. CSV rows have their own message.
+    #[error("Summa '{0}' ei kelpaa. Oikea muoto on esimerkiksi 12.50.")]
     InvalidDecimal(String),
 
-    #[error("Päivä '{0}' ei kelpaa. Oikea muoto on esimerkiksi 31.12.2026.")]
+    #[error("Päivä '{0}' ei kelpaa. Oikea muoto on esimerkiksi 2026-12-31.")]
     InvalidDate(String),
 }
