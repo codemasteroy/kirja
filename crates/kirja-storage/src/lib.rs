@@ -3129,6 +3129,7 @@ mod tests {
                 OR code LIKE 'TUONTI%' OR code LIKE 'RAK%' OR code LIKE 'ROMU%';
         ALTER TABLE invoice_lines DROP COLUMN vat_reason;
         ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+        ALTER TABLE invoices DROP COLUMN marked_paid_at;
         UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
             WHERE code = 'EU-OSTO255';
         DELETE FROM schema_migrations WHERE version >= 14;";
@@ -3216,6 +3217,7 @@ mod tests {
     #[test]
     fn upgrades_v14_and_older_ledgers_to_remember_deleted_drafts() {
         const DOWN_TO_V14: &str = "ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+             ALTER TABLE invoices DROP COLUMN marked_paid_at;
              DELETE FROM schema_migrations WHERE version >= 15;";
         for (from, down) in [(13, DOWN_TO_V13), (14, DOWN_TO_V14)] {
             let dir = tempfile::tempdir().unwrap();
@@ -4285,6 +4287,7 @@ mod tests {
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 13;",
                 crate::migrations::INVOICE_V13_TRIGGER_DEF.0
             ))
@@ -5880,10 +5883,52 @@ mod tests {
         reverse(&mut store, &payment.id, day);
         assert_eq!(deleted_draft_notices(&store), notices);
 
-        // Marking it as paid without a voucher books nothing.
+        // Marked as paid without a voucher, as the notice says to do after booking it by hand.
         store.mark_invoice_paid(&id, date(day)).unwrap();
+        assert!(deleted_draft_notices(&store).is_empty());
+
+        // An invoice that was marked before the deletion says nothing about the sale.
+        let id = store.create_invoice(&input).unwrap().id;
+        let staged = InvoiceBookingMode::StageVoucher;
+        let done = store.finalize_invoice(&id, staged, None).unwrap();
+        store.mark_invoice_paid(&id, date(day)).unwrap();
+        store
+            .delete_staged_voucher(&done.staged_voucher.unwrap().id)
+            .unwrap();
         let notices = deleted_draft_notices(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(notices[0].ends_with("Jos se puuttuu, kirjaa se käsin."));
+    }
+
+    #[test]
+    fn a_credit_note_leaves_the_check_when_its_invoice_is_marked_paid_later() {
+        let day = "2026-04-01";
+        for marked_first in [false, true] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let staged = InvoiceBookingMode::StageVoucher;
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, staged, None).unwrap();
+            let lines = vec![vec![line("20.00", "25.5")]];
+            let note = credit_drafts(&mut store, &done.invoice, lines).remove(0);
+            let note = store.finalize_invoice(&note, staged, None).unwrap();
+            if marked_first {
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+            }
+            store
+                .delete_staged_voucher(&note.staged_voucher.unwrap().id)
+                .unwrap();
+            assert_eq!(deleted_draft_notices(&store).len(), 1);
+            // Approving the draft of the invoice says nothing about the credit note.
+            store
+                .commit_staged_voucher(&done.staged_voucher.unwrap().id)
+                .unwrap();
+            assert_eq!(deleted_draft_notices(&store).len(), 1);
+            if !marked_first {
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+                assert!(deleted_draft_notices(&store).is_empty());
+            }
+        }
     }
 
     #[test]
@@ -7413,6 +7458,7 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 14;",
             )
             .unwrap();
@@ -7627,6 +7673,7 @@ mod tests {
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 13;
                  UPDATE contacts SET country = 'Suomi';
                  UPDATE invoices SET buyer_country = 'Suomi';",

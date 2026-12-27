@@ -1241,10 +1241,11 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     }
     tx.commit()?;
 
-    // Schema version 15: when the voucher draft of a finalized invoice was deleted. Unknown for
-    // drafts deleted before this.
+    // Schema version 15: when the voucher draft of a finalized invoice was deleted, and when the
+    // invoice was marked paid without a voucher. Unknown for what was done before this.
     let tx = crate::store::begin_immediate(conn)?;
     add_column_if_missing(&tx, "invoices", "voucher_draft_deleted_at", "TEXT")?;
+    add_column_if_missing(&tx, "invoices", "marked_paid_at", "TEXT")?;
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (15, ?1)",
         [chrono::Utc::now().to_rfc3339()],

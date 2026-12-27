@@ -6066,6 +6066,20 @@ fn voucher_draft_deleted_at(
     deleted.as_deref().map(parse_dt).transpose()
 }
 
+/// When the invoice was marked paid without a voucher. Unknown (`None`) if a version before schema
+/// version 15 did it.
+fn marked_paid_at(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    let marked: Option<String> = conn.query_row(
+        "SELECT marked_paid_at FROM invoices WHERE id = ?1",
+        [invoice_id],
+        |r| r.get(0),
+    )?;
+    marked.as_deref().map(parse_dt).transpose()
+}
+
 /// Whether the payment voucher also posts the revenue of the invoice or credit note.
 fn payment_books_document(
     conn: &Connection,
@@ -6139,6 +6153,10 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
             _ => None,
         };
         let paid = credited.as_ref().unwrap_or(&document);
+        // The user has booked it by hand, and then done what the notice says.
+        if marked_paid_at(conn, &paid.id)?.is_some_and(|marked| marked > deleted) {
+            continue;
+        }
         let payments: Vec<&str> = paid
             .payments
             .iter()
@@ -6187,7 +6205,7 @@ fn deleted_draft_notice(document: &Invoice, paid: &Invoice) -> String {
         InvoiceKind::CreditNote => {
             let advice = if is_open {
                 format!(
-                    "Se kirjautuu, kun kirjaat laskun #{} maksun Laskutuksessa (F9).",
+                    "Se kirjautuu, kun kirjaat laskun #{} maksun Laskutuksessa (F9). Jos kirjaat sen käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.",
                     paid.invoice_number
                 )
             } else {
@@ -6542,6 +6560,12 @@ fn settle_invoice_in_tx(
     let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());
     let now = Utc::now().to_rfc3339();
     let paid_at = paid_at.format("%Y-%m-%d").to_string();
+    if payment_voucher.is_none() {
+        conn.execute(
+            "UPDATE invoices SET marked_paid_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+    }
     // The first payment stays as it is on the invoice, also when its voucher has been reversed.
     if !inv.payments.is_empty() {
         conn.execute(
