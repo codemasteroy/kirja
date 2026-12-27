@@ -12,6 +12,7 @@
 //! Receipts go to disk as soon as they are added, because Android may close the app while
 //! the camera is open.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,9 @@ pub struct Details {
     /// Whether the package is a trip. What was typed for the other kind is kept until it is saved.
     pub is_trip: bool,
     pub trip: TravelClaimInput,
+    /// The free meals typed for each day. Unlike `trip.free_meals`, they stay with their day when
+    /// the draft is stored while the dates of the trip are being changed.
+    pub meals_by_day: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -588,6 +592,7 @@ mod tests {
                 free_meals: vec!["2".into()],
                 ..TravelClaimInput::default()
             },
+            meals_by_day: [("2026-03-03".to_string(), "2".to_string())].into(),
             ..Details::default()
         }
     }

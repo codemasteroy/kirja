@@ -41,7 +41,7 @@ async function open(page, {
       start_date: "", start_time: "", end_date: "", end_time: "", kilometres: "", passengers: "",
       per_diem: false, free_meals: [], costs: [],
     };
-    const noDetails = { date: "", amount: "", description: "", note: "", is_trip: false, trip: noTrip };
+    const noDetails = { date: "", amount: "", description: "", note: "", is_trip: false, trip: noTrip, meals_by_day: {} };
     const commands = {
       app_version: () => "0.15.1",
       native_camera: () => nativeCamera,
@@ -766,7 +766,7 @@ test("free meals stay with their day when the times of the trip change", async (
   expect(details.trip.free_meals).toEqual(["1", ""]);
 });
 
-test("meals are stored for the right days when the days are slow to come", async ({ page }) => {
+test("meals stay with their day over a restart, also when the days are not known", async ({ page }) => {
   await open(page);
   await fillTrip(page);
   await page.getByLabel("Paluuaika").fill("12:05");
@@ -774,20 +774,31 @@ test("meals are stored for the right days when the days are slow to come", async
   const meals = page.locator("#days input");
   await meals.nth(0).fill("2");
   await meals.nth(1).fill("1");
-  await page.evaluate(() => {
+  const stored = async () => (await calls(page, "save_draft_details")).at(-1)?.details.trip.start_date;
+
+  // The app closes before the days of the new dates are known.
+  const slowDays = () => page.evaluate(() => {
     window.beforeDays = () => new Promise((r) => { (window.releaseDays ??= []).push(r); });
   });
-  const stored = async () => (await calls(page, "save_draft_details")).at(-1)?.details.trip;
+  await slowDays();
   await page.locator("#trip-end_date").fill("2026-03-05");
-  await page.locator("#trip-end_date").blur();
   await page.locator("#trip-start_date").fill("2026-03-04");
-  // Stored only when the days are known, also while the field is in use: a restart gives the meals to the days in order.
-  await page.evaluate(() => new Promise((r) => { setTimeout(r, 500); }));
-  expect((await stored())?.start_date).not.toBe("2026-03-04");
-  await page.evaluate(() => window.releaseDays.splice(0).forEach((r) => r()));
-  await expect.poll(async () => (await stored())?.start_date).toBe("2026-03-04");
-  expect((await stored()).free_meals).toEqual(["1", ""]);
+  await expect.poll(stored).toBe("2026-03-04");
+  await page.reload();
+  await expect(page.getByLabel("4.3. klo 8.00")).toHaveValue("1");
+  await expect(meals.nth(1)).toHaveValue("");
 
+  // And when a date is missing.
+  await page.locator("#trip-start_date").fill("");
+  await expect.poll(stored).toBe("");
+  await page.reload();
+  await expect(page.locator("#days-missing")).toBeVisible();
+  await page.locator("#trip-start_date").fill("2026-03-03");
+  await expect(meals.nth(0)).toHaveValue("2");
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await expect(meals.nth(0)).toHaveValue("1");
+
+  await slowDays();
   // The date changes again while saving waits for the days.
   await page.locator("#trip-start_date").fill("2026-03-03");
   await page.locator("#trip-start_date").blur();

@@ -237,7 +237,8 @@ fn a_trip_goes_from_the_page_to_a_package() {
             "end_date": "2026-03-04", "end_time": "12:05",
             "kilometres": "120,5", "passengers": "", "per_diem": true, "free_meals": ["1"],
             "costs": [{ "description": "Hotelli", "amount": "113,50" }]
-        }
+        },
+        "meals_by_day": { "2026-03-03": "1" }
     });
     call(&window, "save_draft_details", json!({ "details": details })).unwrap();
     let saved = call(&window, "draft_details", json!({})).unwrap();

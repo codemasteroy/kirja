@@ -347,11 +347,10 @@ const EMPTY_TEXTS = {
   trip: "Kuvaa matkan kuitit, jos niitä on, esimerkiksi majoituksesta ja pysäköinnistä.",
 };
 
-/** The free meals of each travel day as typed. Kept also while the days are not known. */
-let restoredMeals = []; // In the order of the days, until they are known.
-let mealDays = [];
+/** The free meals as typed, also of days that the trip does not have now. */
 const mealsByDay = new Map();
-const freeMeals = () => (mealDays.length ? mealDays.map((day) => mealsByDay.get(day) ?? "") : restoredMeals);
+/** The days of the trip, when they were last known. */
+let mealDays = [];
 
 /** Meals belong to a calendar day, so they stay with it when the times of the trip are corrected.
     Two travel days can start on the same day only when the clocks change in October. */
@@ -370,22 +369,23 @@ function details() {
     trip: {
       ...Object.fromEntries(trip),
       per_diem: $("trip-per_diem").checked,
-      free_meals: freeMeals(),
+      free_meals: mealDays.map((day) => mealsByDay.get(day) ?? ""),
       costs: [...$("costs").children].map((li) => ({
         description: li.querySelector(".cost-description").value,
         amount: li.querySelector(".cost-amount").value,
       })),
     },
+    meals_by_day: Object.fromEntries(mealsByDay),
   };
 }
 
-function showDetails({ is_trip, trip, ...purchase }) {
+function showDetails({ is_trip, trip, meals_by_day, ...purchase }) {
   for (const name of PURCHASE_FIELDS) $("details").elements.namedItem(name).value = purchase[name];
   for (const name of TRIP_FIELDS) $(`trip-${name}`).value = trip[name];
   $("trip-per_diem").checked = trip.per_diem;
-  restoredMeals = [...trip.free_meals];
   mealDays = [];
   mealsByDay.clear();
+  for (const [day, meals] of Object.entries(meals_by_day)) mealsByDay.set(day, meals);
   $("days").replaceChildren();
   $("costs").replaceChildren(...trip.costs.map(costRow));
   $(is_trip ? "kind-trip" : "kind-purchase").checked = true;
@@ -423,11 +423,7 @@ async function updateDays() {
     missing = String(e);
   }
   if (question !== daysQuestion) return;
-  if (days.length) {
-    const keys = mealDayKeys(days.map(([start]) => start));
-    if (!mealDays.length) keys.forEach((key, i) => mealsByDay.set(key, restoredMeals[i] ?? ""));
-    mealDays = keys;
-  }
+  if (days.length) mealDays = mealDayKeys(days.map(([start]) => start));
   $("days-missing").textContent = missing;
   $("days-missing").hidden = missing === "";
   $("days").replaceChildren(...days.map(([start, end], i) => {
@@ -482,18 +478,7 @@ function storeDetails(values = details()) {
   return detailsWritten;
 }
 
-/** The dates and the meals must be for the same days. The dates can change during the wait. */
-async function daysSettled() {
-  for (let shown; shown !== daysShown;) {
-    shown = daysShown;
-    await shown;
-  }
-}
-
-async function storeDetailsInBackground() {
-  await daysSettled();
-  // Saving has started meanwhile, and stores the details itself.
-  if ($("details-fields").disabled) return;
+function storeDetailsInBackground() {
   storeDetails().catch((e) => toast(String(e), true));
 }
 
@@ -510,7 +495,11 @@ async function save() {
     toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
     return;
   }
-  await daysSettled();
+  // The meals go into the package in the order of the days. The dates can change during the wait.
+  for (let shown; shown !== daysShown;) {
+    shown = daysShown;
+    await shown;
+  }
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   setFieldsDisabled(true);
@@ -641,7 +630,6 @@ for (const id of ["kind-purchase", "kind-trip"]) {
     storeDetailsInBackground();
   });
 }
-// `input` and not `change`, which may come only after the details have been stored.
 for (const name of [...TRIP_TIMES, "per_diem"]) {
   $(`trip-${name}`).addEventListener("input", () => { daysShown = updateDays(); });
 }
