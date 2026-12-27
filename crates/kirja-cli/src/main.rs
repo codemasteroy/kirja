@@ -320,6 +320,7 @@ enum Commands {
     /// Irreversibly lock a VAT reporting period (ALV-verokausi)
     LockVat {
         file: PathBuf,
+        /// Fiscal year ID (defaults to the fiscal year of --start)
         #[arg(long)]
         fy: Option<String>,
         #[arg(long)]
@@ -497,6 +498,7 @@ enum VoucherCommands {
         desc: String,
         #[arg(long = "ref")]
         reference: Option<String>,
+        /// Fiscal year ID (defaults to the fiscal year of --date)
         #[arg(long)]
         fy: Option<String>,
         /// Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
@@ -560,6 +562,7 @@ enum DraftCommands {
         notes: Option<String>,
         #[arg(long, default_value = "cli")]
         source: String,
+        /// Fiscal year ID (defaults to the fiscal year of --date)
         #[arg(long)]
         fy: Option<String>,
         /// Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
@@ -886,6 +889,7 @@ enum ContactCommands {
 #[derive(Debug, Args)]
 struct InvoiceCreateArgs {
     file: PathBuf,
+    /// Fiscal year ID (defaults to the fiscal year of the issue date)
     #[arg(long)]
     fy: Option<String>,
     /// Optional saved contact ID (populates buyer details automatically)
@@ -1877,7 +1881,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, fy.as_deref())?;
                 let vat_codes: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -2249,7 +2253,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             end,
         } => {
             let store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy_id = store.fiscal_year_for_entry(start, fy.as_deref())?;
             let lock = lock_vat_period(&store, &fy_id, start, end, None)?;
             println!(
                 "Locked VAT period {}..={} (id={}), net VAT payable: {} €",
@@ -2398,7 +2402,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 receipts,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, fy.as_deref())?;
                 let vat_map: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -3125,7 +3129,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     lines,
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
+                let fy_id = store.fiscal_year_for_entry(issue_date, fy.as_deref())?;
                 let org = store.organization()?;
                 let loaded_contact = match contact.as_deref() {
                     Some(cid) => Some(store.get_contact(cid)?),
@@ -3142,7 +3147,6 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if !(0..=365).contains(&payment_terms_days) {
                     bail!("Maksuehdon on oltava 0–365 päivää.");
                 }
-                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
                 let due_date = match due {
                     Some(d) => d,
                     None => Duration::try_days(payment_terms_days)

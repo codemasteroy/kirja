@@ -158,7 +158,8 @@ kirja invoice receivables yritys.kirja
 kirja ref 123456 --iban "FI21 1234 5600 0007 85" --amount 1255.50 --due 2026-06-30 --epc-name "Koodipaja Oy" --bic NDEAFIHH
 
 # 10. Open the next fiscal year with balances carried forward, then lock the old one when it is final (irreversible)
-#     Invoices and audit packages then default to the new year; pass --fy <ID> to use the old one
+#     New vouchers, drafts and invoices go to the year of their date. Reports and audit packages then
+#     default to the new year; pass --fy <ID> to use the old one
 kirja new-period yritys.kirja --name "Tilikausi 2027" --start 2027-01-01 --end 2027-12-31
 kirja lock-period yritys.kirja --fy fy-...
 ```

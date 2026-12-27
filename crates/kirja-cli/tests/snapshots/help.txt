@@ -214,7 +214,7 @@ Options:
       --series <SERIES>     Voucher series (default: the ledger's single series, else MU)
       --desc <DESC>         
       --ref <REFERENCE>     
-      --fy <FY>             
+      --fy <FY>             Fiscal year ID (defaults to the fiscal year of --date)
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to store & attach
   -y, --yes                 Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
@@ -292,7 +292,7 @@ Options:
       --ref <REFERENCE>     
       --notes <NOTES>       
       --source <SOURCE>     [default: cli]
-      --fy <FY>             
+      --fy <FY>             Fiscal year ID (defaults to the fiscal year of --date)
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
   -h, --help                Print help
@@ -761,7 +761,7 @@ Arguments:
 
 Options:
       --fy <FY>
-          
+          Fiscal year ID (defaults to the fiscal year of the issue date)
       --contact <CONTACT>
           Optional saved contact ID (populates buyer details automatically)
       --buyer <BUYER>
@@ -990,7 +990,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>        
+      --fy <FY>        Fiscal year ID (defaults to the fiscal year of --start)
       --start <START>  
       --end <END>      
   -h, --help           Print help

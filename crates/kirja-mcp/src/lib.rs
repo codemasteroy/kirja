@@ -1661,13 +1661,13 @@ impl McpServer {
 
     fn tool_create_staged_voucher(&self, args: &Value) -> Result<Value> {
         let mut store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let entry_date = parse_required_date(args, "entry_date")?;
+        let fy_id =
+            store.fiscal_year_for_entry(entry_date, opt_str(args, "fiscal_year_id").as_deref())?;
         let series_code = match args.get("series_code").and_then(Value::as_str) {
             Some(s) => s.trim().to_ascii_uppercase(),
             None => store.default_series("MU")?,
         };
-        let entry_date = parse_required_date(args, "entry_date")?;
         let description = required_str(args, "description")?.to_string();
         let reference = opt_str(args, "reference");
         let corrects_voucher_id = opt_str(args, "corrects_voucher_id");
@@ -1699,12 +1699,16 @@ impl McpServer {
         let existing = store.get_staged_voucher(id)?;
         let version = existing.updated_at;
 
-        let fiscal_year_id = opt_str(args, "fiscal_year_id").unwrap_or(existing.fiscal_year_id);
-        let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
-        let entry_date = match parse_opt_date(args, "entry_date")? {
-            Some(d) => d,
-            None => existing.entry_date,
+        let new_date = parse_opt_date(args, "entry_date")?;
+        let entry_date = new_date.unwrap_or(existing.entry_date);
+        let fiscal_year_id = match opt_str(args, "fiscal_year_id") {
+            Some(id) => store.fiscal_year_for_entry(entry_date, Some(&id))?,
+            None if new_date.is_some() => {
+                store.fiscal_year_on(entry_date, &existing.fiscal_year_id)?
+            }
+            None => existing.fiscal_year_id,
         };
+        let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
         let description = opt_str(args, "description").unwrap_or(existing.description);
         let reference = if args.get("reference").is_some() {
             opt_str(args, "reference")
@@ -2065,8 +2069,10 @@ impl McpServer {
 
     fn tool_create_invoice_draft(&self, args: &Value) -> Result<Value> {
         let mut store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let issue_date =
+            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
+        let fy_id =
+            store.fiscal_year_for_entry(issue_date, opt_str(args, "fiscal_year_id").as_deref())?;
         let org = store.organization()?;
         let contact = match opt_str(args, "contact_id") {
             Some(cid) => Some(store.get_contact(&cid)?),
@@ -2083,8 +2089,6 @@ impl McpServer {
         if !(0..=365).contains(&payment_terms_days) {
             bail!("payment_terms_days must be between 0 and 365 (got {payment_terms_days})");
         }
-        let issue_date =
-            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
         let due_date = match parse_opt_date(args, "due_date")? {
             Some(d) => d,
             None => Duration::try_days(payment_terms_days)
@@ -2605,13 +2609,16 @@ fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<Vouche
 }
 
 fn parse_voucher_draft_from_args(store: &LedgerStore, args: &Value) -> Result<VoucherDraft> {
-    let fys = store.list_fiscal_years()?;
-    let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+    let entry_date = parse_required_date(args, "entry_date")?;
+    let fy_id = match opt_str(args, "fiscal_year_id") {
+        // Validating the voucher tells if the date is not in the chosen year.
+        Some(id) => resolve_default_fy(&store.list_fiscal_years()?, Some(&id))?,
+        None => store.fiscal_year_for_entry(entry_date, None)?,
+    };
     let series_code = match args.get("series_code").and_then(Value::as_str) {
         Some(s) => s.trim().to_ascii_uppercase(),
         None => store.default_series("MU")?,
     };
-    let entry_date = parse_required_date(args, "entry_date")?;
     let description = required_str(args, "description")?.to_string();
     let reference = opt_str(args, "reference");
     let corrects_voucher_id = opt_str(args, "corrects_voucher_id");
@@ -2820,7 +2827,7 @@ fn invoice_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "fiscal_year_id": { "type": "string" },
+            "fiscal_year_id": { "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of issue_date). Refused if the date is not in it." },
             "invoice_number": { "type": "integer", "description": "Optional explicit sequential invoice number." },
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
@@ -3045,7 +3052,7 @@ fn voucher_input_schema(include_receipts: bool, allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert(
         "fiscal_year_id".into(),
-        json!({ "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." }),
+        json!({ "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it." }),
     );
     props.insert(
         "series_code".into(),
@@ -3104,7 +3111,7 @@ fn staged_voucher_create_schema(allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert(
         "fiscal_year_id".into(),
-        json!({ "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." }),
+        json!({ "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it." }),
     );
     props.insert(
         "series_code".into(),
@@ -3165,7 +3172,10 @@ fn staged_voucher_create_schema(allow_paths: bool) -> Value {
 fn staged_voucher_update_schema(allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert("staged_voucher_id".into(), json!({ "type": "string" }));
-    props.insert("fiscal_year_id".into(), json!({ "type": "string" }));
+    props.insert(
+        "fiscal_year_id".into(),
+        json!({ "type": "string", "description": "Fiscal year ID (a new entry_date selects its fiscal year). Refused if the date is not in it." }),
+    );
     props.insert("series_code".into(), json!({ "type": "string" }));
     props.insert("entry_date".into(), json!({ "type": "string" }));
     props.insert("description".into(), json!({ "type": "string" }));
@@ -3272,6 +3282,107 @@ mod tests {
             }))
             .expect("expected response");
         resp["result"].clone()
+    }
+
+    #[test]
+    fn a_new_draft_goes_to_the_fiscal_year_of_its_date() {
+        let (_dir, db) = create_test_ledger();
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let store = LedgerStore::open(&db).unwrap();
+        let first = store.list_fiscal_years().unwrap()[0].id.clone();
+        let second = store
+            .create_fiscal_year("Tilikausi 2027", day(2027, 1, 1), day(2027, 12, 31))
+            .unwrap()
+            .id;
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let voucher = |date: &str, year: Option<&str>| {
+            json!({
+                "entry_date": date,
+                "fiscal_year_id": year,
+                "description": "Kahvi",
+                "lines": [
+                    { "account_code": "4000", "side": "debit", "amount": "10.00" },
+                    { "account_code": "1910", "side": "credit", "amount": "10.00" }
+                ]
+            })
+        };
+        let invoice = |date: &str, year: Option<&str>| {
+            json!({
+                "issue_date": date,
+                "fiscal_year_id": year,
+                "buyer_name": "Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "ALV255" }]
+            })
+        };
+        for (date, year, other) in [
+            ("2026-12-30", &first, &second),
+            ("2027-01-02", &second, &first),
+        ] {
+            for (tool, key, args) in [
+                ("commit_voucher", "voucher", voucher(date, None)),
+                (
+                    "create_staged_voucher",
+                    "staged_voucher",
+                    voucher(date, None),
+                ),
+                ("create_invoice_draft", "invoice", invoice(date, None)),
+            ] {
+                let res = call_tool(&mut server, 1, tool, args);
+                assert_eq!(res["isError"], false, "{res}");
+                assert_eq!(
+                    res["structuredContent"][key]["fiscal_year_id"], **year,
+                    "{tool}"
+                );
+            }
+            for (tool, args) in [
+                ("commit_voucher", voucher(date, Some(other))),
+                ("create_staged_voucher", voucher(date, Some(other))),
+                ("create_invoice_draft", invoice(date, Some(other))),
+            ] {
+                let res = call_tool(&mut server, 1, tool, args);
+                assert_eq!(res["isError"], true, "{tool}: {res}");
+            }
+            let res = call_tool(
+                &mut server,
+                1,
+                "validate_voucher",
+                voucher(date, Some(other)),
+            );
+            assert_eq!(res["structuredContent"]["valid"], false, "{res}");
+        }
+
+        // A draft moves with its date, but not when only something else changes.
+        let created = call_tool(
+            &mut server,
+            1,
+            "create_staged_voucher",
+            voucher("2026-12-30", None),
+        );
+        let id = &created["structuredContent"]["staged_voucher"]["id"];
+        for (change, year) in [
+            (
+                json!({ "staged_voucher_id": id, "description": "Tee" }),
+                &first,
+            ),
+            (
+                json!({ "staged_voucher_id": id, "entry_date": "2027-01-02" }),
+                &second,
+            ),
+        ] {
+            let res = call_tool(&mut server, 1, "update_staged_voucher", change);
+            assert_eq!(
+                res["structuredContent"]["staged_voucher"]["fiscal_year_id"], **year,
+                "{res}"
+            );
+        }
+        let change = json!({ "staged_voucher_id": id, "fiscal_year_id": first });
+        let res = call_tool(&mut server, 1, "update_staged_voucher", change);
+        assert_eq!(res["isError"], true, "{res}");
     }
 
     #[test]

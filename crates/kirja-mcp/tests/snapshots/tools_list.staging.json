@@ -208,7 +208,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
-            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -432,7 +432,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
-            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -551,6 +551,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
+            "description": "Fiscal year ID (a new entry_date selects its fiscal year). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -878,6 +879,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to the fiscal year of issue_date). Refused if the date is not in it.",
             "type": "string"
           },
           "invoice_number": {

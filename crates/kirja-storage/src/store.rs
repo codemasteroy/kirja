@@ -5461,6 +5461,35 @@ impl LedgerStore {
             .or_else(|| on_date.next());
         Ok(found.map_or_else(|| fallback.to_string(), |fy| fy.id.clone()))
     }
+
+    /// The id of the fiscal year for an entry dated `date`. The caller's `chosen` year wins, but
+    /// is refused if the date is not in it. Without one it is the year of the date, or the latest
+    /// open year if the date is in none: a draft can wait there, and booking it is refused.
+    pub fn fiscal_year_for_entry(
+        &self,
+        date: NaiveDate,
+        chosen: Option<&str>,
+    ) -> Result<String, StorageError> {
+        if let Some(id) = chosen {
+            let fy = self.get_fiscal_year(id)?;
+            if !(fy.start_date..=fy.end_date).contains(&date) {
+                return Err(DomainError::DateOutsideFiscalYear {
+                    entry_date: date,
+                    start_date: fy.start_date,
+                    end_date: fy.end_date,
+                }
+                .into());
+            }
+            return Ok(fy.id);
+        }
+        let years = self.list_fiscal_years()?;
+        let latest = years
+            .iter()
+            .rfind(|fy| fy.status == PeriodStatus::Open)
+            .or(years.last())
+            .ok_or_else(|| StorageError::NotFound("fiscal year".into()))?;
+        self.fiscal_year_on(date, &latest.id)
+    }
 }
 
 fn insert_vat_period_lock(

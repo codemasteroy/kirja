@@ -2813,3 +2813,62 @@ fn permanent_commands_ask_which_of_several_open_fiscal_years_is_meant() {
     ledger.ok(&["lock-period"], &[]);
     assert_eq!(ledger.years().map(|fy| is_open(&fy)), [false, false]);
 }
+
+#[test]
+fn commands_choose_the_fiscal_year_from_the_date() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years().map(|fy| fy.id);
+    let invoice = |args: &[&str]| {
+        let line = ["--buyer", "Bee", "--line", "x|1|h|100|ALV255"];
+        ledger.run(&["invoice", "create"], &[args, &line].concat())
+    };
+    for (date, year, other) in [
+        ("2026-12-30", &first, &second),
+        ("2027-01-02", &second, &first),
+    ] {
+        for chosen in [&[][..], &["--fy", year][..]] {
+            let args = [&["--date", date][..], chosen].concat();
+            for (ok, text) in [
+                ledger.add("voucher", &args),
+                ledger.add("draft", &args),
+                invoice(&args),
+            ] {
+                assert!(ok && !text.contains("NEEDS REVIEW"), "{text}");
+            }
+        }
+        // The chosen year is never replaced by another one.
+        let args = ["--date", date, "--fy", other];
+        for (ok, text) in [
+            ledger.add("voucher", &args),
+            ledger.add("draft", &args),
+            invoice(&args),
+            ledger.run(
+                &["lock-vat"],
+                &["--start", date, "--end", date, "--fy", other],
+            ),
+        ] {
+            assert!(!ok && text.contains("ei ole tilikaudella"), "{text}");
+        }
+    }
+    // A date in no fiscal year: a voucher is refused, and a draft waits for the year.
+    let args = ["--date", "2028-01-02"];
+    assert!(!ledger.add("voucher", &args).0);
+    let (ok, text) = ledger.add("draft", &args);
+    assert!(ok && text.contains("NEEDS REVIEW"), "{text}");
+
+    let january = ["--start", "2026-01-01", "--end", "2026-01-31"];
+    ledger.ok(&["lock-vat"], &january);
+    let store = ledger.store();
+    for (year, vouchers, drafts, vat_locks) in [(&first, 2, 2, 1), (&second, 2, 3, 0)] {
+        assert_eq!(
+            store.list_vouchers(year, None, None).unwrap().len(),
+            vouchers
+        );
+        assert_eq!(
+            store.list_staged_vouchers(Some(year), None).unwrap().len(),
+            drafts
+        );
+        assert_eq!(store.list_invoices(Some(year), None).unwrap().len(), 2);
+        assert_eq!(store.list_vat_periods(year).unwrap().len(), vat_locks);
+    }
+}
