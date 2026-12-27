@@ -22,7 +22,7 @@ pub fn accounts_for_template(kind: TemplateKind) -> Vec<Account> {
 }
 
 /// Standard Finnish VAT codes including the current 25.5% general rate (effective 1 Sep 2024),
-/// reduced 13.5% (effective 1 Jan 2026) and 10% rates, legacy 24% and 14% rates, EU reverse charge, and tax-exempt codes.
+/// reduced 13.5% (effective 1 Jan 2026) and 10% rates, legacy 24% and 14% rates, reverse charge and import codes, and tax-exempt codes.
 pub fn default_vat_codes() -> Vec<VatCode> {
     let d = |s: &str| Decimal::from_str(s).expect("valid decimal constant");
     vec![
@@ -91,6 +91,22 @@ pub fn default_vat_codes() -> Vec<VatCode> {
             is_active: true,
         },
         VatCode {
+            code: "RAK0".into(),
+            description: "Rakentamispalvelun myynti 0 % (käännetty verovelvollisuus)".into(),
+            rate: d("0.0"),
+            direction: VatDirection::Exempt,
+            vat_account_code: None,
+            is_active: true,
+        },
+        VatCode {
+            code: "ROMU0".into(),
+            description: "Metalliromun myynti 0 % (käännetty verovelvollisuus)".into(),
+            rate: d("0.0"),
+            direction: VatDirection::Exempt,
+            vat_account_code: None,
+            is_active: true,
+        },
+        VatCode {
             code: "OSTO255".into(),
             description: "Kotimaan vähennettävä osto 25,5 %".into(),
             rate: d("25.5"),
@@ -148,6 +164,22 @@ pub fn default_vat_codes() -> Vec<VatCode> {
             is_active: true,
         },
         VatCode {
+            code: "EU-PALV135".into(),
+            description: "EU-palveluosto 13,5 % (käännetty verovelvollisuus)".into(),
+            rate: d("13.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "EU-PALV10".into(),
+            description: "EU-palveluosto 10 % (käännetty verovelvollisuus)".into(),
+            rate: d("10.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
             code: "EU-TAV255".into(),
             description: "EU-tavaraosto 25,5 % (yhteisöhankinta)".into(),
             rate: d("25.5"),
@@ -156,8 +188,101 @@ pub fn default_vat_codes() -> Vec<VatCode> {
             is_active: true,
         },
         VatCode {
+            code: "EU-TAV135".into(),
+            description: "EU-tavaraosto 13,5 % (yhteisöhankinta)".into(),
+            rate: d("13.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "EU-TAV10".into(),
+            description: "EU-tavaraosto 10 % (yhteisöhankinta)".into(),
+            rate: d("10.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "EU-TAVOSTO0".into(),
+            description: "Veroton EU-tavaraosto 0 % (yhteisöhankinta)".into(),
+            rate: d("0.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
             code: "ULKO-PALV255".into(),
             description: "Palveluosto EU:n ulkopuolelta 25,5 % (käännetty verovelvollisuus)".into(),
+            rate: d("25.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ULKO-PALV135".into(),
+            description: "Palveluosto EU:n ulkopuolelta 13,5 % (käännetty verovelvollisuus)".into(),
+            rate: d("13.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ULKO-PALV10".into(),
+            description: "Palveluosto EU:n ulkopuolelta 10 % (käännetty verovelvollisuus)".into(),
+            rate: d("10.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "TUONTI255".into(),
+            description:
+                "Tavaran maahantuonti EU:n ulkopuolelta 25,5 % (peruste tullauspäätöksestä)".into(),
+            rate: d("25.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "TUONTI135".into(),
+            description:
+                "Tavaran maahantuonti EU:n ulkopuolelta 13,5 % (peruste tullauspäätöksestä)".into(),
+            rate: d("13.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "TUONTI10".into(),
+            description: "Tavaran maahantuonti EU:n ulkopuolelta 10 % (peruste tullauspäätöksestä)"
+                .into(),
+            rate: d("10.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "TUONTI0".into(),
+            description:
+                "Veroton tavaran maahantuonti EU:n ulkopuolelta 0 % (peruste tullauspäätöksestä)"
+                    .into(),
+            rate: d("0.0"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "RAK255".into(),
+            description: "Rakentamispalvelun osto 25,5 % (käännetty verovelvollisuus)".into(),
+            rate: d("25.5"),
+            direction: VatDirection::ReverseCharge,
+            vat_account_code: Some("2939".into()),
+            is_active: true,
+        },
+        VatCode {
+            code: "ROMU255".into(),
+            description: "Metalliromun osto 25,5 % (käännetty verovelvollisuus)".into(),
             rate: d("25.5"),
             direction: VatDirection::ReverseCharge,
             vat_account_code: Some("2939".into()),

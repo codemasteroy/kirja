@@ -39,7 +39,12 @@ If the period is locked, say so: corrections then go into an open period.
 8. **EU and other foreign trade.** OmaVero has separate fields for EU services and EU goods, both for purchases and sales. `vat_return` in the report has the amounts by field.
    - `EU-OSTO255` covers EU services and goods together, and older vouchers may also have services from outside the EU on it. Go through its vouchers and give the user the split of base and VAT: the tax on services from outside the EU belongs to domestic sales at 25.5%, and those purchases are not reported.
    - `ALV0` on sales to businesses in other EU countries: services belong to `EU-PALV0` and goods to `EU-TAV0`. The report moves `ALV0` sales on an EU service account to the EU services field by itself. Give the amount of EU goods to move by hand.
-   - `notes` in the report say when either one needs checking. Older versions have neither `vat_return` nor `notes`.
+   - `EU-PALV` codes are for services under the general rule. The tax on other EU services with the place of supply in Finland (real estate, passenger transport, event admission) belongs to domestic sales, and the purchases are not reported: the `ULKO-PALV` codes do that. Construction services on real estate in Finland have `RAK255`.
+   - Imports (`TUONTI` codes): compare the base with the customs decision, and check that the voucher is dated by its customs date.
+   - Sales with reverse charge (`RAK0`, `ROMU0`): check that the buyer is a business that qualifies.
+   - The deductible VAT of all reverse charge codes is counted in full. If a purchase is not for deductible use, tell the user how much to leave out.
+   - Not in the report: the small business relief (*alarajahuojennus*) and the question on cash-based VAT (*maksuperusteinen*), which OmaVero has only for periods or fiscal years that began before 2025.
+   - `notes` in the report say when either old code needs checking. Older versions have neither `vat_return` nor `notes`.
    Source: https://www.vero.fi/yritykset-ja-yhteisot/verot-ja-maksut/arvonlisaverotus/ilmoitus-ja-maksuohjeet/
 9. **Deductions worth a look.** Entertainment (*edustus*), passenger cars, and foreign sellers booked with a domestic code.
 10. **Possible duplicates.** Same amount and seller close together.

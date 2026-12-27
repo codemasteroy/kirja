@@ -36,9 +36,15 @@ pub enum VatReturnGroup {
     UnspecifiedEuPurchases,
     /// Their tax belongs to domestic sales, and the purchases themselves aren't reported.
     NonEuServicePurchases,
+    /// Goods imported from outside the EU. Their base comes from the customs decision.
+    Imports,
+    /// Construction services and scrap metal bought with reverse charge.
+    ConstructionAndScrapPurchases,
     ZeroRatedSales,
     EuServiceSales,
     EuGoodsSales,
+    /// Construction services and scrap metal sold with reverse charge.
+    ConstructionAndScrapSales,
     /// Tax-exempt sales, purchases without VAT and everything else that OmaVero doesn't ask for.
     NotReported,
 }
@@ -48,13 +54,29 @@ impl VatReturnGroup {
         match (vat_code.direction, vat_code.code.as_str()) {
             (VatDirection::Sales, _) => Self::DomesticSales,
             (VatDirection::Purchase, _) => Self::Deductible,
-            (VatDirection::ReverseCharge, "EU-PALV255") => Self::EuServicePurchases,
-            (VatDirection::ReverseCharge, "EU-TAV255") => Self::EuGoodsPurchases,
-            (VatDirection::ReverseCharge, "ULKO-PALV255") => Self::NonEuServicePurchases,
+            (VatDirection::ReverseCharge, "EU-PALV255" | "EU-PALV135" | "EU-PALV10") => {
+                Self::EuServicePurchases
+            }
+            (
+                VatDirection::ReverseCharge,
+                "EU-TAV255" | "EU-TAV135" | "EU-TAV10" | "EU-TAVOSTO0",
+            ) => Self::EuGoodsPurchases,
+            (VatDirection::ReverseCharge, "ULKO-PALV255" | "ULKO-PALV135" | "ULKO-PALV10") => {
+                Self::NonEuServicePurchases
+            }
+            (VatDirection::ReverseCharge, "TUONTI255" | "TUONTI135" | "TUONTI10" | "TUONTI0") => {
+                Self::Imports
+            }
+            (VatDirection::ReverseCharge, "RAK255" | "ROMU255") => {
+                Self::ConstructionAndScrapPurchases
+            }
             (VatDirection::ReverseCharge, _) => Self::UnspecifiedEuPurchases,
             (VatDirection::Exempt, "ALV0") => Self::ZeroRatedSales,
             (VatDirection::Exempt, EU_SERVICE_SALES_CODE) => Self::EuServiceSales,
             (VatDirection::Exempt, EU_GOODS_SALES_CODE) => Self::EuGoodsSales,
+            (VatDirection::Exempt, CONSTRUCTION_SALES_CODE | SCRAP_METAL_SALES_CODE) => {
+                Self::ConstructionAndScrapSales
+            }
             (VatDirection::Exempt, _) => Self::NotReported,
         }
     }
@@ -171,9 +193,18 @@ pub fn vat_code_on_date<'a>(
     let default = vat_codes.iter().find(|v| v.code == code && v.is_active)?;
     match rate_in_force_instead(default.rate, date) {
         None => Some(default),
-        Some(rate) => vat_code_for_rate(vat_codes, default.direction, rate, date)
-            .ok()
-            .flatten(),
+        // Only a code for the same field of the VAT return can replace it: an import code must not
+        // become one for EU services.
+        Some(rate) => vat_code_for_rate(
+            vat_codes
+                .iter()
+                .filter(|v| VatReturnGroup::of(v) == VatReturnGroup::of(default)),
+            default.direction,
+            rate,
+            date,
+        )
+        .ok()
+        .flatten(),
     }
 }
 
@@ -959,6 +990,21 @@ mod tests {
             ("ULKO-PALV255", "25.5", VatDirection::ReverseCharge),
             ("EU-PALV0", "0", VatDirection::Exempt),
             ("EU-TAV0", "0", VatDirection::Exempt),
+            ("RAK0", "0", VatDirection::Exempt),
+            ("ROMU0", "0", VatDirection::Exempt),
+            ("EU-PALV135", "13.5", VatDirection::ReverseCharge),
+            ("EU-PALV10", "10.0", VatDirection::ReverseCharge),
+            ("EU-TAV135", "13.5", VatDirection::ReverseCharge),
+            ("EU-TAV10", "10.0", VatDirection::ReverseCharge),
+            ("EU-TAVOSTO0", "0", VatDirection::ReverseCharge),
+            ("ULKO-PALV135", "13.5", VatDirection::ReverseCharge),
+            ("ULKO-PALV10", "10.0", VatDirection::ReverseCharge),
+            ("TUONTI255", "25.5", VatDirection::ReverseCharge),
+            ("TUONTI135", "13.5", VatDirection::ReverseCharge),
+            ("TUONTI10", "10.0", VatDirection::ReverseCharge),
+            ("TUONTI0", "0", VatDirection::ReverseCharge),
+            ("RAK255", "25.5", VatDirection::ReverseCharge),
+            ("ROMU255", "25.5", VatDirection::ReverseCharge),
         ]
         .map(|(code, rate, direction)| VatCode {
             code: code.into(),
@@ -1006,6 +1052,16 @@ mod tests {
             ("ALV0", ZeroRatedSales),
             ("EU-PALV0", EuServiceSales),
             ("EU-TAV0", EuGoodsSales),
+            ("EU-PALV135", EuServicePurchases),
+            ("EU-TAV10", EuGoodsPurchases),
+            ("EU-TAVOSTO0", EuGoodsPurchases),
+            ("ULKO-PALV10", NonEuServicePurchases),
+            ("TUONTI135", Imports),
+            ("TUONTI0", Imports),
+            ("RAK255", ConstructionAndScrapPurchases),
+            ("ROMU255", ConstructionAndScrapPurchases),
+            ("RAK0", ConstructionAndScrapSales),
+            ("ROMU0", ConstructionAndScrapSales),
             ("VEROTON", NotReported),
         ] {
             let vat_code = codes.iter().find(|c| c.code == code).unwrap();
@@ -1436,6 +1492,59 @@ mod tests {
         // No reverse charge code has the old rate.
         assert_eq!(on("EU-PALV255", "2024-08-31"), None);
         assert_eq!(on("OMA", "2026-01-01"), None);
+        assert_eq!(on("TUONTI135", "2026-01-01"), Some("TUONTI135"));
+
+        // The user's own code for another field doesn't replace it.
+        let mut with_own = codes.clone();
+        with_own.push(VatCode {
+            code: "EU-OSTO14".into(),
+            rate: dec("14"),
+            ..codes
+                .iter()
+                .find(|c| c.code == "EU-OSTO255")
+                .unwrap()
+                .clone()
+        });
+        let on = |code| vat_code_on_date(&with_own, code, date("2025-12-31"));
+        assert_eq!(on("TUONTI135"), None);
+        assert_eq!(on("EU-TAV135"), None);
+    }
+
+    #[test]
+    fn every_reverse_charge_code_gets_its_vat_lines() {
+        for code in codes() {
+            if code.direction != VatDirection::ReverseCharge {
+                continue;
+            }
+            let lines = post(&[&format!("4100:D:1000:{}", code.code)], false);
+            if code.rate.is_zero() {
+                assert_eq!(lines, Err(DomainError::NoVatToPost(code.code)));
+                continue;
+            }
+            let vat = code.rate * dec("10");
+            assert_eq!(
+                lines.unwrap(),
+                [
+                    format!("4100 debit 1000.00 {vat:.2}"),
+                    format!("1763 debit {vat:.2}"),
+                    format!("2939 credit {vat:.2}"),
+                ]
+            );
+        }
+        // An import: the base of the customs decision is reported, but isn't a cost.
+        let import = ["4100:D:1150:TUONTI255", "4100:C:1150"];
+        assert_eq!(
+            post(&import, false).unwrap(),
+            [
+                "4100 debit 1150.00 293.25",
+                "1763 debit 293.25",
+                "2939 credit 293.25",
+                "4100 credit 1150.00",
+            ]
+        );
+        assert_eq!(warnings(&import).len(), 2);
+        // Without VAT, only the base is reported.
+        assert_eq!(warnings(&["4100:D:1150:TUONTI0", "4100:C:1150"]), [""; 0]);
     }
 
     #[test]

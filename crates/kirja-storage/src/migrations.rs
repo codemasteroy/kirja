@@ -755,25 +755,40 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
 );
 
-/// Schema version 14: VAT codes that tell EU services, EU goods and services from outside the EU
-/// apart, as the VAT return asks for them. Codes that the ledger already has stay as they are. New
+/// Schema version 14: VAT codes for every field of the VAT return, such as EU services, EU goods,
+/// imports and construction services. Codes that the ledger already has stay as they are. New
 /// ledgers have no codes yet at this point and get all of them from `default_vat_codes()`.
 ///
 /// Travel costs also get their current rate: they have not had 10 % since the end of 2024.
 const MIGRATION_V14_VAT_CODES: &str = r#"
 INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
-SELECT n.column1, n.column2, '25.5', 'reverse_charge', old.vat_account_code, 1
+SELECT n.column1, n.column2, n.column3, 'reverse_charge', old.vat_account_code, 1
 FROM vat_codes old JOIN (VALUES
-    ('EU-PALV255', 'EU-palveluosto 25,5 % (käännetty verovelvollisuus)'),
-    ('EU-TAV255', 'EU-tavaraosto 25,5 % (yhteisöhankinta)'),
-    ('ULKO-PALV255', 'Palveluosto EU:n ulkopuolelta 25,5 % (käännetty verovelvollisuus)')
+    ('EU-PALV255', 'EU-palveluosto 25,5 % (käännetty verovelvollisuus)', '25.5'),
+    ('EU-PALV135', 'EU-palveluosto 13,5 % (käännetty verovelvollisuus)', '13.5'),
+    ('EU-PALV10', 'EU-palveluosto 10 % (käännetty verovelvollisuus)', '10.0'),
+    ('EU-TAV255', 'EU-tavaraosto 25,5 % (yhteisöhankinta)', '25.5'),
+    ('EU-TAV135', 'EU-tavaraosto 13,5 % (yhteisöhankinta)', '13.5'),
+    ('EU-TAV10', 'EU-tavaraosto 10 % (yhteisöhankinta)', '10.0'),
+    ('EU-TAVOSTO0', 'Veroton EU-tavaraosto 0 % (yhteisöhankinta)', '0.0'),
+    ('ULKO-PALV255', 'Palveluosto EU:n ulkopuolelta 25,5 % (käännetty verovelvollisuus)', '25.5'),
+    ('ULKO-PALV135', 'Palveluosto EU:n ulkopuolelta 13,5 % (käännetty verovelvollisuus)', '13.5'),
+    ('ULKO-PALV10', 'Palveluosto EU:n ulkopuolelta 10 % (käännetty verovelvollisuus)', '10.0'),
+    ('TUONTI255', 'Tavaran maahantuonti EU:n ulkopuolelta 25,5 % (peruste tullauspäätöksestä)', '25.5'),
+    ('TUONTI135', 'Tavaran maahantuonti EU:n ulkopuolelta 13,5 % (peruste tullauspäätöksestä)', '13.5'),
+    ('TUONTI10', 'Tavaran maahantuonti EU:n ulkopuolelta 10 % (peruste tullauspäätöksestä)', '10.0'),
+    ('TUONTI0', 'Veroton tavaran maahantuonti EU:n ulkopuolelta 0 % (peruste tullauspäätöksestä)', '0.0'),
+    ('RAK255', 'Rakentamispalvelun osto 25,5 % (käännetty verovelvollisuus)', '25.5'),
+    ('ROMU255', 'Metalliromun osto 25,5 % (käännetty verovelvollisuus)', '25.5')
 ) n WHERE old.code = 'EU-OSTO255';
 
 INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
 SELECT n.column1, n.column2, '0.0', 'exempt', NULL, 1
 FROM vat_codes old JOIN (VALUES
     ('EU-PALV0', 'EU-palvelumyynti 0 % (käännetty verovelvollisuus)'),
-    ('EU-TAV0', 'EU-tavaramyynti 0 % (yhteisömyynti)')
+    ('EU-TAV0', 'EU-tavaramyynti 0 % (yhteisömyynti)'),
+    ('RAK0', 'Rakentamispalvelun myynti 0 % (käännetty verovelvollisuus)'),
+    ('ROMU0', 'Metalliromun myynti 0 % (käännetty verovelvollisuus)')
 ) n WHERE old.code = 'ALV0';
 
 UPDATE vat_codes SET description = 'EU-osto 25,5 % ilman erittelyä (käytä koodia EU-PALV255 tai EU-TAV255)'
@@ -792,8 +807,8 @@ WHERE code = '7800' AND name = 'Matkakulut ja päivärahat' AND account_type = '
 "#;
 
 /// Part of schema version 14: the accounts of the new VAT codes in the company chart, as number,
-/// name, type, heading, report group and VAT code.
-const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 4] = [
+/// name, type, heading, report group and VAT code, which is empty if the account has none.
+const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 9] = [
     (
         3310,
         "EU-tavaramyynti",
@@ -801,6 +816,14 @@ const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 4] = [
         "3000H",
         "revenue",
         "EU-TAV0",
+    ),
+    (
+        3320,
+        "Rakentamispalvelujen myynti (käännetty ALV)",
+        "revenue",
+        "3000H",
+        "revenue",
+        "RAK0",
     ),
     (
         4110,
@@ -825,6 +848,38 @@ const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 4] = [
         "4000H",
         "materials_and_services",
         "ULKO-PALV255",
+    ),
+    (
+        4140,
+        "Tavaraostot EU:n ulkopuolelta (tuonti)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "",
+    ),
+    (
+        4150,
+        "Tuonnin ALV:n peruste (tullauspäätös)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "TUONTI255",
+    ),
+    (
+        4160,
+        "Tuonnin ALV:n perusteen vastatili",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "",
+    ),
+    (
+        4170,
+        "Rakentamispalvelujen ostot (käännetty ALV)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "RAK255",
     ),
 ];
 
@@ -862,7 +917,9 @@ fn add_v14_accounts(conn: &Connection) -> Result<(), StorageError> {
                                    default_vat_code, report_group, is_active)
              VALUES (?1, ?2, ?3,
                      (SELECT code FROM accounts WHERE code = ?4 AND is_heading = 1 AND account_type = ?3),
-                     0, (SELECT code FROM vat_codes WHERE code = ?5), ?6, 1)",
+                     0, (SELECT code FROM vat_codes WHERE code = ?5
+                         AND direction = CASE ?3 WHEN 'revenue' THEN 'exempt' ELSE 'reverse_charge' END),
+                     ?6, 1)",
             [code.as_str(), name, account_type, heading, vat_code, report_group],
         )?;
     }

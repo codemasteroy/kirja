@@ -211,6 +211,8 @@ pub enum VatReturnField {
     EuServicePurchasesVat,
     /// Not in OmaVero: the user has to divide it between the two above.
     UnspecifiedEuPurchasesVat,
+    ImportsVat,
+    ConstructionAndScrapPurchasesVat,
     DeductibleVat,
     NetVat,
     ZeroRatedSales,
@@ -220,6 +222,9 @@ pub enum VatReturnField {
     EuServicePurchases,
     /// Not in OmaVero: the user has to divide it between the two above.
     UnspecifiedEuPurchases,
+    Imports,
+    ConstructionAndScrapSales,
+    ConstructionAndScrapPurchases,
 }
 
 impl VatReturnField {
@@ -229,6 +234,10 @@ impl VatReturnField {
             Self::EuGoodsPurchasesVat => "Vero tavaraostoista muista EU-maista",
             Self::EuServicePurchasesVat => "Vero palveluostoista muista EU-maista",
             Self::UnspecifiedEuPurchasesVat => "Vero EU-ostoista ilman erittelyä (jaa itse)",
+            Self::ImportsVat => "Vero tavaroiden maahantuonneista EU:n ulkopuolelta",
+            Self::ConstructionAndScrapPurchasesVat => {
+                "Vero rakentamispalvelun ja metalliromun ostoista"
+            }
             Self::DeductibleVat => "Verokauden vähennettävä vero",
             Self::NetVat => "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
             Self::ZeroRatedSales => "0-verokannan alainen liikevaihto",
@@ -237,6 +246,9 @@ impl VatReturnField {
             Self::EuGoodsPurchases => "Tavaraostot muista EU-maista",
             Self::EuServicePurchases => "Palveluostot muista EU-maista",
             Self::UnspecifiedEuPurchases => "EU-ostot ilman erittelyä (jaa itse)",
+            Self::Imports => "Tavaroiden maahantuonnit EU:n ulkopuolelta",
+            Self::ConstructionAndScrapSales => "Rakentamispalvelun ja metalliromun myynnit",
+            Self::ConstructionAndScrapPurchases => "Rakentamispalvelun ja metalliromun ostot",
         }
     }
 }
@@ -260,7 +272,8 @@ pub struct AlvLaskelmaReport {
     /// Includes the tax on services bought from outside the EU, which OmaVero wants there.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_sales_vat: Decimal,
-    /// The tax on purchases from other EU countries.
+    /// The tax on purchases from other EU countries, imports, and construction services and scrap
+    /// metal bought with reverse charge.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_reverse_charge_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -800,6 +813,20 @@ pub fn build_alv_laskelma(
                     add(Field::UnspecifiedEuPurchasesVat, None, vat)?;
                     add(Field::UnspecifiedEuPurchases, None, base)?;
                     unspecified_codes.push(code.clone());
+                }
+                VatReturnGroup::Imports => {
+                    // The tax field stays empty for a tax-exempt import, but its base is reported.
+                    if !(vc.rate.is_zero() && vat.is_zero()) {
+                        add(Field::ImportsVat, None, vat)?;
+                    }
+                    add(Field::Imports, None, base)?;
+                }
+                VatReturnGroup::ConstructionAndScrapPurchases => {
+                    add(Field::ConstructionAndScrapPurchasesVat, None, vat)?;
+                    add(Field::ConstructionAndScrapPurchases, None, base)?;
+                }
+                VatReturnGroup::ConstructionAndScrapSales => {
+                    add(Field::ConstructionAndScrapSales, None, base)?
                 }
                 VatReturnGroup::ZeroRatedSales => {
                     let other = checked_sub(base, eu_services_by_account)?;

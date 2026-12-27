@@ -3117,16 +3117,18 @@ mod tests {
 
     /// Removes what schema version 14 added, so that opening the file upgrades it again.
     const DOWN_TO_V13: &str = "
-        DELETE FROM accounts WHERE code IN ('3310', '4110', '4120', '4130');
+        DELETE FROM accounts
+            WHERE code IN ('3310', '3320', '4110', '4120', '4130', '4140', '4150', '4160', '4170');
         UPDATE accounts SET default_vat_code = 'ALV0' WHERE code = '3300';
         UPDATE accounts SET default_vat_code = 'OSTO10' WHERE code = '7800';
         INSERT INTO accounts SELECT '4100', 'EU-palvelu- ja tavaraostot (käännetty ALV)', account_type,
             parent_code, 0, 'EU-OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
         DELETE FROM vat_codes
-            WHERE code IN ('EU-PALV0', 'EU-TAV0', 'EU-PALV255', 'EU-TAV255', 'ULKO-PALV255');
+            WHERE code LIKE 'EU-PALV%' OR code LIKE 'EU-TAV%' OR code LIKE 'ULKO-PALV%'
+                OR code LIKE 'TUONTI%' OR code LIKE 'RAK%' OR code LIKE 'ROMU%';
+        ALTER TABLE invoice_lines DROP COLUMN vat_reason;
         UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
             WHERE code = 'EU-OSTO255';
-        ALTER TABLE invoice_lines DROP COLUMN vat_reason;
         DELETE FROM schema_migrations WHERE version >= 14;";
 
     fn ledger_file(path: &std::path::Path, template: TemplateKind) -> LedgerStore {
@@ -3220,6 +3222,8 @@ mod tests {
                  INSERT INTO accounts SELECT '4500', 'EU-Tavaraostot (käännetty alv)', account_type,
                      parent_code, 0, NULL, report_group, 1 FROM accounts WHERE code = '4000';
                  INSERT INTO vat_codes VALUES ('EU-TAV0', 'Oma', '10', 'sales', '2939', 1);
+                 INSERT INTO vat_codes VALUES ('RAK255', 'Rakennustarvikkeet', '25.5', 'purchase', '1763', 0);
+                 INSERT INTO vat_codes VALUES ('TUONTI135', 'Oma tuonti', '13.5', 'reverse_charge', '2990', 1);
                  UPDATE vat_codes SET description = 'Oma EU-koodi', vat_account_code = '2990'
                      WHERE code = 'EU-OSTO255';",
             )
@@ -3245,9 +3249,15 @@ mod tests {
         assert_eq!(
             added,
             [
-                ("3310", Some("EU-TAV0")),
+                // The user's own codes of the same name mean something else.
+                ("3310", None),
+                ("3320", Some("RAK0")),
                 ("4111", Some("EU-PALV255")),
                 ("4130", Some("ULKO-PALV255")),
+                ("4140", None),
+                ("4150", Some("TUONTI255")),
+                ("4160", None),
+                ("4170", None),
             ]
         );
         let code = new_codes.iter().find(|c| c.code == "EU-PALV255").unwrap();
@@ -3292,7 +3302,8 @@ mod tests {
         store
             .connection()
             .execute_batch(
-                "DELETE FROM vat_codes WHERE code LIKE '%PALV%' OR code LIKE '%TAV%';
+                "DELETE FROM vat_codes WHERE code LIKE '%PALV%' OR code LIKE '%TAV%'
+                     OR code LIKE 'TUONTI%' OR code LIKE 'RAK%' OR code LIKE 'ROMU%';
                  DELETE FROM schema_migrations WHERE version >= 14;",
             )
             .unwrap();
@@ -6512,6 +6523,34 @@ mod tests {
                 Some("GB"),
                 Some(Issue::VatIdNotFromOtherEuCountry),
             ),
+            (
+                "RAK0",
+                Reason::Construction,
+                None,
+                None,
+                Some("FI"),
+                Some(Issue::NoVatId),
+            ),
+            ("RAK0", Reason::Construction, y, None, Some("FI"), None),
+            ("RAK0", Reason::Construction, None, fi, None, None),
+            ("RAK0", Reason::Construction, None, se, Some("SE"), None),
+            (
+                "ROMU0",
+                Reason::ScrapMetal,
+                None,
+                None,
+                None,
+                Some(Issue::NoVatId),
+            ),
+            ("ROMU0", Reason::ScrapMetal, y, None, None, None),
+            (
+                "ROMU0",
+                Reason::ScrapMetal,
+                None,
+                se,
+                Some("SE"),
+                Some(Issue::NotFinnish),
+            ),
         ] {
             let mut input = sales_input(
                 &fy,
@@ -6633,6 +6672,8 @@ mod tests {
             ALV0 (Nollaverokannan alainen myynti 0 %), \
             EU-PALV0 (EU-palvelumyynti 0 % (käännetty verovelvollisuus)), \
             EU-TAV0 (EU-tavaramyynti 0 % (yhteisömyynti)), \
+            RAK0 (Rakentamispalvelun myynti 0 % (käännetty verovelvollisuus)), \
+            ROMU0 (Metalliromun myynti 0 % (käännetty verovelvollisuus)), \
             VEROTON (Arvonlisäveroton tapahtuma).";
         let mut input = sales_input(&fy, vec![line("10.00", "25.5"), no_code()]);
         assert_eq!(

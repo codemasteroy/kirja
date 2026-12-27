@@ -934,6 +934,122 @@ mod tests {
         assert_eq!(alv.total_reverse_charge_vat, dec("71.40"));
         assert!(store.verify_integrity().unwrap().warnings.is_empty());
 
+        // The rest of the return: other rates, imports, construction services and scrap metal.
+        let mut purchase = |account, amount, vat, code| {
+            let mut lines = vec![
+                (account, Debit, amount, Some(code)),
+                ("1910", Credit, amount, None),
+            ];
+            if vat != "0" {
+                lines.extend([("1763", Debit, vat, None), ("2939", Credit, vat, None)]);
+            }
+            book(&mut store, &lines);
+        };
+        purchase("4110", "100", "13.50", "EU-PALV135");
+        purchase("4110", "100", "10", "EU-PALV10");
+        purchase("4120", "100", "13.50", "EU-TAV135");
+        purchase("4120", "100", "10", "EU-TAV10");
+        purchase("4120", "30", "0", "EU-TAVOSTO0");
+        purchase("4130", "100", "13.50", "ULKO-PALV135");
+        purchase("4130", "100", "10", "ULKO-PALV10");
+        purchase("4170", "100", "25.50", "RAK255");
+        purchase("4000", "200", "51", "ROMU255");
+        // The goods cost 1000, but the customs decision gives 1150 as the base of the tax.
+        purchase("4140", "1000", "0", "VEROTON");
+        for (base, vat, code) in [
+            ("1150", "293.25", "TUONTI255"),
+            ("100", "13.50", "TUONTI135"),
+            ("100", "10", "TUONTI10"),
+            ("40", "0", "TUONTI0"),
+        ] {
+            let mut lines = vec![
+                ("4150", Debit, base, Some(code)),
+                ("4160", Credit, base, None),
+            ];
+            if vat != "0" {
+                lines.extend([("1763", Debit, vat, None), ("2939", Credit, vat, None)]);
+            }
+            book(&mut store, &lines);
+        }
+        for (account, amount, code) in [("3320", "700", "RAK0"), ("3100", "60", "ROMU0")] {
+            book(
+                &mut store,
+                &[
+                    ("1910", Debit, amount, None),
+                    (account, Credit, amount, Some(code)),
+                ],
+            );
+        }
+        let (alv, rows) = fields(&store);
+        expect(
+            rows,
+            &[
+                ("Vero kotimaan myynnistä 25,5 %", "357"),
+                ("Vero kotimaan myynnistä 13,5 %", "13.5"),
+                ("Vero kotimaan myynnistä 10 %", "10"),
+                ("Vero tavaraostoista muista EU-maista", "69.4"),
+                ("Vero palveluostoista muista EU-maista", "49"),
+                (
+                    "Vero tavaroiden maahantuonneista EU:n ulkopuolelta",
+                    "316.75",
+                ),
+                ("Vero rakentamispalvelun ja metalliromun ostoista", "76.5"),
+                ("Verokauden vähennettävä vero", "688.15"),
+                (
+                    "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
+                    "204",
+                ),
+                ("Tavaroiden myynnit muihin EU-maihin", "2000"),
+                ("Palvelujen myynnit muihin EU-maihin", "1000"),
+                ("Tavaraostot muista EU-maista", "410"),
+                ("Palveluostot muista EU-maista", "300"),
+                ("Tavaroiden maahantuonnit EU:n ulkopuolelta", "1390"),
+                ("Rakentamispalvelun ja metalliromun myynnit", "760"),
+                ("Rakentamispalvelun ja metalliromun ostot", "300"),
+            ],
+        );
+        assert_eq!(alv.notes, Vec::<String>::new());
+        // The base of an import is not a cost: the income statement has only the purchase price.
+        let result = build_tuloslaskelma(&store, &fy_id, None, None).unwrap();
+        let amount = |code: &str| {
+            result
+                .operating_sections
+                .iter()
+                .flat_map(|s| &s.lines)
+                .find(|l| l.account_code == code)
+                .unwrap()
+                .amount
+        };
+        assert_eq!(amount("4140"), dec("-1000"));
+        assert_eq!(amount("4150") + amount("4160"), dec("0"));
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+
+        // Only a tax-exempt import: the tax field stays empty, as vero.fi asks.
+        let july = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let mut exempt = VoucherDraft {
+            fiscal_year_id: fy_id.clone(),
+            series_code: "MU".into(),
+            entry_date: july,
+            description: "Veroton tuonti".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("4150", dec("40")),
+                VoucherLineDraft::credit("4160", dec("40")),
+            ],
+        };
+        exempt.lines[0].vat_code = Some("TUONTI0".into());
+        store.commit_voucher(exempt).unwrap();
+        let alone = build_alv_laskelma(&store, &fy_id, Some(july), None).unwrap();
+        assert!(alone
+            .vat_return
+            .iter()
+            .any(|r| r.field == VatReturnField::Imports));
+        assert!(alone
+            .vat_return
+            .iter()
+            .all(|r| r.field != VatReturnField::ImportsVat));
+
         // Older vouchers: one code for all EU purchases, and `ALV0` for all zero-rated sales.
         book(
             &mut store,
@@ -962,12 +1078,12 @@ mod tests {
             (VatReturnField::UnspecifiedEuPurchases, "10"),
             (VatReturnField::ZeroRatedSales, "500"),
             (VatReturnField::EuServiceSales, "1300"),
-            (VatReturnField::EuServicePurchases, "100"),
+            (VatReturnField::EuServicePurchases, "300"),
             (VatReturnField::NetVat, "204"),
         ] {
             assert_eq!(by_field(field), dec(amount), "{field:?}");
         }
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 19);
         assert_eq!(alv.notes.len(), 2);
         assert!(alv.notes[0].starts_with("Koodi EU-OSTO255 ei erottele"));
         assert!(alv.notes[1].contains("ALV0"));
@@ -1101,23 +1217,35 @@ mod tests {
         for (language, texts) in [
             (
                 InvoiceLanguage::Fi,
-                ["Käännetty verovelvollisuus", "ALV 0 % yhteisömyynti"],
+                [
+                    "Käännetty verovelvollisuus",
+                    "ALV 0 % yhteisömyynti",
+                    "Käännetty verovelvollisuus, AVL 8 c §",
+                    "Käännetty verovelvollisuus, AVL 8 d §",
+                ],
             ),
             (
                 InvoiceLanguage::En,
-                ["Reverse charge", "VAT 0 % Intra-Community supply"],
+                [
+                    "Reverse charge",
+                    "VAT 0 % Intra-Community supply",
+                    "Reverse charge, Finnish VAT Act section 8 c",
+                    "Reverse charge, Finnish VAT Act section 8 d",
+                ],
             ),
             (
                 InvoiceLanguage::Sv,
                 [
                     "Omvänd betalningsskyldighet",
                     "Moms 0 % gemenskapsintern försäljning",
+                    "Omvänd betalningsskyldighet, MomsL 8 c §",
+                    "Omvänd betalningsskyldighet, MomsL 8 d §",
                 ],
             ),
         ] {
             let mut input = input.clone();
             input.language = language;
-            input.lines = ["EU-PALV0", "EU-TAV0", "ALV0"]
+            input.lines = ["EU-PALV0", "EU-TAV0", "RAK0", "ROMU0", "ALV0"]
                 .map(|code| InvoiceLineInput {
                     vat_code: Some(code.into()),
                     ..line("3100", "10.00")
@@ -1135,8 +1263,8 @@ mod tests {
                     assert_eq!(xml.matches(&element).count(), 1, "{element}");
                 }
             }
-            assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 3);
-            assert_eq!(xml.matches("<VatCode>AE</VatCode>").count(), 1);
+            assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 5);
+            assert_eq!(xml.matches("<VatCode>AE</VatCode>").count(), 3);
             assert_eq!(xml.matches("<VatCode>K</VatCode>").count(), 1);
             assert!(generate_invoice_pdf(&store, &inv.id)
                 .unwrap()
@@ -1170,6 +1298,12 @@ mod tests {
                 assert_eq!(xml.matches(&element).count(), automatic, "{notes:?}");
                 assert!(xml.contains(&format!("<VatFreeText>{goods}</VatFreeText>")));
             }
+            // A text without the section of the law doesn't give the reason.
+            input.lines[0].vat_code = Some("RAK0".into());
+            input.notes = Some(texts[0].into());
+            let inv = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            assert!(src.contains(&format!("*{}*", texts[2])));
         }
 
         // No other country becomes Finland. Linked, because the customer is in Germany.
