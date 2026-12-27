@@ -2910,6 +2910,13 @@ impl LedgerStore {
         let tx = begin_immediate(&self.conn)?;
         self.check_draft_version(id, seen_version)?;
         let invoice = check_draft_can_be_deleted(&tx, id)?;
+        if let Some(inv) = &invoice {
+            // Without this it would look like one that was finalized without a voucher.
+            tx.execute(
+                "UPDATE invoices SET voucher_draft_deleted_at = ?1 WHERE id = ?2",
+                [&Utc::now().to_rfc3339(), &inv.id],
+            )?;
+        }
         tx.execute(
             "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
             [id],
@@ -5767,12 +5774,7 @@ fn check_draft_can_be_deleted(
             continue;
         };
         if inv.kind == InvoiceKind::CreditNote {
-            let committed: String = conn.query_row(
-                "SELECT committed_at FROM vouchers WHERE id = ?1",
-                [voucher_id],
-                |r| r.get(0),
-            )?;
-            let committed = parse_dt(&committed)?;
+            let committed = voucher_committed_at(conn, voucher_id)?;
             // A credit note made after the payment is not part of it.
             if inv.issued_at.is_none_or(|issued| issued > committed) {
                 continue;
@@ -6029,9 +6031,80 @@ fn check_restored_payments(
     Ok(())
 }
 
+fn voucher_committed_at(conn: &Connection, id: &str) -> Result<DateTime<Utc>, StorageError> {
+    let committed: String = conn.query_row(
+        "SELECT committed_at FROM vouchers WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    parse_dt(&committed)
+}
+
+/// When the voucher draft of the invoice or credit note was deleted. Unknown (`None`) for drafts that
+/// versions before schema version 14 deleted.
+fn voucher_draft_deleted_at(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    let deleted: Option<String> = conn.query_row(
+        "SELECT voucher_draft_deleted_at FROM invoices WHERE id = ?1",
+        [invoice_id],
+        |r| r.get(0),
+    )?;
+    deleted.as_deref().map(parse_dt).transpose()
+}
+
+/// Whether the payment voucher also posts the revenue of the invoice or credit note.
+fn payment_books_document(
+    conn: &Connection,
+    payment_voucher: &str,
+    document: &Invoice,
+) -> Result<bool, StorageError> {
+    let revenue_side = match document.kind {
+        InvoiceKind::Invoice => Side::Credit,
+        InvoiceKind::CreditNote => Side::Debit,
+    };
+    let postings = posting_lines(conn, payment_voucher)?;
+    let posts = |matches: &dyn Fn(&str) -> bool| {
+        postings
+            .iter()
+            .any(|(account, side, _)| *side == revenue_side && matches(account))
+    };
+    // Any payment can post to the receivable account, so there the sale shows only in its VAT.
+    let receivable = document.receivable_account_code.as_str();
+    let elsewhere: Vec<&str> = document
+        .lines
+        .iter()
+        .filter(|l| l.line_net > Decimal::ZERO && l.account_code != receivable)
+        .map(|l| l.account_code.as_str())
+        .collect();
+    Ok(if elsewhere.is_empty() {
+        document.total_vat.is_zero() || posts(&|account| account != receivable)
+    } else {
+        posts(&|account| elsewhere.contains(&account))
+    })
+}
+
+/// Whether an earlier version, which saved nothing about it, may have deleted the voucher draft of
+/// the invoice.
+fn draft_deletion_is_unknown(conn: &Connection, invoice: &Invoice) -> Result<bool, StorageError> {
+    let upgraded: Option<String> = conn
+        .query_row(
+            "SELECT applied_at FROM schema_migrations WHERE version = 15",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let upgraded = upgraded.as_deref().map(parse_dt).transpose()?;
+    Ok(match (invoice.issued_at, upgraded) {
+        (Some(issued), Some(upgraded)) => issued <= upgraded,
+        _ => true,
+    })
+}
+
 /// Refuse to bring back a payment of a booked invoice whose sales voucher is reversed, like
-/// [`check_payment_of_booked_sale`], or whose draft has been deleted, so that only the receivable
-/// would be cleared. A payment that booked the sale itself doesn't need the voucher.
+/// [`check_payment_of_booked_sale`], or whose draft was deleted after the payment, so that only the
+/// receivable would be cleared. A payment that booked the sale itself doesn't need the voucher.
 fn check_sale_of_restored_payment(
     conn: &Connection,
     voucher_id: &str,
@@ -6052,31 +6125,7 @@ fn check_sale_of_restored_payment(
         let Some(payment) = then.voucher_id.as_deref() else {
             continue;
         };
-        if !then.is_booked() || now.is_booked() {
-            continue;
-        }
-        let postings = posting_lines(conn, payment)?;
-        let credits = |account: &str| {
-            postings
-                .iter()
-                .any(|(posted, side, _)| *side == Side::Credit && posted == account)
-        };
-        // Any payment can credit the receivable account, so there the sale shows only in its VAT.
-        let receivable = &after.receivable_account_code;
-        let mut elsewhere = after
-            .lines
-            .iter()
-            .filter(|l| l.line_net > Decimal::ZERO && l.account_code != *receivable)
-            .peekable();
-        let books_sale = if elsewhere.peek().is_some() {
-            elsewhere.any(|l| credits(&l.account_code))
-        } else {
-            after.total_vat.is_zero()
-                || postings
-                    .iter()
-                    .any(|(posted, side, _)| *side == Side::Credit && posted != receivable)
-        };
-        if books_sale {
+        if !then.is_booked() || now.is_booked() || payment_books_document(conn, payment, after)? {
             continue;
         }
         if let Some(sale) = &sale {
@@ -6086,7 +6135,18 @@ fn check_sale_of_restored_payment(
                 sale: stored_voucher_label(conn, sale)?,
             });
         }
-        if credits(&after.receivable_account_code) {
+        // A payment recorded after the deletion, or of an invoice that never had a draft, is for a
+        // sale that the user has booked by hand.
+        let relied_on_draft = match voucher_draft_deleted_at(conn, &after.id)? {
+            Some(deleted) => voucher_committed_at(conn, payment)? <= deleted,
+            None => draft_deletion_is_unknown(conn, after)?,
+        };
+        let is_to_receivable = posting_lines(conn, payment)?
+            .iter()
+            .any(|(account, side, _)| {
+                *side == Side::Credit && *account == after.receivable_account_code
+            });
+        if relied_on_draft && is_to_receivable {
             return Err(StorageError::RestoredPaymentLacksUnbookedSale {
                 voucher: label.to_string(),
                 invoice_number: after.invoice_number,

@@ -3128,6 +3128,7 @@ mod tests {
             WHERE code LIKE 'EU-PALV%' OR code LIKE 'EU-TAV%' OR code LIKE 'ULKO-PALV%'
                 OR code LIKE 'TUONTI%' OR code LIKE 'RAK%' OR code LIKE 'ROMU%';
         ALTER TABLE invoice_lines DROP COLUMN vat_reason;
+        ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
         UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
             WHERE code = 'EU-OSTO255';
         DELETE FROM schema_migrations WHERE version >= 14;";
@@ -4226,6 +4227,7 @@ mod tests {
                  ALTER TABLE invoices DROP COLUMN buyer_vat_id;
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
                  DELETE FROM schema_migrations WHERE version >= 13;",
                 crate::migrations::INVOICE_V13_TRIGGER_DEF.0
             ))
@@ -5712,6 +5714,76 @@ mod tests {
     }
 
     #[test]
+    fn a_payment_is_not_restored_when_the_draft_of_the_sale_was_deleted() {
+        let day = "2026-04-01";
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let staged = InvoiceBookingMode::StageVoucher;
+        let done = store.finalize_invoice(&id, staged, None).unwrap();
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        let undo = reverse(&mut store, &payment.id, day);
+        store
+            .delete_staged_voucher(&done.staged_voucher.unwrap().id)
+            .unwrap();
+        let err = store
+            .reverse_voucher(&undo.id, date(day), None, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::RestoredPaymentLacksUnbookedSale { .. }
+        ));
+        assert!(err.to_string().contains("#1001"), "{err}");
+        assert_eq!(posted(&store), expect(&[]));
+
+        // The message says to record the payment again. That one has the sale, so it can come back.
+        let paid = expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")]);
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        assert_eq!(posted(&store), paid);
+        let undo = reverse(&mut store, &payment.id, day);
+        reverse(&mut store, &undo.id, day);
+        assert_eq!(posted(&store), paid);
+    }
+
+    /// A bank payment of an invoice whose sale kirja has not booked.
+    fn pay_receivable(store: &mut LedgerStore, fy: &str, invoice: &str) -> String {
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.into(),
+            series_code: "PA".into(),
+            entry_date: date("2026-04-01"),
+            description: "Maksu".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("125.50")),
+                VoucherLineDraft::credit("1701", dec("125.50")),
+            ],
+        };
+        let (voucher, _) = store
+            .commit_voucher_and_reconcile_invoice(draft, invoice)
+            .unwrap();
+        voucher.id
+    }
+
+    #[test]
+    fn a_payment_of_a_sale_booked_by_hand_can_be_restored() {
+        let day = "2026-04-01";
+        for mode in [InvoiceBookingMode::None, InvoiceBookingMode::StageVoucher] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, mode, None).unwrap();
+            if let Some(draft) = done.staged_voucher {
+                store.delete_staged_voucher(&draft.id).unwrap();
+            }
+            let payment = pay_receivable(&mut store, &fy, &id);
+            let undo = reverse(&mut store, &payment, day);
+            reverse(&mut store, &undo.id, day);
+            assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Paid);
+        }
+    }
+
+    #[test]
     fn a_payment_is_refused_when_the_sale_has_been_reversed() {
         for mode in [
             InvoiceBookingMode::CommitVoucher,
@@ -7194,6 +7266,7 @@ mod tests {
             .connection()
             .execute_batch(
                 "ALTER TABLE invoice_lines DROP COLUMN vat_reason;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
                  DELETE FROM schema_migrations WHERE version >= 14;",
             )
             .unwrap();
@@ -7407,6 +7480,7 @@ mod tests {
                  ALTER TABLE invoices DROP COLUMN buyer_vat_id;
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
                  DELETE FROM schema_migrations WHERE version >= 13;
                  UPDATE contacts SET country = 'Suomi';
                  UPDATE invoices SET buyer_country = 'Suomi';",

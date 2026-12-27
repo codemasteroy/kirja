@@ -1234,6 +1234,8 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
             "vat_reason",
             "TEXT CHECK (vat_reason IN ('eu_service', 'eu_goods', 'construction', 'scrap_metal'))",
         )?;
+        // When the voucher draft of the invoice was deleted. Unknown for earlier deletions.
+        add_column_if_missing(&tx, "invoices", "voucher_draft_deleted_at", "TEXT")?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
             [chrono::Utc::now().to_rfc3339()],

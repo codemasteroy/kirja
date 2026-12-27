@@ -31,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Ledger Errors in Finnish:** Errors about the ledger file, such as a missing fiscal year, an unknown voucher series, a finalized invoice or a changed draft, are now in Finnish and say what to do, like validation errors. The same goes for damaged receipt packages (`.kuitti`) and failed reports. The desktop app, the CLI and the MCP server show the same texts. Exit statuses and the names in JSON output are as before, but a script that looks for the English texts must be changed.
 - **Import Messages in Finnish:** The messages of the CSV, CAMT.053 and Tappio imports are in Finnish, also the reasons for skipped rows, for example `rivi 4: päivä puuttuu`. The reasons are in the `skipped_rows` and `skipped_entries` of the MCP server and in the output of `kirja import-csv` and `kirja import-camt` too. When a row can't be booked, the message has one full stop instead of two and says that nothing was booked.
 
+### Fixed
+- **Payments Are Not Restored After the Draft of the Sale Was Deleted:** Bringing back a reversed payment, by reversing its reversal, is refused if the voucher draft of the invoice has been deleted after the payment. Before, the payment came back without the sale and its VAT, and receivables became negative. Record the payment again in *Laskutus* (`F9`), which also books the sale. kirja knows this only of drafts that are deleted with this version or later.
+
 ## [0.18.0] - 2026-12-27
 
 ### Added
