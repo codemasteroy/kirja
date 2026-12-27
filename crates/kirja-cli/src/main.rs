@@ -2639,24 +2639,19 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let mut store = LedgerStore::open(&file)?;
                 if all {
                     let fy_id = resolve_fy_id(&store, fy.as_deref())?;
-                    let pending = || {
-                        store.list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
-                    };
-                    let drafts = pending()?;
+                    let drafts = store
+                        .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
                     let mut vat_warnings = Vec::new();
                     for d in &drafts {
                         for w in store.staged_vat_warnings(d)? {
                             vat_warnings.push(format!("{} ({}): {w}", d.description, d.entry_date));
                         }
                     }
-                    // The question can stay open for long.
-                    if confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?
-                        && pending()? != drafts
-                    {
-                        bail!("the drafts changed meanwhile, so none was committed; run the command again");
-                    }
+                    confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
+                    // Another program can have changed the drafts meanwhile.
+                    let seen: Vec<_> = drafts.into_iter().map(|d| (d.id, d.updated_at)).collect();
                     let result = store
-                        .commit_pending_staged_vouchers(&fy_id)
+                        .commit_pending_staged_vouchers(&fy_id, &seen)
                         .context("no drafts were committed")?;
                     if result.committed.is_empty() && result.skipped.is_empty() {
                         println!("No pending staging drafts to commit.");

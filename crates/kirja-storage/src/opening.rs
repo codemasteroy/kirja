@@ -969,10 +969,16 @@ mod tests {
         let refused = |s: &mut LedgerStore, expected: &str| {
             let before = s.list_vouchers(&y27, None, None).unwrap().len();
             let shown = s.get_staged_voucher(&draft.id).unwrap();
+            let seen: Vec<_> = s
+                .list_staged_vouchers(Some(&y27), Some(StagedVoucherStatus::Pending))
+                .unwrap()
+                .into_iter()
+                .map(|d| (d.id, d.updated_at))
+                .collect();
             for err in [
                 s.validate_staged_voucher(&shown).unwrap_err(),
                 s.commit_staged_voucher(&draft.id).unwrap_err(),
-                s.commit_pending_staged_vouchers(&y27).unwrap_err(),
+                s.commit_pending_staged_vouchers(&y27, &seen).unwrap_err(),
             ] {
                 assert!(err.to_string().contains(expected), "{err}");
             }

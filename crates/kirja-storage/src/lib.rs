@@ -21,7 +21,7 @@ pub use store::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use chrono::{DateTime, NaiveDate, Utc};
     use kirja_core::{
         Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceStatus, ReceiptMimeType,
         TemplateKind, VoucherDraft, VoucherLineDraft,
@@ -3663,6 +3663,60 @@ mod tests {
         assert!(report.ok, "{:?}", report.issues);
     }
 
+    fn seen_drafts(store: &LedgerStore, fy_id: &str) -> Vec<(String, DateTime<Utc>)> {
+        store
+            .list_staged_vouchers(Some(fy_id), Some(kirja_core::StagedVoucherStatus::Pending))
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.id, d.updated_at))
+            .collect()
+    }
+
+    fn commit_all(store: &mut LedgerStore, fy_id: &str) -> Result<CommittedDrafts, StorageError> {
+        let seen = seen_drafts(store, fy_id);
+        store.commit_pending_staged_vouchers(fy_id, &seen)
+    }
+
+    #[test]
+    fn drafts_changed_after_the_check_are_not_committed_in_a_batch() {
+        let (mut store, fy_id) = test_ledger();
+        let input = |n| {
+            let draft = simple_draft(&fy_id, "MY", n);
+            kirja_core::StagedVoucherInput {
+                fiscal_year_id: draft.fiscal_year_id,
+                series_code: draft.series_code,
+                entry_date: draft.entry_date,
+                description: draft.description,
+                reference: None,
+                corrects_voucher_id: None,
+                source: None,
+                notes: None,
+                lines: draft.lines,
+            }
+        };
+        let first = store.create_staged_voucher(input(1)).unwrap();
+        store.create_staged_voucher(input(2)).unwrap();
+        let mut refused = |change: &dyn Fn(&mut LedgerStore)| {
+            let seen = seen_drafts(&store, &fy_id);
+            change(&mut store);
+            let err = store
+                .commit_pending_staged_vouchers(&fy_id, &seen)
+                .unwrap_err();
+            assert!(matches!(err, StorageError::StagedVouchersChanged), "{err}");
+            assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 0);
+        };
+        refused(&|s| {
+            s.update_staged_voucher(&first.id, input(3)).unwrap();
+        });
+        refused(&|s| {
+            s.create_staged_voucher(input(4)).unwrap();
+        });
+        refused(&|s| {
+            s.delete_staged_voucher(&first.id).unwrap();
+        });
+        assert_eq!(commit_all(&mut store, &fy_id).unwrap().committed.len(), 2);
+    }
+
     #[test]
     fn pending_drafts_are_committed_all_or_none() {
         let (mut store, fy_id) = test_ledger();
@@ -3692,7 +3746,7 @@ mod tests {
         let first = stage(reversal.clone());
         let second = stage(reversal);
 
-        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        let err = commit_all(&mut store, &fy_id).unwrap_err();
         assert!(
             matches!(&err, StorageError::BatchVoucherValidation { label, source, .. }
                 if matches!(&**source, StorageError::DraftsReverseSameVoucher { voucher, other_draft }
@@ -3711,7 +3765,7 @@ mod tests {
         }
 
         store.delete_staged_voucher(&second).unwrap();
-        let done = store.commit_pending_staged_vouchers(&fy_id).unwrap();
+        let done = commit_all(&mut store, &fy_id).unwrap();
         assert_eq!((done.committed.len(), done.skipped.len()), (2, 0));
         assert_eq!(store.list_fiscal_year_receipts(&fy_id).unwrap().len(), 2);
 
@@ -3740,7 +3794,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let err = store.commit_pending_staged_vouchers(&fy_id).unwrap_err();
+        let err = commit_all(&mut store, &fy_id).unwrap_err();
         assert!(
             err.to_string().contains("viimeinen tosite KO-0001"),
             "{err}"
@@ -5537,7 +5591,12 @@ mod tests {
         let day = "2026-04-01";
         // The payment of an earlier version: only bank and receivables. A payment of the whole
         // invoice can be restored, because the credit note is not part of it.
-        for (amount, is_refused) in [("100.40", true), ("125.50", false)] {
+        // So can one that booked the net sale itself.
+        for (amount, account, is_refused) in [
+            ("100.40", "1701", true),
+            ("125.50", "1701", false),
+            ("100.40", "3000", false),
+        ] {
             let (mut store, fy) = test_ledger();
             let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
             let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "25.5")]]);
@@ -5554,7 +5613,7 @@ mod tests {
                 corrects_voucher_id: None,
                 lines: vec![
                     VoucherLineDraft::debit("1910", dec(amount)),
-                    VoucherLineDraft::credit("1701", dec(amount)),
+                    VoucherLineDraft::credit(account, dec(amount)),
                 ],
             };
             let (payment, _) = store
@@ -8102,7 +8161,7 @@ mod tests {
         assert_eq!(note.total_vat, dec("0.10"));
 
         assert_eq!(vat_warnings(&store), Vec::<String>::new());
-        store.commit_pending_staged_vouchers(&fy).unwrap();
+        commit_all(&mut store, &fy).unwrap();
         let mut vouchers = store.list_vouchers(&fy, None, None).unwrap();
         // A payment is reversed before the credit note that it was made with, which has an earlier date.
         vouchers.sort_by_key(|v| std::cmp::Reverse(v.entry_date));

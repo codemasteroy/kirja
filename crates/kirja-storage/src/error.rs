@@ -71,6 +71,9 @@ pub enum StorageError {
     #[error("staged voucher '{0}' has been changed since it was opened")]
     StagedVoucherChanged(String),
 
+    #[error("the pending drafts have changed since they were checked; check them again")]
+    StagedVouchersChanged,
+
     #[error("no open fiscal year contains the date {0}")]
     NoOpenFiscalYear(NaiveDate),
 

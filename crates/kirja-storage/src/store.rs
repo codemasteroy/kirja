@@ -3395,14 +3395,25 @@ impl LedgerStore {
 
     /// Commit every pending draft of a fiscal year in one transaction: if one is refused, none is
     /// committed. Phone receipts without posting lines are left as drafts.
+    ///
+    /// `seen` has the id and `updated_at` of every draft that was checked, in the order of
+    /// [`Self::list_staged_vouchers`]. Refused if the pending drafts are not the same any more.
     pub fn commit_pending_staged_vouchers(
         &mut self,
         fiscal_year_id: &str,
+        seen: &[(String, DateTime<Utc>)],
     ) -> Result<CommittedDrafts, StorageError> {
         let tx = begin_immediate(&self.conn)?;
         let mut result = CommittedDrafts::default();
         let pending =
             self.list_staged_vouchers(Some(fiscal_year_id), Some(StagedVoucherStatus::Pending))?;
+        if !pending
+            .iter()
+            .map(|d| (&d.id, d.updated_at))
+            .eq(seen.iter().map(|(id, version)| (id, *version)))
+        {
+            return Err(StorageError::StagedVouchersChanged);
+        }
         for (idx, draft) in pending.into_iter().enumerate() {
             match self.commit_staged_voucher_in_tx(&tx, &draft.id) {
                 Ok((voucher, invoices)) => {
@@ -6020,6 +6031,17 @@ fn unbooked_credit_left_out<'a>(
                         && *amount == n.total_gross
                 })
         }));
+    }
+    let credits = |account: &str| {
+        postings
+            .iter()
+            .any(|(posted, side, _)| *side == Side::Credit && posted == account)
+    };
+    if !credits(&invoice.receivable_account_code)
+        && invoice.lines.iter().any(|l| credits(&l.account_code))
+    {
+        // A payment of an earlier version that booked the net sale itself.
+        return Ok(None);
     }
     // What the payment and the credit notes in the books leave of the receivable. Nothing is left if
     // the payment also booked the credit note, or if it was for the whole invoice: the credit note
