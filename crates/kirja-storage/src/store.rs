@@ -2300,6 +2300,45 @@ impl LedgerStore {
             .collect()
     }
 
+    /// The full ID of the voucher that a user names by its ID, by the start of the ID as
+    /// `kirja voucher list` shows it, or by its number such as `MU-0004`. Numbers start again every
+    /// fiscal year, so one that fits several vouchers is refused, and so is any other doubt.
+    pub fn find_voucher_id(&self, given: &str) -> Result<String, StorageError> {
+        let given = given.trim();
+        // "v-" and the first 8 characters of the UUID: shorter ones are more likely a mistake.
+        let prefix = Some(given).filter(|s| s.len() >= 10);
+        let number = given
+            .rsplit_once('-')
+            .and_then(|(series, number)| Some((series, number.parse::<u32>().ok()?)));
+        let mut stmt = self.conn.prepare(
+            "SELECT v.id, v.series_code, v.voucher_number, v.entry_date, v.description, f.name
+             FROM vouchers v JOIN fiscal_years f ON f.id = v.fiscal_year_id
+             WHERE v.id = ?1 OR substr(v.id, 1, length(?2)) = ?2
+                OR (v.series_code = ?3 COLLATE NOCASE AND v.voucher_number = ?4)
+             ORDER BY v.entry_date, v.id LIMIT 10",
+        )?;
+        let (series, number) = number.unzip();
+        let found = stmt
+            .query_map(params![given, prefix, series, number], |r| {
+                let id: String = r.get(0)?;
+                let (series, number): (String, i64) = (r.get(1)?, r.get(2)?);
+                let (date, description, year): (String, String, String) =
+                    (r.get(3)?, r.get(4)?, r.get(5)?);
+                let text = format!("  {id}  {series}-{number:04} {date} {description} ({year})");
+                Ok((id, text))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        match found.as_slice() {
+            [] => Err(StorageError::NotFound(format!("voucher '{given}'"))),
+            [(id, _)] => Ok(id.clone()),
+            _ if found.iter().any(|(id, _)| id == given) => Ok(given.to_string()),
+            _ => Err(StorageError::AmbiguousVoucher {
+                given: given.to_string(),
+                matches: found.into_iter().map(|(_, text)| text).collect(),
+            }),
+        }
+    }
+
     /// Fetch a single committed voucher with all lines.
     pub fn get_voucher(&self, voucher_id: &str) -> Result<Voucher, StorageError> {
         let row = self

@@ -18,6 +18,9 @@ pub enum StorageError {
     #[error("record not found: {0}")]
     NotFound(String),
 
+    #[error("'{given}' could mean several vouchers, so give the whole ID of the right one. Nothing was done:\n{}", .matches.join("\n"))]
+    AmbiguousVoucher { given: String, matches: Vec<String> },
+
     #[error("unknown voucher series '{0}'")]
     UnknownSeries(String),
 

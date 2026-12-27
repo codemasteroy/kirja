@@ -229,7 +229,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --id <ID>          
+      --id <ID>          Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
       --date <DATE>      
       --series <SERIES>  Series for the correcting voucher (default: the ledger's single series, else KO)
       --desc <DESC>      
@@ -256,7 +256,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --id <ID>          
+      --id <ID>          Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
   -o, --output <OUTPUT>  
   -h, --help             Print help
 
@@ -479,7 +479,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --voucher <VOUCHER>  
+      --voucher <VOUCHER>  Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
       --input <INPUT>      
   -h, --help               Print help
 
@@ -492,7 +492,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --voucher <VOUCHER>  
+      --voucher <VOUCHER>  Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
   -h, --help               Print help
 
 ===== kirja receipt export --help =====

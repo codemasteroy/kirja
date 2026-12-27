@@ -2872,3 +2872,79 @@ fn commands_choose_the_fiscal_year_from_the_date() {
         assert_eq!(store.list_vat_periods(year).unwrap().len(), vat_locks);
     }
 }
+
+#[test]
+fn commands_find_a_voucher_by_its_number_or_the_listed_id() {
+    let ledger = TwoYears::new();
+    // MU-0001 in both years, MU-0002 only in 2026.
+    for date in ["2026-02-01", "2027-02-01", "2026-03-01"] {
+        assert!(ledger.add("voucher", &["--date", date]).0);
+    }
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let vouchers = ledger.store().list_vouchers(&first, None, None).unwrap();
+    let [january, march] = vouchers.as_slice() else {
+        panic!("{vouchers:?}");
+    };
+
+    let list = ledger.ok(&["voucher", "list"], &["--fy", &first]);
+    let listed: Vec<&str> = list
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().nth(2).unwrap())
+        .collect();
+    let pdf = std::path::Path::new(&ledger.db).with_extension("pdf");
+    let pdf = pdf.to_str().unwrap();
+    for (given, voucher) in [
+        (listed[0], january),
+        (january.id.as_str(), january),
+        (listed[1], march),
+        ("MU-0002", march),
+        ("mu-2", march),
+    ] {
+        let text = ledger.ok(&["voucher", "pdf"], &["--id", given, "--output", pdf]);
+        assert!(text.contains(&voucher.id), "{given}: {text}");
+    }
+
+    for command in ["pdf", "reverse"] {
+        let rest = match command {
+            "pdf" => ["--output", pdf],
+            _ => ["--date", "2027-03-01"],
+        };
+        let (ok, text) = ledger.run(
+            &["voucher", command],
+            &[&["--id", "MU-0001"], &rest[..]].concat(),
+        );
+        assert!(!ok && text.contains(&january.id), "{text}");
+        assert!(
+            text.contains("Vuosi 2026") && text.contains("Vuosi 2027"),
+            "{text}"
+        );
+        for unknown in [
+            "MU-0009",
+            "MU",
+            "v-",
+            &january.id[..9],
+            "",
+            "%",
+            "v-________",
+        ] {
+            let (ok, text) = ledger.run(
+                &["voucher", command],
+                &[&["--id", unknown], &rest[..]].concat(),
+            );
+            assert!(!ok && text.contains("not found"), "{unknown}: {text}");
+        }
+    }
+
+    let receipt = std::path::Path::new(&ledger.db).with_file_name("kuitti.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let input = ["--voucher", "MU-0002", "--input", receipt.to_str().unwrap()];
+    ledger.ok(&["receipt", "attach"], &input);
+    let text = ledger.ok(&["receipt", "list"], &["--voucher", listed[1]]);
+    assert!(text.contains("kuitti.pdf"), "{text}");
+    let text = ledger.ok(
+        &["voucher", "reverse"],
+        &["--id", "MU-0002", "--date", "2026-03-01"],
+    );
+    assert!(text.contains(&format!("reversing {}", march.id)), "{text}");
+}

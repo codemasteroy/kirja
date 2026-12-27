@@ -516,6 +516,7 @@ enum VoucherCommands {
     /// Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
     Reverse {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         id: String,
         #[arg(long)]
@@ -537,6 +538,7 @@ enum VoucherCommands {
     /// Export a single committed voucher (*tosite*) as an offline Typst PDF
     Pdf {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         id: String,
         #[arg(long, short)]
@@ -709,6 +711,7 @@ enum ReceiptCommands {
     /// Store a receipt (PDF/JPEG/PNG) in the SHA-256 vault and attach it to a voucher
     Attach {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         voucher: String,
         #[arg(long)]
@@ -717,6 +720,7 @@ enum ReceiptCommands {
     /// List receipts attached to a voucher
     List {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         voucher: String,
     },
@@ -1951,6 +1955,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                let id = store.find_voucher_id(&id)?;
                 let (rev, invoices) =
                     store.reverse_voucher_with_changes(&id, date, series.as_deref(), desc)?;
                 println!(
@@ -1987,6 +1992,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             VoucherCommands::Pdf { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
+                let id = store.find_voucher_id(&id)?;
                 let pdf = generate_voucher_pdf(&store, &id)?;
                 write_export_file(&file, &output, &pdf, false)?;
                 println!(
@@ -2140,6 +2146,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 input,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                let voucher = store.find_voucher_id(&voucher)?;
                 let meta = attach_receipt_file(&mut store, &voucher, &input)?;
                 println!(
                     "Attached receipt '{}' (id={}, sha256={}, {} bytes) to voucher {}",
@@ -2148,6 +2155,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
             ReceiptCommands::List { file, voucher } => {
                 let store = LedgerStore::open(&file)?;
+                let voucher = store.find_voucher_id(&voucher)?;
                 for r in store.list_voucher_receipts(&voucher)? {
                     println!(
                         "{} | {} ({}, {} bytes) | sha256:{}",
