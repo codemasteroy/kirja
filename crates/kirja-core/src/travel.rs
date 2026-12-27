@@ -380,11 +380,13 @@ impl TravelClaim {
 
     /// The start and end of each travel day. The last one may be shorter than 24 hours.
     pub fn days(&self) -> Vec<(NaiveDateTime, NaiveDateTime)> {
+        // Counted in UTC: Finnish time does not tell which 3.00–4.00 it is in October.
+        let (mut next, last) = (to_utc(self.start), to_utc(self.end));
         let mut days = Vec::new();
         let mut start = self.start;
-        while start < self.end && days.len() <= MAX_TRAVEL_DAYS {
-            let next = to_utc(start) + TimeDelta::days(1);
-            let end = if next < to_utc(self.end) {
+        while next < last && days.len() <= MAX_TRAVEL_DAYS {
+            next += TimeDelta::days(1);
+            let end = if next < last {
                 from_utc(next)
             } else {
                 self.end
@@ -398,6 +400,7 @@ impl TravelClaim {
     /// The highest tax-free allowances, and the total with the costs.
     pub fn calculate(&self) -> Result<TravelCalculation, DomainError> {
         self.check_numbers()?;
+        let mut left = to_utc(self.end) - to_utc(self.start);
         let mut days = Vec::new();
         for (index, ((start, end), free_meals)) in self
             .days()
@@ -405,7 +408,9 @@ impl TravelClaim {
             .zip(self.free_meals.iter().flatten().copied())
             .enumerate()
         {
-            days.push(per_diem(index, start, end, free_meals)?);
+            let length = left.min(TimeDelta::days(1));
+            left -= length;
+            days.push(per_diem(index, start, end, length, free_meals)?);
         }
 
         let mut car = None;
@@ -525,9 +530,9 @@ fn per_diem(
     index: usize,
     start: NaiveDateTime,
     end: NaiveDateTime,
+    length: TimeDelta,
     free_meals: u32,
 ) -> Result<TravelDay, DomainError> {
-    let length = to_utc(end) - to_utc(start);
     let hours = TimeDelta::hours;
     let kind = if index == 0 {
         // The whole trip, or its first 24 hours.
@@ -756,6 +761,9 @@ mod tests {
         ] {
             assert_eq!(per_diems(&claim(start, end)), [expected], "{start} – {end}");
         }
+        // The second day starts at the second 3.30 and is 5.5 hours long.
+        let repeated = claim("2026-10-24 04:30", "2026-10-25 09:00");
+        assert_eq!(per_diems(&repeated), ["54.00", "25.00"]);
         for (start, second, end) in [
             ("2026-03-28 12:00", "2026-03-29 13:00", "2026-03-30 13:00"),
             ("2026-10-24 12:00", "2026-10-25 11:00", "2026-10-26 11:00"),

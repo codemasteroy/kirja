@@ -3167,11 +3167,17 @@ function addTravelCost() {
   travelVat = suggestTravelVat();
 }
 
+// The day the claim is booked on. A trip that ends at midnight does not reach the next day.
+function travelLastDay() {
+  const date = parseFiDateToIso($("tr-end-date").value);
+  return date && /^0?0([.:]00)?$/.test($("tr-end-time").value.trim()) ? addDaysIso(date, -1) : date;
+}
+
 // The VAT code of the cost account, as on the last day of the trip, until the user chooses another.
 async function suggestTravelVat() {
   const ledgerPath = snapshot.file_path;
   const account = $("tr-acc-costs").value.trim();
-  const entryDate = parseFiDateToIso($("tr-end-date").value);
+  const entryDate = travelLastDay();
   let code;
   try {
     ({ vat_code: code } = await invoke("entry_line_vat", {
@@ -3184,7 +3190,7 @@ async function suggestTravelVat() {
     return; // The user can still choose the code.
   }
   if (snapshot.file_path !== ledgerPath) return;
-  if (account !== $("tr-acc-costs").value.trim() || entryDate !== parseFiDateToIso($("tr-end-date").value)) return;
+  if (account !== $("tr-acc-costs").value.trim() || entryDate !== travelLastDay()) return;
   for (const tr of $("tr-costs-body").children) {
     if (!tr.vatCodeChosen) tr.querySelector(".tr-cost-vat").value = code || "";
   }
@@ -3236,7 +3242,7 @@ $("travel-form").addEventListener("input", () => {
 // The date picker gives only this event.
 $("travel-form").addEventListener("change", (e) => {
   refreshTravelCalculation();
-  if (["tr-end-date", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) travelVat = suggestTravelVat();
+  if (["tr-end-date", "tr-end-time", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) travelVat = suggestTravelVat();
 });
 $("travel-form").addEventListener("submit", async (e) => {
   e.preventDefault();

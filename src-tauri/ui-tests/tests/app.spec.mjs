@@ -5045,6 +5045,13 @@ test.describe("travel claim", () => {
     await page.locator("#tr-end-date").blur();
     await expect(codes.nth(1)).toHaveValue("OSTO14");
     await expect(codes.nth(0)).toHaveValue("OSTO255");
+    // A trip that ends at midnight is booked on the day before.
+    await page.locator("#tr-end-date").fill("1.1.2026");
+    await page.locator("#tr-end-date").blur();
+    await expect(codes.nth(1)).toHaveValue("OSTO135");
+    await page.locator("#tr-end-time").fill("0.00");
+    await page.locator("#tr-end-time").blur();
+    await expect(codes.nth(1)).toHaveValue("OSTO14");
     // Only codes for purchases.
     await expect(codes.nth(0).locator("option[value=ALV255]")).toHaveCount(0);
   });
