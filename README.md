@@ -59,7 +59,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - *ALV-laskelma* (VAT summary with the amounts for the fields of the OmaVero VAT return)
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
 - **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices (exported only when the e-invoice address and operator of both parties have been saved), saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
-- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line and `Alt+B` to balance the difference.
+- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line, `Alt+B` to balance the difference and `Alt+V` to split VAT from a total.
 - **AI assistants without giving up control:** A local MCP server lets the assistant of your choice (Claude, OpenAI Codex, Gemini CLI, Cursor or a local model in LM Studio) read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
 
 ## Download and install
@@ -276,6 +276,8 @@ System, light and dark themes, matched by the native window frame:
 | `Ctrl+Enter` / `⌘Enter` | Commit voucher |
 | `Alt+N` | Add posting line |
 | `Alt+B` | Balance the remaining debit/credit difference |
+| `Alt+V` | Move the VAT included in the line's amount to its own line |
+| `Alt+Shift+V` | Add a VAT line to a net amount |
 | `Ctrl+O` / `⌘O` | Open a `.kirja` file |
 
 ## How kirja protects your books

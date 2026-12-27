@@ -10,13 +10,13 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
-    format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
-    AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+    format_reference_display, generate_invoice_reference, normalize_reference, parse_eur,
+    vat_of_line, Account, AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport,
+    Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
     PeriodStatus, PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
     ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, Voucher, VoucherDraft,
+    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, VatLine, Voucher, VoucherDraft,
     VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
@@ -1351,6 +1351,132 @@ fn check_voucher_vat(
         .vat_warnings(&draft, draft_id.as_deref())
         .map(texts)
         .map_err(|e| e.to_string())
+}
+
+/// A posting line of the voucher form, with the amounts as the user typed them.
+#[derive(Debug, Deserialize)]
+pub struct EntryLineInput {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+    pub vat_code: Option<String>,
+    pub vat_amount: Option<String>,
+}
+
+impl EntryLineInput {
+    /// The amount if it is complete. The user may still be typing it.
+    fn parsed_amount(&self) -> Option<Decimal> {
+        parse_eur(&self.amount).ok().filter(|a| *a > Decimal::ZERO)
+    }
+
+    /// `None` if the line has no usable amount.
+    fn vat_line(&self) -> Result<Option<VatLine<'_>>, String> {
+        let Some(amount) = self.parsed_amount() else {
+            return Ok(None);
+        };
+        Ok(Some(VatLine {
+            account_code: self.account_code.trim(),
+            side: self.side,
+            amount,
+            vat_code: self.vat_code.as_deref(),
+            vat_amount: self
+                .vat_amount
+                .as_deref()
+                .map(parse_eur)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+        }))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryLineVat {
+    pub vat_code: Option<String>,
+    pub vat_rate: Option<String>,
+    pub vat_amount: Option<String>,
+}
+
+/// The VAT of a line in the voucher form: its code, rate and amount. With `use_default_code` the
+/// code is the default of the account, as on `entry_date`.
+#[tauri::command]
+fn entry_line_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    line: EntryLineInput,
+    use_default_code: bool,
+    entry_date: Option<NaiveDate>,
+) -> Result<EntryLineVat, String> {
+    let store = open_confirmed(&state, &ledger_path, "ALV:a ei laskettu")?;
+    let code = if use_default_code {
+        let date = entry_date.unwrap_or_else(|| Local::now().date_naive());
+        store.suggested_vat_code(line.account_code.trim(), date)
+    } else {
+        store.list_vat_codes().map(|codes| {
+            codes
+                .into_iter()
+                .find(|v| Some(&v.code) == line.vat_code.as_ref())
+        })
+    }
+    .map_err(|e| e.to_string())?;
+    let vat_amount = code
+        .as_ref()
+        .zip(line.parsed_amount())
+        .map(|(code, amount)| format!("{:.2}", vat_of_line(code, line.side, amount)));
+    Ok(EntryLineVat {
+        vat_rate: code.as_ref().map(|v| v.rate.to_string()),
+        vat_amount,
+        vat_code: code.map(|v| v.code),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryVatLine {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryVatPosting {
+    pub amount: String,
+    pub vat_amount: String,
+    pub vat_lines: Vec<EntryVatLine>,
+}
+
+/// The VAT account lines for `line` of the voucher form. If `includes_vat`, the VAT is taken out of
+/// its amount.
+#[tauri::command]
+fn post_entry_line_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    line: EntryLineInput,
+    other_lines: Vec<EntryLineInput>,
+    includes_vat: bool,
+) -> Result<EntryVatPosting, String> {
+    let store = open_confirmed(&state, &ledger_path, "ALV-riviä ei lisätty")?;
+    let vat_line = line
+        .vat_line()?
+        .ok_or("Kirjoita ensin riville summa, esim. 125,50.")?;
+    let mut others = Vec::with_capacity(other_lines.len());
+    for other in &other_lines {
+        others.extend(other.vat_line()?);
+    }
+    let posting = store
+        .post_vat(vat_line, &others, includes_vat)
+        .map_err(|e| e.to_string())?;
+    Ok(EntryVatPosting {
+        amount: format!("{:.2}", posting.net),
+        vat_amount: format!("{:.2}", posting.vat_amount),
+        vat_lines: posting
+            .vat_lines
+            .into_iter()
+            .map(|l| EntryVatLine {
+                account_code: l.account_code,
+                side: l.side,
+                amount: format!("{:.2}", l.amount),
+            })
+            .collect(),
+    })
 }
 
 #[tauri::command]
@@ -3752,6 +3878,8 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         select_fiscal_year,
         start_new_fiscal_year,
         check_voucher_vat,
+        entry_line_vat,
+        post_entry_line_vat,
         check_csv_events_vat,
         commit_voucher,
         save_staged_voucher,

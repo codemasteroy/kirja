@@ -54,6 +54,11 @@ function installFakeTauri({ snapshot, opts }) {
       throw "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.";
     }
   };
+  const lineVat = (code, side, cents) => {
+    const normal = ["purchase", "reverse_charge"].includes(code.direction) ? "debit" : "credit";
+    const vat = Math.round((cents * Number(code.rate)) / 100) / 100;
+    return side === normal || !vat ? vat : -vat;
+  };
   const opposite = (side) => (side === "debit" ? "credit" : "debit");
   // Like the backend: a full reversal cancels the net amount of every account, however its lines
   // are split. Vouchers that change no balance are left out here.
@@ -331,6 +336,43 @@ function installFakeTauri({ snapshot, opts }) {
     check_integrity: () => ({
       ok: true, issues: [], warnings: clone(state.integrityWarnings ?? []), triggers_verified: 0,
     }),
+    // Like the backend, but simplified: the rates of the date are not checked.
+    entry_line_vat: async ({ line, useDefaultCode, entryDate }) => {
+      if (state.beforeLineVat) await state.beforeLineVat(line);
+      const { accounts, vat_codes } = state.snapshot;
+      const name = useDefaultCode
+        ? accounts.find((a) => a.code === line.account_code)?.default_vat_code
+        : line.vat_code;
+      const wanted = useDefaultCode && name === "OSTO135" && entryDate < "2026" ? "OSTO14" : name;
+      const code = vat_codes.find((v) => v.code === wanted);
+      const cents = Math.round(Number(line.amount.replace(/\s/g, "").replace(",", ".")) * 100);
+      return {
+        vat_code: code?.code ?? null,
+        vat_rate: code?.rate ?? null,
+        vat_amount: code && cents > 0 ? lineVat(code, line.side, cents).toFixed(2) : null,
+      };
+    },
+    post_entry_line_vat: ({ line, otherLines, includesVat }) => {
+      if (state.failPostVat) throw state.failPostVat;
+      const code = state.snapshot.vat_codes.find((v) => v.code === line.vat_code);
+      if (otherLines.some((l) => l.account_code === "1763")) throw "Tämä ALV on jo kirjattu ALV-tilille.";
+      const gross = Number(line.amount.replace(/\s/g, "").replace(",", "."));
+      const reverse = code.direction === "reverse_charge";
+      const split = includesVat && !reverse;
+      const vat = line.vat_amount !== null
+        ? Math.abs(Number(line.vat_amount.replace(",", ".")))
+        : split
+        ? Math.round((gross * 100 * code.rate) / (100 + Number(code.rate))) / 100
+        : Math.abs(lineVat(code, line.side, Math.round(gross * 100)));
+      const row = (account_code, side) => ({ account_code, side, amount: vat.toFixed(2) });
+      return {
+        amount: (split ? gross - vat : gross).toFixed(2),
+        vat_amount: vat.toFixed(2),
+        vat_lines: reverse
+          ? [row("1763", line.side), row(code.vat_account_code, opposite(line.side))]
+          : [row(code.vat_account_code, line.side)],
+      };
+    },
     check_voucher_vat: () => clone(state.vatWarnings ?? []),
     check_csv_events_vat: () => clone(state.vatWarnings ?? []),
     save_staged_voucher: ({ draftId, input }) => ({

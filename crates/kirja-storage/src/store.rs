@@ -11,15 +11,16 @@ use kirja_core::{
     is_eu_service_sale, is_eu_service_sales_account, is_full_reversal, lines_reverse,
     normalize_bic, normalize_business_id, normalize_eur, normalize_finnish_iban,
     normalize_reference, normalize_vat_id, parse_late_interest, round_eur, validate_account,
-    vat_code_for_rate, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
-    ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
-    Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
-    PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementRow, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatWarning,
-    Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    vat_code_for_rate, vat_code_on_date, zero_rate_without_code, Account, AccountType,
+    BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
+    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
+    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
+    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
+    VatChecker, VatCode, VatDirection, VatLine, VatPosting, VatWarning, Voucher, VoucherDraft,
+    VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1783,6 +1784,53 @@ impl LedgerStore {
                 invoice.as_ref(),
             ),
         )
+    }
+
+    /// The VAT code to suggest for a line on `account_code`: the default of the account, with the
+    /// rate that was in force on `date`. `None` if the organization is not registered for VAT.
+    pub fn suggested_vat_code(
+        &self,
+        account_code: &str,
+        date: NaiveDate,
+    ) -> Result<Option<VatCode>, StorageError> {
+        if !self.organization()?.vat_registered {
+            return Ok(None);
+        }
+        let Some(default) = self
+            .get_account(account_code)?
+            .filter(|a| a.is_active && !a.is_heading)
+            .and_then(|a| a.default_vat_code)
+        else {
+            return Ok(None);
+        };
+        Ok(vat_code_on_date(&self.list_vat_codes()?, &default, date).cloned())
+    }
+
+    /// The VAT account lines that `line` needs, see [`VatChecker::post_vat`]. Refused if they can't
+    /// be booked.
+    pub fn post_vat(
+        &self,
+        line: VatLine<'_>,
+        others: &[VatLine<'_>],
+        includes_vat: bool,
+    ) -> Result<VatPosting, StorageError> {
+        let posting = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?).post_vat(
+            line,
+            others,
+            includes_vat,
+        )?;
+        for l in &posting.vat_lines {
+            let account = self
+                .get_account(&l.account_code)?
+                .ok_or_else(|| DomainError::UnknownAccount(l.account_code.clone()))?;
+            if account.is_heading {
+                return Err(DomainError::HeadingAccountNotPostable(account.code).into());
+            }
+            if !account.is_active {
+                return Err(DomainError::InactiveAccount(account.code).into());
+            }
+        }
+        Ok(posting)
     }
 
     /// Like [`Self::vat_warnings`], for a stored draft.

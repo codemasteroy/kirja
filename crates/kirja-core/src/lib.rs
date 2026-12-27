@@ -54,8 +54,9 @@ pub use statement::{
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 pub use vat::{
     check_vat_code_rate, invoice_vat_warnings, is_eu_service_sale, reported_vat, vat_code_for_rate,
-    zero_rate_without_code, VatChecker, VatDifference, VatKind, VatLine, VatReportDifference,
-    VatReturnGroup, VatTotals, VatWarning, EU_GOODS_SALES_CODE, EU_SERVICE_SALES_CODE,
+    vat_code_on_date, vat_of_line, zero_rate_without_code, VatChecker, VatDifference, VatKind,
+    VatLine, VatPosting, VatReportDifference, VatReturnGroup, VatTotals, VatWarning,
+    EU_GOODS_SALES_CODE, EU_SERVICE_SALES_CODE,
 };
 
 #[cfg(test)]

@@ -53,6 +53,26 @@ pub enum DomainError {
     #[error("Verokannalla {} % on useita ALV-koodeja: {codes}. Valitse niistä yksi.", format_vat_rate(*.rate))]
     AmbiguousVatRate { rate: Decimal, codes: String },
 
+    #[error("Koodilla {0} ei ole arvonlisäveroa, joten ALV-riviä ei tarvita.")]
+    NoVatToPost(String),
+
+    #[error("ALV-koodilla {0} ei ole ALV-tiliä. Lisää ALV-rivi itse.")]
+    VatCodeWithoutAccount(String),
+
+    #[error(
+        "Käännetyn verovelvollisuuden vähennykselle ei löydy ALV-tiliä. Lisää ALV-rivit itse."
+    )]
+    NoDeductionAccount,
+
+    #[error("ALV {} € ei sovi rivin summaan {} €. Tarkista ALV-määrä.", format_fi_eur(*.vat_amount), format_fi_eur(*.amount))]
+    VatNotBelowAmount {
+        vat_amount: Decimal,
+        amount: Decimal,
+    },
+
+    #[error("Tämä ALV on jo kirjattu ALV-tilille.")]
+    VatAlreadyPosted,
+
     #[error("0 %:n myynnille on valittava ALV-koodi. Vaihtoehdot: {codes}.")]
     ZeroRateWithoutVatCode { codes: String },
 

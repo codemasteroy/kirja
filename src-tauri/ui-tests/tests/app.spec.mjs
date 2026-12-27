@@ -3244,3 +3244,174 @@ test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ 
   const [call] = await app.calls("save_staged_voucher");
   expect(call.args.input.corrects_voucher_id).toBe("v-opening");
 });
+
+test.describe("VAT in voucher entry", () => {
+  const rowsOf = (page) => page.locator("#v-lines-body tr");
+  const values = (page) =>
+    rowsOf(page).evaluateAll((rows) =>
+      rows.map((tr) =>
+        ["account", "debit", "credit", "vat", "vat-amount"].map((f) => tr.querySelector(`.line-${f}`).value).join("|")
+      )
+    );
+  const openEntry = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F2");
+    await page.locator("#v-date").fill("12.03.2026");
+    await page.locator("#v-desc").fill("Ostos");
+  };
+
+  test("a purchase is entered from its total with the keyboard", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    await rowsOf(page).first().locator(".line-account").focus();
+    await page.keyboard.type("7650");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("125,50");
+    await page.keyboard.press("Alt+v");
+    await expect.poll(() => values(page)).toEqual([
+      "7650|100,00||OSTO255|25,50",
+      "1763|25,50|||",
+      "||||",
+    ]);
+    // The focus stays where the user was.
+    await expect(rowsOf(page).first().locator(".line-debit")).toBeFocused();
+    await page.keyboard.press("Alt+b");
+    await page.keyboard.type("1910");
+    await expect(page.locator("#balance-pill")).toHaveClass(/ balanced/);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("commit_voucher")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_voucher");
+    expect(
+      args.draft.lines.map((l) => [l.account_code, l.side, l.amount, l.vat_code, l.vat_rate, l.vat_amount]),
+    ).toEqual([
+      ["7650", "debit", "100.00", "OSTO255", "25.5", "25.50"],
+      ["1763", "debit", "25.50", null, null, null],
+      ["1910", "credit", "125.50", null, null, null],
+    ]);
+  });
+
+  test("a sale is entered from its net amount, also with the button", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const [bank, sale] = [rowsOf(page).nth(0), rowsOf(page).nth(1)];
+    await sale.locator(".line-account").fill("3000");
+    await sale.locator(".line-credit").fill("100");
+    await bank.locator(".line-account").fill("1910");
+    // The current row has no VAT, so the only one with a code is meant.
+    await page.locator("#btn-add-vat").click();
+    await expect.poll(() => values(page)).toEqual([
+      "1910||||",
+      "3000||100,00|ALV255|25,50",
+      "2939||25,50||",
+    ]);
+    // Pressing again adds nothing, and after a change the VAT line is replaced.
+    await page.locator("#btn-add-vat").click();
+    await expect(page.locator("#toast")).toContainText("jo lisätty");
+    await expect(rowsOf(page)).toHaveCount(3);
+    await sale.locator(".line-credit").fill("200");
+    await page.keyboard.press("Alt+Shift+V");
+    await expect.poll(() => values(page)).toEqual([
+      "1910||||",
+      "3000||200,00|ALV255|51,00",
+      "2939||51,00||",
+    ]);
+  });
+
+  test("reverse charge gets the tax and the deduction", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const row = rowsOf(page).first();
+    await row.locator(".line-account").fill("4110");
+    await row.locator(".line-debit").fill("100");
+    await page.keyboard.press("Alt+v");
+    await expect.poll(() => values(page)).toEqual([
+      "4110|100,00||EU-PALV255|25,50",
+      "1763|25,50|||",
+      "2939||25,50||",
+      "||||",
+    ]);
+  });
+
+  test("the code follows the account until the user chooses one", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const row = rowsOf(page).first();
+    const code = row.locator(".line-vat");
+    const vat = row.locator(".line-vat-amount");
+    await expect(vat).toBeDisabled();
+    await row.locator(".line-account").fill("7800");
+    await expect(code).toHaveValue("OSTO135");
+    await expect(vat).toBeEnabled();
+    await page.locator("#v-date").fill("12.03.2025");
+    await page.locator("#v-date").blur();
+    await expect(code).toHaveValue("OSTO14");
+    await row.locator(".line-account").fill("1910");
+    await expect(code).toHaveValue("");
+    await expect(vat).toBeDisabled();
+    // A daily allowance has no VAT.
+    await row.locator(".line-account").fill("7800");
+    await expect(code).toHaveValue("OSTO14");
+    await code.selectOption("");
+    await row.locator(".line-debit").fill("50");
+    await row.locator(".line-account").fill("7650");
+    await expect(code).toHaveValue("");
+    await page.keyboard.press("Alt+v");
+    await expect(page.locator("#toast")).toContainText("ALV-koodi");
+    await expect(code).toBeFocused();
+    await expect(rowsOf(page)).toHaveCount(2);
+  });
+
+  test("booking waits for the code, and a refusal is shown", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeLineVat = () => new Promise((done) => setTimeout(done, 200));
+      window.__kirjaTest.failPostVat = "Tili <b>1763</b> ei ole käytössä.";
+    });
+    const rows = rowsOf(page);
+    await rows.nth(0).locator(".line-account").fill("7650");
+    await rows.nth(0).locator(".line-debit").fill("10");
+    await rows.nth(1).locator(".line-account").fill("1910");
+    await rows.nth(1).locator(".line-credit").fill("10");
+    await page.keyboard.press("Alt+v");
+    await expect(page.locator("#toast")).toHaveText("Tili <b>1763</b> ei ole käytössä.");
+    expect((await values(page))[0]).toBe("7650|10||OSTO255|2,55");
+    await rows.nth(0).locator(".line-debit").fill("20");
+    await rows.nth(1).locator(".line-credit").fill("20");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("commit_voucher")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_voucher");
+    expect(args.draft.lines[0]).toMatchObject({ amount: "20.00", vat_code: "OSTO255", vat_amount: "5.10" });
+  });
+
+  test("the VAT amount of the receipt can be typed", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const row = rowsOf(page).first();
+    await row.locator(".line-account").fill("7650");
+    await row.locator(".line-debit").fill("125,50");
+    await expect(row.locator(".line-vat-amount")).toHaveValue("32,00");
+    await row.locator(".line-vat-amount").fill("25,49");
+    await page.keyboard.press("Alt+v");
+    await expect.poll(() => values(page)).toEqual(["7650|100,01||OSTO255|25,49", "1763|25,49|||", "||||"]);
+  });
+
+  for (const width of [1024, 1280]) {
+    test(`the form fits in ${width} px`, async ({ app }) => {
+      const { page } = app;
+      await page.setViewportSize({ width, height: 800 });
+      await openEntry(app);
+      const row = rowsOf(page).first();
+      await row.locator(".line-account").fill("4110");
+      await row.locator(".line-debit").fill("1234567,89");
+      await expect(row.locator(".line-vat-amount")).toHaveValue("314814,81");
+      const cut = await page.evaluate(() =>
+        [...document.querySelectorAll("#v-lines-body input, #voucher-form")]
+          .filter((el) => !el.placeholder?.startsWith("Valinnainen") && el.scrollWidth > el.clientWidth + 1)
+          .map((el) => el.className || el.id)
+      );
+      expect(cut).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  }
+});
