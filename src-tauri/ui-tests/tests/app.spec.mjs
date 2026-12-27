@@ -1824,7 +1824,9 @@ test("invoice lines offer only VAT codes for sales and show a wrong one on a dra
     .filter((v) => v.is_active && ["sales", "exempt"].includes(v.direction))
     .map((v) => v.code);
   const offered = await codes.locator("option").evaluateAll((opts) => opts.map((o) => o.value));
-  expect(offered).toEqual(["", ...allowed]);
+  // A seller registered for VAT has to choose what kind of 0 % sale it is.
+  expect(offered).toEqual(allowed);
+  await expect(codes.locator('option[value="EU-TAV0"]')).toHaveText("EU-TAV0: EU-tavaramyynti 0 % (yhteisömyynti)");
   await expect(error).toBeHidden();
 
   // The codes stay as they are until the user changes them.
@@ -1851,17 +1853,43 @@ test("invoice lines offer only VAT codes for sales and show a wrong one on a dra
   await rows.nth(1).locator(".inv-act-edit").click();
   await expect(codes.nth(0).locator("option:checked")).toHaveText("25,5 %, ei koodia");
   await expect(codes.nth(1).locator("option:checked")).toHaveText("ALV255, rivillä 10 %");
-  await expect(codes.nth(2).locator("option:checked")).toHaveText("ALV 0 %");
+  await expect(codes.nth(2).locator("option:checked")).toHaveText("0 %, valitse koodi");
+  await expect(error).toHaveText("Riviltä 3 puuttuu ALV-koodi. Valitse, mitä 0 %:n myyntiä se on.");
   await expect(page.locator(".inv-l-gross").nth(1)).toHaveText("11,00 €");
   expect(await savedVat(3)).toEqual([[null, "25.5"], ["ALV255", "10"], [null, "0"]]);
   await rows.nth(1).locator(".inv-act-edit").click();
   await codes.nth(1).selectOption({ label: "ALV255 (25,5 %)" });
-  expect(await savedVat(4)).toEqual([[null, "25.5"], ["ALV255", "25.5"], [null, "0"]]);
+  await codes.nth(2).selectOption("ALV0");
+  await expect(error).toBeHidden();
+  expect(await savedVat(4)).toEqual([[null, "25.5"], ["ALV255", "25.5"], ["ALV0", "0.0"]]);
 
   // A credit note has the code of its invoice.
   await rows.nth(0).locator(".inv-act-edit").click();
   await expect(error).toBeHidden();
   expect(await saved(5)).toEqual(["OSTO255"]);
+  await page.evaluate(async () => {
+    const s = window.__kirjaTest.snapshot;
+    Object.assign(s.invoices[0].lines[0], { vat_code: null, vat_rate: "0" });
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await rows.nth(0).locator(".inv-act-edit").click();
+  await expect(codes.locator("option:checked")).toHaveText("ALV 0 %");
+  await expect(error).toBeHidden();
+  expect(await saved(6)).toEqual([null]);
+
+  // A seller outside VAT gets no extra step.
+  await page.evaluate(async () => {
+    const s = window.__kirjaTest.snapshot;
+    s.organization.vat_registered = false;
+    s.invoices[1].lines = [{ ...s.invoices[1].lines[0], vat_code: null, vat_rate: "0" }];
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.locator("#btn-new-invoice").click();
+  await expect(codes).toHaveValue("VEROTON");
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(codes.locator("option:checked")).toHaveText("ALV 0 %");
+  await expect(error).toBeHidden();
+  expect(await saved(7)).toEqual([null]);
 });
 
 test("late interest is set per invoice and may be empty", async ({ app }) => {

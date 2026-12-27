@@ -5698,7 +5698,7 @@ function parseLocaleNumberJs(raw) {
 function defaultInvoiceVatCode() {
   if (!snapshot) return "";
   if (snapshot.organization && snapshot.organization.vat_registered) {
-    if (snapshot.vat_codes.some((v) => v.code === "ALV255")) return "ALV255";
+    return snapshot.vat_codes.some((v) => v.code === "ALV255") ? "ALV255" : "";
   }
   if (snapshot.vat_codes.some((v) => v.code === "VEROTON")) return "VEROTON";
   if (snapshot.vat_codes.some((v) => v.code === "ALV0")) return "ALV0";
@@ -5711,21 +5711,39 @@ function isSalesVatCode(vc) {
 }
 
 /// A draft from an earlier version can have a VAT code for purchases. A credit note keeps the
-/// codes of its invoice, so there the backend tells if one is wrong.
+/// codes of its invoice, so there the backend tells if one is wrong. The same goes for a line with 0 %
+/// and no code.
 function showInvoiceVatCodeError() {
   const wrong = editingInvoiceKind === "credit_note" ? [] : [...document.querySelectorAll("#inv-lines-body tr")]
     .map((tr, i) => ({ line: i + 1, opt: tr.querySelector(".inv-l-vat").selectedOptions[0] }))
-    .filter(({ opt }) => opt && "purchase" in opt.dataset)
-    .map(({ line, opt }) => `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`);
+    .filter(({ opt }) => opt)
+    .flatMap(({ line, opt }) => {
+      if ("purchase" in opt.dataset) return `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`;
+      if ("missing" in opt.dataset) return `Riviltä ${line} puuttuu ALV-koodi. Valitse, mitä 0 %:n myyntiä se on.`;
+      return [];
+    });
   $("inv-vat-code-error").textContent = wrong.join(" ");
   $("inv-vat-code-error").classList.toggle("hidden", !wrong.length);
+}
+
+/// The rate doesn't tell the 0 % codes apart, so they are shown with their description.
+function salesCodeText(vc) {
+  if (Number(vc.rate) === 0 && vc.description) return `${vc.code}: ${vc.description}`;
+  return `${vc.code} (${String(vc.rate).replace(".", ",")} %)`;
 }
 
 /// `rate` is the one saved on the line. If it is not the rate of the code, the line keeps both until
 /// the user chooses another code, so that opening a draft does not change its VAT.
 function buildInvoiceVatOptions(selectedCode = "", rate = null) {
   const percent = (r) => `${escapeHtml(String(r).replace(".", ","))} %`;
-  const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
+  // A seller registered for VAT has to choose what kind of 0 % sale the line is.
+  const needsCode = Boolean(snapshot && snapshot.organization && snapshot.organization.vat_registered) &&
+    editingInvoiceKind !== "credit_note";
+  const opts = [];
+  if (!needsCode) opts.push('<option value="" data-rate="0">ALV 0 %</option>');
+  else if (!selectedCode && !Number(rate)) {
+    opts.push('<option value="" data-rate="0" data-missing>0 %, valitse koodi</option>');
+  }
   const savedCode = snapshot && snapshot.vat_codes.find((vc) => vc.code === selectedCode);
   if (rate !== null && Number(rate) !== Number(savedCode ? savedCode.rate : 0)) {
     const label = selectedCode ? `${escapeHtml(selectedCode)}, rivillä ${percent(rate)}` : `${percent(rate)}, ei koodia`;
@@ -5740,7 +5758,7 @@ function buildInvoiceVatOptions(selectedCode = "", rate = null) {
       // A code already on the line is shown even if it can't be chosen, or saving would change it.
       if (!selected && !(vc.is_active && forSales)) continue;
       opts.push(
-        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${percent(vc.rate)})</option>`
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(salesCodeText(vc))}</option>`
       );
     }
   }

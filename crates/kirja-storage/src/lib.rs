@@ -4693,7 +4693,7 @@ mod tests {
             quantity: dec("1"),
             unit: "kpl".into(),
             unit_price_net: dec(net),
-            vat_code: None,
+            vat_code: (vat_rate == "0").then(|| "ALV0".into()),
             vat_rate: dec(vat_rate),
             account_code: "3000".into(),
         }
@@ -6419,6 +6419,83 @@ mod tests {
     }
 
     #[test]
+    fn a_0_percent_line_needs_a_vat_code_from_a_vat_registered_seller() {
+        let (mut store, fy) = test_ledger();
+        let no_code = || kirja_core::InvoiceLineInput {
+            vat_code: None,
+            ..line("100.00", "0")
+        };
+        let set_registered = |store: &mut LedgerStore, registered| {
+            store
+                .update_organization(&kirja_core::OrganizationBillingUpdate {
+                    vat_registered: Some(registered),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        let expected = "Rivi 2: 0 %:n myynnille on valittava ALV-koodi. Vaihtoehdot: \
+            ALV0 (Nollaverokannan alainen myynti 0 %), \
+            EU-PALV0 (EU-palvelumyynti 0 % (käännetty verovelvollisuus)), \
+            EU-TAV0 (EU-tavaramyynti 0 % (yhteisömyynti)), VEROTON (Arvonlisäveroton tapahtuma).";
+        let mut input = sales_input(&fy, vec![line("10.00", "25.5"), no_code()]);
+        assert_eq!(
+            store.create_invoice(&input).unwrap_err().to_string(),
+            expected
+        );
+
+        // A seller outside VAT needs none. The draft and the finalized invoice are like those that an
+        // earlier version saved, when the seller registers afterwards.
+        set_registered(&mut store, false);
+        let finalized = issue(&mut store, &input);
+        assert_eq!(finalized.lines[1].vat_code, None);
+        let draft = store.create_invoice(&input).unwrap();
+        set_registered(&mut store, true);
+
+        // The old draft opens, but has to get a code before it is saved or finalized.
+        assert_eq!(store.get_invoice(&draft.id).unwrap(), draft);
+        for result in [
+            book(&mut store, &draft.id).map(|_| ()),
+            store.update_invoice(&draft.id, &input).map(|_| ()),
+        ] {
+            assert_eq!(result.unwrap_err().to_string(), expected);
+        }
+        assert_eq!(
+            store.get_invoice(&draft.id).unwrap().status,
+            InvoiceStatus::Draft
+        );
+        input.lines[1].vat_code = Some("VEROTON".into());
+        store.update_invoice(&draft.id, &input).unwrap();
+        book(&mut store, &draft.id).unwrap();
+
+        // The finalized invoice is as it was, and can be credited and paid.
+        assert_eq!(store.get_invoice(&finalized.id).unwrap(), finalized);
+        let note = store
+            .create_credit_note_draft(&finalized.id, finalized.issue_date, None)
+            .unwrap();
+        input.lines = vec![no_code()];
+        input.kind = InvoiceKind::CreditNote;
+        input.credits_invoice_id = Some(finalized.id.clone());
+        store.update_invoice(&note.id, &input).unwrap();
+        let note = book(&mut store, &note.id).unwrap().invoice;
+        assert_eq!(note.lines[0].vat_code, None);
+        let paid = store
+            .record_invoice_payment(
+                &finalized.id,
+                finalized.issue_date,
+                Some("1910"),
+                true,
+                None,
+            )
+            .unwrap();
+        assert_eq!(paid.invoice.status, InvoiceStatus::Paid);
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // An invoice without a VAT code has none to copy.
+        input.credits_invoice_id = None;
+        assert!(store.create_invoice(&input).is_err());
+    }
+
+    #[test]
     fn countries_and_vat_ids_are_normalized_when_saved() {
         let (mut store, fy) = test_ledger();
         let mut contact = kirja_core::ContactInput {
@@ -6744,15 +6821,10 @@ mod tests {
     #[test]
     fn an_invoice_line_with_only_a_rate_gets_its_sales_code_or_is_refused() {
         let (mut store, fy) = test_ledger();
-        let lines = vec![
-            line("100", "25.5"),
-            line("100", "13.50"),
-            line("100", "14"),
-            line("100", "0"),
-        ];
+        let lines = vec![line("100", "25.5"), line("100", "13.50"), line("100", "14")];
         let inv = store.create_invoice(&sales_input(&fy, lines)).unwrap();
         let codes: Vec<_> = inv.lines.iter().map(|l| l.vat_code.as_deref()).collect();
-        assert_eq!(codes, [Some("ALV255"), Some("ALV135"), Some("ALV14"), None]);
+        assert_eq!(codes, [Some("ALV255"), Some("ALV135"), Some("ALV14")]);
 
         let bad = [
             (

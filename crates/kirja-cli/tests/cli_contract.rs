@@ -417,7 +417,7 @@ fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
         quantity: "1".parse().unwrap(),
         unit: "kpl".into(),
         unit_price_net: "100".parse().unwrap(),
-        vat_code: None,
+        vat_code: (rate == "0").then(|| "ALV0".into()),
         vat_rate: rate.parse().unwrap(),
         account_code: "3000".into(),
     };

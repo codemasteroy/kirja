@@ -458,7 +458,7 @@ fn invoice_terms_and_mixed_receipt_limits_leave_ledger_unchanged() {
                 "buyer_name": "Asiakas Oy",
                 "buyer_vat_id": bad_vat_id,
                 "issue_date": "2026-04-01",
-                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00" }]
+                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00", "vat_code": "ALV255" }]
             }),
         );
         assert_eq!(r["isError"], true, "{}", text(&r));
@@ -705,7 +705,7 @@ fn numbers_and_booleans_sent_as_text_are_used() {
                 "contact_id": contact["id"],
                 "issue_date": "2026-04-01",
                 "payment_terms_days": terms,
-                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00" }]
+                "lines": [{ "description": "Palvelu", "unit_price_net": "100.00", "vat_code": "ALV255" }]
             }),
         );
         let invoice = &r["structuredContent"]["invoice"];

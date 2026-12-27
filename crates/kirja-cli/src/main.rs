@@ -946,7 +946,8 @@ struct InvoiceCreateArgs {
     your_ref: Option<String>,
     #[arg(long)]
     notes: Option<String>,
-    /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+    /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable).
+    /// At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0 or VEROTON
     #[arg(long = "line", required = true)]
     lines: Vec<String>,
 }
@@ -3775,7 +3776,7 @@ fn parse_invoice_line_arg(
         None => {
             if vat_registered && vat_codes.contains_key("ALV255") {
                 (Some("ALV255".to_string()), vat_codes["ALV255"].rate)
-            } else if vat_codes.contains_key("VEROTON") {
+            } else if !vat_registered && vat_codes.contains_key("VEROTON") {
                 (Some("VEROTON".to_string()), Decimal::ZERO)
             } else {
                 (None, Decimal::ZERO)

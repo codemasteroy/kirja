@@ -807,7 +807,7 @@ Options:
       --notes <NOTES>
           
       --line <LINES>
-          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable). At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0 or VEROTON
   -h, --help
           Print help
 

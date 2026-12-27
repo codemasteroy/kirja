@@ -11,15 +11,15 @@ use kirja_core::{
     is_eu_service_sale, is_eu_service_sales_account, is_full_reversal, lines_reverse,
     normalize_bic, normalize_business_id, normalize_eur, normalize_finnish_iban,
     normalize_reference, normalize_vat_id, parse_late_interest, round_eur, validate_account,
-    vat_code_for_rate, Account, AccountType, BookedTransaction, Contact, ContactInput,
-    CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice,
-    InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
-    InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables,
-    PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
-    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
-    TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatWarning, Voucher,
-    VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    vat_code_for_rate, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
+    ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
+    Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
+    InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
+    PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt,
+    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    StatementRow, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatWarning,
+    Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -4400,8 +4400,15 @@ impl LedgerStore {
             Some(_) => {}
         }
 
+        let org = self.organization()?;
         let credited_id = clean_opt(input.credits_invoice_id.as_deref())
             .filter(|_| input.kind == InvoiceKind::CreditNote);
+        let vat_context = InvoiceVatContext {
+            vat_codes: &vat_codes,
+            credited_invoice_id: credited_id.as_deref(),
+            supply_date: input.delivery_date.unwrap_or(input.issue_date),
+            vat_registered: org.vat_registered,
+        };
         let mut prepared_lines = Vec::with_capacity(input.lines.len());
         let mut subtotal_net = Decimal::ZERO;
         let mut total_vat = Decimal::ZERO;
@@ -4431,12 +4438,10 @@ impl LedgerStore {
             }
             let norm_vat_code = fit_sales_vat_code(
                 &self.conn,
-                &vat_codes,
-                credited_id.as_deref(),
+                &vat_context,
                 (idx + 1) as i64,
                 norm_vat_code.as_deref(),
                 line.vat_rate,
-                input.delivery_date.unwrap_or(input.issue_date),
             )?;
 
             let (line_net, line_vat, line_gross) = line.compute_amounts()?;
@@ -4486,7 +4491,6 @@ impl LedgerStore {
 
         // Compute 54-digit Finnish virtual barcode automatically when seller IBAN is configured
         // and this is a positive-amount payable invoice (credit notes have no payment barcode).
-        let org = self.organization()?;
         let virtual_barcode = if input.kind == InvoiceKind::Invoice && total_gross > Decimal::ZERO {
             if let Some(ref iban) = org.iban {
                 build_virtual_barcode(iban, total_gross, &reference_number, Some(input.due_date))
@@ -4864,27 +4868,30 @@ impl LedgerStore {
             return Err(StorageError::ReverseCharge(issue));
         }
         settle_late_interest(&mut inv)?;
-        check_printed_details(&self.conn, &self.organization()?, &inv)?;
+        let org = self.organization()?;
+        check_printed_details(&self.conn, &org, &inv)?;
         let vat_codes: HashMap<String, VatCode> = self
             .list_vat_codes()?
             .into_iter()
             .map(|v| (v.code.clone(), v))
             .collect();
         // Again here, because an earlier version may have saved the draft.
-        let credited_id = inv
-            .credits_invoice_id
-            .as_deref()
-            .filter(|_| inv.kind == InvoiceKind::CreditNote);
-        let supply_date = inv.delivery_date.unwrap_or(inv.issue_date);
+        let vat_context = InvoiceVatContext {
+            vat_codes: &vat_codes,
+            credited_invoice_id: inv
+                .credits_invoice_id
+                .as_deref()
+                .filter(|_| inv.kind == InvoiceKind::CreditNote),
+            supply_date: inv.delivery_date.unwrap_or(inv.issue_date),
+            vat_registered: org.vat_registered,
+        };
         for line in &mut inv.lines {
             line.vat_code = fit_sales_vat_code(
                 &self.conn,
-                &vat_codes,
-                credited_id,
+                &vat_context,
                 line.line_no,
                 line.vat_code.as_deref(),
                 line.vat_rate,
-                supply_date,
             )?;
         }
 
@@ -4894,7 +4901,6 @@ impl LedgerStore {
         }
 
         // Refresh virtual barcode from current seller IBAN
-        let org = self.organization()?;
         if inv.kind == InvoiceKind::Invoice && inv.total_gross > Decimal::ZERO {
             if let Some(ref iban) = org.iban {
                 inv.virtual_barcode = build_virtual_barcode(
@@ -5941,21 +5947,34 @@ fn load_invoice_lines(
     Ok(lines)
 }
 
-/// The VAT code for a line of a sales invoice. A line with only a rate gets the code of that rate, or
-/// stays without one at 0 %. Refused are codes for purchases, a rate that is not the code's, and a
+/// What decides the VAT codes of the lines of one invoice.
+struct InvoiceVatContext<'a> {
+    vat_codes: &'a HashMap<String, VatCode>,
+    credited_invoice_id: Option<&'a str>,
+    supply_date: NaiveDate,
+    vat_registered: bool,
+}
+
+/// The VAT code for a line of a sales invoice. A line with only a rate gets the code of that rate. At
+/// 0 % the rate can't tell which code is right, so a seller registered for VAT has to choose one, and
+/// for others the line stays without. Refused are codes for purchases, a rate that is not the code's, and a
 /// rate without exactly one code: the VAT report would show the sale wrong or not at all.
 ///
 /// A credit note may use any code and rate that are together on the invoice it credits, because
 /// that is how an invoice finalized with wrong ones is corrected.
 fn fit_sales_vat_code(
     conn: &Connection,
-    vat_codes: &HashMap<String, VatCode>,
-    credited_invoice_id: Option<&str>,
+    invoice: &InvoiceVatContext<'_>,
     line_no: i64,
     code: Option<&str>,
     rate: Decimal,
-    supply_date: NaiveDate,
 ) -> Result<Option<String>, StorageError> {
+    let InvoiceVatContext {
+        vat_codes,
+        credited_invoice_id,
+        supply_date,
+        vat_registered,
+    } = *invoice;
     let in_line = |source| StorageError::InvoiceLineVat { line_no, source };
     let vat_code = match code {
         Some(c) => Some(
@@ -5973,6 +5992,9 @@ fn fit_sales_vat_code(
         Some(v) => check_vat_code_rate(v, rate)
             .map(|()| Some(v.code.clone()))
             .map_err(in_line),
+        None if rate.is_zero() && vat_registered => {
+            Err(in_line(zero_rate_without_code(vat_codes.values())))
+        }
         None => vat_code_for_rate(vat_codes.values(), VatDirection::Sales, rate, supply_date)
             .map(|v| v.map(|v| v.code.clone()))
             .map_err(in_line),

@@ -108,6 +108,19 @@ pub fn vat_code_for_rate<'a>(
     }
 }
 
+/// The error for a 0 % sale without a VAT code. It lists the codes that the user can choose from.
+pub fn zero_rate_without_code<'a>(vat_codes: impl IntoIterator<Item = &'a VatCode>) -> DomainError {
+    let mut codes: Vec<String> = vat_codes
+        .into_iter()
+        .filter(|v| v.is_active && v.direction.is_for_sales() && v.rate.is_zero())
+        .map(|v| format!("{} ({})", v.code, v.description))
+        .collect();
+    codes.sort();
+    DomainError::ZeroRateWithoutVatCode {
+        codes: codes.join(", "),
+    }
+}
+
 /// Refuse a rate that is not the rate of its code.
 pub fn check_vat_code_rate(vat_code: &VatCode, rate: Decimal) -> Result<(), DomainError> {
     if vat_code.rate == rate {

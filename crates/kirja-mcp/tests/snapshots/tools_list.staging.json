@@ -925,11 +925,11 @@
                   "type": "string"
                 },
                 "vat_code": {
-                  "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Codes with direction purchase or reverse_charge are refused.",
+                  "description": "Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Required at 0 % if the seller is VAT registered: ask the user which one is right. Codes with direction purchase or reverse_charge are refused.",
                   "type": "string"
                 },
                 "vat_rate": {
-                  "description": "Optional VAT percentage. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused.",
+                  "description": "Optional VAT percentage, 0 if neither is given. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused.",
                   "type": "string"
                 }
               },

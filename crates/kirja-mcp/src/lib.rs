@@ -2849,8 +2849,8 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Codes with direction purchase or reverse_charge are refused." },
-                        "vat_rate": { "type": "string", "description": "Optional VAT percentage. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused." },
+                        "vat_code": { "type": "string", "description": "Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Required at 0 % if the seller is VAT registered: ask the user which one is right. Codes with direction purchase or reverse_charge are refused." },
+                        "vat_rate": { "type": "string", "description": "Optional VAT percentage, 0 if neither is given. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
                     "required": ["description", "unit_price_net"],
@@ -3975,6 +3975,23 @@ mod tests {
                 .contains("ALV-koodi EU-OSTO255 on ostoille"),
             "{refused}"
         );
+        // Without a code or rate the line has 0 %, and the seller has to say why.
+        let refused = call_tool(
+            &mut server,
+            22,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused
+                .to_string()
+                .contains("on valittava ALV-koodi. Vaihtoehdot: ALV0"),
+            "{refused}"
+        );
         // The invoice date, unless another one is given.
         assert_eq!(
             created["structuredContent"]["invoice"]["delivery_date"],
@@ -3990,7 +4007,7 @@ mod tests {
                 "issue_date": "2026-01-05",
                 "delivery_date": "2025-12-15",
                 "late_interest_pct": "10,5",
-                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "ALV0" }]
             }),
         );
         let earlier = &earlier["structuredContent"];

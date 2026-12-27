@@ -629,7 +629,7 @@ fn late_interest_is_set_per_invoice_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } })
     };
@@ -667,7 +667,7 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );
@@ -715,7 +715,7 @@ fn nothing_is_changed_in_a_ledger_that_is_not_on_screen_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         })
     };
@@ -790,7 +790,7 @@ fn an_invoice_draft_changed_elsewhere_is_not_finalized_saved_or_deleted_over_ipc
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } })
     };
@@ -844,7 +844,7 @@ fn finvoice_export_says_what_is_missing_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );
@@ -999,9 +999,10 @@ fn a_csv_payment_that_needs_several_lines_is_left_to_invoicing_over_ipc() {
     let path = dir.path().join("ipc.kirja");
     let fy = h.create_ledger(&path);
     let line = |rate: &str| {
+        let code = (rate == "0").then_some("ALV0");
         json!({
             "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
-            "vat_code": null, "vat_rate": rate, "account_code": "3000"
+            "vat_code": code, "vat_rate": rate, "account_code": "3000"
         })
     };
     let issue = |lines: Value| {
@@ -1080,7 +1081,7 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
                 "reference_format": "fi", "receivable_account_code": "1701",
                 "lines": [{
                     "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                    "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                    "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
                 }]
             } }),
         )["invoice"]
@@ -1179,7 +1180,7 @@ fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );

@@ -2676,3 +2676,42 @@ fn cli_warns_about_vat_before_booking_but_never_asks_a_script() {
     assert!(!invoice("2025-12-20"));
     assert!(invoice("2026-02-01"));
 }
+
+#[test]
+fn invoice_create_asks_for_the_vat_code_of_a_0_percent_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("zero.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| kirja_bin().args(args).output().unwrap();
+    #[rustfmt::skip]
+    let out = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(out.status.success());
+    let create = |line: &str| {
+        #[rustfmt::skip]
+        let out = run(&[
+            "invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01", "--line", line,
+        ]);
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = create("x|1|h|100|0");
+    assert!(
+        !ok && err.contains("Rivi 1: 0 %:n myynnille on valittava ALV-koodi")
+            && err.contains("EU-TAV0"),
+        "{err}"
+    );
+    assert!(create("x|1|h|100|EU-TAV0").0);
+
+    let out = run(&["org", "update", db, "--vat-registered", "false"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (ok, err) = create("x|1|h|100|0");
+    assert!(ok, "{err}");
+}
