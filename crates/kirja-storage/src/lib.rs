@@ -5689,6 +5689,89 @@ mod tests {
     }
 
     #[test]
+    fn a_payment_is_not_restored_when_the_sale_has_been_reversed() {
+        let day = "2026-04-01";
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+        ] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, mode, None).unwrap();
+            let sale = match done.staged_voucher {
+                Some(draft) => store.commit_staged_voucher(&draft.id).unwrap(),
+                None => done.voucher.unwrap(),
+            };
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let paid = posted(&store);
+            let undo_payment = reverse(&mut store, &payment.id, day);
+            let undo_sale = reverse(&mut store, &sale.id, day);
+            let err = store
+                .reverse_voucher(&undo_payment.id, date(day), None, None)
+                .unwrap_err();
+            assert!(matches!(err, StorageError::RestoredPaymentLacksSale { .. }));
+            let text = err.to_string();
+            assert!(text.contains("#1001"), "{text}");
+            assert!(text.contains("MY-0001 (1.4.2026)"), "{text}");
+            assert_eq!(posted(&store), expect(&[]));
+            assert_eq!(
+                store.get_invoice(&id).unwrap().status,
+                InvoiceStatus::Issued
+            );
+
+            // Both ways out that the message names work.
+            if mode == InvoiceBookingMode::CommitVoucher {
+                reverse(&mut store, &undo_sale.id, day);
+                reverse(&mut store, &undo_payment.id, day);
+                assert_eq!(posted(&store), paid);
+            } else {
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+            }
+            assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Paid);
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn a_payment_that_booked_the_sale_itself_is_restored_without_the_sales_voucher() {
+        // Payments of earlier versions could book the sale again. Then the sales voucher is the one
+        // to reverse.
+        let day = "2026-04-01";
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("100.00", "0")]);
+        input.receivable_account_code = "1920".into();
+        let id = store.create_invoice(&input).unwrap().id;
+        let sale = store
+            .finalize_invoice(&id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap()
+            .voucher
+            .unwrap();
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.clone(),
+            series_code: "PA".into(),
+            entry_date: date(day),
+            description: "Maksu".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("100.00")),
+                VoucherLineDraft::credit("3000", dec("100.00")),
+            ],
+        };
+        let (payment, _) = store
+            .commit_voucher_and_reconcile_invoice(draft, &id)
+            .unwrap();
+        reverse(&mut store, &sale.id, day);
+        let undo = reverse(&mut store, &payment.id, day);
+        reverse(&mut store, &undo.id, day);
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "100.00"), ("3000", "-100.00")])
+        );
+    }
+
+    #[test]
     fn a_payment_to_the_receivable_account_does_not_book_the_sale_again() {
         let (mut store, fy) = test_ledger();
         let mut input = sales_input(&fy, vec![line("100.00", "25.5")]);

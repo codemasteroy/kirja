@@ -5832,8 +5832,8 @@ fn invoices_after_reversal(
 }
 
 /// Refuse a full reversal of `voucher_id` that would bring back an earlier payment of an invoice
-/// that has been paid again: the invoice would look paid once, but the ledger would have two
-/// payments.
+/// that has been paid again, or whose sale has been reversed since: the ledger would have two
+/// payments, or a payment without the sale.
 fn check_restored_payments(
     conn: &Connection,
     voucher_id: &str,
@@ -5841,7 +5841,11 @@ fn check_restored_payments(
 ) -> Result<(), StorageError> {
     for (before, after) in invoices_after_reversal(conn, voucher_id)? {
         let booked = after.booked_payment_count();
-        if booked < 2 || booked <= before.booked_payment_count() {
+        if booked <= before.booked_payment_count() {
+            continue;
+        }
+        if booked < 2 {
+            check_sale_of_restored_payment(conn, voucher_id, &before, &after, &label)?;
             continue;
         }
         let payment = before.payments.iter().rev().find(|p| p.is_booked());
@@ -5851,6 +5855,44 @@ fn check_restored_payments(
             invoice_number: after.invoice_number,
             payment: stored_voucher_label(conn, payment.unwrap_or_default())?,
         });
+    }
+    Ok(())
+}
+
+/// Refuse to bring back a payment of a booked invoice whose sales voucher is reversed, like
+/// [`check_payment_of_booked_sale`]. A payment that booked the sale itself doesn't need the voucher.
+fn check_sale_of_restored_payment(
+    conn: &Connection,
+    voucher_id: &str,
+    before: &Invoice,
+    after: &Invoice,
+    label: &str,
+) -> Result<(), StorageError> {
+    let Some(sale) = committed_voucher_id(conn, after)? else {
+        return Ok(());
+    };
+    if !cancelled_vouchers_after(conn, Some(voucher_id))?.contains(&sale) {
+        return Ok(());
+    }
+    for (then, now) in after.payments.iter().zip(&before.payments) {
+        let Some(payment) = then.voucher_id.as_deref() else {
+            continue;
+        };
+        if !then.is_booked() || now.is_booked() {
+            continue;
+        }
+        let books_sale = posting_lines(conn, payment)?
+            .iter()
+            .any(|(account, side, _)| {
+                *side == Side::Credit && after.lines.iter().any(|l| l.account_code == *account)
+            });
+        if !books_sale {
+            return Err(StorageError::RestoredPaymentLacksSale {
+                voucher: label.to_string(),
+                invoice_number: after.invoice_number,
+                sale: stored_voucher_label(conn, &sale)?,
+            });
+        }
     }
     Ok(())
 }
