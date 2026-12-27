@@ -15,7 +15,8 @@ use std::fmt::{self, Write as _};
 
 use kirja_core::{
     derive_fi_vat_id, find_country, normalize_finnish_iban, Contact, Invoice, InvoiceKind,
-    InvoiceLine, LateInterest, Organization, ReferenceFormat, VatReason,
+    InvoiceLine, LateInterest, Organization, ReferenceFormat, VatReason, EU_GOODS_SALES_CODE,
+    EU_SERVICE_SALES_CODE,
 };
 use rust_decimal::Decimal;
 
@@ -365,29 +366,26 @@ fn buyer_missing(invoice: &Invoice, buyer: &FinvoiceBuyer) -> Option<String> {
 
 /// Map an invoice line to the EN 16931 / Finvoice 3.0 UNCL5305 VAT category code.
 fn finvoice_vat_category(line: &InvoiceLine) -> &'static str {
-    if line.reverse_charge {
-        return "AE";
-    }
     if line.vat_rate > Decimal::ZERO {
         // The invoice has VAT, so the buyer isn't liable for it, whatever the code is called.
         return "S"; // Standard rate
     }
-    if let Some(code) = line.vat_code.as_deref() {
-        let up = code.trim().to_ascii_uppercase();
-        if up == kirja_core::EU_GOODS_SALES_CODE {
-            return "K"; // Goods sold to another EU country
-        }
-        if up.contains("EU") || up.contains("RC") || up.contains("KAANNETTY") {
-            return "AE"; // Reverse charge
-        }
-        if up == "VEROTON" {
-            return "E"; // Exempt from tax
-        }
-        if up == "ALV0" {
-            return "Z"; // Zero-rated goods/services
-        }
+    if let Some(reason) = line.vat_reason {
+        return if reason.is_reverse_charge() {
+            "AE" // Reverse charge
+        } else {
+            "K" // Goods sold to another EU country
+        };
     }
-    "Z"
+    // Lines of earlier versions can lack the reason. Only whole codes count: a code of the user's
+    // own, such as `NEUVONTA0`, can have any letters in it.
+    match line.vat_code.as_deref().map(str::trim) {
+        // Before 0.18, a 0 % line could have the reverse charge code of purchases.
+        Some(EU_SERVICE_SALES_CODE | "EU-OSTO255") => "AE",
+        Some(EU_GOODS_SALES_CODE) => "K",
+        Some("VEROTON") => "E", // Exempt from tax
+        _ => "Z",               // Zero-rated goods/services
+    }
 }
 
 /// Map a common Finnish invoice unit label to a UN/ECE Recommendation 20 unit code.
@@ -1070,8 +1068,8 @@ mod tests {
 
     #[test]
     fn vat_category_follows_the_rate_and_not_the_name_of_the_code() {
-        let category = |code: &str, rate: i64, reverse_charge| {
-            finvoice_vat_category(&InvoiceLine {
+        let category = |code: &str, rate: i64, vat_reason: Option<VatReason>| {
+            let mut line = InvoiceLine {
                 id: "il-1".into(),
                 line_no: 1,
                 description: "Työ".into(),
@@ -1084,18 +1082,31 @@ mod tests {
                 line_net: Decimal::ONE,
                 line_vat: Decimal::ZERO,
                 line_gross: Decimal::ONE,
-                reverse_charge,
+                reverse_charge: false,
                 vat_reason: None,
-            })
+            };
+            line.set_vat_reason(vat_reason);
+            finvoice_vat_category(&line)
         };
         // An invoice from an earlier version, or its credit note: the buyer was charged VAT.
-        assert_eq!(category("EU-OSTO255", 255, false), "S");
-        assert_eq!(category("ALV255", 255, false), "S");
-        assert_eq!(category("ALV0", 0, true), "AE");
-        assert_eq!(category("EU-MYYNTI", 0, false), "AE");
-        assert_eq!(category("EU-PALV0", 0, true), "AE");
-        assert_eq!(category("EU-TAV0", 0, false), "K");
-        assert_eq!(category("ALV0", 0, false), "Z");
-        assert_eq!(category("VEROTON", 0, false), "E");
+        assert_eq!(category("EU-OSTO255", 255, None), "S");
+        assert_eq!(category("ALV255", 255, None), "S");
+        // The stored reason decides, whatever the code is.
+        for code in ["ALV0", "EU-PALV0", "OMA0"] {
+            assert_eq!(category(code, 0, Some(VatReason::EuService)), "AE");
+        }
+        assert_eq!(category("RAK0", 0, Some(VatReason::Construction)), "AE");
+        assert_eq!(category("ROMU0", 0, Some(VatReason::ScrapMetal)), "AE");
+        assert_eq!(category("EU-TAV0", 0, Some(VatReason::EuGoods)), "K");
+        // Invoices of earlier versions without a stored reason.
+        assert_eq!(category("EU-PALV0", 0, None), "AE");
+        assert_eq!(category("EU-OSTO255", 0, None), "AE");
+        assert_eq!(category("EU-TAV0", 0, None), "K");
+        assert_eq!(category("ALV0", 0, None), "Z");
+        assert_eq!(category("VEROTON", 0, None), "E");
+        // Codes of the user's own (#196).
+        for code in ["NEUVONTA0", "MUSEUM0", "MARCO0"] {
+            assert_eq!(category(code, 0, None), "Z");
+        }
     }
 }
