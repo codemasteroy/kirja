@@ -955,7 +955,7 @@ fn has_vat_data(line: VatLine<'_>) -> bool {
 
 /// Whether a balance sheet account is for VAT, by its name. A word must begin with `alv`: it is also
 /// inside other words, such as `palvelu`.
-fn is_vat_account_name(name: &str) -> bool {
+pub fn is_vat_account_name(name: &str) -> bool {
     name.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .any(|word| word.starts_with("alv") || word.starts_with("arvonlisä"))
@@ -1558,6 +1558,21 @@ mod tests {
         assert_eq!(vat("ALV255", Side::Debit, "100"), "-25.50");
         assert_eq!(vat("EU-PALV255", Side::Debit, "100"), "25.50");
         assert_eq!(vat("ALV0", Side::Debit, "100"), "0.00");
+    }
+
+    #[test]
+    fn only_a_word_that_begins_with_alv_names_a_vat_account() {
+        for name in [
+            "ALV-velka",
+            "Myynnin alv",
+            "Tilitettävä ARVONLISÄVERO (Verotili)",
+            "Arvonlisäverosaaminen",
+        ] {
+            assert!(is_vat_account_name(name), "{name}");
+        }
+        for name in ["Palvelumaksuvelat", "PALVELUT", "Salvat", "Lisävero", ""] {
+            assert!(!is_vat_account_name(name), "{name}");
+        }
     }
 
     #[test]

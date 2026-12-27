@@ -8059,6 +8059,30 @@ mod tests {
     }
 
     #[test]
+    fn vat_is_not_posted_to_an_account_with_alv_inside_a_word() {
+        let (store, _) = test_ledger();
+        assert_eq!(store.default_vat_payable_account().unwrap(), "2939");
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE accounts SET is_active = 0 WHERE code IN ('2930', '2939');
+                 UPDATE accounts SET name = 'Verovelka' WHERE name LIKE '%arvonlisä%';
+                 INSERT INTO accounts SELECT '2900', 'Palvelumaksuvelat', account_type, parent_code,
+                     0, NULL, report_group, 1 FROM accounts WHERE code = '2939';",
+            )
+            .unwrap();
+        assert!(store.default_vat_payable_account().is_err());
+        store
+            .connection()
+            .execute(
+                "UPDATE accounts SET name = 'Myynnin ALV' WHERE code = '2940'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.default_vat_payable_account().unwrap(), "2940");
+    }
+
+    #[test]
     fn the_delivery_date_decides_the_rates_of_an_invoice() {
         let (mut store, fy) = test_ledger();
         let mut stage = |delivery: Option<&str>, rate: &str| {

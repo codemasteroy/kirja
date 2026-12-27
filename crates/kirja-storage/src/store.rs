@@ -4288,8 +4288,7 @@ impl LedgerStore {
                 a.is_active
                     && !a.is_heading
                     && a.account_type == AccountType::Liability
-                    && (a.name.to_ascii_lowercase().contains("alv")
-                        || a.name.to_ascii_lowercase().contains("arvonlisä"))
+                    && kirja_core::is_vat_account_name(&a.name)
             })
             .map(|a| a.code)
             .ok_or_else(|| StorageError::NotFound("no active VAT payable account found".into()))

@@ -53,10 +53,11 @@ pub use statement::{
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 pub use vat::{
-    check_vat_code_rate, invoice_vat_warnings, reported_vat, vat_code_for_rate, vat_code_on_date,
-    vat_of_line, zero_rate_without_code, VatChecker, VatDifference, VatKind, VatLine, VatPosting,
-    VatReason, VatReportDifference, VatReturnGroup, VatTotals, VatWarning, CONSTRUCTION_SALES_CODE,
-    EU_GOODS_SALES_CODE, EU_SERVICE_SALES_CODE, SCRAP_METAL_SALES_CODE,
+    check_vat_code_rate, invoice_vat_warnings, is_vat_account_name, reported_vat,
+    vat_code_for_rate, vat_code_on_date, vat_of_line, zero_rate_without_code, VatChecker,
+    VatDifference, VatKind, VatLine, VatPosting, VatReason, VatReportDifference, VatReturnGroup,
+    VatTotals, VatWarning, CONSTRUCTION_SALES_CODE, EU_GOODS_SALES_CODE, EU_SERVICE_SALES_CODE,
+    SCRAP_METAL_SALES_CODE,
 };
 
 #[cfg(test)]

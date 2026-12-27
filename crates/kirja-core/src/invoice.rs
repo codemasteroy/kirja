@@ -1371,7 +1371,13 @@ impl InvoiceLine {
 /// the buyer is liable for the VAT. `ALV0` can't tell that, because exports, EU goods sales and
 /// exempt sales use it too, and the account number 3300 can be another account in an imported chart.
 pub fn is_eu_service_sales_account(account_type: AccountType, name: &str) -> bool {
-    account_type == AccountType::Revenue && name.to_lowercase().contains("eu-palvelu")
+    let name = name.to_lowercase();
+    // Not inside another word, such as `museu-palvelut`.
+    let begins_a_word = |at: usize| !name[..at].ends_with(char::is_alphanumeric);
+    account_type == AccountType::Revenue
+        && name
+            .match_indices("eu-palvelu")
+            .any(|(at, _)| begins_a_word(at))
 }
 
 impl InvoiceLineInput {

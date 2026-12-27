@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The Voucher Draft of a Paid Invoice Is Kept:** The voucher draft of an invoice or credit note in *Luonnokset* (`F8`) can't be deleted after a payment that was booked as if the draft were in the books. Before, receivables stayed too high or too low without a warning. Approve the draft, or reverse the payment first. In other cases kirja tells what deleting such a draft means: the desktop app asks first, and `kirja draft delete` and the MCP server say it afterwards.
 - **Old Payments Are Not Restored Without Their Credit Note:** Bringing back a reversed payment, by reversing its reversal, is refused if the payment was only for what a credit note left open and the credit note has no voucher, for example in a payment made before 0.17.0. Before, receivables and sales stayed too high. Record the payment again in *Laskutus* (`F9`), which also books the credit note.
 - **Refused Payments Say Why:** When a payment can't be recorded in *Laskutus* (`F9`), the reason is shown in the *Kirjaa maksu* window instead of behind it.
+- **VAT Isn't Posted to a "Palvelu…" Account:** In a ledger without an active account 2939 or 2930, kirja could take a liability account such as *Palvelumaksuvelat* for the VAT account, because its name has the letters *alv*. Now only a word that begins with *alv* or *arvonlisä* counts. If no account fits, the voucher is not booked. The receipt app no longer mistakes a total row such as *Palvelut yhteensä* for a VAT row.
 
 ## [0.17.0] - 2026-12-26
 
