@@ -5941,7 +5941,8 @@ fn check_sale_not_reversed(conn: &Connection, inv: &Invoice) -> Result<(), Stora
 }
 
 /// Refuse a payment of another amount than what is open, if it goes to the receivable of an invoice
-/// whose sale has been reversed. It can still be booked to another account.
+/// whose sale has been reversed, or was booked to the account that the payment goes to. It can still
+/// be booked to another account.
 fn check_partial_payment(
     conn: &Connection,
     inv: &Invoice,
@@ -5950,8 +5951,8 @@ fn check_partial_payment(
     let pays_receivable = payment
         .iter()
         .any(|l| l.side == Side::Credit && l.account_code == inv.receivable_account_code);
-    if inv.is_accrual_booked() && pays_receivable {
-        check_sale_not_reversed(conn, inv)?;
+    if pays_receivable {
+        check_payment_of_booked_sale(conn, inv, payment)?;
     }
     Ok(())
 }
@@ -6188,8 +6189,10 @@ fn payment_books_document(
     let mut posted: HashMap<String, Decimal> = HashMap::new();
     let mut posted_vat = Decimal::ZERO;
     let mut coded_vat = Decimal::ZERO;
+    let mut receivable_has_vat = false;
     let mut stmt = conn.prepare(
-        "SELECT l.account_code, l.amount, l.vat_amount, a.account_type = 'asset'
+        "SELECT l.account_code, l.amount, l.vat_amount, a.name,
+                l.account_code IN (SELECT vat_account_code FROM vat_codes)
          FROM voucher_lines l JOIN accounts a ON a.code = l.account_code
          WHERE l.voucher_id = ?1 AND l.side = ?2",
     )?;
@@ -6201,12 +6204,14 @@ fn payment_books_document(
             let vat = parse_dec_col(&vat, "voucher_lines.vat_amount")?;
             add_amount(&mut coded_vat, vat.abs())?;
         }
+        let is_vat_account = kirja_core::is_vat_account_name(&row.get::<_, String>(3)?)
+            || row.get::<_, Option<bool>>(4)?.unwrap_or(false);
         if account == receivable {
+            receivable_has_vat |= is_vat_account;
             continue;
         }
-        // The bank account, on the revenue side of a credit note, has no VAT.
-        let is_asset: bool = row.get(3)?;
-        if !is_asset || revenue.contains_key(account.as_str()) {
+        // The VAT can be on the account of the revenue too.
+        if is_vat_account || revenue.contains_key(account.as_str()) {
             add_amount(&mut posted_vat, amount)?;
         }
         add_amount(posted.entry(account).or_default(), amount)?;
@@ -6218,7 +6223,12 @@ fn payment_books_document(
         posted_vat -= *net;
     }
     // The VAT can go to the receivable account too, and then only the codes of the lines tell.
-    Ok(posted_vat.max(coded_vat) >= document.total_vat)
+    let vat = if receivable_has_vat {
+        posted_vat.max(coded_vat)
+    } else {
+        posted_vat
+    };
+    Ok(vat >= document.total_vat)
 }
 
 /// Add to a sum of amounts read from the ledger file, which can be too large to add up.
@@ -6289,10 +6299,14 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
         {
             continue;
         }
+        let has_own_revenue = document.kind == InvoiceKind::Invoice
+            && document.lines.iter().any(|l| {
+                l.line_net > Decimal::ZERO && l.account_code != document.receivable_account_code
+            });
         let mut is_booked = false;
         for payment in payments {
-            // An earlier payment relied on the draft.
-            is_booked |= is_booked_after_draft_deletion(conn, payment, &id)?
+            // An earlier payment relied on the draft, unless it has the revenue of the invoice.
+            is_booked |= (has_own_revenue || is_booked_after_draft_deletion(conn, payment, &id)?)
                 && payment_books_document(conn, payment, &document)?;
         }
         if !is_booked {

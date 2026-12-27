@@ -1060,13 +1060,15 @@ impl VatChecker {
                     })
                     .try_fold(Decimal::ZERO, |sum, l| sum.checked_add(l.amount));
                 base.is_some_and(|base| {
-                    self.vat_codes.values().any(|c| {
-                        c.rate > Decimal::ZERO
-                            && base
-                                .checked_mul(c.rate / Decimal::ONE_HUNDRED)
-                                .and_then(|exact| exact.checked_sub(vat))
-                                .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
-                    })
+                    // VAT of a cent is within the rounding of no base at all.
+                    base > Decimal::ZERO
+                        && self.vat_codes.values().any(|c| {
+                            c.rate > Decimal::ZERO
+                                && base
+                                    .checked_mul(c.rate / Decimal::ONE_HUNDRED)
+                                    .and_then(|exact| exact.checked_sub(vat))
+                                    .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
+                        })
                 })
             };
             return (totals.posted_input < Decimal::ZERO
@@ -1580,6 +1582,7 @@ mod tests {
             &["29391:D:100", "2940:C:99.99", "3000:C:0.01"],
             &["29391:D:100", "2940:C:100.01", "3000:D:0.01"],
             &["2940:D:60", "1910:C:60"],
+            &["2939:D:0.01", "1910:C:0.01"],
             // Paid with a larger late fee, and returned with larger interest. On an account without
             // a default VAT code only if the amounts don't fit a VAT rate.
             &["2939:D:5.10", "7600:D:50", "1910:C:55.10"],

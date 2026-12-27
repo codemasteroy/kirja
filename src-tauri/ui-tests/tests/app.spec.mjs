@@ -3049,6 +3049,56 @@ test.describe("payroll payments in a CSV statement", () => {
       expect(await accounts.evaluateAll((els) => els.map((el) => el.value))).toEqual(["6700", "1910"]);
     });
 
+    test("leave another ledger alone that is opened while the booked one is read", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        let booked = false;
+        window.__TAURI__.core.invoke = async (cmd, args) => {
+          const res = await invoke(cmd, args);
+          if (cmd === "commit_csv_events" && res.vouchers_committed) booked = true;
+          if (cmd === "get_ledger_snapshot" && booked) {
+            applySnapshot({ ...structuredClone(res), file_path: "/demo/toinen.kirja" });
+          }
+          return res;
+        };
+      });
+      await page.locator("#btn-csv-commit").click();
+      await page.locator("#duplicates-book").click();
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 2 tiliotetapahtumaa");
+      expect(await page.evaluate(() => snapshot.file_path)).toBe("/demo/toinen.kirja");
+    });
+
+    test("are those of the newest preview when an earlier one is slow", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        const waiting = (window.__waiting = []);
+        window.__TAURI__.core.invoke = async (cmd, args) => {
+          const res = await invoke(cmd, args);
+          if (cmd !== "preview_csv_statement") return res;
+          const nth = waiting.length + 1;
+          res.events[0].description = `Esikatselu ${nth}`;
+          return new Promise((resolve, reject) => waiting.push({ resolve: () => resolve(res), reject }));
+        };
+        for (let i = 0; i < 3; i++) document.getElementById("btn-csv-preview").click();
+      });
+      await page.waitForFunction(() => window.__waiting.length === 3);
+      await page.evaluate(() => window.__waiting[2].resolve());
+      const first = page.locator(".csv-ev-desc").first();
+      await expect(first).toHaveValue("Esikatselu 3");
+      await page.evaluate(async () => {
+        document.getElementById("toast").textContent = "";
+        window.__waiting[0].resolve();
+        window.__waiting[1].reject("Vanha virhe");
+        await new Promise((done) => setTimeout(done, 50));
+      });
+      await expect(first).toHaveValue("Esikatselu 3");
+      await expect(page.locator("#toast")).not.toContainText("Vanha virhe");
+    });
+
     for (const [format, read] of [["CSV", preview], ["CAMT", (app) => previewCamt(app)]]) {
     test(`are not booked when the rows are replaced during the VAT question (${format})`, async ({ app }) => {
       const { page } = app;

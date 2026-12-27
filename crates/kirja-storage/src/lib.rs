@@ -6068,8 +6068,9 @@ mod tests {
         for (net, vat, has_sale) in [
             ("5.00", None, false),
             ("100.00", None, false),
-            ("99.00", Some("26.50"), false),
-            ("100.00", Some("25.50"), true),
+            ("99.00", Some(("2939", "26.50")), false),
+            ("100.00", Some(("2990", "25.50")), false),
+            ("100.00", Some(("2939", "25.50")), true),
         ] {
             let mut store_and_draft = Vec::new();
             for paid_first in [true, false] {
@@ -6082,8 +6083,8 @@ mod tests {
                     VoucherLineDraft::debit("1910", dec("130.50")),
                     VoucherLineDraft::credit("3000", dec(net)),
                 ];
-                lines.extend(vat.map(|v| VoucherLineDraft::credit("2939", dec(v))));
-                let rest = dec("130.50") - dec(net) - vat.map(dec).unwrap_or_default();
+                lines.extend(vat.map(|(account, v)| VoucherLineDraft::credit(account, dec(v))));
+                let rest = dec("130.50") - dec(net) - vat.map(|(_, v)| dec(v)).unwrap_or_default();
                 lines.push(VoucherLineDraft::credit("1701", rest));
                 let payment = VoucherDraft {
                     fiscal_year_id: fy,
@@ -6109,6 +6110,9 @@ mod tests {
                     store.delete_staged_voucher(&draft).unwrap();
                     let restored = store.reverse_voucher(&undo.id, date(day), None, None);
                     assert_eq!(restored.is_ok(), has_sale, "{net} {vat:?}: {restored:?}");
+                    if has_sale {
+                        assert!(deleted_draft_notices(&store).is_empty());
+                    }
                 } else {
                     let notices = deleted_draft_notices(&store);
                     assert_eq!(notices.is_empty(), has_sale, "{net} {vat:?}: {notices:?}");
@@ -6706,6 +6710,32 @@ mod tests {
             store.get_invoice(&inv.id).unwrap().status,
             InvoiceStatus::Paid
         );
+    }
+
+    #[test]
+    fn a_partial_payment_to_the_account_of_the_sale_is_refused() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        input.receivable_account_code = "1910".into();
+        let inv = issue(&mut store, &input);
+        let before = posted(&store);
+        let lines = [("1910", "D", "50.00"), ("1910", "C", "50.00")];
+        let draft = statement_draft(&fy, "2026-04-01", &lines);
+        let item = StatementVoucher {
+            draft,
+            invoice: Some(InvoiceToPay {
+                is_partial: true,
+                ..to_pay(&store, &inv.id)
+            }),
+            payroll: None,
+            bank_row: None,
+        };
+        let err = store
+            .commit_statement_vouchers(vec![item], &unasked())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("on jo kirjattu tilille 1910"), "{err}");
+        assert_eq!(posted(&store), before);
     }
 
     fn to_pay(store: &LedgerStore, id: &str) -> InvoiceToPay {

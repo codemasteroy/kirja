@@ -1086,6 +1086,13 @@ function applyChangedSnapshot(ledgerPath, data, opts) {
   return true;
 }
 
+/// Reads `ledgerPath` again after a change made in it. Another ledger can be opened from the OS while
+/// it is read, and the backend then gives that one.
+async function showChangedLedger(ledgerPath) {
+  const data = await invoke("get_ledger_snapshot");
+  if (data.file_path === ledgerPath) applyChangedSnapshot(ledgerPath, data, { preserveEntryForm: true });
+}
+
 function applySnapshot(data, opts = {}) {
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
   // A draft that is open for editing is never emptied: saving it would then lose its lines.
@@ -2384,7 +2391,7 @@ function renderJournal() {
         if (!picked) return;
         const meta = await invoke("attach_receipt_file", { ledgerPath, voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty.`);
-        applyChangedSnapshot(ledgerPath, await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
       }
@@ -2760,7 +2767,7 @@ function renderDrafts() {
         showToast(
           `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.${invoiceChangesNote(committed.invoice_changes)}`
         );
-        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
         // Someone else may have changed the draft: show it as it is now.
@@ -2788,7 +2795,7 @@ function renderDrafts() {
         });
         updateEditedDraftVersion(d.id, meta.draft_version);
         showToast(`Kuitti '${meta.filename}' liitetty luonnokseen.`);
-        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
       }
@@ -5598,6 +5605,9 @@ $("csv-col-credit").addEventListener("change", () => {
   if ($("csv-col-credit").value !== "") $("csv-col-amount").value = "";
 });
 
+// A slow answer to an earlier preview must not replace the rows of a newer one.
+let statementPreviewId = 0;
+
 // Shows the transactions of a previewed statement for review, in the card of its file
 function showStatementReview(res, pathInputId, statement, ledgerPath) {
   // Another ledger was opened from the OS meanwhile. The rows were matched with the old one.
@@ -5638,6 +5648,7 @@ $("btn-camt-preview").addEventListener("click", async () => {
   if (!activeFiscalYear()) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Valitse CAMT.053 XML -tiedosto ensin.", true);
+  let previewId;
   try {
     const request = {
       xml_path: xmlPath,
@@ -5645,12 +5656,15 @@ $("btn-camt-preview").addEventListener("click", async () => {
       default_contra: requireInput($("imp-camt-contra"), "Vastatili"),
       rules: [],
     };
+    previewId = ++statementPreviewId;
     const ledgerPath = snapshot.file_path;
     const res = await invoke("preview_camt_statement", { req: request });
     // The backend books the rows only if the file and its matches are still those of this preview.
     const camt = { request, plan_sha256: res.plan_sha256 };
+    if (previewId !== statementPreviewId) return;
     showStatementReview(res, "imp-camt-path", { bank_account: request.bank_account, camt }, ledgerPath);
   } catch (err) {
+    if (previewId !== undefined && previewId !== statementPreviewId) return;
     showToast(err instanceof Error ? err.message : String(err), true);
   }
 });
@@ -5683,6 +5697,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
     delimiter: delimVal === "tab" ? "\t" : delimVal || csvInspection.delimiter,
   };
 
+  let previewId;
   try {
     const bankAccount = requireInput($("csv-bank-acct"), "Pankkitili");
     const creditAccount = requireInput($("csv-credit-acct"), "Vastatili, saapuvat");
@@ -5691,6 +5706,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
     // The VAT accounts are used only with a default VAT rate.
     const vatAccount = (id, label) =>
       /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireInput($(id), label);
+    previewId = ++statementPreviewId;
     const ledgerPath = snapshot.file_path;
     const res = await invoke("preview_csv_statement", {
       req: {
@@ -5707,8 +5723,10 @@ $("btn-csv-preview").addEventListener("click", async () => {
       },
     });
 
+    if (previewId !== statementPreviewId) return;
     showStatementReview(res, "imp-csv-path", { bank_account: bankAccount }, ledgerPath);
   } catch (err) {
+    if (previewId !== undefined && previewId !== statementPreviewId) return;
     showToast(err instanceof Error ? err.message : String(err), true);
   }
 });
@@ -5791,7 +5809,7 @@ async function bookReviewedStatement() {
       $("csv-events-tbody").innerHTML = "";
       $("csv-staging-section").classList.add("hidden");
     }
-    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+    await showChangedLedger(ledgerPath);
     const range =
       res.first_voucher && res.last_voucher && res.first_voucher !== res.last_voucher
         ? ` (${res.first_voucher} – ${res.last_voucher})`

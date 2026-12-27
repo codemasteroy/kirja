@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -49,6 +49,17 @@ macro_rules! println {
 }
 macro_rules! eprintln {
     ($($arg:tt)*) => { std::eprintln!("{}", terminal_safe(&format!($($arg)*))) };
+}
+
+/// Print a report. A file or another program gets it unchanged, as with `--output`.
+fn print_report(report: &str) -> Result<()> {
+    let mut stdout = std::io::stdout();
+    if stdout.is_terminal() {
+        print!("{report}");
+    } else {
+        stdout.write_all(report.as_bytes())?;
+    }
+    Ok(stdout.flush()?)
 }
 
 /// Maximum size accepted when reading local import files (TLK, CAMT.053, CSV) in the CLI (25 MiB).
@@ -2249,7 +2260,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             out_path.display()
                         );
                     } else {
-                        print!("{txt}");
+                        print_report(&txt)?;
                     }
                 }
                 ReportFormat::Json => {
@@ -2270,7 +2281,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         write_export_file(&file, &out_path, csv.as_bytes(), false)?;
                         println!("Wrote {} CSV to '{}'", kind.fi_title(), out_path.display());
                     } else {
-                        print!("{csv}");
+                        print_report(&csv)?;
                     }
                 }
             }

@@ -2958,6 +2958,32 @@ fn commands_find_a_voucher_by_its_number_or_the_listed_id() {
 }
 
 #[test]
+fn a_piped_report_is_the_same_as_its_file() {
+    let ledger = TwoYears::new();
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let file = std::path::Path::new(&ledger.db).with_extension("out");
+    for format in ["text", "csv"] {
+        let args = [
+            "report",
+            &ledger.db,
+            "--type",
+            "paivakirja",
+            "--format",
+            format,
+            "--fy",
+            &first,
+        ];
+        let piped = kirja_bin().args(args).output().unwrap();
+        let output = ["--output", file.to_str().unwrap()];
+        let written = kirja_bin().args(args).args(output).output().unwrap();
+        assert!(piped.status.success() && written.status.success());
+        assert!(!piped.stdout.is_empty());
+        assert!(piped.stdout == std::fs::read(&file).unwrap(), "{format}");
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
 fn report_with_an_impossible_period_fails_and_writes_nothing() {
     let ledger = TwoYears::new();
     let [first, _] = ledger.years().map(|fy| fy.id);
