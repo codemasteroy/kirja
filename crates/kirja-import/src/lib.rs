@@ -1321,6 +1321,8 @@ mod tests {
                 assert!(parse_tlk_str(&tree).is_err(), "{code:?}");
             }
         }
+        let dotted = file(r#"(asset "19.10" "Pankki")"#);
+        assert_eq!(parse_tlk_str(&dotted).unwrap().accounts[0].code, "19.10");
         let name =
             |n: usize| parse_tlk_str(&file(&format!(r#"(asset "1910" "{}")"#, "a".repeat(n))));
         assert_eq!(name(500).unwrap().accounts.len(), 1);

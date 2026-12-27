@@ -14,6 +14,11 @@ pub const MAX_VOUCHER_REFERENCE_CHARS: usize = 200;
 pub const MAX_DRAFT_NOTES_CHARS: usize = 20_000;
 pub const MAX_VOUCHER_LINES: usize = 10_000;
 
+/// Limits of new invoices, invoice drafts and customers.
+pub const MAX_INVOICE_LINES: usize = 1_000;
+pub const MAX_INVOICE_LINE_CHARS: usize = 2_000;
+const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
+
 /// `text` on one line: line breaks, tabs, other control characters and the characters that turn the
 /// direction of text become spaces.
 pub fn one_line(text: &str) -> String {
@@ -76,6 +81,42 @@ pub fn check_draft_texts(source: Option<&str>, notes: Option<&str>) -> Result<()
 pub fn check_voucher_line_count(lines: usize, corrected: usize) -> Result<(), DomainError> {
     if lines > MAX_VOUCHER_LINES.max(corrected) {
         return Err(DomainError::TooManyLines(lines));
+    }
+    Ok(())
+}
+
+/// Check the lengths of the names, addresses and other short texts of a customer or an invoice.
+pub fn check_contact_texts<'a>(
+    texts: impl IntoIterator<Item = (&'static str, Option<&'a str>)>,
+) -> Result<(), DomainError> {
+    texts.into_iter().try_for_each(|(field, text)| {
+        check_length(field, text.unwrap_or_default(), MAX_CONTACT_TEXT_CHARS)
+    })
+}
+
+/// Check the number of invoice lines and the lengths of their texts and of the notes. `credited` is
+/// the number of lines of the credited invoice: a larger invoice from an earlier version can still
+/// be credited.
+pub fn check_invoice_lines<'a>(
+    lines: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+    notes: Option<&str>,
+    credited: usize,
+) -> Result<(), DomainError> {
+    let max_lines = MAX_INVOICE_LINES.max(credited);
+    if lines.len() > max_lines {
+        return Err(DomainError::InvalidInvoice(format!(
+            "Laskulla on {} riviä. Rivejä voi olla enintään {max_lines}.",
+            lines.len()
+        )));
+    }
+    check_length(
+        "Laskun lisätieto",
+        notes.unwrap_or_default(),
+        MAX_DRAFT_NOTES_CHARS,
+    )?;
+    for (description, unit) in lines {
+        check_length("Laskurivin kuvaus", description, MAX_INVOICE_LINE_CHARS)?;
+        check_length("Laskurivin yksikkö", unit, MAX_CONTACT_TEXT_CHARS)?;
     }
     Ok(())
 }

@@ -9470,6 +9470,100 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_kirja_never_makes_is_reported_and_stops_nothing() {
+        let (mut store, fy) = test_ledger();
+        let conn = store.connection();
+        conn.execute(
+            "INSERT INTO vouchers (rowid, id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at)
+             VALUES (-1, 'x', ?1, 'MU', 1, '2026-01-01', 'x', '2026-01-01T00:00:00Z')",
+            [&fy],
+        )
+        .unwrap();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        pay(&mut store, &inv.id, "2026-04-01");
+        let report = store.verify_integrity().unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.issues.iter().any(|i| i.check == "unknown_row"),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn invoices_and_customers_have_limits() {
+        let (mut store, fy) = test_ledger();
+        let good = sales_input(&fy, vec![line("1.00", "25.5"); 1_000]);
+        let id = store.create_invoice(&good).unwrap().id;
+        let change = |f: fn(&mut InvoiceInput)| {
+            let mut input = good.clone();
+            input.lines.truncate(1);
+            f(&mut input);
+            input
+        };
+        for bad in [
+            change(|i| i.lines = vec![i.lines[0].clone(); 1_001]),
+            change(|i| i.lines[0].description = "a".repeat(2_001)),
+            change(|i| i.lines[0].unit = "a".repeat(1_001)),
+            change(|i| i.buyer_name = "a".repeat(1_001)),
+            change(|i| i.buyer_address = Some("a".repeat(1_001))),
+            change(|i| i.notes = Some("a".repeat(20_001))),
+        ] {
+            assert!(store.create_invoice(&bad).is_err());
+            assert!(store.update_invoice(&id, &bad).is_err());
+        }
+
+        // A draft that an earlier version saved is checked before it is final.
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET notes = ?1 WHERE id = ?2",
+                [&"a".repeat(20_001), &id],
+            )
+            .unwrap();
+        assert!(store.prepare_invoice_for_pdf(&id).is_err());
+        assert!(store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .is_err());
+        store.update_invoice(&id, &good).unwrap();
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .unwrap();
+
+        // A larger invoice from an earlier version can be credited.
+        let conn = store.connection();
+        conn.execute_batch("DROP TRIGGER trg_invoice_lines_issued_no_insert")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_lines SELECT 'extra', invoice_id, 1001, description, quantity, unit, unit_price_net, vat_code, vat_rate, account_code, line_net, line_vat, line_gross, reverse_charge, vat_reason
+             FROM invoice_lines WHERE line_no = 1",
+            [],
+        )
+        .unwrap();
+        let note = store
+            .create_credit_note_draft(&id, date("2026-05-01"), None)
+            .unwrap();
+        assert_eq!(note.lines.len(), 1_001);
+
+        let contact = ContactInput {
+            name: "a".repeat(1_001),
+            business_id: None,
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: None,
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: None,
+            einvoice_operator: None,
+            vat_id: None,
+        };
+        assert!(store.create_contact(&contact).is_err());
+    }
+
+    #[test]
     fn a_v16_ledger_with_large_vouchers_is_upgraded_and_can_be_corrected() {
         let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
         let dir = tempfile::tempdir().unwrap();

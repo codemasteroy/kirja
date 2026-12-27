@@ -6,9 +6,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, find_country, normalize_eur, round_eur, shorten, vat_code_for_rate,
-    AccountType, DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft,
-    VoucherLineDraft, MAX_VOUCHER_DESCRIPTION_CHARS,
+    check_contact_texts, check_invoice_lines, compute_vat_from_net, find_country, normalize_eur,
+    round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, VatCode,
+    VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -1291,6 +1291,25 @@ pub struct ContactInput {
     pub vat_id: Option<String>,
 }
 
+impl ContactInput {
+    pub fn check_lengths(&self) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Asiakkaan nimi", Some(self.name.as_str())),
+            ("Y-tunnus", self.business_id.as_deref()),
+            ("Katuosoite", self.street_address.as_deref()),
+            ("Postinumero", self.postal_code.as_deref()),
+            ("Postitoimipaikka", self.city.as_deref()),
+            ("Maa", self.country.as_deref()),
+            ("Sähköposti", self.email.as_deref()),
+            ("Puhelin", self.phone.as_deref()),
+            ("Viitetieto", self.reference_note.as_deref()),
+            ("Verkkolaskuosoite", self.einvoice_address.as_deref()),
+            ("Välittäjätunnus", self.einvoice_operator.as_deref()),
+            ("ALV-tunniste", self.vat_id.as_deref()),
+        ])
+    }
+}
+
 /// Saved customer/buyer record stored in the `.kirja` ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {
@@ -1466,6 +1485,32 @@ pub struct InvoiceInput {
     pub receivable_account_code: String,
     pub notes: Option<String>,
     pub lines: Vec<InvoiceLineInput>,
+}
+
+impl InvoiceInput {
+    /// `credited_lines` is the number of lines of the invoice that this credits.
+    pub fn check_size(&self, credited_lines: usize) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Ostajan nimi", Some(self.buyer_name.as_str())),
+            ("Y-tunnus", self.buyer_business_id.as_deref()),
+            ("ALV-tunniste", self.buyer_vat_id.as_deref()),
+            ("Katuosoite", self.buyer_address.as_deref()),
+            ("Postinumero", self.buyer_postal_code.as_deref()),
+            ("Postitoimipaikka", self.buyer_city.as_deref()),
+            ("Maa", self.buyer_country.as_deref()),
+            ("Sähköposti", self.buyer_email.as_deref()),
+            ("Viivästyskorko", self.late_interest_pct.as_deref()),
+            ("Viitteemme", self.our_reference.as_deref()),
+            ("Viitteenne", self.your_reference.as_deref()),
+            ("Viitenumero", self.reference_number.as_deref()),
+        ])?;
+        let lines = self.lines.iter();
+        check_invoice_lines(
+            lines.map(|l| (l.description.as_str(), l.unit.as_str())),
+            self.notes.as_deref(),
+            credited_lines,
+        )
+    }
 }
 
 /// VAT summary row grouped by rate (for Finnish *ALV-erittely* on invoices).
@@ -1755,6 +1800,28 @@ pub struct Invoice {
 }
 
 impl Invoice {
+    /// The same limits as in [`InvoiceInput::check_size`], for a draft that an earlier version saved.
+    pub fn check_size(&self, credited_lines: usize) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Ostajan nimi", Some(self.buyer_name.as_str())),
+            ("Y-tunnus", self.buyer_business_id.as_deref()),
+            ("ALV-tunniste", self.buyer_vat_id.as_deref()),
+            ("Katuosoite", self.buyer_address.as_deref()),
+            ("Postinumero", self.buyer_postal_code.as_deref()),
+            ("Postitoimipaikka", self.buyer_city.as_deref()),
+            ("Maa", self.buyer_country.as_deref()),
+            ("Sähköposti", self.buyer_email.as_deref()),
+            ("Viitteemme", self.our_reference.as_deref()),
+            ("Viitteenne", self.your_reference.as_deref()),
+        ])?;
+        let lines = self.lines.iter();
+        check_invoice_lines(
+            lines.map(|l| (l.description.as_str(), l.unit.as_str())),
+            self.notes.as_deref(),
+            credited_lines,
+        )
+    }
+
     /// Derive the status and the open amount from the stored row, `payments` and the finalized
     /// credit notes of this invoice. This is the only place that decides what is open.
     ///

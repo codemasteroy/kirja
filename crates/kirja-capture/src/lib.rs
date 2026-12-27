@@ -179,7 +179,9 @@ fn has_magic(mime: ReceiptMimeType, content: &[u8]) -> bool {
 }
 
 fn is_unsafe_filename_char(c: char) -> bool {
-    is_unsafe_char(c) || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    is_unsafe_char(c)
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
 }
 
 fn clean_filename(raw: &str) -> String {
@@ -1399,6 +1401,7 @@ mod tests {
             ("...   .pdf", "pdf.jpg"),
             (" . . ", "kuitti.jpg"),
             ("a\u{202E}gpj.exe", "a_gpj.exe.jpg"),
+            ("a\u{2028}b.jpg", "a_b.jpg"),
         ] {
             let r = CapturedReceipt::new(raw, JPEG.to_vec()).unwrap();
             assert_eq!(r.filename(), want, "{raw:?}");

@@ -835,11 +835,12 @@ fn parse_tlk_root(root: &Sexp) -> Result<TlkLedger, ImportError> {
     parse_fiscal_year_node(identity, version, fy_list)
 }
 
-/// Refuse an account that could not be added to a ledger by hand either.
+/// Refuse an account that could not be added to a ledger by hand either. Only dots are allowed too,
+/// because old books can have codes such as `19.10`.
 fn check_account(code: &str, name: &str) -> Result<(), ImportError> {
-    if !is_valid_account_code(code) {
+    if !is_valid_account_code(&code.replace('.', "-")) {
         return Err(ImportError::TlkStructure(format!(
-            "tilinumero '{}' ei kelpaa. Siinä voi olla 1–16 kirjainta (a–z), numeroa, väliviivaa tai alaviivaa",
+            "tilinumero '{}' ei kelpaa. Siinä voi olla 1–16 kirjainta (a–z), numeroa, väliviivaa, alaviivaa tai pistettä",
             shorten(&one_line(code), 40)
         )));
     }

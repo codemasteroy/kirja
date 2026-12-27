@@ -4037,6 +4037,7 @@ impl LedgerStore {
         }
 
         issues.extend(added_line_issues(&self.conn)?);
+        issues.extend(unknown_row_issues(&self.conn)?);
 
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
@@ -4244,6 +4245,7 @@ impl LedgerStore {
         if name.is_empty() {
             return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
+        input.check_lengths()?;
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
@@ -4301,6 +4303,7 @@ impl LedgerStore {
         if name.is_empty() {
             return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
+        input.check_lengths()?;
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
@@ -4570,6 +4573,11 @@ impl LedgerStore {
                 DomainError::InvalidInvoice("Maksuehdon on oltava 0–365 päivää.".into()).into(),
             );
         }
+
+        input.check_size(credited_line_count(
+            &self.conn,
+            input.credits_invoice_id.as_deref(),
+        )?)?;
 
         // Verify fiscal year exists
         let _fy = self.get_fiscal_year(&input.fiscal_year_id)?;
@@ -5025,6 +5033,10 @@ impl LedgerStore {
                     .ok();
                 }
             }
+            inv.check_size(credited_line_count(
+                &self.conn,
+                inv.credits_invoice_id.as_deref(),
+            )?)?;
             settle_late_interest(&mut inv)?;
             check_printed_details(&self.conn, &org, &inv)?;
             inv.status = InvoiceStatus::Issued;
@@ -5067,6 +5079,10 @@ impl LedgerStore {
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
+        inv.check_size(credited_line_count(
+            &self.conn,
+            inv.credits_invoice_id.as_deref(),
+        )?)?;
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
@@ -7944,6 +7960,49 @@ fn store_and_attach_receipt_in_tx(
     )?;
 
     Ok(meta)
+}
+
+/// How many lines the invoice that a credit note credits has.
+fn credited_line_count(conn: &Connection, invoice_id: Option<&str>) -> Result<usize, StorageError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?1",
+        [invoice_id],
+        |r| r.get(0),
+    )?;
+    Ok(count as usize)
+}
+
+/// Final rows that kirja did not save: SQLite numbers the rows of a table from 1.
+fn unknown_row_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageError> {
+    let mut issues = Vec::new();
+    // Fixed names. A ledger of an earlier version doesn't have all of the tables.
+    for table in [
+        "vouchers",
+        "voucher_lines",
+        "receipts",
+        "voucher_receipts",
+        "fiscal_years",
+        "vat_periods",
+        "accounts",
+        "vat_codes",
+        "invoices",
+        "invoice_lines",
+        "invoice_payments",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid < 1)");
+        if exists && conn.query_row(&sql, [], |r| r.get(0))? {
+            issues.push(IntegrityIssue {
+                check: "unknown_row".into(),
+                message: format!("Taulussa {table} on rivi, jota kirja ei ole tallentanut."),
+            });
+        }
+    }
+    Ok(issues)
 }
 
 /// Vouchers whose lines are not the ones they were saved with.
