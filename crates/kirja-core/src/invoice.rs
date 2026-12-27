@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     check_contact_texts, check_invoice_lines, compute_vat_from_net, find_country, normalize_eur,
-    round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, VatCode,
+    round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, Side, VatCode,
     VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_CONTACT_TEXT_CHARS,
     MAX_INVOICE_LINE_CHARS, MAX_INVOICE_UNIT_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
@@ -346,6 +346,26 @@ fn group_left(s: &str, group_size: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+/// The largest invoice number that can be given to a new invoice: 15 digits, for example a date and
+/// time. It leaves room for the next numbers and fits in every reference format.
+pub const MAX_INVOICE_NUMBER: i64 = 999_999_999_999_999;
+
+/// Refuse a number that can't be given to an invoice. Earlier versions had no upper limit, so a
+/// saved invoice can have a larger one.
+pub fn check_invoice_number(number: i64) -> Result<(), DomainError> {
+    if number < 1 {
+        return Err(DomainError::InvalidInvoice(
+            "Laskun numeron on oltava vähintään 1.".into(),
+        ));
+    }
+    if number > MAX_INVOICE_NUMBER {
+        return Err(DomainError::InvalidInvoice(format!(
+            "Laskun numero voi olla enintään {MAX_INVOICE_NUMBER}."
+        )));
+    }
+    Ok(())
 }
 
 /// Generate a valid reference number from an invoice number in the requested format.
@@ -1718,12 +1738,52 @@ pub struct InvoicePayment {
     /// `None` if the invoice was marked paid without booking anything.
     pub voucher_id: Option<String>,
     pub is_cancelled: bool,
+    /// What came to the bank. Known only if the invoice has partial payments, because otherwise a
+    /// recorded payment has paid all that was open.
+    #[serde(skip)]
+    pub amount: Option<Decimal>,
+    /// When the voucher was saved. Known when `amount` is.
+    #[serde(skip)]
+    pub booked_at: Option<DateTime<Utc>>,
 }
 
 impl InvoicePayment {
     /// The ledger has this payment: it has a voucher that is not cancelled.
     pub fn is_booked(&self) -> bool {
         !self.is_cancelled && self.voucher_id.is_some()
+    }
+}
+
+/// How the description of a bank statement voucher starts when the payment has the reference of an
+/// invoice but another amount. The number of the invoice follows. Used since version 0.3, and also to
+/// find such payments in the ledger, so it must not be changed.
+pub const PARTIAL_PAYMENT_PREFIX: &str = "Osasuoritus/erotus Lasku #";
+
+/// A payment in the ledger that has the reference of the invoice but was not recorded as its
+/// payment, such as a partial payment from a bank statement. Derived from the vouchers, not stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoicePartialPayment {
+    pub paid_at: NaiveDate,
+    pub voucher_id: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+    pub is_cancelled: bool,
+    /// How much a later correction took off the amount without cancelling the whole payment.
+    #[serde(skip)]
+    pub reduced_by: Decimal,
+    /// What the voucher posted against the bank account.
+    #[serde(skip)]
+    pub contra_lines: Vec<VoucherLineDraft>,
+}
+
+impl InvoicePartialPayment {
+    /// What the payment has lost of its amount since it was booked.
+    fn lost(&self) -> Decimal {
+        if self.is_cancelled {
+            self.amount
+        } else {
+            self.reduced_by
+        }
     }
 }
 
@@ -1793,6 +1853,16 @@ pub struct Invoice {
     /// All recorded payments, oldest first, also the cancelled ones.
     #[serde(default)]
     pub payments: Vec<InvoicePayment>,
+    /// Oldest first, also the cancelled ones.
+    #[serde(default)]
+    pub partial_payments: Vec<InvoicePartialPayment>,
+    /// Total of `partial_payments` in force. Derived, not stored.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    pub partially_paid_gross: Decimal,
+    /// The ledger has a recorded payment besides others that already paid the invoice.
+    /// Derived, not stored.
+    #[serde(default)]
+    pub is_paid_twice: bool,
     pub issued_at: Option<DateTime<Utc>>,
     pub paid_at: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
@@ -1823,8 +1893,8 @@ impl Invoice {
         )
     }
 
-    /// Derive the status and the open amount from the stored row, `payments` and the finalized
-    /// credit notes of this invoice. This is the only place that decides what is open.
+    /// Derive the status and the open amount from the stored row, `payments`, `partial_payments` and
+    /// the finalized credit notes of this invoice. This is the only place that decides what is open.
     ///
     /// A credit note counts from the moment it is finalized, whether or not it is booked and
     /// whatever its date is, just like a payment does. The stored status can't be trusted alone:
@@ -1834,10 +1904,19 @@ impl Invoice {
         self.credit_notes = notes;
         self.credited_gross = canon_eur(Decimal::ZERO);
         self.open_gross = self.credited_gross;
+        self.partially_paid_gross = self.credited_gross;
+        self.is_paid_twice = false;
         if self.kind != InvoiceKind::Invoice || self.status == InvoiceStatus::Draft {
             return Ok(());
         }
-        let is_paid = if self.payments.is_empty() {
+        for p in self.partial_payments.iter().filter(|p| !p.is_cancelled) {
+            self.partially_paid_gross = self
+                .partially_paid_gross
+                .checked_add(p.amount)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+        }
+        self.is_paid_twice = self.has_extra_payment();
+        let mut is_paid = if self.payments.is_empty() {
             self.status == InvoiceStatus::Paid || self.paid_at.is_some()
         } else {
             let in_force = self.payments.iter().rev().find(|p| !p.is_cancelled);
@@ -1845,32 +1924,143 @@ impl Invoice {
             self.payment_voucher_id = in_force.and_then(|p| p.voucher_id.clone());
             in_force.is_some()
         };
-        let unless_credited = if is_paid {
-            InvoiceStatus::Paid
-        } else {
-            InvoiceStatus::Issued
-        };
         let mut left = canon_eur(self.total_gross.max(Decimal::ZERO));
+        let mut is_fully_credited = self.status == InvoiceStatus::Credited;
         if !self.credit_notes.is_empty() {
             let credits = InvoiceCredits::new(self, &self.credit_notes)?;
             self.credited_gross = credits.credited_gross;
             left = credits.left_gross;
-            self.status = if credits.is_fully_credited() {
-                InvoiceStatus::Credited
-            } else {
-                unless_credited
-            };
-        } else if self.status != InvoiceStatus::Credited {
-            self.status = unless_credited;
+            is_fully_credited = credits.is_fully_credited();
         }
+        if is_paid {
+            left = self.reopened_gross(left)?;
+            is_paid = left.is_zero();
+            if !is_paid {
+                self.paid_at = None;
+                self.payment_voucher_id = None;
+            }
+        } else if self.partially_paid_gross > Decimal::ZERO {
+            left = canon_eur(
+                left.checked_sub(self.partially_paid_gross)
+                    .ok_or(DomainError::ArithmeticOverflow)?
+                    .max(Decimal::ZERO),
+            );
+            is_paid = left.is_zero();
+            let in_force = self.partial_payments.iter().filter(|p| !p.is_cancelled);
+            // A bank statement can have the newest payment first.
+            if let Some(last) = in_force.max_by_key(|p| p.paid_at) {
+                if is_paid {
+                    self.paid_at = Some(last.paid_at);
+                    self.payment_voucher_id = Some(last.voucher_id.clone());
+                }
+            }
+        }
+        self.status = if is_fully_credited {
+            InvoiceStatus::Credited
+        } else if is_paid {
+            InvoiceStatus::Paid
+        } else {
+            InvoiceStatus::Issued
+        };
         if self.status == InvoiceStatus::Issued {
             self.open_gross = left;
         }
         Ok(())
     }
 
-    /// How many payments in force are booked. More than one means that the ledger has the payment
-    /// twice, which kirja refuses to book but versions before 0.17 did not.
+    /// What is open again after a payment of the rest, because partial payments before it have been
+    /// cancelled or corrected to a smaller amount. `left` is the total less credit notes.
+    fn reopened_gross(&self, left: Decimal) -> Result<Decimal, DomainError> {
+        let nothing = canon_eur(Decimal::ZERO);
+        let cancelled = self.lost_parts()?;
+        if cancelled.is_zero() {
+            return Ok(nothing);
+        }
+        let mut open = left
+            .checked_sub(self.partially_paid_gross)
+            .ok_or(DomainError::ArithmeticOverflow)?;
+        for p in self.payments.iter().filter(|p| !p.is_cancelled) {
+            // Marked paid without a voucher: the user has decided that nothing is owed.
+            let Some(amount) = p.amount else {
+                return Ok(nothing);
+            };
+            open = open
+                .checked_sub(amount)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+        }
+        Ok(canon_eur(open.min(cancelled).max(Decimal::ZERO)))
+    }
+
+    /// What corrections have taken off the partial payments.
+    fn lost_parts(&self) -> Result<Decimal, DomainError> {
+        self.partial_payments
+            .iter()
+            .try_fold(Decimal::ZERO, |sum, p| {
+                sum.checked_add(p.lost())
+                    .ok_or(DomainError::ArithmeticOverflow)
+            })
+    }
+
+    /// See [`Self::is_paid_twice`].
+    fn has_extra_payment(&self) -> bool {
+        let booked = || self.payments.iter().filter(|p| p.is_booked());
+        let has_lost_part = self.partial_payments.iter().any(|p| !p.lost().is_zero());
+        let total = booked().try_fold(self.partially_paid_gross, |sum, p| {
+            sum.checked_add(p.amount?)
+        });
+        let is_too_much = total.is_none_or(|total| total > self.total_gross);
+        match booked().count() {
+            0 => false,
+            // Versions before 0.23.3 did not take the partial payments off a payment.
+            1 => !self.partially_paid_gross.is_zero() && total.is_some() && is_too_much,
+            _ => is_too_much || !has_lost_part,
+        }
+    }
+
+    /// The last partial payment, if the parts have paid the invoice but have not booked all that
+    /// [`Self::build_payment_voucher_draft`] would have: the sale and VAT of an unbooked invoice, or
+    /// an unbooked credit note of a booked one.
+    pub fn incomplete_partial_payment(&self) -> Option<&InvoicePartialPayment> {
+        if self.status != InvoiceStatus::Paid || self.is_rest_paid() {
+            return None;
+        }
+        let parts = self.partial_payments.iter().rev();
+        let mut parts = parts.filter(|p| !p.is_cancelled && p.amount > Decimal::ZERO);
+        if self.is_accrual_booked() {
+            let mut notes = self.credit_notes.iter();
+            let is_missing = |n: &Invoice| n.total_gross > Decimal::ZERO && !n.is_accrual_booked();
+            return parts.next().filter(|_| notes.any(is_missing));
+        }
+        parts.find(|p| {
+            let mut credits = p.contra_lines.iter().filter(|l| l.side == Side::Credit);
+            // The user booked the sale by hand.
+            if credits.any(|l| l.account_code == self.receivable_account_code) {
+                return false;
+            }
+            let mut credits = p.contra_lines.iter().filter(|l| l.side == Side::Credit);
+            let has_sale =
+                credits.any(|l| self.lines.iter().any(|i| i.account_code == l.account_code));
+            let has_vat = p.contra_lines.iter().any(|l| l.vat_code.is_some());
+            !has_sale || (!has_vat && !self.total_vat.is_zero())
+        })
+    }
+
+    /// A recorded payment is in force. If the invoice is still open, partial payments before it have
+    /// been cancelled, see [`Self::reopened_gross`].
+    fn is_rest_paid(&self) -> bool {
+        self.payments.iter().any(|p| !p.is_cancelled)
+    }
+
+    /// Total of the booked payments in force whose amount is known, see [`InvoicePayment::amount`].
+    pub fn booked_payment_total(&self) -> Result<Decimal, DomainError> {
+        let mut booked = self.payments.iter().filter(|p| p.is_booked());
+        booked.try_fold(Decimal::ZERO, |sum, p| {
+            sum.checked_add(p.amount.unwrap_or_default())
+                .ok_or(DomainError::ArithmeticOverflow)
+        })
+    }
+
+    /// How many recorded payments in force are booked.
     pub fn booked_payment_count(&self) -> usize {
         self.payments.iter().filter(|p| p.is_booked()).count()
     }
@@ -2283,6 +2473,16 @@ impl Invoice {
             .filter(|n| n.total_gross > Decimal::ZERO)
             .map(|n| format!(";{}={}", n.id, n.is_booked_credit()))
             .collect();
+        notes.extend(
+            self.partial_payments
+                .iter()
+                .map(|p| format!(";{}={}", p.voucher_id, !p.is_cancelled)),
+        );
+        let in_force = self.payments.iter().filter(|p| !p.is_cancelled);
+        notes.extend(in_force.map(|p| {
+            let voucher = p.voucher_id.as_deref().unwrap_or_default();
+            format!(";rest paid={voucher}")
+        }));
         notes.sort_unstable();
         format!("{sale}:{}{}", self.receivable_account_code, notes.concat())
     }
@@ -2299,7 +2499,7 @@ impl Invoice {
                 n.is_booked_credit() && n.receivable_account_code == self.receivable_account_code
             });
         }
-        if self.has_booked_credit() {
+        if self.has_booked_credit() || !self.partial_payments.is_empty() {
             return false;
         }
         let mut sales = self
@@ -2327,7 +2527,7 @@ impl Invoice {
     }
 
     /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
-    /// `open_gross`, what is left of this invoice after its credit notes.
+    /// `open_gross`, what is left of this invoice after its credit notes and partial payments.
     ///
     /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present). `bank_account` must not
     ///   be its `receivable_account_code`, see [`Self::check_payment_account`]:
@@ -2339,7 +2539,8 @@ impl Invoice {
     ///   Recognizes revenue and VAT on `paid_at` directly against `bank_account` (`Debit bank_account`,
     ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`). Credit notes that are not
     ///   booked either are deducted from revenue and VAT. A booked one has already done that against
-    ///   its receivable account, which is cleared here.
+    ///   its receivable account, which is cleared here. What partial payments have booked is deducted
+    ///   too.
     pub fn build_payment_voucher_draft(
         &self,
         fiscal_year_id: &str,
@@ -2379,7 +2580,13 @@ impl Invoice {
         if self.is_accrual_booked() {
             let mut receivable = self.open_gross;
             let mut credited = Vec::new();
+            // An earlier payment that is in force has already booked the credit notes before it.
+            let in_force = self.payments.iter().filter(|p| !p.is_cancelled);
+            let paid_until = in_force.filter_map(|p| p.booked_at).max();
             for note in &self.credit_notes {
+                if paid_until.is_some_and(|paid| note.issued_at.is_none_or(|at| at <= paid)) {
+                    continue;
+                }
                 let is_settled = note.is_booked_credit()
                     && note.receivable_account_code == self.receivable_account_code;
                 if note.total_gross <= Decimal::ZERO || is_settled {
@@ -2400,6 +2607,50 @@ impl Invoice {
                     .with_description(desc.clone()),
             ];
             lines.extend(credited);
+            return Ok(VoucherDraft {
+                fiscal_year_id: fiscal_year_id.to_string(),
+                series_code: series_code.to_string(),
+                entry_date: paid_at,
+                description: desc,
+                reference: Some(self.reference_number.clone()),
+                corrects_voucher_id: None,
+                lines,
+            });
+        }
+
+        if self.is_rest_paid() {
+            // The whole sale has been booked, less the partial payments that were cancelled later.
+            // Those tell the accounts, if they are what is open.
+            let parts = || self.partial_payments.iter().filter(|p| p.is_cancelled);
+            let is_reduced = |p: &InvoicePartialPayment| !p.reduced_by.is_zero();
+            let reopened: Vec<&InvoicePartialPayment> =
+                if self.partial_payments.iter().any(is_reduced) {
+                    // The accounts of the correction are not looked at.
+                    Vec::new()
+                } else if self.lost_parts()? == self.open_gross {
+                    parts().collect()
+                } else {
+                    let same = || parts().filter(|p| p.amount == self.open_gross);
+                    let accounts = |p: &InvoicePartialPayment| -> Vec<_> {
+                        let lines = p.contra_lines.iter();
+                        lines
+                            .map(|l| (l.account_code.clone(), l.side, l.amount, l.vat_code.clone()))
+                            .collect()
+                    };
+                    // Of several, it doesn't matter which one if they have the same postings.
+                    let last = same().next_back();
+                    let is_clear = last.is_some_and(|l| same().all(|p| accounts(p) == accounts(l)));
+                    last.filter(|_| is_clear).into_iter().collect()
+                };
+            if reopened.is_empty() {
+                return Err(DomainError::InvalidInvoice(
+                    "Laskun osasuorituksia on peruttu tai korjattu, eikä avoinna olevan osan tilejä voi päätellä. Kirjaa maksu tositteella ja merkitse lasku sitten maksetuksi ilman tositetta."
+                        .into(),
+                ));
+            }
+            let mut lines =
+                vec![VoucherLineDraft::debit(bank, self.open_gross).with_description(desc.clone())];
+            lines.extend(reopened.iter().flat_map(|p| p.contra_lines.clone()));
             return Ok(VoucherDraft {
                 fiscal_year_id: fiscal_year_id.to_string(),
                 series_code: series_code.to_string(),
@@ -2463,6 +2714,19 @@ impl Invoice {
                 default_vat_payable_account,
                 series_code,
             )?);
+        }
+        // The partial payments have booked their part of the sale, or put it on another account.
+        for p in self.partial_payments.iter().filter(|p| !p.is_cancelled) {
+            draft
+                .lines
+                .extend(p.contra_lines.iter().cloned().map(|mut l| {
+                    l.side = match l.side {
+                        Side::Debit => Side::Credit,
+                        Side::Credit => Side::Debit,
+                    };
+                    l.vat_amount = l.vat_amount.map(|vat| -vat);
+                    l
+                }));
         }
         draft.description = desc;
         Ok(draft)
@@ -2581,7 +2845,7 @@ pub struct InvoicePaymentMatch {
     pub invoice_reference: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub invoice_total_gross: Decimal,
-    /// What was open before the payment: the total less credit notes.
+    /// What was open before the payment: the total less credit notes and partial payments.
     #[serde(with = "rust_decimal::serde::str")]
     pub invoice_open_gross: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -2663,6 +2927,9 @@ pub struct OpenReceivableItem {
     /// Credited by finalized credit notes.
     #[serde(with = "rust_decimal::serde::str")]
     pub credited_gross: Decimal,
+    /// Partial payments in the ledger.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub partially_paid_gross: Decimal,
     /// What is still owed. The totals and aging of the summary add up these.
     #[serde(with = "rust_decimal::serde::str")]
     pub open_gross: Decimal,
@@ -2797,6 +3064,7 @@ pub fn compute_receivables_summary(
                     formatted_reference: inv.formatted_reference(),
                     total_gross: canon_eur(inv.total_gross),
                     credited_gross: canon_eur(inv.credited_gross),
+                    partially_paid_gross: canon_eur(inv.partially_paid_gross),
                     open_gross: canon_eur(inv.open_gross),
                     days_overdue,
                     is_overdue,
@@ -3027,6 +3295,9 @@ mod tests {
             total_vat: vat,
             total_gross: gross,
             credited_gross: Decimal::ZERO,
+            partial_payments: Vec::new(),
+            partially_paid_gross: Decimal::ZERO,
+            is_paid_twice: false,
             open_gross: gross,
             credit_notes: Vec::new(),
             is_voucher_reversed: false,
@@ -3155,6 +3426,9 @@ mod tests {
                 total_vat: dec(vat),
                 total_gross: dec(gross),
                 credited_gross: Decimal::ZERO,
+                partial_payments: Vec::new(),
+                partially_paid_gross: Decimal::ZERO,
+                is_paid_twice: false,
                 open_gross: dec(gross),
                 credit_notes: Vec::new(),
                 is_voucher_reversed: false,
@@ -3507,6 +3781,9 @@ mod tests {
             total_vat: Decimal::ZERO,
             total_gross: Decimal::MAX,
             credited_gross: Decimal::ZERO,
+            partial_payments: Vec::new(),
+            partially_paid_gross: Decimal::ZERO,
+            is_paid_twice: false,
             open_gross: Decimal::MAX,
             credit_notes: Vec::new(),
             is_voucher_reversed: false,

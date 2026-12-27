@@ -805,15 +805,15 @@ mod tests {
 
     /// Open the calendar year `name`, with the balances of the year `from`.
     fn open(store: &mut LedgerStore, name: &str, from: Option<&str>) -> (String, Option<Voucher>) {
-        let opened = store
-            .open_new_fiscal_year(OpenNewFiscalYearParams {
-                name: name.into(),
-                start_date: day(&format!("{name}-01-01")),
-                end_date: day(&format!("{name}-12-31")),
-                carry_forward_from_fy_id: from.map(Into::into),
-                retained_earnings_account: RetainedEarningsAccount::Automatic,
-            })
-            .unwrap();
+        let params = OpenNewFiscalYearParams {
+            name: name.into(),
+            start_date: day(&format!("{name}-01-01")),
+            end_date: day(&format!("{name}-12-31")),
+            carry_forward_from_fy_id: from.map(Into::into),
+            retained_earnings_account: RetainedEarningsAccount::Automatic,
+        };
+        // Some tests need the gaps and skipped years that older versions allowed.
+        let opened = store.open_fiscal_year(params, true).unwrap();
         (opened.fiscal_year.id, opened.opening_voucher)
     }
 

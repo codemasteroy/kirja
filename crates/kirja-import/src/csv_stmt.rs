@@ -9,7 +9,7 @@ use kirja_core::{
     Invoice, InvoicePaymentMatch, InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables,
     PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow,
     StatementVoucher, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
-    MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_REFERENCE_CHARS,
+    MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_REFERENCE_CHARS, PARTIAL_PAYMENT_PREFIX,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -557,7 +557,7 @@ pub fn annotate_csv_events_with_open_invoices(
                 };
                 ev.description = shorten(
                     &format!(
-                        "Osasuoritus/erotus Lasku #{} — {}",
+                        "{PARTIAL_PAYMENT_PREFIX}{} — {}",
                         m.invoice_number, m.buyer_name
                     ),
                     MAX_VOUCHER_DESCRIPTION_CHARS,

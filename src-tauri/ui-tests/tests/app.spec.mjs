@@ -128,6 +128,36 @@ test.describe("new fiscal year", () => {
     await expect(page.locator("#toast")).toContainText("tilille 2280 Edellisten tilikausien voitto");
   });
 
+  test("carries balances only from the year that ends the day before", async ({ app }) => {
+    const { page, snapshot } = app;
+    const previous = snapshot.fiscal_years[0];
+    await openDialog(app);
+    const carry = page.locator("#nfy-carry");
+    await expect(carry).toBeChecked();
+    await expect(page.locator("#nfy-source-fy")).toHaveValue(previous.id);
+    // A year before the existing one gets no balances.
+    await page.locator("#nfy-start").fill("01.01.2025");
+    await page.locator("#nfy-end").fill("31.12.2025");
+    await expect(carry).not.toBeChecked();
+    await expect(carry).toBeDisabled();
+    await expect(page.locator("#nfy-carry-options")).toBeHidden();
+    await page.locator("#nfy-start").fill("01.01.2027");
+    await expect(carry).toBeChecked();
+    await expect(page.locator("#nfy-source-fy")).toHaveValue(previous.id);
+    // The user's own choice stays while the date is typed.
+    await carry.uncheck();
+    await page.locator("#nfy-start").fill("01.01.2025");
+    await page.locator("#nfy-start").fill("01.01.2027");
+    await expect(carry).toBeEnabled();
+    await expect(carry).not.toBeChecked();
+    await page.locator("#nfy-start").fill("01.01.2025");
+    await page.locator("#new-fy-form button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("start_new_fiscal_year")).length).toBe(1);
+    const [{ args }] = await app.calls("start_new_fiscal_year");
+    expect(args.req.start_date).toBe("2025-01-01");
+    expect(args.req.carry_forward_from_fy_id).toBeNull();
+  });
+
   for (const [series, single_series_code] of [["MU", "MU"], ["TP", null]]) {
     test.describe(`when the opening voucher goes to ${series}`, () => {
       test.use({ backend: { snapshot: { organization: { name: "Demo Oy", single_series_code } } } });
@@ -2397,7 +2427,7 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
       reference_number: "10016", total_gross: "376.50", receivable_account_code: "1701", lines: [],
     };
     window.__kirjaTest.snapshot.invoices = [
-      { ...base, id: "inv-3", invoice_number: 1003, status: "paid", credited_gross: "62.75", open_gross: "0.00" },
+      { ...base, id: "inv-3", invoice_number: 1003, status: "paid", credited_gross: "62.75", open_gross: "0.00", is_paid_twice: true },
       { ...base, id: "inv-2", invoice_number: 1002, status: "issued", credited_gross: "0.00", open_gross: "376.50" },
       { ...base, id: "inv-1", invoice_number: 1001, status: "issued", credited_gross: "62.75", open_gross: "313.75" },
     ];
@@ -2460,6 +2490,38 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   await page.locator("#pay-inv-date").fill(validDate);
   await page.locator("#pay-invoice-form button[type=submit]").click();
   await expect(page.locator("#pay-inv-error")).toHaveText("Toinen syy.");
+});
+
+test("a partly paid invoice shows and pays what is open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const base = {
+      kind: "invoice", buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "251.00", credited_gross: "0.00",
+      receivable_account_code: "1701", lines: [],
+    };
+    const part = { voucher_id: "v-1", paid_at: "2026-02-10", amount: "100.00", is_cancelled: false };
+    window.__kirjaTest.snapshot.invoices = [
+      // The first part was reversed after the rest was paid, and was then paid again.
+      { ...base, id: "inv-2", invoice_number: 1002, status: "paid", partially_paid_gross: "0.00", open_gross: "0.00",
+        partial_payments: [{ ...part, is_cancelled: true }],
+        payments: ["v-2", "v-3"].map((voucher_id) => ({ voucher_id, paid_at: "2026-02-12", is_cancelled: false })) },
+      { ...base, id: "inv-1", invoice_number: 1001, status: "issued", partially_paid_gross: "100.00",
+        open_gross: "151.00", partial_payments: [part], payments: [] },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  const rows = page.locator("#inv-list-body tr");
+  await expect(rows.nth(0)).not.toContainText("kertaa");
+  await expect(rows.nth(1).locator(".inv-credited")).toHaveText("avoinna 151,00 €");
+  await rows.nth(1).locator(".inv-act-paid").click();
+  await expect(page.locator("#pay-inv-desc")).toContainText("151,00 € (laskun summa 251,00 €, maksettu 100,00 €)");
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(1);
+  const [{ args }] = await app.calls("record_invoice_payment_cmd");
+  expect(args.expectedOpen).toBe("151.00");
 });
 
 test("open invoices of another year are labelled and paid today", async ({ app }) => {

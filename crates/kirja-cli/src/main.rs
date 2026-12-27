@@ -2170,7 +2170,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } else if from_fy.is_some() {
                 from_fy
             } else {
-                store.list_fiscal_years()?.last().map(|f| f.id.clone())
+                store.fiscal_year_before(start)?.map(|f| f.id)
             };
 
             let opened = store
@@ -3139,6 +3139,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(inv.open_gross)
                         );
                     }
+                    if !inv.partially_paid_gross.is_zero() {
+                        println!(
+                            "Part paid:  {} EUR, open {} EUR",
+                            format_fi_eur(inv.partially_paid_gross),
+                            format_fi_eur(inv.open_gross)
+                        );
+                    }
                     for l in &inv.lines {
                         println!(
                             "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]{}",
@@ -3363,6 +3370,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                         "Created pending staging draft ({}) [id={}]",
                         sv.series_code, sv.id
                     );
+                } else if mode != InvoiceBookingMode::None {
+                    println!("No voucher: the sale of the credited invoice is not in the ledger.");
                 }
             }
 
@@ -3491,7 +3500,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                 notes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
+                let issue_date = match date {
+                    Some(date) => date,
+                    // An invoice can have a later date.
+                    None => Local::now()
+                        .date_naive()
+                        .max(store.get_invoice(&id)?.issue_date),
+                };
                 let existing = store
                     .list_invoices(None, Some(InvoiceStatus::Draft))?
                     .into_iter()
@@ -4079,15 +4094,20 @@ fn finvoice_hint(e: ReportError) -> anyhow::Error {
 /// is booked more than once, for a list row.
 fn invoice_tags(inv: &kirja_core::Invoice) -> String {
     let credited = match (inv.credited_gross.is_zero(), inv.status) {
-        (true, _) => String::new(),
-        (false, InvoiceStatus::Issued) => {
+        (_, InvoiceStatus::Issued)
+            if inv.kind == InvoiceKind::Invoice && inv.open_gross != inv.total_gross =>
+        {
             format!(" (open {} EUR)", format_fi_eur(inv.open_gross))
         }
+        (true, _) | (_, InvoiceStatus::Issued) => String::new(),
         (false, _) => format!(" (credited {} EUR)", format_fi_eur(inv.credited_gross)),
     };
-    match inv.booked_payment_count() {
-        0 | 1 => credited,
-        n => format!("{credited} (paid {n} times)"),
+    if inv.is_paid_twice {
+        let parts = inv.partial_payments.iter().filter(|p| !p.is_cancelled);
+        let count = inv.booked_payment_count() + parts.count();
+        format!("{credited} (paid {count} times)")
+    } else {
+        credited
     }
 }
 

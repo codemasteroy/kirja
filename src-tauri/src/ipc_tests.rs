@@ -1967,9 +1967,15 @@ fn new_fiscal_year_needs_a_result_account_only_when_there_is_a_result() {
     assert_eq!(res["opening_voucher"]["voucher_number"], 1, "{res}");
     assert_eq!(res["retained_earnings_account"], Value::Null);
 
+    // The next year gets its balances from 2027.
+    let store = kirja_storage::LedgerStore::open(&path).unwrap();
+    let mut years = store.list_fiscal_years().unwrap();
+    years.retain(|y| y.name == "2027");
+    let fy = years.remove(0).id;
+    drop(store);
     h.ok(
         "commit_voucher",
-        json!({ "draft": draft(&fy, "2026-04-01", "Kulu", "10.00") }),
+        json!({ "draft": draft(&fy, "2027-04-01", "Kulu", "10.00") }),
     );
     let err = h.err("start_new_fiscal_year", start(&json!(fy), 2028));
     assert!(err.contains("Voitto/tappio -tili"), "{err}");

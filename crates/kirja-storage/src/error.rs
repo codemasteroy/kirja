@@ -74,6 +74,19 @@ pub enum StorageError {
         existing_end: NaiveDate,
     },
 
+    #[error("Uuden tilikauden on alettava {}, koska tilikausi '{name}' päättyy {}. Tarkista päivät.", end.succ_opt().unwrap_or(*end).format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"))]
+    FiscalYearGapAfter { name: String, end: NaiveDate },
+
+    #[error("Uuden tilikauden on päätyttävä {}, koska tilikausi '{name}' alkaa {}. Tarkista päivät.", start.pred_opt().unwrap_or(*start).format("%-d.%-m.%Y"), start.format("%-d.%-m.%Y"))]
+    FiscalYearGapBefore { name: String, start: NaiveDate },
+
+    #[error("Tilikauden '{name}' saldoja ei voi siirtää {} alkavalle tilikaudelle, koska '{name}' päättyy {}. Saldot siirretään vain edellisenä päivänä päättyneeltä tilikaudelta.", start.format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"))]
+    BalancesFromOtherYear {
+        name: String,
+        end: NaiveDate,
+        start: NaiveDate,
+    },
+
     #[error("Edellisen tilikauden tulokselle ei löytynyt tiliä. Valitse oman pääoman tili, jolle tulos kirjataan.")]
     NoRetainedEarningsAccount,
 
@@ -157,6 +170,19 @@ pub enum StorageError {
         document: String,
         invoice_number: i64,
         payment: String,
+    },
+
+    #[error("Luonnosta ei poistettu. Se kirjaa laskun #{invoice_number} myynnin, joka on hyvitetty hyvityslaskulla #{credit_note}, joten ilman sitä kirjanpitoon jäisi vain hyvitys. Hyväksy luonnos.")]
+    DraftNeededByCreditNote {
+        invoice_number: i64,
+        credit_note: i64,
+    },
+
+    #[error("Hyvityslaskun päivä {} on ennen laskun #{invoice_number} päivää {}. Käytä samaa tai myöhempää päivää.", date.format("%-d.%-m.%Y"), invoice_date.format("%-d.%-m.%Y"))]
+    CreditBeforeInvoice {
+        invoice_number: i64,
+        invoice_date: NaiveDate,
+        date: NaiveDate,
     },
 
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
@@ -265,6 +291,15 @@ pub enum StorageError {
         voucher: String,
         invoice_number: i64,
         payment: String,
+    },
+
+    #[error("Laskusta #{invoice_number} on kirjattu osasuoritus, ja hyvitys on suurempi kuin maksamatta oleva osa, joten kirja ei voi tehdä hyvityslaskun tositetta. Viimeistele hyvityslasku ilman tositetta ja kirjaa asiakkaalle palautettava osuus itse.")]
+    CreditOfPartlyPaidSale { invoice_number: i64 },
+
+    #[error("Hyvityslasku H-{credit_note} on kirjattu, mutta laskun #{invoice_number} myynti ei ole kirjanpidossa, eikä sitä enää kirjata, kun koko lasku on hyvitetty. Peru ensin hyvityslaskun H-{credit_note} tosite tai poista sen luonnos, ja viimeistele sitten tämä hyvityslasku.")]
+    EarlierCreditBooked {
+        invoice_number: i64,
+        credit_note: i64,
     },
 
     #[error("Tositteen {voucher} peruu myös toinen luonnos ({other_draft}). Saman tositteen voi perua vain kerran, joten poista toinen luonnoksista.")]

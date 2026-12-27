@@ -4,6 +4,7 @@
 pub mod error;
 pub mod migrations;
 mod opening;
+mod partial_payments;
 mod report_templates;
 pub mod store;
 
@@ -1886,8 +1887,9 @@ mod tests {
     fn fiscal_years_sort_by_date_and_not_as_text() {
         let (store, _) = test_ledger();
         for year in [-1, -2, 10_000] {
+            // Older versions and imports of old books can leave gaps.
             store
-                .create_fiscal_year(
+                .insert_fiscal_year(
                     &year.to_string(),
                     NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
                     NaiveDate::from_ymd_opt(year, 12, 31).unwrap(),
@@ -8503,6 +8505,8 @@ mod tests {
         credit.credits_invoice_id = None;
         assert!(store.create_invoice(&credit).is_err());
 
+        // Otherwise the sale is not in the ledger, and there is nothing to credit there.
+        store.mark_invoice_paid(&id, input.issue_date).unwrap();
         let voucher = book(&mut store, &note.id).unwrap().voucher.unwrap();
         let sales = voucher.lines.iter().find(|l| l.vat_code.is_some()).unwrap();
         assert_eq!(sales.side, kirja_core::Side::Debit);
@@ -9823,5 +9827,1075 @@ mod tests {
                 .is_err());
         }
         assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
+    }
+
+    /// A bank statement row with the reference of `inv` and another amount than what is open.
+    fn partial_row(inv: &Invoice, on: &str, lines: &[(&str, &str, &str)]) -> StatementVoucher {
+        let mut draft = statement_draft(&inv.fiscal_year_id, on, lines);
+        draft.description = format!(
+            "Osasuoritus/erotus Lasku #{} — {}",
+            inv.invoice_number, inv.buyer_name
+        );
+        // As the bank gives it.
+        draft.reference = Some(format!("{:0>20}", inv.reference_number));
+        StatementVoucher {
+            draft,
+            invoice: inv.is_accrual_booked().then(|| InvoiceToPay {
+                id: inv.id.clone(),
+                basis: String::new(),
+                is_partial: true,
+            }),
+            payroll: None,
+            bank_row: None,
+        }
+    }
+
+    fn pay_part(store: &mut LedgerStore, inv: &Invoice, on: &str, amount: &str) -> String {
+        let row = partial_row(inv, on, &[("1910", "D", amount), ("1701", "C", amount)]);
+        match store.commit_statement_vouchers(vec![row], &unasked()) {
+            Ok(StatementOutcome::Committed { vouchers, .. }) => vouchers[0].id.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn state(store: &LedgerStore, id: &str) -> (InvoiceStatus, Decimal) {
+        let inv = store.get_invoice(id).unwrap();
+        // Every list shows the same as the invoice itself.
+        let current = store.list_current_invoices(None).unwrap();
+        assert!(current.contains(&inv));
+        assert!(store
+            .list_invoices(None, Some(inv.status))
+            .unwrap()
+            .contains(&inv));
+        let open = store.receivables_summary(None, date("2026-12-31")).unwrap();
+        let shown = open.open_items.iter().find(|i| i.invoice_id == id);
+        assert_eq!(
+            shown.map_or(Decimal::ZERO, |i| i.open_gross),
+            inv.open_gross
+        );
+        (inv.status, inv.open_gross)
+    }
+
+    #[test]
+    fn partial_payments_reduce_the_open_amount_until_the_invoice_is_paid() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "25.5")]));
+        let first = pay_part(&mut store, &inv, "2026-04-10", "100.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("151")));
+
+        // Another way to pay the rest books only the rest. Undoing it opens the rest again.
+        let paid = pay(&mut store, &inv.id, "2026-04-20");
+        assert_eq!(paid.paid_amount, dec("151.00"));
+        assert_eq!(posted(&store).get("1701"), None);
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+        let rest = paid.payment_voucher.unwrap().id;
+        reverse(&mut store, &rest, "2026-04-20");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("151")));
+
+        let second = pay_part(&mut store, &inv, "2026-04-21", "151.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+        let paid = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(paid.paid_at, Some(date("2026-04-21")));
+        assert_eq!(paid.payment_voucher_id.as_deref(), Some(second.as_str()));
+        assert!(store
+            .record_invoice_payment(&inv.id, date("2026-04-22"), None, true, None)
+            .is_err());
+        assert_eq!(posted(&store).get("1701"), None);
+
+        // Corrected payments are open again, and the user is told.
+        let (_, changed) = store
+            .reverse_voucher_with_changes(&first, date("2026-04-25"), None, None)
+            .unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].status, InvoiceStatus::Issued);
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("100")));
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_partial_payment_reversed_after_the_rest_was_paid_is_open_again() {
+        for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let id = store
+                .create_invoice(&sales_input(&fy, vec![line("200.00", "25.5")]))
+                .unwrap()
+                .id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let first = if mode == InvoiceBookingMode::None {
+                pay_part_of_unbooked(&mut store, &inv)
+            } else {
+                pay_part(&mut store, &inv, "2026-04-10", "100.00")
+            };
+            pay(&mut store, &id, "2026-04-20");
+            let whole = expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")]);
+            assert_eq!(posted(&store), whole, "{mode:?}");
+            let undo = reverse(&mut store, &first, "2026-05-01").id;
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("100")));
+            // A reversal made by mistake can be undone while nothing has been paid instead.
+            let again = reverse(&mut store, &undo, "2026-05-02").id;
+            assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+            assert_eq!(posted(&store), whole, "{mode:?}");
+            let undo = reverse(&mut store, &again, "2026-05-03").id;
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("100")));
+            // Also when only the open invoices of other years are listed.
+            let next = store
+                .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+                .unwrap();
+            let open = store.list_current_invoices(Some(&next.id)).unwrap();
+            assert_eq!(open.len(), 1, "{mode:?}");
+
+            pay(&mut store, &id, "2026-05-10");
+            assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+            assert_eq!(posted(&store), whole, "{mode:?}");
+            assert!(double_payment_notices(&store).is_empty());
+
+            // Bringing the first part back now would book it twice.
+            assert!(matches!(
+                store.reverse_voucher(&undo, date("2026-05-11"), None, None),
+                Err(StorageError::InvoicePaidAgain { .. })
+            ));
+            assert_eq!(posted(&store), whole, "{mode:?}");
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn a_payment_replaced_by_partial_payments_cannot_be_brought_back() {
+        // A partial payment, and one of the whole invoice.
+        for whole in [false, true] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "25.5")]));
+            let first = if whole {
+                pay(&mut store, &inv.id, "2026-04-10")
+                    .payment_voucher
+                    .unwrap()
+                    .id
+            } else {
+                pay_part(&mut store, &inv, "2026-04-10", "100.00")
+            };
+            let undo = reverse(&mut store, &first, "2026-04-11").id;
+            pay_part(&mut store, &inv, "2026-04-12", "100.00");
+            let last = pay_part(&mut store, &inv, "2026-04-13", "151.00");
+            assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+            let before = posted(&store);
+            let err = store
+                .reverse_voucher(&undo, date("2026-04-14"), None, None)
+                .unwrap_err();
+            let StorageError::InvoicePaidAgain { payment, .. } = err else {
+                panic!("{err}");
+            };
+            let last = store.get_voucher(&last).unwrap().voucher_number;
+            assert!(payment.contains(&format!("{last:04}")), "{payment}");
+            assert_eq!(posted(&store), before);
+        }
+    }
+
+    #[test]
+    fn restoring_a_partial_payment_of_a_credited_invoice() {
+        for paid_again in [true, false] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "0")]));
+            let first = pay_part(&mut store, &inv, "2026-04-10", "70.00");
+            credit(
+                &mut store,
+                &inv.id,
+                "100.00",
+                InvoiceBookingMode::CommitVoucher,
+            );
+            let rest = pay(&mut store, &inv.id, "2026-04-20");
+            assert_eq!(rest.paid_amount, dec("30.00"));
+            let undo = reverse(&mut store, &first, "2026-05-01").id;
+            assert_eq!(state(&store, &inv.id).1, dec("70"));
+            if paid_again {
+                pay(&mut store, &inv.id, "2026-05-02");
+            }
+            let restored = store.reverse_voucher(&undo, date("2026-05-03"), None, None);
+            assert_eq!(restored.is_err(), paid_again);
+            assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn a_mistaken_reversal_can_be_undone_also_when_the_customer_paid_too_much() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "0")]));
+        let first = pay_part(&mut store, &inv, "2026-04-10", "100.00");
+        pay(&mut store, &inv.id, "2026-04-20");
+        credit(
+            &mut store,
+            &inv.id,
+            "50.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        let undo = reverse(&mut store, &first, "2026-05-01").id;
+        assert_eq!(state(&store, &inv.id).1, dec("50"));
+        reverse(&mut store, &undo, "2026-05-02");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+    }
+
+    #[test]
+    fn a_reopened_part_is_paid_without_a_credit_note_that_came_after_the_payment() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "0")]));
+        let first = pay_part(&mut store, &inv, "2026-04-10", "100.00");
+        pay(&mut store, &inv.id, "2026-04-20");
+        credit(&mut store, &inv.id, "30.00", InvoiceBookingMode::None);
+        reverse(&mut store, &first, "2026-05-01");
+        let paid = pay(&mut store, &inv.id, "2026-05-02");
+        assert_eq!(paid.paid_amount, dec("70.00"));
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "170.00"), ("3000", "-170.00")])
+        );
+    }
+
+    #[test]
+    fn a_reversed_part_of_an_unbooked_sale_is_open_also_when_another_was_paid_again() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("200.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let finalized = store.finalize_invoice(&id, InvoiceBookingMode::None, None);
+        let inv = finalized.unwrap().invoice;
+        let first = pay_part_of_unbooked(&mut store, &inv);
+        let second = pay_part_of_unbooked(&mut store, &inv);
+        pay(&mut store, &id, "2026-04-20");
+        let whole = expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")]);
+        assert_eq!(posted(&store), whole);
+        for part in [first, second] {
+            reverse(&mut store, &part, "2026-05-01");
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("100")));
+            pay(&mut store, &id, "2026-05-02");
+            assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+            assert_eq!(posted(&store), whole);
+        }
+    }
+
+    #[test]
+    fn credit_notes_of_an_unbooked_sale_leave_the_right_sum_in_the_ledger() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("200.00", "0")]);
+        let unbooked = |store: &mut LedgerStore| {
+            let id = store.create_invoice(&input).unwrap().id;
+            let finalized = store.finalize_invoice(&id, InvoiceBookingMode::None, None);
+            finalized.unwrap().invoice
+        };
+        // Credited in two parts: nothing may be left in the ledger.
+        let inv = unbooked(&mut store);
+        credit(
+            &mut store,
+            &inv.id,
+            "80.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        let mut rest = inv.build_credit_note_input(date("2026-04-26"), None);
+        rest.lines[0].unit_price_net = dec("120.00");
+        let rest = store.create_invoice(&rest).unwrap().id;
+        let err = store
+            .finalize_invoice(&rest, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::EarlierCreditBooked { .. }),
+            "{err}"
+        );
+        let note = &store.get_invoice(&inv.id).unwrap().credit_notes[0];
+        let booked = note.voucher_id.clone().unwrap();
+        reverse(&mut store, &booked, "2026-04-26");
+        store
+            .finalize_invoice(&rest, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap();
+        assert_eq!(state(&store, &inv.id).0, InvoiceStatus::Credited);
+        assert!(posted(&store).is_empty());
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // The payment books what is left of the sale.
+        let inv = unbooked(&mut store);
+        credit(
+            &mut store,
+            &inv.id,
+            "80.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        pay(&mut store, &inv.id, "2026-04-20");
+        let sold = expect(&[("1910", "120.00"), ("3000", "-120.00")]);
+        assert_eq!(posted(&store), sold);
+
+        // More than what is unpaid can't be booked, and nothing is finalized.
+        let inv = unbooked(&mut store);
+        let row = partial_row(
+            &inv,
+            "2026-04-21",
+            &[("1910", "D", "100.00"), ("3000", "C", "100.00")],
+        );
+        store
+            .commit_statement_vouchers(vec![row], &unasked())
+            .unwrap();
+        let note = store
+            .create_credit_note_draft(&inv.id, date("2026-05-01"), None)
+            .unwrap();
+        assert!(matches!(
+            store.finalize_invoice(&note.id, InvoiceBookingMode::CommitVoucher, None),
+            Err(StorageError::CreditOfPartlyPaidSale { .. })
+        ));
+        assert_eq!(
+            store.get_invoice(&note.id).unwrap().status,
+            InvoiceStatus::Draft
+        );
+        store
+            .finalize_invoice(&note.id, InvoiceBookingMode::None, None)
+            .unwrap();
+    }
+
+    /// Finalizes a credit note of one line for `net`, with the VAT rate of the invoice.
+    fn credit(store: &mut LedgerStore, id: &str, net: &str, mode: InvoiceBookingMode) {
+        let inv = store.get_invoice(id).unwrap();
+        let mut input = inv.build_credit_note_input(date("2026-04-25"), None);
+        input.lines.truncate(1);
+        input.lines[0].quantity = Decimal::ONE;
+        input.lines[0].unit_price_net = dec(net);
+        let note = store.create_invoice(&input).unwrap().id;
+        store.finalize_invoice(&note, mode, None).unwrap();
+    }
+
+    /// 100,00 € of an invoice whose sale is booked only when it is paid.
+    fn pay_part_of_unbooked(store: &mut LedgerStore, inv: &Invoice) -> String {
+        let mut row = partial_row(
+            inv,
+            "2026-04-10",
+            &[
+                ("1910", "D", "100.00"),
+                ("3000", "C", "79.68"),
+                ("2939", "C", "20.32"),
+            ],
+        );
+        row.draft.lines[1].vat_code = Some("ALV255".into());
+        row.draft.lines[1].vat_rate = Some(dec("25.5"));
+        row.draft.lines[1].vat_amount = Some(dec("20.32"));
+        match store.commit_statement_vouchers(vec![row], &unasked()) {
+            Ok(StatementOutcome::Committed { vouchers, .. }) => vouchers[0].id.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_payment_of_an_unbooked_sale_leaves_out_what_a_partial_payment_booked() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("200.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let unbooked = InvoiceBookingMode::None;
+        let inv = store.finalize_invoice(&id, unbooked, None).unwrap().invoice;
+        pay_part_of_unbooked(&mut store, &inv);
+        assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("151")));
+        let payment = pay(&mut store, &id, "2026-05-10").payment_voucher.unwrap();
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")])
+        );
+        let vat: Decimal = payment.lines.iter().filter_map(|l| l.vat_amount).sum();
+        assert_eq!(vat, dec("30.68"));
+    }
+
+    #[test]
+    fn crediting_the_rest_of_a_partly_paid_unbooked_invoice_books_nothing() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("200.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let unbooked = InvoiceBookingMode::None;
+        let inv = store.finalize_invoice(&id, unbooked, None).unwrap().invoice;
+        pay_part_of_unbooked(&mut store, &inv);
+        let before = posted(&store);
+        // 151.00 with VAT.
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("120.32", "25.5")]]);
+        let mode = InvoiceBookingMode::CommitVoucher;
+        let note = store.finalize_invoice(&ids[0], mode, None).unwrap();
+        assert_eq!(note.invoice.total_gross, dec("151.00"));
+        assert!(note.voucher.is_none());
+        assert_eq!(posted(&store), before);
+        assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+    }
+
+    #[test]
+    fn a_partial_payment_of_a_partly_credited_invoice() {
+        for note_mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("200.00", "0")]));
+            pay_part(&mut store, &inv, "2026-04-10", "70.00");
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("30.00", "0")]]);
+            store.finalize_invoice(&ids[0], note_mode, None).unwrap();
+            assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("100")));
+            let paid = pay(&mut store, &inv.id, "2026-04-20");
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "170.00"), ("3000", "-170.00")])
+            );
+            // The payment can be undone and brought back.
+            let undo = reverse(&mut store, &paid.payment_voucher.unwrap().id, "2026-04-20");
+            reverse(&mut store, &undo.id, "2026-04-20");
+            assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+        }
+    }
+
+    #[test]
+    fn an_overpayment_pays_the_invoice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        pay_part(&mut store, &inv, "2026-04-10", "120.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+        assert_eq!(posted(&store).get("1701"), Some(&dec("-20.00")));
+    }
+
+    #[test]
+    fn a_partial_and_a_full_payment_in_one_statement_are_booked_as_the_preview_showed() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let lines = [("1910", "D", "40.00"), ("1701", "C", "40.00")];
+        let part = partial_row(&inv, "2026-04-10", &lines);
+        let lines = [("1910", "D", "100.00"), ("1701", "C", "100.00")];
+        let draft = statement_draft(&fy, "2026-04-11", &lines);
+        let full = StatementVoucher {
+            bank_row: kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu"),
+            draft,
+            invoice: Some(to_pay(&store, &inv.id)),
+            payroll: None,
+        };
+        let rows = vec![part, full];
+        let checked: Vec<Result<_, String>> = rows.iter().cloned().map(Ok).collect();
+        assert_eq!(store.statement_issues(&checked).unwrap(), [None, None]);
+        store.commit_statement_vouchers(rows, &unasked()).unwrap();
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+    }
+
+    #[test]
+    fn only_vouchers_that_clearly_pay_the_invoice_reduce_what_is_open() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("100.00", "0")]);
+        input.reference_number = Some("10016".into());
+        let first = issue(&mut store, &input);
+        let second = issue(&mut store, &input);
+        let by_hand = |store: &mut LedgerStore, lines: &[(&str, &str, &str)], text: &str| {
+            let mut draft = statement_draft(&fy, "2026-04-10", lines);
+            draft.reference = Some("1 0016".into());
+            if !text.is_empty() {
+                draft.description = text.into();
+            }
+            store.commit_voucher(draft).unwrap();
+        };
+        let open = |store: &LedgerStore| {
+            [&first, &second].map(|i| store.get_invoice(&i.id).unwrap().open_gross.to_string())
+        };
+        let part = [("1910", "D", "10.00"), ("1701", "C", "10.00")];
+        // Two invoices have the reference, so only a payment that names one counts.
+        by_hand(&mut store, &part, "");
+        assert_eq!(open(&store), ["100.00", "100.00"]);
+        by_hand(
+            &mut store,
+            &part,
+            "Osasuoritus/erotus Lasku #1002 — Asiakas Oy",
+        );
+        assert_eq!(open(&store), ["100.00", "90.00"]);
+
+        // A payment booked by hand counts, but a sale or credit booked by hand does not.
+        let (mut store, fy) = test_ledger();
+        input.fiscal_year_id = fy.clone();
+        let inv = issue(&mut store, &input);
+        let mut by_hand = |lines: &[(&str, &str, &str)]| {
+            let mut draft = statement_draft(&fy, "2026-04-10", lines);
+            draft.reference = Some("10016".into());
+            store.commit_voucher(draft).unwrap();
+            store.get_invoice(&inv.id).unwrap().open_gross.to_string()
+        };
+        assert_eq!(
+            by_hand(&[("3000", "D", "5.00"), ("1701", "C", "5.00")]),
+            "100.00"
+        );
+        assert_eq!(
+            by_hand(&[("1701", "D", "5.00"), ("3000", "C", "5.00")]),
+            "100.00"
+        );
+        assert_eq!(
+            by_hand(&[("1910", "D", "5.00"), ("3000", "C", "5.00")]),
+            "100.00"
+        );
+        assert_eq!(by_hand(&part), "90.00");
+    }
+
+    #[test]
+    fn a_difference_correction_of_a_partial_payment_changes_what_is_open() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let voucher = pay_part(&mut store, &inv, "2026-04-10", "40.00");
+        let lines = [("1701", "D", "10.00"), ("1910", "C", "10.00")];
+        let mut correction = statement_draft(&fy, "2026-04-11", &lines);
+        correction.corrects_voucher_id = Some(voucher);
+        store.commit_voucher(correction).unwrap();
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("70")));
+    }
+
+    fn unbooked_invoice(store: &mut LedgerStore, fy: &str) -> Invoice {
+        let input = sales_input(fy, vec![line("200.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let done = store.finalize_invoice(&id, InvoiceBookingMode::None, None);
+        done.unwrap().invoice
+    }
+
+    fn pay_part_to(store: &mut LedgerStore, inv: &Invoice, account: &str, amount: &str) -> String {
+        let row = partial_row(
+            inv,
+            "2026-04-10",
+            &[("1910", "D", amount), (account, "C", amount)],
+        );
+        match store.commit_statement_vouchers(vec![row], &unasked()) {
+            Ok(StatementOutcome::Committed { vouchers, .. }) => vouchers[0].id.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn correct(store: &mut LedgerStore, voucher: &str, lines: &[(&str, &str, &str)]) -> String {
+        let fy = store.get_voucher(voucher).unwrap().fiscal_year_id;
+        let mut correction = statement_draft(&fy, "2026-04-11", lines);
+        correction.corrects_voucher_id = Some(voucher.to_string());
+        store.commit_voucher(correction).unwrap().id
+    }
+
+    fn missing_sales(store: &LedgerStore) -> Vec<String> {
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok);
+        let found = report.warnings.into_iter();
+        found
+            .filter(|w| w.check == "invoice_paid_without_sale")
+            .map(|w| w.message)
+            .collect()
+    }
+
+    #[test]
+    fn partial_payments_that_leave_the_sale_unbooked_are_told() {
+        let (mut store, fy) = test_ledger();
+        let inv = unbooked_invoice(&mut store, &fy);
+        pay_part_to(&mut store, &inv, "2990", "100.00");
+        assert!(missing_sales(&store).is_empty());
+        let last = pay_part_to(&mut store, &inv, "2990", "151.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Paid, dec("0")));
+        let notices = missing_sales(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let number = store.get_voucher(&last).unwrap().display_number();
+        assert!(notices[0].contains(&number), "{notices:?}");
+        // What the notice advises books the whole sale.
+        reverse(&mut store, &last, "2026-04-12");
+        pay(&mut store, &inv.id, "2026-04-12");
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")])
+        );
+        assert!(missing_sales(&store).is_empty());
+
+        // The sale was moved to its account, or was booked by hand.
+        let inv = unbooked_invoice(&mut store, &fy);
+        let moved = pay_part_to(&mut store, &inv, "2990", "251.00");
+        assert_eq!(missing_sales(&store).len(), 1);
+        let lines = [("2990", "D", "251.00"), ("3000", "C", "251.00")];
+        correct(&mut store, &moved, &lines);
+        // The VAT is still missing.
+        assert_eq!(missing_sales(&store).len(), 1);
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("251.00", "0")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let done = store.finalize_invoice(&id, InvoiceBookingMode::None, None);
+        let inv = done.unwrap().invoice;
+        let moved = pay_part_to(&mut store, &inv, "2990", "251.00");
+        assert_eq!(missing_sales(&store).len(), 1);
+        correct(&mut store, &moved, &lines);
+        let inv = unbooked_invoice(&mut store, &fy);
+        pay_part_to(&mut store, &inv, "1701", "251.00");
+        assert!(missing_sales(&store).is_empty());
+    }
+
+    #[test]
+    fn partial_payments_that_leave_a_credit_note_unbooked_are_told() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        credit(&mut store, &inv.id, "20.00", InvoiceBookingMode::None);
+        // The newest first, like in many bank statements.
+        let last = pay_part(&mut store, &inv, "2026-04-20", "50.00");
+        let first = pay_part(&mut store, &inv, "2026-04-10", "30.00");
+        let paid = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(paid.status, InvoiceStatus::Paid);
+        assert_eq!(paid.paid_at, Some(date("2026-04-20")));
+        assert_eq!(paid.payment_voucher_id, Some(last));
+        assert_eq!(missing_sales(&store).len(), 1);
+        reverse(&mut store, &first, "2026-04-21");
+        pay(&mut store, &inv.id, "2026-04-21");
+        assert!(missing_sales(&store).is_empty());
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "80.00"), ("3000", "-80.00")])
+        );
+    }
+
+    #[test]
+    fn a_part_corrected_to_less_after_the_rest_was_paid_is_open_again() {
+        for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let account = if inv.is_accrual_booked() {
+                "1701"
+            } else {
+                "3000"
+            };
+            let part = pay_part_to(&mut store, &inv, account, "40.00");
+            pay(&mut store, &id, "2026-04-20");
+            let lines = [(account, "D", "10.00"), ("1910", "C", "10.00")];
+            let correction = correct(&mut store, &part, &lines);
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("10")));
+            let next = store
+                .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+                .unwrap();
+            let open = store.list_current_invoices(Some(&next.id)).unwrap();
+            assert_eq!(open.len(), 1, "{mode:?}");
+            let paid = store.record_invoice_payment(&id, date("2026-04-22"), None, true, None);
+            if inv.is_accrual_booked() {
+                paid.unwrap();
+                assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+                assert_eq!(posted(&store).get("1701"), None);
+                assert!(double_payment_notices(&store).is_empty());
+            } else {
+                assert!(paid.is_err());
+                reverse(&mut store, &correction, "2026-04-22");
+                assert_eq!(state(&store, &id), (InvoiceStatus::Paid, dec("0")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_difference_correction_of_a_part_of_an_unbooked_sale_changes_the_payment() {
+        let (mut store, fy) = test_ledger();
+        let inv = unbooked_invoice(&mut store, &fy);
+        let part = pay_part_to(&mut store, &inv, "2990", "100.00");
+        let lines = [("2990", "D", "20.00"), ("1910", "C", "20.00")];
+        correct(&mut store, &part, &lines);
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("171")));
+        pay(&mut store, &inv.id, "2026-04-20");
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")])
+        );
+    }
+
+    #[test]
+    fn a_payment_moved_to_the_receivable_by_a_correction_counts() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let part = pay_part_to(&mut store, &inv, "2990", "60.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("100")));
+        let lines = [("2990", "D", "60.00"), ("1701", "C", "60.00")];
+        correct(&mut store, &part, &lines);
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("40")));
+    }
+
+    #[test]
+    fn a_correction_of_a_partial_payment_cannot_be_brought_back_after_the_rest_was_paid() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let part = pay_part(&mut store, &inv, "2026-04-10", "40.00");
+        let lines = [("1910", "D", "10.00"), ("1701", "C", "10.00")];
+        let correction = correct(&mut store, &part, &lines);
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("50")));
+        let undo = reverse(&mut store, &correction, "2026-04-12").id;
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("60")));
+        pay(&mut store, &inv.id, "2026-04-13");
+        let err = store.reverse_voucher(&undo, date("2026-04-14"), None, None);
+        assert!(
+            matches!(err, Err(StorageError::InvoicePaidAgain { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_partial_payment_is_not_brought_back_when_the_sale_has_been_reversed() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let part = pay_part(&mut store, &inv, "2026-04-10", "40.00");
+        let undo = reverse(&mut store, &part, "2026-04-11").id;
+        reverse(&mut store, inv.voucher_id.as_deref().unwrap(), "2026-04-12");
+        let err = store.reverse_voucher(&undo, date("2026-04-13"), None, None);
+        assert!(
+            matches!(err, Err(StorageError::RestoredPaymentLacksSale { .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_partial_payment_besides_a_payment_of_the_whole_invoice_is_told() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let whole = pay(&mut store, &inv.id, "2026-04-09");
+        // Earlier versions did this in either order.
+        let row = partial_row(
+            &inv,
+            "2026-04-10",
+            &[("1910", "D", "40.00"), ("1701", "C", "40.00")],
+        );
+        let part = store.commit_voucher(row.draft).unwrap();
+        assert!(store.get_invoice(&inv.id).unwrap().is_paid_twice);
+        let notices = double_payment_notices(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains(" 2 maksua: "), "{notices:?}");
+        for voucher in [&part, &whole.payment_voucher.unwrap()] {
+            assert!(
+                notices[0].contains(&voucher.display_number()),
+                "{notices:?}"
+            );
+        }
+        // Undoing it by mistake can be undone too.
+        let undo = reverse(&mut store, &part.id, "2026-04-11").id;
+        assert!(double_payment_notices(&store).is_empty());
+        reverse(&mut store, &undo, "2026-04-11");
+        assert_eq!(double_payment_notices(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_payment_of_a_reopened_part_is_refused_when_its_accounts_are_not_clear() {
+        let (mut store, fy) = test_ledger();
+        let inv = unbooked_invoice(&mut store, &fy);
+        let first = pay_part_to(&mut store, &inv, "3000", "100.00");
+        let second = pay_part_to(&mut store, &inv, "2990", "100.00");
+        pay(&mut store, &inv.id, "2026-04-20");
+        reverse(&mut store, &first, "2026-05-01");
+        reverse(&mut store, &second, "2026-05-01");
+        pay_part_to(&mut store, &inv, "2990", "100.00");
+        assert_eq!(state(&store, &inv.id), (InvoiceStatus::Issued, dec("100")));
+        let before = posted(&store);
+        let err = store
+            .record_invoice_payment(&inv.id, date("2026-05-02"), Some("1910"), true, None)
+            .unwrap_err();
+        assert!(err.to_string().contains("tilejä voi päätellä"), "{err}");
+        assert_eq!(posted(&store), before);
+    }
+
+    #[test]
+    fn an_imported_account_with_a_dot_in_its_code_can_be_changed() {
+        let (store, _) = test_ledger();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO accounts (code, name, account_type, is_heading, report_group, is_active)
+                 SELECT '19.10', 'Pankki', account_type, is_heading, report_group, is_active
+                 FROM accounts WHERE code = '1910'",
+                [],
+            )
+            .unwrap();
+        let mut account = store.get_account("19.10").unwrap().unwrap();
+        account.name = "Käyttötili".into();
+        account.is_active = false;
+        assert_eq!(store.update_account(&account).unwrap().name, "Käyttötili");
+        account.code = "19.11".into();
+        assert!(store.update_account(&account).is_err());
+        assert!(store.create_account(&account).is_err());
+    }
+
+    #[test]
+    fn a_draft_payment_counts_only_when_it_is_approved_and_then_needs_the_sale() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "0")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let staged = InvoiceBookingMode::StageVoucher;
+        let done = store.finalize_invoice(&id, staged, None).unwrap();
+        let lines = [("1910", "D", "40.00"), ("1701", "C", "40.00")];
+        let draft = partial_row(&done.invoice, "2026-04-10", &lines).draft;
+        let payment = store
+            .create_staged_voucher(kirja_core::StagedVoucherInput {
+                fiscal_year_id: fy.clone(),
+                series_code: draft.series_code,
+                entry_date: draft.entry_date,
+                description: draft.description,
+                reference: draft.reference,
+                corrects_voucher_id: None,
+                source: None,
+                notes: None,
+                lines: draft.lines,
+            })
+            .unwrap();
+        assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("100")));
+        store.commit_staged_voucher(&payment.id).unwrap();
+        assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("60")));
+        assert!(matches!(
+            store.delete_staged_voucher(&done.staged_voucher.unwrap().id),
+            Err(StorageError::DraftNeededByPayment { .. })
+        ));
+    }
+
+    #[test]
+    fn a_credit_note_books_nothing_when_the_sale_is_not_in_the_books() {
+        use InvoiceBookingMode::{CommitVoucher, None as Unbooked, StageVoucher};
+        for note_mode in [CommitVoucher, StageVoucher] {
+            for sale_reversed in [false, true] {
+                let (mut store, fy) = test_ledger();
+                let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+                let id = store.create_invoice(&input).unwrap().id;
+                let mode = if sale_reversed {
+                    CommitVoucher
+                } else {
+                    Unbooked
+                };
+                let done = store.finalize_invoice(&id, mode, None).unwrap();
+                if let Some(sale) = done.voucher {
+                    reverse(&mut store, &sale.id, "2026-04-01");
+                }
+                let before = posted(&store);
+                let note = store
+                    .create_credit_note_draft(&id, date("2026-04-02"), None)
+                    .unwrap();
+                let note = store.finalize_invoice(&note.id, note_mode, None).unwrap();
+                assert!(note.voucher.is_none() && note.staged_voucher.is_none());
+                assert_eq!(posted(&store), before);
+                assert_eq!(
+                    store.get_invoice(&id).unwrap().status,
+                    InvoiceStatus::Credited
+                );
+                assert!(deleted_draft_notices(&store).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_sale_draft_of_a_credited_invoice_is_kept_until_the_credit_is_gone() {
+        let (mut store, fy) = test_ledger();
+        let staged = InvoiceBookingMode::StageVoucher;
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let sale = store.finalize_invoice(&id, staged, None).unwrap();
+        let sale = sale.staged_voucher.unwrap().id;
+        let note = store
+            .create_credit_note_draft(&id, date("2026-04-02"), None)
+            .unwrap();
+        let note = store.finalize_invoice(&note.id, staged, None).unwrap();
+        assert!(matches!(
+            store.delete_staged_voucher(&sale),
+            Err(StorageError::DraftNeededByCreditNote { .. })
+        ));
+        // Neither has to be booked: both drafts can go, the credit note first.
+        store
+            .delete_staged_voucher(&note.staged_voucher.unwrap().id)
+            .unwrap();
+        store.delete_staged_voucher(&sale).unwrap();
+        assert!(posted(&store).is_empty());
+    }
+
+    #[test]
+    fn a_credit_note_is_not_dated_before_its_invoice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let early = date("2026-03-31");
+        assert!(matches!(
+            store.create_credit_note_draft(&inv.id, early, None),
+            Err(StorageError::CreditBeforeInvoice { .. })
+        ));
+        let note = store
+            .create_credit_note_draft(&inv.id, inv.issue_date, None)
+            .unwrap();
+        let input = inv.build_credit_note_input(early, None);
+        assert!(store.update_invoice(&note.id, &input).is_err());
+        // As an earlier version could save it.
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET issue_date = '2026-03-31' WHERE id = ?1",
+                [&note.id],
+            )
+            .unwrap();
+        assert!(matches!(
+            book(&mut store, &note.id),
+            Err(StorageError::CreditBeforeInvoice { .. })
+        ));
+    }
+
+    #[test]
+    fn an_invoice_in_a_locked_period_is_refused_before_it_is_finalized() {
+        for lock_year in [false, true] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            if lock_year {
+                store.lock_fiscal_year(&fy).unwrap();
+            } else {
+                store
+                    .lock_vat_period(&fy, date("2026-04-01"), date("2026-04-30"))
+                    .unwrap();
+            }
+            let mut refuse = |mode| {
+                let err = store.finalize_invoice(&id, mode, None).unwrap_err();
+                assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Draft);
+                err.to_string()
+            };
+            assert_eq!(
+                refuse(InvoiceBookingMode::StageVoucher),
+                refuse(InvoiceBookingMode::CommitVoucher)
+            );
+            assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_large_invoice_number_does_not_stop_the_numbering() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("1.00", "0")]);
+        assert_eq!(store.create_invoice(&input).unwrap().invoice_number, 1001);
+        for number in [i64::MAX, kirja_core::MAX_INVOICE_NUMBER + 1, 0, -1] {
+            input.invoice_number = Some(number);
+            assert!(store.create_invoice(&input).is_err(), "{number}");
+        }
+        for format in [
+            kirja_core::ReferenceFormat::Finnish,
+            kirja_core::ReferenceFormat::Rf,
+        ] {
+            kirja_core::generate_invoice_reference(kirja_core::MAX_INVOICE_NUMBER, format).unwrap();
+        }
+        // The largest ones have no number after them.
+        for number in [
+            kirja_core::MAX_INVOICE_NUMBER - 1,
+            kirja_core::MAX_INVOICE_NUMBER,
+        ] {
+            input.invoice_number = Some(number);
+            store.create_invoice(&input).unwrap();
+        }
+        input.invoice_number = None;
+        assert_eq!(store.create_invoice(&input).unwrap().invoice_number, 1002);
+
+        // An earlier version accepted any number. Such an invoice still works.
+        let old = store.create_invoice(&input).unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET invoice_number = ?1 WHERE id = ?2",
+                rusqlite::params![i64::MAX, old.id],
+            )
+            .unwrap();
+        assert_eq!(store.next_invoice_number().unwrap(), 1003);
+        input.invoice_number = Some(i64::MAX);
+        store.update_invoice(&old.id, &input).unwrap();
+        let old = book(&mut store, &old.id).unwrap().invoice;
+        assert_eq!(old.invoice_number, i64::MAX);
+        assert_eq!(store.next_invoice_number().unwrap(), 1003);
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn invoice_numbers_are_allocated_to_several_programs_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.kirja");
+        let store = LedgerStore::create(&path, init_named("Esimerkki Oy")).unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let input = sales_input(&fy, vec![line("1.00", "0")]);
+        let barrier = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    let mut store = LedgerStore::open(&path).unwrap();
+                    barrier.wait();
+                    for _ in 0..3 {
+                        store.create_invoice(&input).unwrap();
+                    }
+                });
+            }
+        });
+        let numbers = store.list_invoices(None, None).unwrap();
+        let numbers: Vec<i64> = numbers.iter().rev().map(|i| i.invoice_number).collect();
+        assert_eq!(numbers, (1001..1019).collect::<Vec<_>>());
+    }
+
+    fn init_named(name: &str) -> InitLedgerParams {
+        InitLedgerParams {
+            org_name: name.into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: date("2026-01-01"),
+            fiscal_year_end: date("2026-12-31"),
+        }
+    }
+
+    #[test]
+    fn the_name_of_the_organization_is_checked_when_created_and_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = test_ledger();
+        for (name, expected) in [
+            ("", "Yrityksen nimi puuttuu."),
+            ("   ", "Yrityksen nimi puuttuu."),
+            (&"ä".repeat(201), "enintään 200 merkkiä"),
+        ] {
+            let path = dir.path().join("a.kirja");
+            let created = LedgerStore::create(&path, init_named(name)).err().unwrap();
+            assert!(created.to_string().contains(expected), "{created}");
+            assert!(!path.exists());
+            let update = kirja_core::OrganizationBillingUpdate {
+                name: Some(name.into()),
+                ..Default::default()
+            };
+            let changed = store.update_organization(&update).unwrap_err();
+            assert_eq!(changed.to_string(), created.to_string());
+        }
+        // A longer name of an earlier version does not stop other changes.
+        let long = "ä".repeat(300);
+        store
+            .connection()
+            .execute("UPDATE organization SET name = ?1", [&long])
+            .unwrap();
+        let update = kirja_core::OrganizationBillingUpdate {
+            name: Some(long.clone()),
+            city: Some("Turku".into()),
+            ..Default::default()
+        };
+        assert_eq!(store.update_organization(&update).unwrap().name, long);
+    }
+
+    #[test]
+    fn fiscal_years_follow_each_other_and_get_balances_only_from_the_year_before() {
+        let (mut store, fy) = test_ledger();
+        let lines = [("1910", "D", "1000.00"), ("3100", "C", "1000.00")];
+        store
+            .commit_voucher(statement_draft(&fy, "2026-03-01", &lines))
+            .unwrap();
+        let mut open = |start: &str, end: &str, from: Option<&str>| {
+            store.open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: start.into(),
+                start_date: date(start),
+                end_date: date(end),
+                carry_forward_from_fy_id: from.map(Into::into),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+        };
+        let err = open("2027-02-01", "2027-12-31", Some(&fy)).unwrap_err();
+        assert!(err.to_string().contains("alettava 1.1.2027"), "{err}");
+        let err = open("2025-01-01", "2025-11-30", None).unwrap_err();
+        assert!(err.to_string().contains("päätyttävä 31.12.2025"), "{err}");
+        assert!(matches!(
+            open("2025-01-01", "2025-12-31", Some(&fy)),
+            Err(StorageError::BalancesFromOtherYear { .. })
+        ));
+        let earlier = open("2025-01-01", "2025-12-31", None).unwrap();
+        assert!(earlier.opening_voucher.is_none());
+        let next = open("2027-01-01", "2027-12-31", Some(&fy)).unwrap();
+        assert!(next.opening_voucher.is_some());
+        assert!(matches!(
+            open("2028-01-01", "2028-12-31", Some(&fy)),
+            Err(StorageError::BalancesFromOtherYear { .. })
+        ));
+        // A gap that is already there can be filled from both ends, but not left in the middle.
+        store
+            .insert_fiscal_year("2031", date("2031-01-01"), date("2031-12-31"))
+            .unwrap();
+        let create = |year: &str| {
+            let day = |d: &str| date(&format!("{year}-{d}"));
+            store.create_fiscal_year(year, day("01-01"), day("12-31"))
+        };
+        assert!(create("2029").is_err());
+        create("2030").unwrap();
+        create("2028").unwrap();
+        create("2029").unwrap();
+        assert!(create("2033").is_err());
+        create("2032").unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
     }
 }

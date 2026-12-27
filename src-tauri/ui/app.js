@@ -3536,16 +3536,7 @@ function openNewFiscalYearDialog() {
     setDateInputIso($("nfy-start"), fy.start);
     setDateInputIso($("nfy-end"), fy.end);
   }
-
-  const srcSel = $("nfy-source-fy");
-  srcSel.innerHTML = "";
-  for (const f of snapshot.fiscal_years) {
-    const opt = document.createElement("option");
-    opt.value = f.id;
-    opt.textContent = `${f.name} (${formatDateFi(f.start_date)} – ${formatDateFi(f.end_date)})`;
-    if (lastFy && f.id === lastFy.id) opt.selected = true;
-    srcSel.appendChild(opt);
-  }
+  isCarryWanted = true;
 
   const reSel = $("nfy-re-account");
   // Without a known account the user must choose one, so that the result does not end up in share
@@ -3566,10 +3557,31 @@ function openNewFiscalYearDialog() {
     reSel.appendChild(opt);
   }
 
-  $("nfy-carry").checked = snapshot.fiscal_years.length > 0;
-  $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
+  updateNewFiscalYearSource();
   $("new-fy-dialog").showModal();
 }
+
+// What the user chose, also while the start date has no year to carry from.
+let isCarryWanted = true;
+
+// Balances come only from the year that ends the day before the new one starts.
+function updateNewFiscalYearSource() {
+  const start = parseFiDateToIso($("nfy-start").value.trim());
+  const sources = snapshot.fiscal_years.filter((f) => addDaysIso(f.end_date, 1) === start);
+  const srcSel = $("nfy-source-fy");
+  srcSel.innerHTML = "";
+  for (const f of sources) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = `${f.name} (${formatDateFi(f.start_date)} – ${formatDateFi(f.end_date)})`;
+    srcSel.appendChild(opt);
+  }
+  const carry = $("nfy-carry");
+  carry.checked = sources.length > 0 && isCarryWanted;
+  carry.disabled = !sources.length;
+  $("nfy-carry-options").classList.toggle("hidden", !carry.checked);
+}
+for (const type of ["input", "change"]) $("nfy-start").addEventListener(type, updateNewFiscalYearSource);
 
 $("btn-new-fy").addEventListener("click", () => {
   closeLedgerMenu();
@@ -3578,6 +3590,7 @@ $("btn-new-fy").addEventListener("click", () => {
 $("btn-audit-new-fy").addEventListener("click", openNewFiscalYearDialog);
 $("nfy-cancel").addEventListener("click", () => $("new-fy-dialog").close());
 $("nfy-carry").addEventListener("change", () => {
+  isCarryWanted = $("nfy-carry").checked;
   $("nfy-carry-options").classList.toggle("hidden", !$("nfy-carry").checked);
 });
 $("new-fy-form").addEventListener("submit", async (e) => {
@@ -7410,12 +7423,14 @@ function renderInvoices() {
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
     // Only an earlier version can have booked a payment twice.
-    const bookedPayments = (inv.payments ?? []).filter((p) => p.voucher_id && !p.is_cancelled).length;
+    const bookedPayments = inv.is_paid_twice
+      ? [...(inv.payments ?? []), ...(inv.partial_payments ?? [])].filter((p) => p.voucher_id && !p.is_cancelled).length
+      : 0;
     let creditedText = "";
-    if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
-      creditedText = inv.status === "issued"
-        ? `avoinna ${formatDecimalFi(inv.open_gross)} €`
-        : `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;
+    if (inv.status === "issued" && (Number(inv.credited_gross) > 0 || Number(inv.partially_paid_gross) > 0)) {
+      creditedText = `avoinna ${formatDecimalFi(inv.open_gross)} €`;
+    } else if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
+      creditedText = `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;
     }
 
     // The table must fit in the default window, so a row shows its next step and the PDF. The
@@ -7509,10 +7524,12 @@ function renderInvoices() {
           confirmLabel: "Luo hyvityslasku",
         });
         if (!ok) return;
+        // Not before the invoice, which can be dated later than today.
+        const issueDate = inv.issue_date > todayIsoDate() ? inv.issue_date : todayIsoDate();
         const res = await invoke("create_credit_note_cmd", {
           ledgerPath,
           invoiceId: inv.id,
-          issueDate: todayIsoDate(),
+          issueDate,
           notes: null,
         });
         if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
@@ -7665,9 +7682,11 @@ function openPayInvoiceModal(inv) {
   if (fy && !openFiscalYearOn(payIso)) {
     payIso = inv.due_date || fy.start_date;
   }
-  const credited = Number(inv.credited_gross) > 0
-    ? ` (laskun summa ${formatDecimalFi(inv.total_gross)} €, hyvitetty ${formatDecimalFi(inv.credited_gross)} €)`
-    : "";
+  const reduced = [
+    Number(inv.credited_gross) > 0 ? `, hyvitetty ${formatDecimalFi(inv.credited_gross)} €` : "",
+    Number(inv.partially_paid_gross) > 0 ? `, maksettu ${formatDecimalFi(inv.partially_paid_gross)} €` : "",
+  ].join("");
+  const credited = reduced ? ` (laskun summa ${formatDecimalFi(inv.total_gross)} €${reduced})` : "";
   $("pay-inv-title").textContent = `Kirjaa maksu — Lasku #${inv.invoice_number}`;
   $("pay-inv-desc").textContent =
     `${inv.buyer_name} · ${formatDecimalFi(inv.open_gross)} €${credited} · viite ${formatRefDisplayJs(inv.reference_number)}`;
@@ -8134,7 +8153,8 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
     } else if (res.staged_voucher_id) {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin${otherYearNote(voucherYear)}.`);
     } else {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
+      const unbooked = bookingMode === "none" || res.invoice.kind !== "credit_note" ? "" : " Tositetta ei tehty, koska hyvitetyn laskun myynti ei ole kirjanpidossa.";
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.${unbooked}`);
     }
   } catch (err) {
     // A toast would be behind the dialog.
