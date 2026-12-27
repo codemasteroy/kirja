@@ -3116,7 +3116,8 @@ mod tests {
     /// Removes what schema version 14 added, so that opening the file upgrades it again.
     const DOWN_TO_V13: &str = "
         DELETE FROM accounts
-            WHERE code IN ('3310', '3320', '4110', '4120', '4130', '4140', '4150', '4160', '4170');
+            WHERE code IN ('3310', '3320', '3330', '4110', '4120', '4130', '4140', '4150', '4160',
+                           '4170', '4180');
         UPDATE accounts SET default_vat_code = 'ALV0' WHERE code = '3300';
         DELETE FROM accounts WHERE code = '7810';
         UPDATE accounts SET default_vat_code = 'OSTO10', name = 'Matkakulut ja päivärahat'
@@ -3224,6 +3225,8 @@ mod tests {
                  UPDATE accounts SET name = 'Lehdet' WHERE code = '7800';
                  INSERT INTO accounts SELECT '4110', 'Rahdit', account_type, parent_code, 0,
                      'OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
+                 INSERT INTO accounts SELECT '4180', 'Romun osto', account_type, parent_code, 0,
+                     'OSTO255', report_group, 0 FROM accounts WHERE code = '4000';
                  INSERT INTO accounts SELECT '4500', 'EU-Tavaraostot (käännetty alv)', account_type,
                      parent_code, 0, NULL, report_group, 1 FROM accounts WHERE code = '4000';
                  INSERT INTO vat_codes VALUES ('EU-TAV0', 'Oma', '10', 'sales', '2939', 1);
@@ -3257,12 +3260,14 @@ mod tests {
                 // The user's own codes of the same name mean something else.
                 ("3310", None),
                 ("3320", Some("RAK0")),
+                ("3330", Some("ROMU0")),
                 ("4111", Some("EU-PALV255")),
                 ("4130", Some("ULKO-PALV255")),
                 ("4140", None),
                 ("4150", Some("TUONTI255")),
                 ("4160", None),
                 ("4170", None),
+                ("4181", Some("ROMU255")),
             ]
         );
         let code = new_codes.iter().find(|c| c.code == "EU-PALV255").unwrap();

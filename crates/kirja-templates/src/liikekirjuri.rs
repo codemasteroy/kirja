@@ -298,6 +298,14 @@ pub fn accounts() -> Vec<Account> {
             ReportGroup::Revenue,
         ),
         a(
+            "3330",
+            "Metalliromun myynti (käännetty ALV)",
+            Revenue,
+            "3000H",
+            Some("ROMU0"),
+            ReportGroup::Revenue,
+        ),
+        a(
             "3900",
             "Liiketoiminnan muut tuotot",
             Revenue,
@@ -391,6 +399,14 @@ pub fn accounts() -> Vec<Account> {
             Expense,
             "4000H",
             Some("RAK255"),
+            MaterialsAndServices,
+        ),
+        a(
+            "4180",
+            "Metalliromun ostot (käännetty ALV)",
+            Expense,
+            "4000H",
+            Some("ROMU255"),
             MaterialsAndServices,
         ),
         a(

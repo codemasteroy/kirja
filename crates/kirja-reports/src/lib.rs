@@ -1018,7 +1018,7 @@ mod tests {
         purchase("4130", "100", "13.50", "ULKO-PALV135");
         purchase("4130", "100", "10", "ULKO-PALV10");
         purchase("4170", "100", "25.50", "RAK255");
-        purchase("4000", "200", "51", "ROMU255");
+        purchase("4180", "200", "51", "ROMU255");
         // The goods cost 1000, but the customs decision gives 1150 as the base of the tax.
         purchase("4140", "1000", "0", "VEROTON");
         for (base, vat, code) in [
@@ -1036,7 +1036,7 @@ mod tests {
             }
             book(&mut store, &lines);
         }
-        for (account, amount, code) in [("3320", "700", "RAK0"), ("3100", "60", "ROMU0")] {
+        for (account, amount, code) in [("3320", "700", "RAK0"), ("3330", "60", "ROMU0")] {
             book(
                 &mut store,
                 &[

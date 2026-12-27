@@ -808,7 +808,7 @@ WHERE code = '7800' AND name = 'Matkakulut ja päivärahat' AND account_type = '
 
 /// Part of schema version 14: the accounts of the new VAT codes in the company chart, as number,
 /// name, type, heading, report group and VAT code, which is empty if the account has none.
-const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 9] = [
+const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 11] = [
     (
         3310,
         "EU-tavaramyynti",
@@ -824,6 +824,14 @@ const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 9] = [
         "3000H",
         "revenue",
         "RAK0",
+    ),
+    (
+        3330,
+        "Metalliromun myynti (käännetty ALV)",
+        "revenue",
+        "3000H",
+        "revenue",
+        "ROMU0",
     ),
     (
         4110,
@@ -880,6 +888,14 @@ const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 9] = [
         "4000H",
         "materials_and_services",
         "RAK255",
+    ),
+    (
+        4180,
+        "Metalliromun ostot (käännetty ALV)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "ROMU255",
     ),
 ];
 

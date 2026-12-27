@@ -416,6 +416,16 @@
     },
     {
       "account_type": "revenue",
+      "code": "3330",
+      "default_vat_code": "ROMU0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Metalliromun myynti (käännetty ALV)",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
       "code": "3900",
       "default_vat_code": "VEROTON",
       "is_active": true,
@@ -531,6 +541,16 @@
       "is_active": true,
       "is_heading": false,
       "name": "Rakentamispalvelujen ostot (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4180",
+      "default_vat_code": "ROMU255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Metalliromun ostot (käännetty ALV)",
       "parent_code": "4000H",
       "report_group": "materials_and_services"
     },
