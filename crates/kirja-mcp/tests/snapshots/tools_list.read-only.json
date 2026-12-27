@@ -152,6 +152,52 @@
       "name": "get_report"
     },
     {
+      "description": "List the templates of the user's own reports with their rows. A row adds up accounts (`accounts`), the net amounts or the VAT of VAT codes (`vat_net`, `vat`), or rows above it by number (`rows`). `error` tells why a template can't be used.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_report_templates"
+    },
+    {
+      "description": "Calculate the user's own report from a saved template using exact Decimal arithmetic. Amounts have the signs of the statutory reports: income is positive and costs negative as in tuloslaskelma, balance sheet accounts have their balance on end_date as in tase, and VAT codes are as in alv. `notes` tells which accounts are missing from the chart, on several rows or on none.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "compare_end_date": {
+            "description": "Last day of the comparison period, in the same fiscal year as its first day (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "compare_start_date": {
+            "description": "First day of an optional comparison period, in any fiscal year (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "template": {
+            "description": "ID or name of the template (see list_report_templates).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "type": "object"
+      },
+      "name": "run_report_template"
+    },
+    {
       "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
       "inputSchema": {
         "additionalProperties": false,

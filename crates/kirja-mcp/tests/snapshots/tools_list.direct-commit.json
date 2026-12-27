@@ -152,6 +152,52 @@
       "name": "get_report"
     },
     {
+      "description": "List the templates of the user's own reports with their rows. A row adds up accounts (`accounts`), the net amounts or the VAT of VAT codes (`vat_net`, `vat`), or rows above it by number (`rows`). `error` tells why a template can't be used.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_report_templates"
+    },
+    {
+      "description": "Calculate the user's own report from a saved template using exact Decimal arithmetic. Amounts have the signs of the statutory reports: income is positive and costs negative as in tuloslaskelma, balance sheet accounts have their balance on end_date as in tase, and VAT codes are as in alv. `notes` tells which accounts are missing from the chart, on several rows or on none.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "compare_end_date": {
+            "description": "Last day of the comparison period, in the same fiscal year as its first day (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "compare_start_date": {
+            "description": "First day of an optional comparison period, in any fiscal year (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "template": {
+            "description": "ID or name of the template (see list_report_templates).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "type": "object"
+      },
+      "name": "run_report_template"
+    },
+    {
       "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
       "inputSchema": {
         "additionalProperties": false,
@@ -1016,6 +1062,63 @@
       "name": "update_contact"
     },
     {
+      "description": "Save a template of the user's own report, which run_report_template calculates. It only reads the ledger and never changes bookings. Give template_id to replace a saved template with all of its rows; without it a new one is made. Then run it and check `notes`.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Name of the report. Two templates can't have the same name.",
+            "type": "string"
+          },
+          "rows": {
+            "description": "The rows in order, 1-200.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "items": {
+                  "description": "What is added up, separated with commas: account numbers and ranges (3000-3999, 4100), VAT codes (ALV255, ALV135), or numbers of rows above this one, the first being 1 (1-3, 5).",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "accounts",
+                    "vat_net",
+                    "vat",
+                    "rows"
+                  ],
+                  "type": "string"
+                },
+                "turn_sign": {
+                  "description": "Show the amount with the opposite sign (default false). Sums use the amount as shown.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "source",
+                "items"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "template_id": {
+            "description": "ID of the template to replace (rt-..., see list_report_templates).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "name": "save_report_template"
+    },
+    {
       "description": "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI. `vat_warnings` tells if a VAT rate was not in force on the delivery date, or on the invoice date if there is none.",
       "inputSchema": {
         "additionalProperties": false,
@@ -1213,6 +1316,48 @@
         "type": "object"
       },
       "name": "export_report_pdf"
+    },
+    {
+      "description": "Write the user's own report from a saved template to a .pdf or .csv file inside an --allow-dir root (refuses to overwrite existing files).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "compare_end_date": {
+            "description": "Last day of the comparison period, in the same fiscal year as its first day (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "compare_start_date": {
+            "description": "First day of an optional comparison period, in any fiscal year (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "end_date": {
+            "description": "Inclusive end date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "type": "string"
+          },
+          "output_path": {
+            "description": "Destination .pdf or .csv file path inside an allowed directory (must not already exist).",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "Inclusive start date (YYYY-MM-DD).",
+            "type": "string"
+          },
+          "template": {
+            "description": "ID or name of the template (see list_report_templates).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "output_path"
+        ],
+        "type": "object"
+      },
+      "name": "export_report_template"
     },
     {
       "description": "Compile a Finnish invoice or credit note (with virtual barcode, vector Code 128C barcode, and EPC SEPA QR code) to an offline Typst PDF inside an --allow-dir root.",

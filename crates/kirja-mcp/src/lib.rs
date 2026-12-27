@@ -28,7 +28,7 @@ use kirja_core::{
     format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
     split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
     InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus, ReceiptMimeType,
-    ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    ReferenceFormat, ReportTemplate, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
     StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
@@ -38,8 +38,9 @@ use kirja_import::{
     CsvImportDefaults, CsvStagingEvent, ImportError,
 };
 use kirja_reports::{
-    finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
-    generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
+    build_own_report, finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    render_own_report_csv, render_own_report_pdf, OwnReport, OwnReportPeriod, ReportKind,
 };
 use kirja_storage::{LedgerStore, StorageError, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
@@ -466,6 +467,21 @@ impl McpServer {
                 }),
             ),
             tool_def(
+                "list_report_templates",
+                "List the templates of the user's own reports with their rows. A row adds up accounts (`accounts`), the net amounts or the VAT of VAT codes (`vat_net`, `vat`), or rows above it by number (`rows`). `error` tells why a template can't be used.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            tool_def(
+                "run_report_template",
+                "Calculate the user's own report from a saved template using exact Decimal arithmetic. Amounts have the signs of the statutory reports: income is positive and costs negative as in tuloslaskelma, balance sheet accounts have their balance on end_date as in tase, and VAT codes are as in alv. `notes` tells which accounts are missing from the chart, on several rows or on none.",
+                json!({
+                    "type": "object",
+                    "properties": template_report_properties(false),
+                    "required": ["template"],
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
                 "check_integrity",
                 &format!(
                     "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
@@ -770,6 +786,34 @@ impl McpServer {
                     }),
                 ),
                 tool_def(
+                    "save_report_template",
+                    "Save a template of the user's own report, which run_report_template calculates. It only reads the ledger and never changes bookings. Give template_id to replace a saved template with all of its rows; without it a new one is made. Then run it and check `notes`.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "template_id": { "type": "string", "description": "ID of the template to replace (rt-..., see list_report_templates)." },
+                            "name": { "type": "string", "description": "Name of the report. Two templates can't have the same name." },
+                            "rows": {
+                                "type": "array",
+                                "description": "The rows in order, 1-200.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": { "type": "string" },
+                                        "source": { "type": "string", "enum": ["accounts", "vat_net", "vat", "rows"] },
+                                        "items": { "type": "string", "description": "What is added up, separated with commas: account numbers and ranges (3000-3999, 4100), VAT codes (ALV255, ALV135), or numbers of rows above this one, the first being 1 (1-3, 5)." },
+                                        "turn_sign": { "type": "boolean", "description": "Show the amount with the opposite sign (default false). Sums use the amount as shown." }
+                                    },
+                                    "required": ["name", "source", "items"],
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "required": ["name", "rows"],
+                        "additionalProperties": false
+                    }),
+                ),
+                tool_def(
                     "create_invoice_draft",
                     "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI. `vat_warnings` tells if a VAT rate was not in force on the delivery date, or on the invoice date if there is none.",
                     invoice_input_schema(),
@@ -802,6 +846,16 @@ impl McpServer {
                                 "end_date": { "type": "string" }
                             },
                             "required": ["report_type", "output_path"],
+                            "additionalProperties": false
+                        }),
+                    ),
+                    tool_def(
+                        "export_report_template",
+                        "Write the user's own report from a saved template to a .pdf or .csv file inside an --allow-dir root (refuses to overwrite existing files).",
+                        json!({
+                            "type": "object",
+                            "properties": template_report_properties(true),
+                            "required": ["template", "output_path"],
                             "additionalProperties": false
                         }),
                     ),
@@ -983,6 +1037,8 @@ impl McpServer {
             "list_vouchers" => self.tool_list_vouchers(args),
             "get_voucher" => self.tool_get_voucher(args),
             "get_report" => self.tool_get_report(args),
+            "list_report_templates" => self.tool_list_report_templates(),
+            "run_report_template" => Ok(serde_json::to_value(self.build_template_report(args)?)?),
             "check_integrity" => {
                 let store = LedgerStore::open_for_check(&self.config.ledger_path)?;
                 let report = store.verify_integrity()?;
@@ -1029,6 +1085,14 @@ impl McpServer {
             "update_contact" => {
                 self.require_staging_write(name)?;
                 self.tool_update_contact(args)
+            }
+            "save_report_template" => {
+                self.require_staging_write(name)?;
+                self.tool_save_report_template(args)
+            }
+            "export_report_template" => {
+                self.require_staging_write(name)?;
+                self.tool_export_report_template(args)
             }
             "create_invoice_draft" => {
                 self.require_staging_write(name)?;
@@ -1556,6 +1620,74 @@ impl McpServer {
             }
             other => bail!("unsupported format '{other}' (expected 'json' or 'text')"),
         }
+    }
+
+    fn tool_list_report_templates(&self) -> Result<Value> {
+        let store = self.open_store()?;
+        let templates: Vec<Value> = store
+            .list_report_templates()?
+            .into_iter()
+            .map(|t| match store.get_report_template(&t.id) {
+                Ok((id, template)) => {
+                    json!({ "id": id, "name": t.name, "rows": template.template().rows })
+                }
+                Err(e) => json!({ "id": t.id, "name": t.name, "error": e.to_string() }),
+            })
+            .collect();
+        Ok(json!({ "count": templates.len(), "templates": templates }))
+    }
+
+    fn build_template_report(&self, args: &Value) -> Result<OwnReport> {
+        let store = self.open_store()?;
+        let (_, template) = store.get_report_template(required_str(args, "template")?)?;
+        let fys = store.list_fiscal_years()?;
+        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let period = OwnReportPeriod {
+            fiscal_year_id: &fy_id,
+            start: parse_opt_date(args, "start_date")?,
+            end: parse_opt_date(args, "end_date")?,
+            compare_start: parse_opt_date(args, "compare_start_date")?,
+            compare_end: parse_opt_date(args, "compare_end_date")?,
+        };
+        Ok(build_own_report(&store, &template, period)?)
+    }
+
+    fn tool_save_report_template(&self, args: &Value) -> Result<Value> {
+        let rows = args.get("rows").cloned().unwrap_or_default();
+        let template = ReportTemplate {
+            name: required_str(args, "name")?.to_string(),
+            rows: serde_json::from_value(rows).map_err(|e| anyhow!("invalid 'rows': {e}"))?,
+        }
+        .checked()?;
+        // A blank ID must not make a new template.
+        let id = args.get("template_id").and_then(Value::as_str);
+        let saved = self.open_store()?.save_report_template(id, &template)?;
+        Ok(json!({ "saved": true, "template": saved, "rows": template.template().rows }))
+    }
+
+    fn tool_export_report_template(&self, args: &Value) -> Result<Value> {
+        let raw_path = required_str(args, "output_path")?;
+        let is_csv = raw_path.to_ascii_lowercase().ends_with(".csv");
+        let ext = if is_csv { ".csv" } else { ".pdf" };
+        let output_path = self.resolve_allowed_output_with_ext(raw_path, ext)?;
+        let report = self.build_template_report(args)?;
+        let bytes = if is_csv {
+            render_own_report_csv(&report).into_bytes()
+        } else {
+            render_own_report_pdf(&report)?
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)
+            .with_context(|| format!("failed to create '{}'", output_path.display()))?;
+        file.write_all(&bytes)?;
+        Ok(json!({
+            "title": report.header.title,
+            "notes": report.notes,
+            "output_path": output_path.display().to_string(),
+            "byte_size": bytes.len(),
+        }))
     }
 
     fn tool_compute_vat(&self, args: &Value) -> Result<Value> {
@@ -2860,6 +2992,21 @@ fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
         "description": description,
         "inputSchema": input_schema,
     })
+}
+
+fn template_report_properties(with_output: bool) -> Value {
+    let mut properties = json!({
+        "template": { "type": "string", "description": "ID or name of the template (see list_report_templates)." },
+        "fiscal_year_id": { "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." },
+        "start_date": { "type": "string", "description": "Inclusive start date (YYYY-MM-DD)." },
+        "end_date": { "type": "string", "description": "Inclusive end date (YYYY-MM-DD)." },
+        "compare_start_date": { "type": "string", "description": "First day of an optional comparison period, in any fiscal year (YYYY-MM-DD)." },
+        "compare_end_date": { "type": "string", "description": "Last day of the comparison period, in the same fiscal year as its first day (YYYY-MM-DD)." }
+    });
+    if with_output {
+        properties["output_path"] = json!({ "type": "string", "description": "Destination .pdf or .csv file path inside an allowed directory (must not already exist)." });
+    }
+    properties
 }
 
 fn line_item_schema() -> Value {
