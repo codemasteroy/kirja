@@ -1023,7 +1023,7 @@ function switchView(name) {
   } else if (name === "drafts") {
     refreshMcpConfig();
     refreshSnapshotIfChanged();
-  } else if (name === "journal" || name === "accounts" || name === "invoices") {
+  } else if (name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
     refreshSnapshotIfChanged();
   }
 }
@@ -1102,6 +1102,7 @@ function applySnapshot(data, opts = {}) {
   snapshotDigest = opts.digest || JSON.stringify(data);
   // It could be taken for a report of the new year or ledger.
   if (ledgerChanged || fyChanged) clearReportPreview();
+  renderReportTemplates(data.report_templates);
   if (ledgerChanged) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
@@ -3877,12 +3878,324 @@ function clearReportPreview() {
   $("report-preview").textContent = REPORT_PREVIEW_HINT;
 }
 
+// ---- The user's own reports ----
+
+/// The id of the chosen own report, or null for a statutory one.
+function selectedTemplateId() {
+  const value = $("rep-type").value;
+  return value.startsWith("template:") ? value.slice("template:".length) : null;
+}
+
+function selectedTemplateName() {
+  return $("rep-type").selectedOptions[0].textContent;
+}
+
+function syncTemplateControls() {
+  const isStatutory = !selectedTemplateId();
+  document.querySelectorAll("#view-reports .template-only").forEach((el) => {
+    el.classList.toggle("hidden", isStatutory);
+  });
+}
+
+function renderReportTemplates(templates) {
+  const before = $("rep-type").value;
+  $("rep-templates").replaceChildren(
+    ...templates.map((t) => new Option(t.name, `template:${t.id}`))
+  );
+  if ([...$("rep-type").options].some((o) => o.value === before)) {
+    $("rep-type").value = before;
+  } else {
+    // The chosen template is not in this ledger any more.
+    $("rep-type").selectedIndex = 0;
+    clearReportPreview();
+  }
+  syncTemplateControls();
+}
+
+$("rep-type").addEventListener("change", syncTemplateControls);
+
+function templateReportRequest(fy) {
+  return {
+    template_id: selectedTemplateId(),
+    fiscal_year_id: fy.id,
+    start_date: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
+    end_date: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
+    compare_start_date: optionalDateInputIso($("rep-compare-start"), "vertailun alkupäivä"),
+    compare_end_date: optionalDateInputIso($("rep-compare-end"), "vertailun loppupäivä"),
+  };
+}
+
+/// Asks where to save and returns the path with the right ending, or null.
+async function pickExportPath(title, name, extension) {
+  const safeName = name.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "raportti";
+  const out = await invoke("pick_save_file", {
+    title,
+    defaultName: `${safeName}.${extension}`,
+    filterName: `${extension.toUpperCase()}-tiedosto`,
+    extensions: [extension],
+  });
+  if (!out) return null;
+  return out.endsWith(`.${extension}`) ? out : `${out}.${extension}`;
+}
+
+async function exportOwnReport(format) {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  try {
+    // Read before the dialog: the choices can change while it is open.
+    const req = templateReportRequest(fy);
+    const outputPath = await pickExportPath("Tallenna oma raportti", selectedTemplateName(), format);
+    if (!outputPath) return;
+    const res = await invoke("export_template_report", { req, format, outputPath });
+    showToast(`Raportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+$("btn-export-report-csv").addEventListener("click", () => exportOwnReport("csv"));
+
+const TEMPLATE_SOURCES = [
+  ["accounts", "Tilit", "3000-3999, 4100"],
+  ["vat_net", "ALV-koodit, veroton", "ALV255, ALV135"],
+  ["vat", "ALV-koodit, vero", "ALV255, ALV135"],
+  ["rows", "Rivien summa", "1-3, 5"],
+];
+let editingTemplateId = null;
+let templateDialogId = 0;
+
+const templateRows = () => [...$("tpl-rows").children];
+
+function readTemplateRow(tr) {
+  return {
+    name: tr.querySelector(".tpl-row-name").value,
+    source: tr.querySelector(".tpl-row-source").value,
+    items: tr.querySelector(".tpl-row-items").value,
+    turn_sign: tr.querySelector(".tpl-row-turn").checked,
+  };
+}
+
+/// Row numbers such as "1-3, 5" as a list, or null if they can't be read. `count` is the number of
+/// rows there are.
+function parseRowNumbers(text, count) {
+  const numbers = [];
+  for (const item of text.split(",")) {
+    const match = item.match(/^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/);
+    if (!match) return null;
+    const from = Number(match[1]);
+    const to = Number(match[2] ?? match[1]);
+    if (from < 1 || to > count || from > to) return null;
+    for (let n = from; n <= to; n++) numbers.push(n);
+  }
+  return numbers;
+}
+
+function formatRowNumbers(numbers) {
+  const ranges = [];
+  for (const n of [...new Set(numbers)].sort((a, b) => a - b)) {
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === n - 1) last[1] = n;
+    else ranges.push([n, n]);
+  }
+  return ranges.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(", ");
+}
+
+/// Moves or deletes rows with `change`. The sums still mean the same rows after it.
+function changeTemplateRows(change) {
+  const before = templateRows();
+  change();
+  const after = templateRows();
+  for (const tr of after) {
+    const items = tr.querySelector(".tpl-row-items");
+    const numbers =
+      tr.querySelector(".tpl-row-source").value === "rows" &&
+      parseRowNumbers(items.value, before.length);
+    if (!numbers) continue;
+    const moved = numbers.map((n) => after.indexOf(before[n - 1]) + 1).filter((n) => n > 0);
+    items.value = formatRowNumbers(moved);
+  }
+  numberTemplateRows();
+}
+
+function numberTemplateRows() {
+  const rows = templateRows();
+  rows.forEach((tr, i) => {
+    tr.querySelector(".tpl-row-number").textContent = i + 1;
+    tr.querySelector(".tpl-row-up").disabled = i === 0;
+    tr.querySelector(".tpl-row-down").disabled = i === rows.length - 1;
+  });
+}
+
+function addTemplateRow(row = { name: "", source: "accounts", items: "", turn_sign: false }) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td class="num tpl-row-number"></td>
+    <td><input type="text" class="tpl-row-name" maxlength="100" aria-label="Rivin nimi" autocomplete="off" /></td>
+    <td><select class="tpl-row-source" aria-label="Mitä lasketaan"></select></td>
+    <td><input type="text" class="tpl-row-items" maxlength="500" aria-label="Tilit, koodit tai rivit" autocomplete="off" /></td>
+    <td><input type="checkbox" class="tpl-row-turn" aria-label="Käännä etumerkki" /></td>
+    <td>
+      <button type="button" class="btn btn-ghost btn-sm tpl-row-up" title="Siirrä ylös" aria-label="Siirrä ylös">↑</button>
+      <button type="button" class="btn btn-ghost btn-sm tpl-row-down" title="Siirrä alas" aria-label="Siirrä alas">↓</button>
+      <button type="button" class="btn btn-ghost btn-sm tpl-row-delete" title="Poista rivi" aria-label="Poista rivi">✕</button>
+    </td>`;
+  const source = tr.querySelector(".tpl-row-source");
+  const items = tr.querySelector(".tpl-row-items");
+  source.append(...TEMPLATE_SOURCES.map(([value, label]) => new Option(label, value)));
+  const showExample = () => {
+    items.placeholder = `esim. ${TEMPLATE_SOURCES.find(([value]) => value === source.value)[2]}`;
+  };
+  tr.querySelector(".tpl-row-name").value = row.name;
+  source.value = row.source;
+  items.value = row.items;
+  tr.querySelector(".tpl-row-turn").checked = row.turn_sign;
+  source.addEventListener("change", showExample);
+  showExample();
+  const move = (button, run) =>
+    tr.querySelector(button).addEventListener("click", (e) => {
+      changeTemplateRows(run);
+      if (tr.isConnected && !e.currentTarget.disabled) e.currentTarget.focus();
+    });
+  move(".tpl-row-up", () => tr.previousElementSibling?.before(tr));
+  move(".tpl-row-down", () => tr.nextElementSibling?.after(tr));
+  move(".tpl-row-delete", () => tr.remove());
+  $("tpl-rows").append(tr);
+  numberTemplateRows();
+  return tr;
+}
+
+function showTemplateError(message) {
+  $("tpl-error").textContent = message;
+  $("tpl-error").classList.toggle("hidden", !message);
+}
+
+function openTemplateDialog(id, template) {
+  templateDialogId += 1;
+  editingTemplateId = id;
+  $("tpl-title").textContent = id ? "Muokkaa omaa raporttia" : "Uusi oma raportti";
+  $("tpl-name").value = template?.name ?? "";
+  $("tpl-rows").replaceChildren();
+  if (template) template.rows.forEach((row) => addTemplateRow(row));
+  else addTemplateRow();
+  showTemplateError("");
+  $("template-dialog").showModal();
+  $("tpl-name").focus();
+}
+
+$("btn-new-template").addEventListener("click", () => {
+  if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  openTemplateDialog(null, null);
+});
+
+$("btn-edit-template").addEventListener("click", async () => {
+  const templateId = selectedTemplateId();
+  const ledgerPath = snapshot.file_path;
+  try {
+    const template = await invoke("get_report_template", { templateId });
+    // Something else may have been chosen or opened meanwhile.
+    if (snapshot.file_path !== ledgerPath || selectedTemplateId() !== templateId) return;
+    if (document.querySelector("dialog[open]")) return;
+    openTemplateDialog(templateId, template);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("tpl-add-row").addEventListener("click", () => {
+  addTemplateRow().querySelector(".tpl-row-name").focus();
+});
+$("tpl-cancel").addEventListener("click", () => $("template-dialog").close());
+
+/// Shows a template that was saved in `ledgerPath`, chosen in the list. Returns whether it is shown.
+async function showSavedTemplate(ledgerPath, saved) {
+  await showChangedLedger(ledgerPath);
+  const value = `template:${saved.id}`;
+  if (![...$("rep-type").options].some((o) => o.value === value)) return false;
+  $("rep-type").value = value;
+  syncTemplateControls();
+  $("btn-preview-report").click();
+  return true;
+}
+
+$("template-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("tpl-submit").disabled) return;
+  const ledgerPath = snapshot.file_path;
+  const dialog = templateDialogId;
+  const template = { name: $("tpl-name").value, rows: templateRows().map(readTemplateRow) };
+  $("tpl-submit").disabled = true;
+  showTemplateError("");
+  try {
+    const saved = await invoke("save_report_template", {
+      ledgerPath,
+      templateId: editingTemplateId,
+      template,
+    });
+    if (dialog === templateDialogId) $("template-dialog").close();
+    showToast(`Raportti '${saved.name}' tallennettu.`);
+    await showSavedTemplate(ledgerPath, saved);
+  } catch (err) {
+    if (dialog === templateDialogId && $("template-dialog").open) showTemplateError(String(err));
+    else showToast(String(err), true);
+  } finally {
+    $("tpl-submit").disabled = false;
+  }
+});
+
+$("btn-import-template").addEventListener("click", async () => {
+  if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  const ledgerPath = snapshot.file_path;
+  try {
+    const path = await invoke("pick_open_file", {
+      title: "Tuo raporttipohja",
+      filterName: "Raporttipohja",
+      extensions: ["json"],
+    });
+    if (!path) return;
+    const saved = await invoke("import_report_template", { ledgerPath, path });
+    showToast(`Raporttipohja '${saved.name}' tuotu.`);
+    await showSavedTemplate(ledgerPath, saved);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-export-template").addEventListener("click", async () => {
+  const templateId = selectedTemplateId();
+  try {
+    const outputPath = await pickExportPath("Vie raporttipohja", selectedTemplateName(), "json");
+    if (!outputPath) return;
+    const res = await invoke("export_report_template", { templateId, outputPath });
+    showToast(`Raporttipohja tallennettu: ${res.output_path}.`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-delete-template").addEventListener("click", () => {
+  const templateId = selectedTemplateId();
+  const name = selectedTemplateName();
+  return confirmAndRun({
+    title: "Poista raporttipohja",
+    confirmLabel: "Poista",
+    message: `Poistetaanko raporttipohja '${name}'? Kirjanpito ei muutu, mutta raporttia ei voi enää tehdä.`,
+    run: (ledgerPath) => invoke("delete_report_template", { ledgerPath, templateId }),
+    done: `Raporttipohja '${name}' poistettu`,
+    refreshOptions: { preserveEntryForm: true },
+  });
+});
+
 $("btn-preview-report").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   // The answer, or the error, of an older request can come after that of a newer one.
   const request = ++reportPreviewRequest;
   try {
+    if (selectedTemplateId()) {
+      const text = await invoke("preview_template_report", { req: templateReportRequest(fy) });
+      if (request === reportPreviewRequest) $("report-preview").textContent = text;
+      return;
+    }
     const res = await invoke("preview_report", {
       fiscalYearId: fy.id,
       reportType: $("rep-type").value,
@@ -3900,6 +4213,7 @@ $("btn-preview-report").addEventListener("click", async () => {
 });
 
 $("btn-export-pdf").addEventListener("click", async () => {
+  if (selectedTemplateId()) return exportOwnReport("pdf");
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   try {
@@ -3951,6 +4265,7 @@ async function runAuditPackageExport() {
 }
 
 $("btn-export-report-json").addEventListener("click", async () => {
+  if (selectedTemplateId()) return exportOwnReport("json");
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   try {
@@ -3978,6 +4293,7 @@ $("btn-export-report-json").addEventListener("click", async () => {
 });
 
 $("btn-export-report-txt").addEventListener("click", async () => {
+  if (selectedTemplateId()) return exportOwnReport("txt");
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   try {

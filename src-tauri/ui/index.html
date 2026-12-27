@@ -390,8 +390,9 @@
           <div class="view-header">
             <div class="view-title-block">
               <h1>Raportit</h1>
-              <p class="view-subtitle">Lakisääteiset raportit ja ALV-laskelma.</p>
+              <p class="view-subtitle">Lakisääteiset raportit, ALV-laskelma ja omat raportit.</p>
             </div>
+            <button type="button" class="btn btn-secondary" id="btn-new-template">Uusi oma raportti</button>
           </div>
           <div class="card">
             <div class="form-row">
@@ -403,6 +404,7 @@
                   <option value="tuloslaskelma">Tuloslaskelma</option>
                   <option value="tase">Tase</option>
                   <option value="alv">ALV-laskelma (OmaVero)</option>
+                  <optgroup id="rep-templates" label="Omat raportit"></optgroup>
                 </select>
               </label>
               <label>
@@ -413,7 +415,16 @@
                 Loppupvm
                 <input type="text" id="rep-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
+              <label class="template-only hidden">
+                <span>Vertailun alku <span class="label-opt">(valinnainen)</span></span>
+                <input type="text" id="rep-compare-start" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
+              </label>
+              <label class="template-only hidden">
+                <span>Vertailun loppu <span class="label-opt">(valinnainen)</span></span>
+                <input type="text" id="rep-compare-end" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
+              </label>
               <div class="btn-group align-end" style="flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary template-only hidden" id="btn-edit-template">Muokkaa</button>
                 <button type="button" class="btn btn-secondary" id="btn-preview-report">Esikatsele</button>
                 <button type="button" class="btn btn-primary" id="btn-export-pdf">Vie PDF</button>
                 <div class="topbar-menu" data-dropdown="report-export">
@@ -422,8 +433,13 @@
                     <svg class="topbar-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
                   </button>
                   <div class="topbar-menu-panel hidden" data-dropdown-panel role="menu">
+                    <button type="button" class="topbar-menu-item template-only hidden" id="btn-export-report-csv" role="menuitem"><span>Vie CSV</span></button>
                     <button type="button" class="topbar-menu-item" id="btn-export-report-json" role="menuitem"><span>Vie JSON</span></button>
                     <button type="button" class="topbar-menu-item" id="btn-export-report-txt" role="menuitem"><span>Vie TXT</span></button>
+                    <div class="topbar-menu-sep" role="separator"></div>
+                    <button type="button" class="topbar-menu-item" id="btn-import-template" role="menuitem"><span>Tuo raporttipohja…</span></button>
+                    <button type="button" class="topbar-menu-item template-only hidden" id="btn-export-template" role="menuitem"><span>Vie raporttipohja…</span></button>
+                    <button type="button" class="topbar-menu-item template-only hidden" id="btn-delete-template" role="menuitem"><span>Poista raporttipohja</span></button>
                     <div class="topbar-menu-sep" role="separator"></div>
                     <button type="button" class="topbar-menu-item" id="btn-export-audit-zip" role="menuitem"><span>Tilintarkastuspaketti (.zip)</span></button>
                   </div>
@@ -1248,6 +1264,37 @@
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="acc-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary" id="acc-submit">Tallenna tili</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: the user's own report (Oma raportti) -->
+  <dialog id="template-dialog" class="modal modal-wide">
+    <form method="dialog" id="template-form">
+      <h2 id="tpl-title">Uusi oma raportti</h2>
+      <p class="muted">Summat ovat samat ja samanmerkkiset kuin tuloslaskelmassa, taseessa ja ALV-laskelmassa: tuotot ovat plussaa ja kulut miinusta, ja taseen tileistä tulee saldo kauden lopussa.</p>
+      <label>
+        Raportin nimi
+        <input type="text" id="tpl-name" required maxlength="100" placeholder="esim. Kuukausiraportti" autocomplete="off" />
+      </label>
+      <table class="data-table template-table">
+        <thead>
+          <tr>
+            <th class="num">Nro</th>
+            <th>Rivin nimi</th>
+            <th>Mitä lasketaan</th>
+            <th>Tilit, koodit tai rivit</th>
+            <th>Käännä etumerkki</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tpl-rows"></tbody>
+      </table>
+      <button type="button" class="btn btn-ghost btn-sm" id="tpl-add-row">+ Lisää rivi</button>
+      <p id="tpl-error" class="hidden" role="alert"></p>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="tpl-cancel">Peruuta</button>
+        <button type="submit" class="btn btn-primary" id="tpl-submit">Tallenna</button>
       </div>
     </form>
   </dialog>

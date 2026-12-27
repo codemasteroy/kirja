@@ -246,6 +246,29 @@ function installFakeTauri({ snapshot, opts }) {
       text: state.onPreviewReport ? await state.onPreviewReport(args) : "",
       json: { net_vat_payable: state.vatPayable ?? "204.00" },
     }),
+    preview_template_report: async ({ req }) =>
+      state.onPreviewTemplate ? await state.onPreviewTemplate(req) : `Oma raportti ${req.template_id}`,
+    export_template_report: ({ outputPath }) => ({ output_path: outputPath, byte_size: 10 }),
+    export_report_template: ({ outputPath }) => ({ output_path: outputPath, byte_size: 10 }),
+    get_report_template: ({ templateId }) => clone(opts.templates[templateId]),
+    save_report_template: async ({ templateId, template }) => {
+      if (state.failSaveTemplate) throw state.failSaveTemplate;
+      const saved = { id: templateId ?? "rt-new", name: template.name };
+      const others = state.snapshot.report_templates.filter((t) => t.id !== saved.id);
+      state.snapshot.report_templates = [...others, saved];
+      return clone(saved);
+    },
+    delete_report_template: ({ templateId }) => {
+      const { snapshot: s } = state;
+      s.report_templates = s.report_templates.filter((t) => t.id !== templateId);
+      return null;
+    },
+    import_report_template: () => {
+      const saved = { id: "rt-imported", name: "Tuotu" };
+      state.snapshot.report_templates.push(saved);
+      return clone(saved);
+    },
+    pick_save_file: () => clone(opts.savePath ?? null),
     lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate, expectedVatPayable }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. ALV-kautta ei lukittu, yritä uudelleen.";

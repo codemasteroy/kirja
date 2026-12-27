@@ -4730,3 +4730,151 @@ test.describe("VAT in voucher entry", () => {
     });
   }
 });
+
+test.describe("own reports", () => {
+  const month = {
+    name: "Kuukausi",
+    rows: [
+      { name: "Myynti", source: "accounts", items: "3000-3999", turn_sign: false },
+      { name: "Ostot", source: "accounts", items: "4000-4999", turn_sign: true },
+      { name: "Tulos", source: "rows", items: "1-2", turn_sign: false },
+    ],
+  };
+  test.use({
+    backend: {
+      snapshot: { report_templates: [{ id: "rt-1", name: "<b>Kuukausi</b>" }] },
+      templates: { "rt-1": month },
+      savePath: "/tmp/oma",
+      pickedFile: "/tmp/pohja.json",
+    },
+  });
+  const open = async (app) => {
+    await expect(app.page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await app.page.keyboard.press("F5");
+  };
+
+  test("is previewed and exported with a comparison period", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    await expect(page.locator("#rep-compare-start")).toBeHidden();
+    // The name comes from the ledger file and is only text.
+    await page.locator("#rep-type").selectOption({ label: "<b>Kuukausi</b>" });
+    await page.locator("#rep-start").fill("1.2.2026");
+    await page.locator("#rep-end").fill("28.2.2026");
+    await page.locator("#rep-compare-start").fill("1.1.2026");
+    await page.locator("#rep-compare-end").fill("31.1.2026");
+    await page.locator("#btn-preview-report").click();
+    await expect(page.locator("#report-preview")).toHaveText("Oma raportti rt-1");
+    const req = {
+      template_id: "rt-1",
+      fiscal_year_id: app.snapshot.active_fiscal_year_id,
+      start_date: "2026-02-01",
+      end_date: "2026-02-28",
+      compare_start_date: "2026-01-01",
+      compare_end_date: "2026-01-31",
+    };
+    expect((await app.calls("preview_template_report"))[0].args).toEqual({ req });
+    expect(await app.calls("preview_report")).toHaveLength(0);
+
+    await page.locator("#btn-export-pdf").click();
+    await expect(page.locator("#toast")).toContainText("/tmp/oma.pdf");
+    for (const format of ["csv", "json", "txt"]) {
+      await page.locator("#view-reports [data-dropdown-toggle]").click();
+      await page.locator(`#btn-export-report-${format}`).click();
+      await expect(page.locator("#toast")).toContainText(`/tmp/oma.${format}`);
+    }
+    const exports = (await app.calls("export_template_report")).map((c) => c.args);
+    expect(exports).toEqual(
+      ["pdf", "csv", "json", "txt"].map((format) => ({ req, format, outputPath: `/tmp/oma.${format}` })),
+    );
+
+    // The statutory reports have no comparison, CSV or template to edit.
+    await page.locator("#rep-type").selectOption("tase");
+    await expect(page.locator("#rep-compare-start")).toBeHidden();
+    await expect(page.locator("#btn-edit-template")).toBeHidden();
+  });
+
+  test("is made with the keyboard, and an error stays in the dialog", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    await page.locator("#btn-new-template").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#tpl-name")).toBeFocused();
+    await page.keyboard.type("Myynti");
+    await page.locator(".tpl-row-name").focus();
+    await page.keyboard.type("Kaikki");
+    await page.locator(".tpl-row-items").focus();
+    await page.keyboard.type("3000-3999");
+    await page.locator(".tpl-row-turn").focus();
+    await page.keyboard.press("Space");
+    await page.evaluate(() => { window.__kirjaTest.failSaveTemplate = "Rivin 1 nimi puuttuu."; });
+    await page.locator("#tpl-name").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#tpl-error")).toHaveText("Rivin 1 nimi puuttuu.");
+    await expect(page.locator(".tpl-row-items")).toHaveValue("3000-3999");
+    await page.evaluate(() => { window.__kirjaTest.failSaveTemplate = null; });
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#template-dialog")).toBeHidden();
+    const { args } = (await app.calls("save_report_template"))[1];
+    expect(args).toEqual({
+      ledgerPath: app.snapshot.file_path,
+      templateId: null,
+      template: {
+        name: "Myynti",
+        rows: [{ name: "Kaikki", source: "accounts", items: "3000-3999", turn_sign: true }],
+      },
+    });
+    // The new report is chosen and shown.
+    await expect(page.locator("#rep-type")).toHaveValue("template:rt-new");
+    await expect(page.locator("#report-preview")).toHaveText("Oma raportti rt-new");
+  });
+
+  test("keeps its sums when rows are moved and deleted", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    await page.locator("#rep-type").selectOption("template:rt-1");
+    await page.locator("#btn-edit-template").click();
+    const rows = page.locator("#tpl-rows tr");
+    const sum = page.locator(".tpl-row-items").last();
+    await expect(page.locator(".tpl-row-turn").nth(1)).toBeChecked();
+    await page.locator("#tpl-add-row").click();
+    await rows.nth(3).locator(".tpl-row-name").fill("Vero");
+    await rows.nth(3).locator(".tpl-row-source").selectOption("vat");
+    await rows.nth(3).locator(".tpl-row-items").fill("ALV255");
+    // The new row goes to the top.
+    for (const n of [3, 2, 1]) await rows.nth(n).locator(".tpl-row-up").click();
+    await expect(sum).toHaveValue("2-3");
+    await rows.nth(1).locator(".tpl-row-delete").click();
+    await expect(sum).toHaveValue("2");
+    await expect(page.locator(".tpl-row-number")).toHaveText(["1", "2", "3"]);
+    await page.locator("#tpl-submit").click();
+    await expect(page.locator("#template-dialog")).toBeHidden();
+    const { args } = (await app.calls("save_report_template"))[0];
+    expect(args.templateId).toBe("rt-1");
+    expect(args.template.rows).toEqual([
+      { name: "Vero", source: "vat", items: "ALV255", turn_sign: false },
+      { name: "Ostot", source: "accounts", items: "4000-4999", turn_sign: true },
+      { name: "Tulos", source: "rows", items: "2", turn_sign: false },
+    ]);
+  });
+
+  test("template is imported, exported and deleted", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    const menu = async (item) => {
+      await page.locator("#view-reports [data-dropdown-toggle]").click();
+      await page.locator(item).click();
+    };
+    await menu("#btn-import-template");
+    await expect(page.locator("#rep-type")).toHaveValue("template:rt-imported");
+    const ledgerPath = app.snapshot.file_path;
+    expect((await app.calls("import_report_template"))[0].args).toEqual({ ledgerPath, path: "/tmp/pohja.json" });
+    await menu("#btn-export-template");
+    await expect(page.locator("#toast")).toContainText("/tmp/oma.json");
+    await menu("#btn-delete-template");
+    await expect(page.locator("#toast")).toContainText("'Tuotu' poistettu");
+    await expect(page.locator("#rep-type")).toHaveValue("paivakirja");
+    await expect(page.locator("#report-preview")).toContainText("Valitse raportti");
+    expect((await app.calls("delete_report_template"))[0].args).toEqual({ ledgerPath, templateId: "rt-imported" });
+  });
+});

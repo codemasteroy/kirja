@@ -1497,6 +1497,103 @@ fn file_commands_require_a_path_picked_in_a_native_dialog() {
 }
 
 #[test]
+fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Ostos", "12.40") }),
+    );
+    let template = json!({ "name": "Kuukausi", "rows": [
+        { "name": "Ostot", "source": "accounts", "items": "4000 - 4999, 9999", "turn_sign": true },
+        { "name": "Summa", "source": "rows", "items": "1", "turn_sign": false }
+    ]});
+    let mut bad = template.clone();
+    bad["rows"][1]["items"] = json!("2");
+    let e = h.err("save_report_template", json!({ "template": bad }));
+    assert!(e.contains("vain sitä ylempiä"), "{e}");
+    let saved = h.ok("save_report_template", json!({ "template": template }));
+    let id = &saved["id"];
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["report_templates"], json!([saved]));
+    let mut stored = template.clone();
+    stored["rows"][0]["items"] = json!("4000-4999, 9999");
+    let get = || h.ok("get_report_template", json!({ "templateId": id }));
+    assert_eq!(get(), stored);
+
+    let request = json!({
+        "template_id": id, "fiscal_year_id": fy,
+        "start_date": "2026-02-01", "end_date": "2026-02-28",
+        "compare_start_date": "2026-01-01", "compare_end_date": "2026-01-31"
+    });
+    let text = h.ok("preview_template_report", json!({ "req": request }));
+    let text = text.as_str().unwrap();
+    assert!(text.contains("12,40") && text.contains("Huom!"), "{text}");
+    for (format, start) in [
+        ("pdf", "%PDF-"),
+        ("csv", "\u{FEFF}Erä;"),
+        ("txt", "=="),
+        ("json", "{"),
+    ] {
+        let out = dir.path().join(format!("oma.{format}"));
+        let args = json!({ "req": request, "format": format, "outputPath": out });
+        h.err("export_template_report", args.clone());
+        assert!(!out.exists());
+        h.approve_write(&out);
+        h.ok("export_template_report", args);
+        assert!(std::fs::read(&out).unwrap().starts_with(start.as_bytes()));
+    }
+
+    let file = dir.path().join("pohja.json");
+    let export = json!({ "templateId": id, "outputPath": file });
+    h.err("export_report_template", export.clone());
+    h.approve_write(&file);
+    h.ok("export_report_template", export);
+
+    // Another ledger was opened after the user chose the action: nothing is changed.
+    let other = "/muu/kopio.kirja";
+    h.approve_read(&file);
+    for (command, args) in [
+        (
+            "save_report_template",
+            json!({ "ledgerPath": other, "templateId": id, "template": bad }),
+        ),
+        (
+            "save_report_template",
+            json!({ "ledgerPath": other, "template": template }),
+        ),
+        (
+            "delete_report_template",
+            json!({ "ledgerPath": other, "templateId": id }),
+        ),
+        (
+            "import_report_template",
+            json!({ "ledgerPath": other, "path": file }),
+        ),
+    ] {
+        h.err(command, args);
+    }
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), snapshot);
+    let e = h.err("import_report_template", json!({ "path": file }));
+    assert!(e.contains("on jo olemassa"), "{e}");
+    h.ok("delete_report_template", json!({ "templateId": id }));
+    h.err("preview_template_report", json!({ "req": request }));
+
+    h.create_ledger(&dir.path().join("toinen.kirja"));
+    let e = h.err(
+        "import_report_template",
+        json!({ "path": dir.path().join("muu.json") }),
+    );
+    assert!(
+        !e.contains("raporttipohja, tai"),
+        "read an unapproved file: {e}"
+    );
+    let imported = h.ok("import_report_template", json!({ "path": file }));
+    assert_eq!(imported["name"], "Kuukausi");
+}
+
+#[test]
 fn receipt_packages_become_drafts_that_need_postings_before_approval() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
@@ -3497,6 +3594,12 @@ fn demo_snapshot() -> Value {
             },
             "receiptPaths": []
         }),
+    );
+    h.ok(
+        "save_report_template",
+        json!({ "template": { "name": "<b>Kuukausi</b>", "rows": [
+            { "name": "Ostot", "source": "accounts", "items": "4000-4999", "turn_sign": true }
+        ]}}),
     );
     let mut snap = h.ok("get_ledger_snapshot", json!({}));
     // The backend computes receivables as of today's date.

@@ -791,6 +791,15 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   margin-top: 12px;
 }
 
+.template-table { margin: 12px 0 6px; }
+.template-table td { padding: 4px 6px; vertical-align: middle; }
+.template-table input:not([type="checkbox"]), .template-table select { width: 100%; margin: 0; }
+.template-table td:nth-child(5) { text-align: center; }
+.template-table input[type="checkbox"] { width: auto; margin: 0; }
+.template-table td:last-child { white-space: nowrap; text-align: right; }
+#tpl-add-row { justify-self: start; align-self: flex-start; }
+#tpl-error { color: var(--err); margin: 10px 0 0; }
+
 .toast {
   padding: 10px 14px; border-radius: var(--radius); margin-bottom: 14px; font-weight: 500;
   background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-border);

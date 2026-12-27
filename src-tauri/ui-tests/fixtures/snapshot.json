@@ -883,6 +883,12 @@
     "total_overdue_gross": "0.00",
     "total_paid_gross": "0.00"
   },
+  "report_templates": [
+    {
+      "id": "rt-00000000-0000-4000-8000-000000000002",
+      "name": "<b>Kuukausi</b>"
+    }
+  ],
   "staged_voucher_receipts": {},
   "staged_vouchers": [
     {
@@ -893,13 +899,13 @@
         "description": "MCP-luonnos: <script>window.__xss=2</script>puhelinlasku",
         "entry_date": "2026-02-20",
         "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
-        "id": "draft-00000000-0000-4000-8000-000000000002",
+        "id": "draft-00000000-0000-4000-8000-000000000003",
         "lines": [
           {
             "account_code": "4000",
             "amount": "49.90",
             "description": null,
-            "id": "svl-00000000-0000-4000-8000-000000000003",
+            "id": "svl-00000000-0000-4000-8000-000000000004",
             "line_no": 1,
             "side": "debit",
             "vat_amount": null,
@@ -910,7 +916,7 @@
             "account_code": "1910",
             "amount": "49.90",
             "description": null,
-            "id": "svl-00000000-0000-4000-8000-000000000004",
+            "id": "svl-00000000-0000-4000-8000-000000000005",
             "line_no": 2,
             "side": "credit",
             "vat_amount": null,
@@ -1239,13 +1245,13 @@
       "description": "Toimistotarvikkeet",
       "entry_date": "2026-01-15",
       "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
-      "id": "v-00000000-0000-4000-8000-000000000005",
+      "id": "v-00000000-0000-4000-8000-000000000006",
       "lines": [
         {
           "account_code": "4000",
           "amount": "12.40",
           "description": null,
-          "id": "vl-00000000-0000-4000-8000-000000000006",
+          "id": "vl-00000000-0000-4000-8000-000000000007",
           "line_no": 1,
           "side": "debit",
           "vat_amount": null,
@@ -1256,7 +1262,7 @@
           "account_code": "1910",
           "amount": "12.40",
           "description": null,
-          "id": "vl-00000000-0000-4000-8000-000000000007",
+          "id": "vl-00000000-0000-4000-8000-000000000008",
           "line_no": 2,
           "side": "credit",
           "vat_amount": null,
@@ -1274,13 +1280,13 @@
       "description": "<img src=x onerror=\"window.__xss=1\">Pilvipalvelu",
       "entry_date": "2026-02-03",
       "fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
-      "id": "v-00000000-0000-4000-8000-000000000008",
+      "id": "v-00000000-0000-4000-8000-000000000009",
       "lines": [
         {
           "account_code": "4000",
           "amount": "251.00",
           "description": null,
-          "id": "vl-00000000-0000-4000-8000-000000000009",
+          "id": "vl-00000000-0000-4000-8000-000000000010",
           "line_no": 1,
           "side": "debit",
           "vat_amount": null,
@@ -1291,7 +1297,7 @@
           "account_code": "1910",
           "amount": "251.00",
           "description": null,
-          "id": "vl-00000000-0000-4000-8000-000000000010",
+          "id": "vl-00000000-0000-4000-8000-000000000011",
           "line_no": 2,
           "side": "credit",
           "vat_amount": null,
