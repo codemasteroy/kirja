@@ -6164,6 +6164,32 @@ mod tests {
             .collect()
     }
 
+    fn double_payment_notices(store: &LedgerStore) -> Vec<String> {
+        let report = store.verify_integrity().unwrap();
+        let found = report.warnings.into_iter();
+        found
+            .filter(|w| w.check == "invoice_paid_twice")
+            .map(|w| w.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_payment_booked_again_after_a_reversal_is_not_paid_twice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let first = pay(&mut store, &inv.id, "2026-05-02").payment_voucher;
+        reverse(&mut store, &first.unwrap().id, "2026-05-03");
+        let second = pay(&mut store, &inv.id, "2026-05-04").payment_voucher;
+        assert_eq!(store.get_invoice(&inv.id).unwrap().payments.len(), 2);
+        assert!(double_payment_notices(&store).is_empty());
+        // Marked as paid without a voucher: only one payment is in the ledger.
+        reverse(&mut store, &second.unwrap().id, "2026-05-05");
+        store
+            .mark_invoice_paid(&inv.id, date("2026-05-06"))
+            .unwrap();
+        assert!(double_payment_notices(&store).is_empty());
+    }
+
     #[test]
     fn the_check_lists_invoices_whose_voucher_draft_was_deleted() {
         let day = "2026-04-01";
@@ -7464,6 +7490,31 @@ mod tests {
         let twice = store.get_invoice(&inv.id).unwrap();
         assert_eq!(twice.status, InvoiceStatus::Paid);
         assert_eq!(twice.booked_payment_count(), 2);
+        let notices = double_payment_notices(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let labels: Vec<_> = twice
+            .payments
+            .iter()
+            .map(|p| {
+                let v = store.get_voucher(p.voucher_id.as_deref().unwrap()).unwrap();
+                format!(
+                    "{} ({})",
+                    v.display_number(),
+                    v.entry_date.format("%-d.%-m.%Y")
+                )
+            })
+            .collect();
+        assert!(
+            notices[0].starts_with("Laskulla #1001 (")
+                && notices[0].contains(&format!("2 maksua: {}.", labels.join(" ja "))),
+            "{notices:?} {labels:?}"
+        );
+        // Reversing the extra payment is enough.
+        let mut copy = LedgerStore::open(&path).unwrap();
+        let second = twice.payments[1].voucher_id.clone().unwrap();
+        reverse(&mut copy, &second, "2026-05-05");
+        assert!(double_payment_notices(&copy).is_empty());
+        drop(copy);
 
         raw.execute("DROP TRIGGER trg_invoice_payments_no_delete", [])
             .unwrap();

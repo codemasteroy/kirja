@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **The Check Lists Invoices Paid Twice:** *Tarkistus* (`F7`), `kirja check` and the MCP tool `check_integrity` list invoices that have more than one valid payment voucher, with the numbers and dates of the vouchers, so that you can reverse the extra one. Reversed payments don't count. This is a notice, in JSON in `warnings` as `invoice_paid_twice`, and the check still passes. Partial payments booked from a bank statement are not counted as payments of the invoice, so they are not listed.
+
 ### Fixed
 - **Two Programs Can Open a New Ledger at Once:** Opening a ledger for the first time after a Tappio import in two programs at the same moment, such as the desktop app and the MCP server, could fail with "database is locked". One of them now waits for the other.
 - **An Invoice Goes to the Payment That Is Left:** When a bank statement has two payments with the reference and amount of the same invoice, and you remove the one that is matched to it in *Tuonti* (`F6`), the other one now pays the invoice. Before, it stayed on the account of unclassified rows, and the invoice stayed open. A row that you have edited stays as it is. The MCP previews name the matched row in `same_payment_as`.

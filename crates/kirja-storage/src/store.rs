@@ -4009,6 +4009,18 @@ impl LedgerStore {
             }),
         }
 
+        // 4d. Invoices whose payment is in the ledger more than once.
+        match double_payment_notices(&self.conn) {
+            Ok(notices) => warnings.extend(notices.into_iter().map(|message| IntegrityIssue {
+                check: "invoice_paid_twice".into(),
+                message,
+            })),
+            Err(e) => issues.push(IntegrityIssue {
+                check: "invoice_paid_twice".into(),
+                message: format!("Laskujen maksuja ei voitu lukea. {e}"),
+            }),
+        }
+
         // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
         {
@@ -6312,6 +6324,46 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
         if !is_booked {
             notices.push(deleted_draft_notice(&document, paid));
         }
+    }
+    Ok(notices)
+}
+
+/// Notices of invoices with more than one booked payment in force. A recorded payment always pays all
+/// that is open, so a second one is extra. A partial payment from a bank statement is not recorded on
+/// the invoice.
+fn double_payment_notices(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    if !has_invoice_payments(conn)? {
+        return Ok(Vec::new());
+    }
+    // The first payment is on the invoice itself, so an invoice with two has a row here.
+    let ids = conn
+        .prepare(
+            "SELECT id FROM invoices WHERE id IN (SELECT invoice_id FROM invoice_payments)
+             ORDER BY invoice_number",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut notices = Vec::new();
+    for id in ids {
+        let invoice = load_invoice(conn, &id)?;
+        if invoice.booked_payment_count() < 2 {
+            continue;
+        }
+        let vouchers = invoice
+            .payments
+            .iter()
+            .filter(|p| p.is_booked())
+            .filter_map(|p| p.voucher_id.as_deref())
+            .map(|v| stored_voucher_label(conn, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        notices.push(format!(
+            "Laskulla #{} ({}, {} €) on kirjanpidossa {} maksua: {}. Tarkista tiliotteelta, mitkä niistä on saatu, ja peru ylimääräinen maksutosite Päiväkirjassa (F3) painikkeella Korjaa.",
+            invoice.invoice_number,
+            invoice.issue_date.format("%-d.%-m.%Y"),
+            kirja_core::format_fi_eur(invoice.total_gross),
+            vouchers.len(),
+            vouchers.join(" ja ")
+        ));
     }
     Ok(notices)
 }
