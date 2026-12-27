@@ -1530,6 +1530,38 @@ mod tests {
         assert!(LedgerStore::open_created(&path, &id).is_ok());
     }
 
+    /// A new ledger from a Tappio import is not in WAL mode yet.
+    #[test]
+    fn programs_that_open_a_new_ledger_at_once_wait_for_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..10 {
+            let path = dir.path().join(format!("{round}.kirja"));
+            let (provisional, store) = LedgerStore::create_provisional(
+                &path,
+                InitLedgerParams {
+                    org_name: "Uusi Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            provisional.publish(store).unwrap();
+            let start = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        start.wait();
+                        LedgerStore::open(&path).unwrap();
+                    });
+                }
+            });
+        }
+    }
+
     /// When several processes create the same ledger, one succeeds and the others change nothing.
     #[test]
     fn concurrent_creators_never_replace_each_other() {
@@ -5153,7 +5185,7 @@ mod tests {
         let old = Some(seen.updated_at);
         changed(
             store
-                .finalize_invoice_as_seen(&seen, mode, None)
+                .finalize_invoice_as_seen(&seen, mode, false, None)
                 .map(|_| ()),
         );
         changed(
@@ -5163,7 +5195,9 @@ mod tests {
         );
         changed(store.delete_invoice_if_unchanged(&seen.id, old));
         assert_eq!(store.get_invoice(&seen.id).unwrap(), now);
-        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+        store
+            .finalize_invoice_as_seen(&now, mode, false, None)
+            .unwrap();
 
         // Finalizing one credit note changes the VAT of the other, but not its `updated_at`.
         let inv = issue(&mut store, &sales_input(&fy, vec![line("0.33", "25.5")]));
@@ -5185,10 +5219,12 @@ mod tests {
         assert_ne!(now.total_vat, seen.total_vat);
         changed(
             store
-                .finalize_invoice_as_seen(&seen, mode, None)
+                .finalize_invoice_as_seen(&seen, mode, false, None)
                 .map(|_| ()),
         );
-        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+        store
+            .finalize_invoice_as_seen(&now, mode, false, None)
+            .unwrap();
     }
 
     #[test]
@@ -6130,6 +6166,32 @@ mod tests {
             .filter(|w| w.check == "invoice_draft_deleted")
             .map(|w| w.message)
             .collect()
+    }
+
+    fn double_payment_notices(store: &LedgerStore) -> Vec<String> {
+        let report = store.verify_integrity().unwrap();
+        let found = report.warnings.into_iter();
+        found
+            .filter(|w| w.check == "invoice_paid_twice")
+            .map(|w| w.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_payment_booked_again_after_a_reversal_is_not_paid_twice() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let first = pay(&mut store, &inv.id, "2026-05-02").payment_voucher;
+        reverse(&mut store, &first.unwrap().id, "2026-05-03");
+        let second = pay(&mut store, &inv.id, "2026-05-04").payment_voucher;
+        assert_eq!(store.get_invoice(&inv.id).unwrap().payments.len(), 2);
+        assert!(double_payment_notices(&store).is_empty());
+        // Marked as paid without a voucher: only one payment is in the ledger.
+        reverse(&mut store, &second.unwrap().id, "2026-05-05");
+        store
+            .mark_invoice_paid(&inv.id, date("2026-05-06"))
+            .unwrap();
+        assert!(double_payment_notices(&store).is_empty());
     }
 
     #[test]
@@ -7172,6 +7234,197 @@ mod tests {
     }
 
     #[test]
+    fn a_sale_of_the_ended_year_can_be_booked_by_its_delivery_date() {
+        let staged = InvoiceBookingMode::StageVoucher;
+        let commit = InvoiceBookingMode::CommitVoucher;
+        let (mut store, fy) = test_ledger();
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        let mut input = sales_input(&next, vec![line("100.00", "25.5")]);
+        input.issue_date = date("2027-01-10");
+        input.due_date = date("2027-01-24");
+        let mut draft = |store: &mut LedgerStore, delivery: Option<&str>| {
+            input.delivery_date = delivery.map(date);
+            store.create_invoice(&input).unwrap()
+        };
+        let year = |store: &LedgerStore, inv: &Invoice| {
+            let year = store.delivery_booking_year(inv).unwrap();
+            year.map(|y| y.id)
+        };
+        for (delivery, expected) in [
+            (None, None),
+            (Some("2027-01-02"), None),
+            (Some("2028-01-02"), None),
+            (Some("2025-12-31"), None),
+            (Some("2026-12-20"), Some(&fy)),
+        ] {
+            let inv = draft(&mut store, delivery);
+            assert_eq!(year(&store, &inv).as_ref(), expected, "{delivery:?}");
+            if expected.is_none() {
+                assert!(matches!(
+                    store.finalize_invoice_as_seen(&inv, commit, true, None),
+                    Err(StorageError::DeliveryDateNotForVoucher(_))
+                ));
+            }
+        }
+
+        for mode in [commit, staged] {
+            let inv = draft(&mut store, Some("2026-12-20"));
+            let done = store
+                .finalize_invoice_as_seen(&inv, mode, true, None)
+                .unwrap();
+            // Only the voucher moves. The invoice keeps its date and fiscal year.
+            assert_eq!(done.invoice.fiscal_year_id, next);
+            assert_eq!(done.invoice.issue_date, inv.issue_date);
+            let voucher = match done.staged_voucher {
+                Some(d) => store.commit_staged_voucher(&d.id).unwrap(),
+                None => done.voucher.unwrap(),
+            };
+            assert_eq!(voucher.fiscal_year_id, fy);
+            assert_eq!(voucher.entry_date, date("2026-12-20"));
+            pay(&mut store, &inv.id, "2027-01-20");
+            let note = store
+                .create_credit_note_draft(&inv.id, date("2027-02-01"), None)
+                .unwrap();
+            assert_eq!(year(&store, &note), None);
+        }
+        // The invoice date stays the default, and without a voucher there is nothing to date.
+        let inv = draft(&mut store, Some("2026-12-20"));
+        assert!(matches!(
+            store.finalize_invoice_as_seen(&inv, InvoiceBookingMode::None, true, None),
+            Err(StorageError::DeliveryDateNotForVoucher(_))
+        ));
+        let voucher = book(&mut store, &inv.id).unwrap().voucher.unwrap();
+        assert_eq!(voucher.entry_date, date("2027-01-10"));
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // A locked VAT period, and then a locked year, end the offer for the days in them.
+        let november = draft(&mut store, Some("2026-11-30"));
+        let december = draft(&mut store, Some("2026-12-01"));
+        store
+            .lock_vat_period(&fy, date("2026-11-01"), date("2026-11-30"))
+            .unwrap();
+        assert_eq!(year(&store, &november), None);
+        assert_eq!(year(&store, &december).as_ref(), Some(&fy));
+        store.lock_fiscal_year(&fy).unwrap();
+        assert_eq!(year(&store, &december), None);
+        for mode in [commit, staged] {
+            assert!(matches!(
+                store.finalize_invoice_as_seen(&december, mode, true, None),
+                Err(StorageError::DeliveryDateNotForVoucher(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_later_locked_year_ends_the_offer_of_the_delivery_date() {
+        let (mut store, _) = test_ledger();
+        let year = |y: i32| {
+            let day = |md: &str| date(&format!("{y}-{md}"));
+            store
+                .create_fiscal_year(&y.to_string(), day("01-01"), day("12-31"))
+                .unwrap()
+                .id
+        };
+        let (next, last) = (year(2027), year(2028));
+        let mut input = sales_input(&next, vec![line("100.00", "25.5")]);
+        input.issue_date = date("2027-01-10");
+        input.due_date = date("2027-01-24");
+        input.delivery_date = Some(date("2026-12-20"));
+        let inv = store.create_invoice(&input).unwrap();
+        assert!(store.delivery_booking_year(&inv).unwrap().is_some());
+        // Its opening balances could no longer be corrected.
+        store.lock_fiscal_year(&last).unwrap();
+        assert!(store.delivery_booking_year(&inv).unwrap().is_none());
+        assert!(matches!(
+            store.finalize_invoice_as_seen(&inv, InvoiceBookingMode::CommitVoucher, true, None),
+            Err(StorageError::DeliveryDateNotForVoucher(_))
+        ));
+    }
+
+    #[test]
+    fn a_period_locked_while_finalizing_refuses_the_delivery_date() {
+        let lock_december =
+            "INSERT INTO vat_periods (id, fiscal_year_id, start_date, end_date, status, locked_at)
+             SELECT 'vp', id, '2026-12-01', '2026-12-31', 'locked', '2027-01-10T12:00:00Z'
+             FROM fiscal_years WHERE start_date = '2026-01-01'";
+        let lock_next_year = "UPDATE fiscal_years
+             SET status = 'locked', locked_at = '2027-01-10T12:00:00Z'
+             WHERE start_date = '2027-01-01'";
+        for lock in [lock_december, lock_next_year] {
+            check_locked_while_finalizing(lock);
+        }
+    }
+
+    fn check_locked_while_finalizing(lock: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Testi Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        let mut input = sales_input(&next, vec![line("100.00", "25.5")]);
+        input.issue_date = date("2027-01-10");
+        input.due_date = date("2027-01-24");
+        input.delivery_date = Some(date("2026-12-20"));
+        let inv = store.create_invoice(&input).unwrap();
+
+        // Another process has the write lock and is locking the period.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let id = inv.id.clone();
+        let finalize = std::thread::spawn(move || {
+            let staged = InvoiceBookingMode::StageVoucher;
+            store.finalize_invoice_as_seen(&inv, staged, true, None)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(other.execute(lock, []).unwrap(), 1);
+        other.execute_batch("COMMIT").unwrap();
+
+        assert!(matches!(
+            finalize.join().unwrap(),
+            Err(StorageError::DeliveryDateNotForVoucher(_))
+        ));
+        let store = LedgerStore::open(&path).unwrap();
+        assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Draft);
+    }
+
+    #[test]
+    fn eu_goods_are_not_booked_by_the_delivery_date() {
+        let (mut store, _) = test_ledger();
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        for (code, offered) in [("EU-TAV0", false), ("EU-PALV0", true)] {
+            let mut goods = line("100.00", "0");
+            goods.vat_code = Some(code.into());
+            let mut input = sales_input(&next, vec![goods]);
+            input.issue_date = date("2027-01-10");
+            input.due_date = date("2027-01-24");
+            input.delivery_date = Some(date("2026-12-20"));
+            let inv = store.create_invoice(&input).unwrap();
+            let year = store.delivery_booking_year(&inv).unwrap();
+            assert_eq!(year.is_some(), offered, "{code}");
+        }
+    }
+
+    #[test]
     fn an_invoice_of_a_locked_year_is_credited_in_the_year_of_the_credit_note() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
@@ -7432,6 +7685,31 @@ mod tests {
         let twice = store.get_invoice(&inv.id).unwrap();
         assert_eq!(twice.status, InvoiceStatus::Paid);
         assert_eq!(twice.booked_payment_count(), 2);
+        let notices = double_payment_notices(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let labels: Vec<_> = twice
+            .payments
+            .iter()
+            .map(|p| {
+                let v = store.get_voucher(p.voucher_id.as_deref().unwrap()).unwrap();
+                format!(
+                    "{} ({})",
+                    v.display_number(),
+                    v.entry_date.format("%-d.%-m.%Y")
+                )
+            })
+            .collect();
+        assert!(
+            notices[0].starts_with("Laskulla #1001 (")
+                && notices[0].contains(&format!("2 maksua: {}.", labels.join(" ja "))),
+            "{notices:?} {labels:?}"
+        );
+        // Reversing the extra payment is enough.
+        let mut copy = LedgerStore::open(&path).unwrap();
+        let second = twice.payments[1].voucher_id.clone().unwrap();
+        reverse(&mut copy, &second, "2026-05-05");
+        assert!(double_payment_notices(&copy).is_empty());
+        drop(copy);
 
         raw.execute("DROP TRIGGER trg_invoice_payments_no_delete", [])
             .unwrap();

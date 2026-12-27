@@ -5370,8 +5370,35 @@ async function openCsvLineEditor(tr) {
   }
 }
 
+// When the row that pays an invoice is removed, another payment of the same invoice gets its match,
+// unless that one has been edited.
+function handOverInvoiceMatch(removed) {
+  const { event } = removed;
+  if (!event.matched_invoice_id) return;
+  const others = csvEventRows().filter((tr) => tr.event.same_payment_as === event.row_number);
+  const next = others.find(
+    (tr) =>
+      !tr.customLines &&
+      ![...CSV_QUICK_FIELDS, ".csv-ev-date", ".csv-ev-desc", ".csv-ev-ref"].some((sel) => csvFieldIsChanged(tr, sel))
+  );
+  if (!next) return;
+  const { row_number, transaction_label, entry_date, statement_text, possible_duplicate } = next.event;
+  // Neither row's reason fits the new lines. Booking checks them, as after any change to a row.
+  const own = { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked: null };
+  for (const tr of others) tr.event = { ...tr.event, same_payment_as: row_number };
+  const place = document.createComment("");
+  next.before(place);
+  closeCsvLineEditor(next);
+  if (next.blockedRow) next.blockedRow.remove();
+  next.remove();
+  const tr = appendCsvEventRow({ ...event, ...own });
+  place.replaceWith(tr);
+  if (tr.blockedRow) tr.after(tr.blockedRow);
+}
+
 function appendCsvEventRow(ev) {
   const tr = document.createElement("tr");
+  tr.event = ev;
   tr.className = "csv-event-row";
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
@@ -5544,11 +5571,13 @@ function appendCsvEventRow(ev) {
   }
 
   tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
-    const rows = csvEventRows();
-    const next = rows[rows.indexOf(tr) + 1] || rows[rows.indexOf(tr) - 1];
+    const index = csvEventRows().indexOf(tr);
     if (tr.editorRow) tr.editorRow.remove();
     if (tr.blockedRow) tr.blockedRow.remove();
     tr.remove();
+    handOverInvoiceMatch(tr);
+    const rows = csvEventRows();
+    const next = rows[index] || rows[index - 1];
     if (next) next.querySelector(".csv-ev-remove").focus();
     updateCsvStagingSummary();
   });
@@ -5565,6 +5594,7 @@ function appendCsvEventRow(ev) {
       field.addEventListener("change", onEdit);
     }
   }
+  return tr;
 }
 
 $("btn-browse-csv").addEventListener("click", async () => {
@@ -6910,12 +6940,31 @@ async function exportInvoiceFinvoiceInteractive(inv) {
   }
 }
 
+/// The id of the ended fiscal year where the sales voucher can be booked by the delivery date.
+function deliveryBookingYear(inv) {
+  return (snapshot.invoice_delivery_years || {})[inv.id];
+}
+
+const finalizeBookingMode = () => document.querySelector('input[name="fin-booking"]:checked')?.value ?? "stage";
+
+/// Offer the delivery date only when a voucher is made: with cash-basis bookkeeping there is none.
+function updateDeliveryDateOffer() {
+  const inv = pendingFinalizeInvoice;
+  const isOffered = Boolean(inv && deliveryBookingYear(inv)) && finalizeBookingMode() !== "none";
+  $("fin-inv-by-delivery-row").classList.toggle("hidden", !isOffered);
+  if (!isOffered) $("fin-inv-by-delivery").checked = false;
+}
+
 /// The same rule as `LedgerStore::delivery_year_note`.
 function deliveryYearNote(inv) {
   const fy = snapshot.fiscal_years.find((f) => f.id === inv.fiscal_year_id);
   const day = inv.delivery_date;
   if (inv.kind === "credit_note" || !fy || !day || (fy.start_date <= day && day <= fy.end_date)) return "";
-  return `Toimituspäivä ${formatDateFi(day)} ei ole laskun tilikaudella (${fiscalYearLabel(fy.id)}). ` +
+  const outside = `Toimituspäivä ${formatDateFi(day)} ei ole laskun tilikaudella (${fiscalYearLabel(fy.id)}). `;
+  if (deliveryBookingYear(inv)) {
+    return outside + `Myyntitosite päivätään laskun päivälle ${formatDateFi(inv.issue_date)}, ellet valitse toimituspäivää.`;
+  }
+  return outside +
     `Myyntitosite päivätään laskun päivälle ${formatDateFi(inv.issue_date)}. ` +
     "Tarkista, mille tilikaudelle ja ALV-kaudelle myynti kuuluu.";
 }
@@ -6951,6 +7000,11 @@ function openFinalizeInvoiceModal(inv) {
   const deliveryNote = deliveryYearNote(inv);
   $("fin-inv-delivery-note").textContent = deliveryNote;
   $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
+  $("fin-inv-by-delivery").checked = false;
+  $("fin-inv-by-delivery-label").textContent = deliveryBookingYear(inv)
+    ? `Päivää myyntitosite toimituspäivälle ${formatDateFi(inv.delivery_date)} (${fiscalYearLabel(deliveryBookingYear(inv))})`
+    : "";
+  updateDeliveryDateOffer();
   const vatWarnings = (snapshot.invoice_vat_warnings || {})[inv.id] || [];
   $("fin-inv-rate-note").textContent = vatWarnings.join(" ");
   $("fin-inv-rate-note").classList.toggle("hidden", !vatWarnings.length);
@@ -7406,6 +7460,10 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
   }
 });
 
+for (const radio of document.querySelectorAll('input[name="fin-booking"]')) {
+  radio.addEventListener("change", updateDeliveryDateOffer);
+}
+
 $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const invoice = pendingFinalizeInvoice;
@@ -7413,14 +7471,16 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   // The dialog may be closed and opened for another invoice before the answer comes.
   const ownsDialog = () => $("finalize-invoice-dialog").open && pendingFinalizeInvoice === invoice;
   $("fin-inv-error").classList.add("hidden");
-  const selected = document.querySelector('input[name="fin-booking"]:checked');
-  const bookingMode = selected ? selected.value : "stage";
+  const bookingMode = finalizeBookingMode();
+  const byDeliveryDate = $("fin-inv-by-delivery").checked;
+  const voucherYear = byDeliveryDate ? deliveryBookingYear(invoice) : invoice.fiscal_year_id;
   const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("finalize_invoice_cmd", {
       ledgerPath,
       invoice,
       bookingMode,
+      byDeliveryDate,
     });
     if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
       if (ownsDialog()) {
@@ -7430,9 +7490,9 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
       if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
     }
     if (res.voucher_number) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}${otherYearNote(res.invoice.fiscal_year_id)}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}${otherYearNote(voucherYear)}.`);
     } else if (res.staged_voucher_id) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin${otherYearNote(res.invoice.fiscal_year_id)}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin${otherYearNote(voucherYear)}.`);
     } else {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
     }

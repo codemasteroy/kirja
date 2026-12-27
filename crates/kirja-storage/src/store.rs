@@ -4009,6 +4009,18 @@ impl LedgerStore {
             }),
         }
 
+        // 4d. Invoices whose payment is in the ledger more than once.
+        match double_payment_notices(&self.conn) {
+            Ok(notices) => warnings.extend(notices.into_iter().map(|message| IntegrityIssue {
+                check: "invoice_paid_twice".into(),
+                message,
+            })),
+            Err(e) => issues.push(IntegrityIssue {
+                check: "invoice_paid_twice".into(),
+                message: format!("Laskujen maksuja ei voitu lukea. {e}"),
+            }),
+        }
+
         // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
         {
@@ -4975,16 +4987,20 @@ impl LedgerStore {
         pdf_bytes: Option<&[u8]>,
     ) -> Result<FinalizedInvoice, StorageError> {
         let draft = self.get_invoice(id)?;
-        self.finalize_invoice_as_seen(&draft, booking_mode, pdf_bytes)
+        self.finalize_invoice_as_seen(&draft, booking_mode, false, pdf_bytes)
     }
 
     /// Like [`Self::finalize_invoice`], but refused if the draft is no longer exactly `seen`, the
     /// one that the user was shown or `pdf_bytes` was made from. `updated_at` alone does not tell
     /// that: another credit note of the same invoice can change the VAT of a draft credit note.
+    ///
+    /// `by_delivery_date` dates the sales voucher by the delivery date instead of the invoice date. It
+    /// is refused unless [`Self::delivery_booking_year`] gives a fiscal year.
     pub fn finalize_invoice_as_seen(
         &mut self,
         seen: &Invoice,
         booking_mode: InvoiceBookingMode,
+        by_delivery_date: bool,
         pdf_bytes: Option<&[u8]>,
     ) -> Result<FinalizedInvoice, StorageError> {
         let id = seen.id.as_str();
@@ -5000,6 +5016,18 @@ impl LedgerStore {
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
+        let delivery_booking = if by_delivery_date {
+            let year = match booking_mode {
+                InvoiceBookingMode::None => None,
+                _ => self.delivery_booking_year(&inv)?,
+            };
+            match (year, inv.delivery_date) {
+                (Some(year), Some(date)) => Some((year.id, date)),
+                _ => return Err(StorageError::DeliveryDateNotForVoucher(inv.invoice_number)),
+            }
+        } else {
+            None
+        };
         settle_late_interest(&mut inv)?;
         let org = self.organization()?;
         check_printed_details(&self.conn, &org, &inv)?;
@@ -5064,7 +5092,12 @@ impl LedgerStore {
                         }
                     }
                 };
-                let draft = inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
+                let mut draft =
+                    inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
+                if let Some((year, date)) = &delivery_booking {
+                    draft.fiscal_year_id = year.clone();
+                    draft.entry_date = *date;
+                }
                 if booking_mode == InvoiceBookingMode::CommitVoucher {
                     let validated = self.validate_voucher_draft_internal(&draft)?;
                     Some(validated)
@@ -5077,9 +5110,7 @@ impl LedgerStore {
         let now_dt = Utc::now();
         let now_str = now_dt.to_rfc3339();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin_immediate(&self.conn)?;
 
         // The draft was read before the write lock, so another program may have changed it.
         let current = load_invoice(&tx, id)?;
@@ -5088,6 +5119,13 @@ impl LedgerStore {
         }
         if current != draft {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
+        }
+        // The same goes for the period of the delivery date. A draft in a locked one can't be approved.
+        if let Some((year, _)) = &delivery_booking {
+            let still = self.delivery_booking_year(&current)?;
+            if still.is_none_or(|y| y.id != *year) {
+                return Err(StorageError::DeliveryDateNotForVoucher(inv.invoice_number));
+            }
         }
         for (line, saved) in inv.lines.iter().zip(&draft.lines) {
             if line.vat_code != saved.vat_code {
@@ -5537,6 +5575,46 @@ impl LedgerStore {
             "the delivery date {date} is not in the invoice's fiscal year {}. The sales voucher is dated {}, the invoice date. Check which fiscal year and VAT period the sale belongs to.",
             fy.name, inv.issue_date
         )))
+    }
+
+    /// The fiscal year where the sales voucher of an invoice draft can be booked by its delivery date: one
+    /// that ended before the invoice date, if the year and its VAT period on that day are open.
+    /// No later year may be locked: its opening balances could no longer be corrected.
+    ///
+    /// During a fiscal year VAT may follow the invoice date, but sales that are not invoiced when the
+    /// year ends belong to that year (section 136 of the VAT Act). This does not apply to goods sold to
+    /// other EU countries, whose month is set by section 138 a, or to cash-basis VAT (section 137),
+    /// where the sale is booked only when it is paid.
+    pub fn delivery_booking_year(&self, inv: &Invoice) -> Result<Option<FiscalYear>, StorageError> {
+        let Some(date) = inv.delivery_date else {
+            return Ok(None);
+        };
+        let is_eu_goods = |l: &InvoiceLine| l.vat_reason == Some(VatReason::EuGoods);
+        if inv.status != InvoiceStatus::Draft
+            || inv.kind == InvoiceKind::CreditNote
+            || inv.lines.iter().any(is_eu_goods)
+        {
+            return Ok(None);
+        }
+        let years = self.list_fiscal_years()?;
+        if years
+            .iter()
+            .any(|fy| fy.status == PeriodStatus::Locked && fy.start_date > date)
+        {
+            return Ok(None);
+        }
+        let year = years.into_iter().find(|fy| {
+            fy.status == PeriodStatus::Open
+                && (fy.start_date..=fy.end_date).contains(&date)
+                && fy.end_date < inv.issue_date
+        });
+        let Some(year) = year else {
+            return Ok(None);
+        };
+        let is_vat_locked = self.list_vat_periods(&year.id)?.iter().any(|p| {
+            p.status == PeriodStatus::Locked && (p.start_date..=p.end_date).contains(&date)
+        });
+        Ok((!is_vat_locked).then_some(year))
     }
 
     /// The id of the fiscal year that `date` is in, preferably an open one, or else `fallback`.
@@ -6312,6 +6390,46 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
         if !is_booked {
             notices.push(deleted_draft_notice(&document, paid));
         }
+    }
+    Ok(notices)
+}
+
+/// Notices of invoices with more than one booked payment in force. A recorded payment always pays all
+/// that is open, so a second one is extra. A partial payment from a bank statement is not recorded on
+/// the invoice.
+fn double_payment_notices(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    if !has_invoice_payments(conn)? {
+        return Ok(Vec::new());
+    }
+    // The first payment is on the invoice itself, so an invoice with two has a row here.
+    let ids = conn
+        .prepare(
+            "SELECT id FROM invoices WHERE id IN (SELECT invoice_id FROM invoice_payments)
+             ORDER BY invoice_number",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut notices = Vec::new();
+    for id in ids {
+        let invoice = load_invoice(conn, &id)?;
+        if invoice.booked_payment_count() < 2 {
+            continue;
+        }
+        let vouchers = invoice
+            .payments
+            .iter()
+            .filter(|p| p.is_booked())
+            .filter_map(|p| p.voucher_id.as_deref())
+            .map(|v| stored_voucher_label(conn, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        notices.push(format!(
+            "Laskulla #{} ({}, {} €) on kirjanpidossa {} maksua: {}. Tarkista tiliotteelta, mitkä niistä on saatu, ja peru ylimääräinen maksutosite Päiväkirjassa (F3) painikkeella Korjaa.",
+            invoice.invoice_number,
+            invoice.issue_date.format("%-d.%-m.%Y"),
+            kirja_core::format_fi_eur(invoice.total_gross),
+            vouchers.len(),
+            vouchers.join(" ja ")
+        ));
     }
     Ok(notices)
 }

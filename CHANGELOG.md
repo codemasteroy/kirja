@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-27
+
+### Added
+- **The Check Lists Invoices Paid Twice:** *Tarkistus* (`F7`), `kirja check` and the MCP tool `check_integrity` list invoices that have more than one valid payment voucher, with the numbers and dates of the vouchers, so that you can reverse the extra one. Reversed payments don't count. This is a notice, in JSON in `warnings` as `invoice_paid_twice`, and the check still passes. Partial payments booked from a bank statement are not counted as payments of the invoice, so they are not listed.
+- **Date the Sales Voucher by the Delivery Date:** When you finalize an invoice whose delivery date is in an earlier fiscal year, for example work done in December and invoiced in January, *Laskutus* (`F9`) offers to date the sales voucher by the delivery date. Sales that are not invoiced when the fiscal year ends, and their VAT, belong to the ended year (AVL 136 §). The offer comes only if that fiscal year and its VAT period are open and no later fiscal year is locked, and not for goods sold to other EU countries, which have their own rule (AVL 138 a §). The invoice date is still the default, and the date of the invoice does not change. Don't choose this with cash-basis VAT: *Vain lasku* makes no voucher and has no offer. The same choice is `--by-delivery-date` in `kirja invoice finalize` and `by_delivery_date` in the MCP tool `finalize_invoice`, which takes the delivery date so that the choice is for the date you saw.
+
+### Fixed
+- **Two Programs Can Open a New Ledger at Once:** Opening a ledger for the first time after a Tappio import in two programs at the same moment, such as the desktop app and the MCP server, could fail with "database is locked". One of them now waits for the other.
+- **An Invoice Goes to the Payment That Is Left:** When a bank statement has two payments with the reference and amount of the same invoice, and you remove the one that is matched to it in *Tuonti* (`F6`), the other one now pays the invoice. Before, it stayed on the account of unclassified rows, and the invoice stayed open. A row that you have edited stays as it is. The MCP previews name the matched row in `same_payment_as`.
+
 ## [0.19.0] - 2026-12-27
 
 ### Added

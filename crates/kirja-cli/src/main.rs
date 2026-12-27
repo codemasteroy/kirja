@@ -1021,6 +1021,11 @@ enum InvoiceCommands {
         /// Bookkeeping mode: stage (default), commit, or none (PDF only)
         #[arg(long, default_value = "stage")]
         booking: String,
+        /// Date the sales voucher by the delivery date instead of the invoice date. Only if the
+        /// delivery is in an earlier fiscal year and that year and its VAT period are open. Not for
+        /// cash-basis VAT
+        #[arg(long)]
+        by_delivery_date: bool,
         /// Optional path to write the rendered offline Typst PDF
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -3166,6 +3171,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 file,
                 id,
                 booking,
+                by_delivery_date,
                 output,
                 yes,
             } => {
@@ -3177,15 +3183,23 @@ fn run_cli(cli: Cli) -> Result<()> {
                 }
                 let mut store = LedgerStore::open(&file)?;
                 let draft = store.get_invoice(&id)?;
-                if let Some(note) = store.delivery_year_note(&draft)? {
-                    eprintln!("Note: {note}");
+                if !by_delivery_date {
+                    if let Some(note) = store.delivery_year_note(&draft)? {
+                        eprintln!("Note: {note}");
+                    }
+                    if mode != InvoiceBookingMode::None
+                        && store.delivery_booking_year(&draft)?.is_some()
+                    {
+                        eprintln!("Note: with --by-delivery-date the sales voucher is dated by the delivery date. Not for cash-basis VAT.");
+                    }
                 }
                 confirm_vat_warnings(
                     &kirja_core::invoice_vat_warnings(&draft),
                     yes,
                     "Finalize anyway? A finalized invoice cannot be edited.",
                 )?;
-                let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
+                let (fin, pdf_bytes) =
+                    finalize_seen_invoice_with_pdf(&mut store, &draft, mode, by_delivery_date)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;
                     println!(

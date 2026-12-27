@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use chrono::NaiveDate;
@@ -206,6 +206,10 @@ pub struct CsvStagingEvent {
     /// Confidence of reference match (`exact` vs. `reference_amount_mismatch`).
     #[serde(default)]
     pub matched_invoice_confidence: Option<MatchConfidence>,
+    /// `row_number` of the row that got the invoice which this row pays too, with the same reference
+    /// and amount. If that row is left out, the invoice is for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_payment_as: Option<usize>,
     /// Open payroll liabilities that this outgoing payment settles.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
@@ -357,6 +361,7 @@ impl CsvImportDefaults {
             matched_invoice_number: None,
             matched_invoice_buyer: None,
             matched_invoice_confidence: None,
+            same_payment_as: None,
             matched_payroll: None,
             match_note: None,
             possible_duplicate: None,
@@ -421,7 +426,8 @@ pub fn annotate_csv_events_with_open_invoices(
         }
     }
 
-    let mut consumed: HashSet<String> = HashSet::new();
+    // The invoices that are already matched, with the row.
+    let mut consumed: HashMap<String, usize> = HashMap::new();
     let mut exact_matches = 0usize;
 
     // A payment that may already be booked must not take the invoice of a new one.
@@ -446,14 +452,14 @@ pub fn annotate_csv_events_with_open_invoices(
         }
         candidate_indices.sort_unstable();
         candidate_indices.dedup();
-        let remaining: Vec<Invoice> = candidate_indices
+        let (matched, remaining): (Vec<Invoice>, Vec<Invoice>) = candidate_indices
             .into_iter()
-            .filter_map(|i| {
-                let inv = &open_invoices[i];
-                (!consumed.contains(&inv.id)).then(|| inv.clone())
-            })
-            .collect();
+            .map(|i| open_invoices[i].clone())
+            .partition(|inv| consumed.contains_key(&inv.id));
         if remaining.is_empty() {
+            ev.same_payment_as = match_reference_to_open_invoice(ref_no, ev.gross_amount, &matched)
+                .filter(|m| m.confidence == MatchConfidence::Exact)
+                .and_then(|m| consumed.get(&m.invoice_id).copied());
             continue;
         }
 
@@ -476,7 +482,7 @@ pub fn annotate_csv_events_with_open_invoices(
                 let Some(inv) = remaining.iter().find(|i| i.id == m.invoice_id) else {
                     continue;
                 };
-                consumed.insert(m.invoice_id.clone());
+                consumed.insert(m.invoice_id.clone(), ev.row_number);
                 exact_matches += 1;
                 ev.matched_invoice_id = Some(m.invoice_id.clone());
                 ev.matched_invoice_basis = Some(m.payment_basis.clone());

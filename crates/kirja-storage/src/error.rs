@@ -110,6 +110,9 @@ pub enum StorageError {
     #[error("Laskuluonnos #{0} on muuttunut, eikä mitään tehty. Tarkista se ja yritä uudelleen.")]
     InvoiceDraftChanged(i64),
 
+    #[error("Laskun #{0} myyntitositetta ei voi päivätä toimituspäivälle. Se on mahdollista vain, kun laskusta tehdään tosite, toimituspäivä on laskun päivää aiemmalla tilikaudella ja sekä tilikausi että toimituspäivän ALV-kausi ovat avoimia. EU-tavaramyynnille se ei ole mahdollista.")]
+    DeliveryDateNotForVoucher(i64),
+
     #[error("{0}")]
     BuyerVatId(DomainError),
 

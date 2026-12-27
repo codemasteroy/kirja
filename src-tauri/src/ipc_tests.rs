@@ -136,7 +136,7 @@ fn finalization(h: &Harness, id: &Value) -> Value {
     let snapshot = h.ok("get_ledger_snapshot", json!({}));
     let mut invoices = snapshot["invoices"].as_array().unwrap().iter();
     let invoice = invoices.find(|i| i["id"] == *id).expect("listed invoice");
-    json!({ "invoice": invoice, "bookingMode": "commit" })
+    json!({ "invoice": invoice, "bookingMode": "commit", "byDeliveryDate": false })
 }
 
 fn voucher_count(h: &Harness) -> usize {
@@ -3105,6 +3105,45 @@ fn the_voucher_form_gets_vat_codes_amounts_and_lines_over_ipc() {
         vat(line("7800", "debit", "10", null.clone()), true, day),
         json!([null, null, null])
     );
+}
+
+#[test]
+fn a_sale_of_the_ended_year_is_booked_by_its_delivery_date_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    h.ok(
+        "start_new_fiscal_year",
+        json!({ "req": { "name": "2027", "start_date": "2027-01-01", "end_date": "2027-12-31" } }),
+    );
+    let next = h.ok("get_ledger_snapshot", json!({}))["active_fiscal_year_id"].clone();
+    assert_ne!(next, json!(fy));
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": next, "buyer_name": "Asiakas Oy",
+            "issue_date": "2027-01-10", "due_date": "2027-01-24", "payment_terms_days": 14,
+            "delivery_date": "2026-12-20",
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
+                "vat_code": "ALV255", "vat_rate": "25.5", "account_code": "3000"
+            }]
+        } }),
+    );
+    let id = &saved["invoice"]["id"];
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let id_text = id.as_str().unwrap();
+    assert_eq!(snapshot["invoice_delivery_years"], json!({ id_text: fy }));
+
+    let mut request = finalization(&h, id);
+    request["byDeliveryDate"] = json!(true);
+    let done = h.ok("finalize_invoice_cmd", request);
+    assert_eq!(done["snapshot"]["invoice_delivery_years"], json!({}));
+    let ledger = kirja_storage::LedgerStore::open(dir.path().join("ipc.kirja")).unwrap();
+    let voucher = done["invoice"]["voucher_id"].as_str().unwrap();
+    let voucher = ledger.get_voucher(voucher).unwrap();
+    assert_eq!(voucher.entry_date.to_string(), "2026-12-20");
 }
 
 #[test]

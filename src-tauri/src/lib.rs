@@ -347,6 +347,9 @@ pub struct LedgerSnapshot {
     pub contact_issues: BTreeMap<String, String>,
     /// What to tell the user before an invoice draft is finalized, by invoice id.
     pub invoice_vat_warnings: BTreeMap<String, Vec<String>>,
+    /// The fiscal year of the delivery date, by the id of each invoice draft whose sales voucher can be
+    /// booked there, see [`LedgerStore::delivery_booking_year`].
+    pub invoice_delivery_years: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -987,6 +990,13 @@ fn build_snapshot(
         .map(|i| (i.id.clone(), texts(kirja_core::invoice_vat_warnings(i))))
         .filter(|(_, warnings)| !warnings.is_empty())
         .collect();
+    let mut invoice_delivery_years = BTreeMap::new();
+    for invoice in &invoices {
+        // Damaged data in the earlier year must not keep the ledger from opening.
+        if let Ok(Some(year)) = store.delivery_booking_year(invoice) {
+            invoice_delivery_years.insert(invoice.id.clone(), year.id);
+        }
+    }
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -1014,6 +1024,7 @@ fn build_snapshot(
         billing_issues,
         contact_issues,
         invoice_vat_warnings,
+        invoice_delivery_years,
     })
 }
 
@@ -2562,6 +2573,7 @@ fn csv_event_voucher(
         matched_invoice_number: None,
         matched_invoice_buyer: None,
         matched_invoice_confidence: None,
+        same_payment_as: None,
         matched_payroll: ev.matched_payroll.clone(),
         match_note: None,
         statement_text: ev
@@ -3565,18 +3577,20 @@ fn delete_invoice_draft(
 }
 
 /// `invoice` is the draft as the user saw it. It is only compared with the one in the ledger.
+/// `by_delivery_date` is the user's choice to date the sales voucher by the delivery date.
 #[tauri::command]
 fn finalize_invoice_cmd(
     state: State<'_, AppState>,
     ledger_path: String,
     invoice: Invoice,
     booking_mode: String,
+    by_delivery_date: bool,
 ) -> Result<FinalizeInvoiceResponse, String> {
     let mode = InvoiceBookingMode::parse(&booking_mode)
         .ok_or_else(|| format!("Tuntematon kirjaustapa: {booking_mode}"))?;
     let mut store = open_confirmed(&state, &ledger_path, "Laskua ei viimeistelty")?;
     let (fin, _pdf) =
-        finalize_seen_invoice_with_pdf(&mut store, &invoice, mode).map_err(|e| match e {
+        finalize_seen_invoice_with_pdf(&mut store, &invoice, mode, by_delivery_date).map_err(|e| match e {
             ReportError::Storage(StorageError::InvoiceDraftChanged(n)) => format!(
                 "Laskuluonnos #{n} on muuttunut, eikä sitä viimeistelty. Sulje ikkuna, tarkista luonnos ja viimeistele se uudelleen."
             ),

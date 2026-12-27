@@ -834,6 +834,7 @@
       "status": "open"
     }
   ],
+  "invoice_delivery_years": {},
   "invoice_vat_warnings": {},
   "invoices": [],
   "next_invoice_number": 1001,

@@ -67,15 +67,16 @@ pub fn finalize_invoice_with_pdf(
     booking_mode: InvoiceBookingMode,
 ) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
     let draft = store.get_invoice(invoice_id)?;
-    finalize_seen_invoice_with_pdf(store, &draft, booking_mode)
+    finalize_seen_invoice_with_pdf(store, &draft, booking_mode, false)
 }
 
 /// Like [`finalize_invoice_with_pdf`], but refused if the draft is no longer exactly `seen`, the
-/// one that the user was shown.
+/// one that the user was shown. `by_delivery_date` as in [`LedgerStore::finalize_invoice_as_seen`].
 pub fn finalize_seen_invoice_with_pdf(
     store: &mut LedgerStore,
     seen: &Invoice,
     booking_mode: InvoiceBookingMode,
+    by_delivery_date: bool,
 ) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
     // Before the PDF, so that a changed draft is not refused for something else. A change made
     // after this is noticed when finalizing, so the PDF is always of the finalized invoice.
@@ -86,7 +87,8 @@ pub fn finalize_seen_invoice_with_pdf(
     let org = store.organization()?;
     let preview = store.prepare_invoice_for_pdf(&seen.id)?;
     let pdf_bytes = render_invoice_pdf(&org, &preview)?;
-    let finalized = store.finalize_invoice_as_seen(seen, booking_mode, Some(&pdf_bytes))?;
+    let finalized =
+        store.finalize_invoice_as_seen(seen, booking_mode, by_delivery_date, Some(&pdf_bytes))?;
     Ok((finalized, pdf_bytes))
 }
 
