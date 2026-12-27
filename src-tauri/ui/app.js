@@ -32,6 +32,9 @@ let editingInvoiceId = null;
 let editingInvoiceVersion = null;
 let editingContactId = null;
 let editingInvoiceKind = "invoice";
+// Change when the invoice editor or the customer form gets another one, like `entryFormId`.
+let invoiceEditorId = 0;
+let contactFormId = 0;
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
 // The draft as it is in the dialog: another version of it must not be finalized.
@@ -1085,6 +1088,8 @@ function applySnapshot(data, opts = {}) {
   const fyChanged = !snapshot || snapshot.active_fiscal_year_id !== data.active_fiscal_year_id;
   snapshot = data;
   snapshotDigest = opts.digest || JSON.stringify(data);
+  // It could be taken for a report of the new year or ledger.
+  if (ledgerChanged || fyChanged) clearReportPreview();
   if (ledgerChanged) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
@@ -1721,18 +1726,22 @@ async function confirmVatWarnings(warnings, confirmLabel = "Kirjaa silti") {
   });
 }
 
-let submittingVoucher = false;
+let submittingEntryForm = false;
 
-async function submitVoucher(e) {
-  if (e) e.preventDefault();
-  // The questions below leave the form open, and it must not be booked twice.
-  if (submittingVoucher) return;
-  submittingVoucher = true;
+/// The form stays open while it is saved or booked, and must not be used twice.
+async function submitEntryForm(submit) {
+  if (submittingEntryForm) return;
+  submittingEntryForm = true;
   try {
-    await bookEntryForm();
+    await submit();
   } finally {
-    submittingVoucher = false;
+    submittingEntryForm = false;
   }
+}
+
+function submitVoucher(e) {
+  if (e) e.preventDefault();
+  return submitEntryForm(bookEntryForm);
 }
 
 async function bookEntryForm() {
@@ -2903,7 +2912,7 @@ $("v-date").addEventListener("change", () => {
     if (!tr.vatCodeChosen && !tr.vatAmountGiven) refreshLineVat(tr);
   }
 });
-$("btn-save-draft").addEventListener("click", saveCurrentAsDraft);
+$("btn-save-draft").addEventListener("click", () => submitEntryForm(saveCurrentAsDraft));
 $("btn-cancel-draft-edit").addEventListener("click", cancelDraftEdit);
 $("btn-refresh-drafts").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
@@ -3842,6 +3851,12 @@ if ($("kbd-open-ledger") && /Mac|iPhone|iPad/i.test(navigator.platform || naviga
 
 const REPORT_PREVIEW_HINT = $("report-preview").textContent;
 let reportPreviewRequest = 0;
+
+function clearReportPreview() {
+  // An answer that is still on its way is for the old view.
+  reportPreviewRequest += 1;
+  $("report-preview").textContent = REPORT_PREVIEW_HINT;
+}
 
 $("btn-preview-report").addEventListener("click", async () => {
   const fy = activeFiscalYear();
@@ -4977,28 +4992,20 @@ function askAboutDuplicates(duplicates, total) {
   });
 }
 
-let statementBooking = false;
-
 // Books a bank statement with `commit`, which gets the user's choice about transactions that may
 // already be booked. The backend books nothing before it has the choice, and asks again if there
 // are new ones since. `marked` has the ones the preview showed: if one of them no longer looks
 // booked, a new preview is needed. Returns null if nothing was booked.
 async function bookStatement(marked, total, commit) {
-  if (statementBooking) return null;
-  statementBooking = true;
   const ledgerPath = snapshot.file_path;
-  try {
-    let res = await commit({ ledger_path: ledgerPath, action: "ask", seen: marked });
-    while (res.possible_duplicates.length) {
-      const seen = res.possible_duplicates;
-      const action = await askAboutDuplicates(seen, total);
-      if (!action) return null;
-      res = await commit({ ledger_path: ledgerPath, action, seen });
-    }
-    return res;
-  } finally {
-    statementBooking = false;
+  let res = await commit({ ledger_path: ledgerPath, action: "ask", seen: marked });
+  while (res.possible_duplicates.length) {
+    const seen = res.possible_duplicates;
+    const action = await askAboutDuplicates(seen, total);
+    if (!action) return null;
+    res = await commit({ ledger_path: ledgerPath, action, seen });
   }
+  return res;
 }
 
 function skippedDuplicatesNote(res) {
@@ -5557,7 +5564,11 @@ $("csv-col-credit").addEventListener("change", () => {
 });
 
 // Shows the transactions of a previewed statement for review, in the card of its file
-function showStatementReview(res, pathInputId, statement) {
+function showStatementReview(res, pathInputId, statement, ledgerPath) {
+  // Another ledger was opened from the OS meanwhile. The rows were matched with the old one.
+  if (snapshot.file_path !== ledgerPath) {
+    return showToast("Kirjanpito vaihtui. Lue tiliote uudelleen.", true);
+  }
   const tbody = $("csv-events-tbody");
   tbody.innerHTML = "";
   reviewedStatement = statement;
@@ -5599,10 +5610,11 @@ $("btn-camt-preview").addEventListener("click", async () => {
       default_contra: requireInput($("imp-camt-contra"), "Vastatili"),
       rules: [],
     };
+    const ledgerPath = snapshot.file_path;
     const res = await invoke("preview_camt_statement", { req: request });
     // The backend books the rows only if the file and its matches are still those of this preview.
     const camt = { request, plan_sha256: res.plan_sha256 };
-    showStatementReview(res, "imp-camt-path", { bank_account: request.bank_account, camt });
+    showStatementReview(res, "imp-camt-path", { bank_account: request.bank_account, camt }, ledgerPath);
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err), true);
   }
@@ -5644,6 +5656,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
     // The VAT accounts are used only with a default VAT rate.
     const vatAccount = (id, label) =>
       /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireInput($(id), label);
+    const ledgerPath = snapshot.file_path;
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
@@ -5659,7 +5672,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
       },
     });
 
-    showStatementReview(res, "imp-csv-path", { bank_account: bankAccount });
+    showStatementReview(res, "imp-csv-path", { bank_account: bankAccount }, ledgerPath);
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err), true);
   }
@@ -5671,7 +5684,20 @@ $("btn-csv-reset").addEventListener("click", () => {
   $("csv-skipped-notice").classList.add("hidden");
 });
 
+let statementBooking = false;
+
 $("btn-csv-commit").addEventListener("click", async () => {
+  // The table stays open while it is booked, and must not be booked twice.
+  if (statementBooking) return;
+  statementBooking = true;
+  try {
+    await bookReviewedStatement();
+  } finally {
+    statementBooking = false;
+  }
+});
+
+async function bookReviewedStatement() {
   if (!activeFiscalYear()) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
 
   const rows = csvEventRows();
@@ -5692,6 +5718,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
     return showToast(`Rivi ${blocked.dataset.rowNumber}: ${blocked.blockedRow.textContent}`, true);
   }
 
+  // Everything is read before the questions, so that what is booked is what was submitted.
   let events;
   try {
     events = rows.map(csvEventPayload);
@@ -5705,6 +5732,9 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       ...reviewedStatement,
     };
+    const marked = csvMarkedDuplicates(rows);
+    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
+    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     // Another ledger can be opened from the OS while the question is open, also a copy of this one.
     const ledgerPath = snapshot.file_path;
     if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
@@ -5715,17 +5745,18 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (shown.length !== rows.length || rows.some((tr, i) => tr !== shown[i])) {
       return showToast("Tiliotteen rivit vaihtuivat. Mitään ei kirjattu. Tarkista rivit ja yritä uudelleen.", true);
     }
-    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
-    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
-      csvMarkedDuplicates(rows),
+      marked,
       events.length,
       (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: { ...choice, left_out: leftOut } } }),
     );
     if (!res) return;
-    $("csv-events-tbody").innerHTML = "";
-    $("csv-staging-section").classList.add("hidden");
-    applySnapshot(await invoke("get_ledger_snapshot"));
+    // Another statement may have been read meanwhile. A removed row is not connected either.
+    if (!csvEventRows().length || rows.some((tr) => tr.isConnected)) {
+      $("csv-events-tbody").innerHTML = "";
+      $("csv-staging-section").classList.add("hidden");
+    }
+    applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
     const range =
       res.first_voucher && res.last_voucher && res.first_voucher !== res.last_voucher
         ? ` (${res.first_voucher} – ${res.last_voucher})`
@@ -5739,7 +5770,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
   } catch (err) {
     showToast(String(err), true);
   }
-});
+}
 
 $("btn-run-check").addEventListener("click", async () => {
   try {
@@ -6368,6 +6399,7 @@ function openInvoiceEditor(existingInvoice = null) {
     showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
     return;
   }
+  invoiceEditorId += 1;
   populateInvoiceContactDropdown();
   const card = $("invoice-editor-card");
   card.classList.remove("hidden");
@@ -6467,6 +6499,7 @@ function openInvoiceEditor(existingInvoice = null) {
 }
 
 function closeInvoiceEditor() {
+  invoiceEditorId += 1;
   editingInvoiceId = null;
   editingInvoiceVersion = null;
   editingInvoiceKind = "invoice";
@@ -6937,6 +6970,7 @@ function openBillingDialog() {
 }
 
 function resetContactForm() {
+  contactFormId += 1;
   editingContactId = null;
   $("contact-add-form")?.reset();
   setCountry($("ct-country"), "FI");
@@ -6947,6 +6981,7 @@ function resetContactForm() {
 }
 
 function startEditingContact(c) {
+  contactFormId += 1;
   editingContactId = c.id;
   $("ct-name").value = c.name || "";
   $("ct-bid").value = c.business_id || "";
@@ -7182,6 +7217,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     return;
   }
   const ledgerPath = snapshot.file_path;
+  const editor = invoiceEditorId;
   try {
     const res = await invoke("save_invoice_draft", {
       ledgerPath,
@@ -7217,7 +7253,10 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         lines,
       },
     });
-    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) closeInvoiceEditor();
+    // Another invoice may have been opened meanwhile.
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true }) && editor === invoiceEditorId) {
+      closeInvoiceEditor();
+    }
     showToast(`Laskuluonnos #${res.invoice.invoice_number} tallennettu (viite ${formatRefDisplayJs(res.invoice.reference_number)}).`);
   } catch (err) {
     showToast(String(err), true);
@@ -7275,6 +7314,7 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
     const termsVal = $("ct-terms").value.trim();
     const isEdit = Boolean(editingContactId);
     const ledgerPath = snapshot.file_path;
+    const form = contactFormId;
     const snap = await invoke("save_contact", {
       ledgerPath,
       id: editingContactId,
@@ -7294,7 +7334,11 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         einvoice_operator: $("ct-einvoice-op")?.value.trim() || null,
       },
     });
-    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) resetContactForm();
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      // Another customer may have been opened meanwhile.
+      if (form === contactFormId) resetContactForm();
+      else renderContactsModalList();
+    }
     showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
