@@ -448,8 +448,7 @@ impl VatTotals {
     /// Where the codes and the VAT accounts differ. A receipt rounds its VAT once and the lines each
     /// on their own, so a cent for every line is allowed.
     ///
-    /// Output and input VAT are compared separately.
-    /// If some of the VAT is on an account that no code names, only the net amount can be compared.
+    /// Output and input VAT are compared separately. If some of the VAT is on an account that no code names, only the net amount can be compared.
     pub fn differences(&self) -> Vec<VatDifference> {
         let reported_input = self
             .reported_input
@@ -750,9 +749,9 @@ impl VatChecker {
         warnings
     }
 
-    /// The VAT account lines that `line` needs. `others` are the other lines of the voucher. If `includes_vat`, its VAT is taken out of
-    /// its amount. The VAT amount of the line is used if it has one, otherwise it comes from the
-    /// rate.
+    /// The VAT account lines that `line` needs. `others` are the other lines of the voucher. If
+    /// `includes_vat`, its VAT is taken out of its amount. The VAT amount of the line is used if it
+    /// has one, otherwise it comes from the rate.
     ///
     /// In reverse charge the seller has charged no VAT, so the amount is always the net amount, and
     /// the tax and its deduction are both posted. If the purchase gives no right to deduct, the user

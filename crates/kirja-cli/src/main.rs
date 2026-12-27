@@ -3579,8 +3579,6 @@ fn commit_statement(
     Ok(())
 }
 
-/// Not an integrity error: the books of both years are sound, but the later one opened with other
-/// balances than the earlier one now ends with.
 const COMMIT_ANYWAY: &str = "Commit anyway? A committed voucher cannot be edited.";
 
 fn print_vat_warnings(warnings: &[impl std::fmt::Display]) {
@@ -3613,6 +3611,8 @@ fn confirm_vat_warnings(
     Ok(true)
 }
 
+/// Not an integrity error: the books of both years are sound, but the later one opened with other
+/// balances than the earlier one now ends with.
 fn print_opening_difference(d: &OpeningDifference) {
     if d.from_fiscal_year_id.is_some() {
         println!(

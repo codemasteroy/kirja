@@ -6247,8 +6247,9 @@ struct InvoiceVatContext<'a> {
 
 /// The VAT code for a line of a sales invoice. A line with only a rate gets the code of that rate. At
 /// 0 % the rate can't tell which code is right, so a seller registered for VAT has to choose one, and
-/// for others the line stays without. Refused are codes for purchases, a rate that is not the code's, and a
-/// rate without exactly one code: the VAT report would show the sale wrong or not at all.
+/// for others the line stays without. Refused are codes for purchases, a rate that is not the
+/// code's, and a rate without exactly one code: the VAT report would show the sale wrong or not at
+/// all.
 ///
 /// A credit note may use any code and rate that are together on the invoice it credits, because
 /// that is how an invoice finalized with wrong ones is corrected.

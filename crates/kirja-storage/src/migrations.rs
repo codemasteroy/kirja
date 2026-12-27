@@ -900,8 +900,8 @@ const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 11] = [
 ];
 
 /// Adds [`V14_ACCOUNTS`] to a ledger with the company chart. An account of the user's own with the
-/// same name is kept and not added again, and one with the same number moves the new account to the next free
-/// number.
+/// same name is kept and not added again, and one with the same number moves the new account to the
+/// next free number.
 fn add_v14_accounts(conn: &Connection) -> Result<(), StorageError> {
     let has_company_chart: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM organization WHERE template_kind = ?1)",
