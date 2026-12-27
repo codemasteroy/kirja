@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **CSV Statements Book Invoice Payments Like CAMT.053:** When a CSV row pays an open invoice, *Tuonti* (`F6`) and `kirja import-csv` book it with the same lines as *Kirjaa maksu* in *Laskutus* (`F9`), also when the invoice has several VAT rates, accounts or VAT codes, or a credit note. Before, such rows had to be recorded in *Laskutus*. The lines are shown under *Muokkaa*, in the dry run of `kirja import-csv` and in the MCP tool `preview_csv_statement` as `matched_invoice_lines`. If you change the account, amount or lines of the row, yours are booked. `settle_in_invoicing` is no longer in the MCP preview.
+
 ### Fixed
 - **Locking Asks for the Fiscal Year:** `kirja lock-period` without `--fy` locked the latest fiscal year, and a lock can't be undone. When several fiscal years are open, it now refuses and lists them with their IDs. `kirja draft commit --all` does the same, because it booked only the drafts of the latest year. **Scripts:** both commands now need `--fy` when several fiscal years are open. With one open year they work as before.
 - **The Fiscal Year Follows the Date:** `kirja voucher add`, `draft add`, `invoice create` and `lock-vat`, and the MCP tools for new vouchers, drafts and invoice drafts, use the fiscal year of the given date when none is chosen. Before, they used the latest open year, so an entry for the earlier year was refused, or its draft could not be booked. In the MCP server, a draft that gets a new date also moves to its year. **Scripts:** a chosen `--fy` or `fiscal_year_id` that doesn't have the date is now refused also for drafts, which used to be saved and could not be booked.
@@ -19,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The MCP Server Refuses an Impossible Period for Vouchers:** `list_vouchers` gives an error if the period ends before it starts or is not within the fiscal year, as reports do. Before, the list was empty, and an assistant could say that there are no vouchers.
 - **No Old Report After an Error:** If a report can't be shown in *Raportit* (`F5`), for example because of its dates, the previous report is cleared from the screen, so it can't be taken for the new one. A slow answer to an earlier request no longer replaces a newer report either.
 - **A Blank Price or Quantity on an Invoice Line:** *Laskutus* (`F9`) now says which one is missing when you save the invoice. Before, a blank price was saved as 0 € and a blank quantity as 1.
+- **CSV Payments Keep the VAT Code of the Invoice:** In the desktop app, a CSV row that paid an invoice got its VAT code from the VAT rate, which could be another code than on the invoice, or be refused if two codes had the same rate. The code of the invoice is now kept unless you change the rate.
 
 ## [0.18.0] - 2026-12-27
 

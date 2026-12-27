@@ -15,10 +15,10 @@ use kirja_core::{
     ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
     Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
     InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
-    PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementRow, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
+    PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
+    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
+    StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
     VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
     MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
@@ -7784,26 +7784,6 @@ fn resolve_retained_earnings_account(
         return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
     }
     Ok(account.clone())
-}
-
-/// The invoice that a bank statement entry pays, as it was when `draft` was made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvoiceToPay {
-    pub id: String,
-    /// [`Invoice::payment_basis`]. Nothing is written if it is another one now.
-    pub basis: String,
-}
-
-/// A voucher made from one bank statement entry, and what the payment settles.
-#[derive(Debug, Clone)]
-pub struct StatementVoucher {
-    pub draft: VoucherDraft,
-    /// Open sales invoice to mark as paid.
-    pub invoice: Option<InvoiceToPay>,
-    /// Open payroll liabilities that `draft` debits.
-    pub payroll: Option<PayrollPaymentMatch>,
-    /// The bank transaction to look for among the committed vouchers.
-    pub bank_row: Option<StatementRow>,
 }
 
 /// What to do with statement transactions that may already have been booked.

@@ -5,9 +5,10 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
-    normalize_eur, split_gross_to_net_and_vat, vat_code_for_rate, Invoice, MatchConfidence,
-    OutgoingPayment, PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome,
-    PossibleDuplicate, StatementRow, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    normalize_eur, split_gross_to_net_and_vat, vat_code_for_rate, Invoice, InvoicePaymentMatch,
+    InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
+    PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow, StatementVoucher, VatCode,
+    VatDirection, VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -149,9 +150,11 @@ impl Default for CsvImportDefaults {
     }
 }
 
-/// An editable staged bank transaction ready for user review before committing as an immutable voucher.
+/// An editable staged bank transaction of a CSV or CAMT.053 statement, ready for user review before
+/// committing as an immutable voucher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsvStagingEvent {
+    /// Row of the CSV file, or number of the CAMT.053 entry, counted from 1.
     pub row_number: usize,
     /// Display summary of the original bank transaction (e.g. `"TILISIIRTO · Elisa Oyj"`).
     pub transaction_label: String,
@@ -182,10 +185,14 @@ pub struct CsvStagingEvent {
     /// [`Invoice::payment_basis`] when the invoice was matched.
     #[serde(default)]
     pub matched_invoice_basis: Option<String>,
-    /// The number of the invoice this row pays, when the payment must be recorded in invoicing.
-    /// The row's own postings are wrong, so it must not be booked unless the user has chosen others.
+    /// The lines that invoicing would book the payment with. They replace the accounts and VAT rate
+    /// of the row, unless the user changes those.
     #[serde(default)]
-    pub settle_in_invoicing: Option<i64>,
+    pub matched_invoice_lines: Option<Vec<VoucherLineDraft>>,
+    /// The row's own accounts and VAT rate can't express `matched_invoice_lines`, for example because
+    /// the invoice has several VAT rates. Without the lines the row doesn't pay the invoice.
+    #[serde(default)]
+    pub needs_invoice_lines: bool,
     /// Matched invoice number for UI/CLI display.
     #[serde(default)]
     pub matched_invoice_number: Option<i64>,
@@ -210,6 +217,12 @@ pub struct CsvStagingEvent {
     /// A keyword rule chose the contra account, even if it is the default one.
     #[serde(skip)]
     pub is_account_from_rule: bool,
+    /// `reference` is the bank's own archive number and not a payment reference.
+    #[serde(skip)]
+    pub is_archive_reference: bool,
+    /// The open invoice whose reference the row has, also if the amount differs.
+    #[serde(skip)]
+    pub invoice_match: Option<InvoicePaymentMatch>,
 }
 
 impl CsvStatement {
@@ -257,70 +270,92 @@ impl CsvStatement {
                     msg.unwrap_or(""),
                     tx_type.unwrap_or(""),
                     entry.reference_number.as_deref().unwrap_or("")
-                )
-                .to_ascii_lowercase();
-
-                let rule_contra = defaults
-                    .rules
-                    .iter()
-                    .find(|r| {
-                        let kw = r.keyword.trim().to_ascii_lowercase();
-                        !kw.is_empty() && haystack.contains(&kw)
-                    })
-                    .map(|r| r.contra_account.clone());
-
-                let is_account_from_rule = rule_contra.is_some();
-                let has_vat = defaults.default_vat_rate > Decimal::ZERO;
-                let (source_account, target_account, vat_account) = match entry.direction {
-                    // Incoming money: Credit revenue/contra (source), Debit bank (target)
-                    CamtDirection::Crdt => (
-                        rule_contra.unwrap_or_else(|| defaults.credit_account.clone()),
-                        defaults.bank_account.clone(),
-                        if has_vat {
-                            Some(defaults.vat_credit_account.clone())
-                        } else {
-                            None
-                        },
-                    ),
-                    // Outgoing money: Credit bank (source), Debit expense/contra (target)
-                    CamtDirection::Dbit => (
-                        defaults.bank_account.clone(),
-                        rule_contra.unwrap_or_else(|| defaults.debit_account.clone()),
-                        if has_vat {
-                            Some(defaults.vat_debit_account.clone())
-                        } else {
-                            None
-                        },
-                    ),
-                };
-
-                CsvStagingEvent {
+                );
+                defaults.staging_event(StagedTransaction {
                     row_number: entry.row_number,
                     transaction_label,
                     direction: entry.direction,
                     entry_date: entry.entry_date,
-                    gross_amount: entry.amount,
-                    vat_rate: defaults.default_vat_rate,
-                    vat_code: None,
-                    source_account,
-                    target_account,
-                    vat_account,
-                    statement_text: description.clone(),
-                    description,
+                    amount: entry.amount,
+                    text: description,
                     reference: entry.reference_number.clone(),
-                    matched_invoice_id: None,
-                    matched_invoice_basis: None,
-                    settle_in_invoicing: None,
-                    matched_invoice_number: None,
-                    matched_invoice_buyer: None,
-                    matched_invoice_confidence: None,
-                    matched_payroll: None,
-                    match_note: None,
-                    possible_duplicate: None,
-                    is_account_from_rule,
-                }
+                    is_archive_reference: false,
+                    searched_text: haystack,
+                })
             })
             .collect()
+    }
+}
+
+/// A bank transaction of any statement format, before it has accounts.
+pub(crate) struct StagedTransaction {
+    pub row_number: usize,
+    pub transaction_label: String,
+    pub direction: CamtDirection,
+    pub entry_date: NaiveDate,
+    pub amount: Decimal,
+    pub text: String,
+    pub reference: Option<String>,
+    pub is_archive_reference: bool,
+    /// Where the keywords of the rules are looked for.
+    pub searched_text: String,
+}
+
+impl CsvImportDefaults {
+    pub(crate) fn staging_event(&self, tx: StagedTransaction) -> CsvStagingEvent {
+        let searched_text = tx.searched_text.to_ascii_lowercase();
+        let rule_contra = self
+            .rules
+            .iter()
+            .find(|r| {
+                let kw = r.keyword.trim().to_ascii_lowercase();
+                !kw.is_empty() && searched_text.contains(&kw)
+            })
+            .map(|r| r.contra_account.clone());
+        let is_account_from_rule = rule_contra.is_some();
+        let bank_account = self.bank_account.trim().to_string();
+        let (source_account, target_account, vat_account) = match tx.direction {
+            // Incoming money: Credit revenue/contra (source), Debit bank (target)
+            CamtDirection::Crdt => (
+                rule_contra.unwrap_or_else(|| self.credit_account.clone()),
+                bank_account,
+                &self.vat_credit_account,
+            ),
+            // Outgoing money: Credit bank (source), Debit expense/contra (target)
+            CamtDirection::Dbit => (
+                bank_account,
+                rule_contra.unwrap_or_else(|| self.debit_account.clone()),
+                &self.vat_debit_account,
+            ),
+        };
+        CsvStagingEvent {
+            row_number: tx.row_number,
+            transaction_label: tx.transaction_label,
+            direction: tx.direction,
+            entry_date: tx.entry_date,
+            gross_amount: tx.amount,
+            vat_rate: self.default_vat_rate,
+            vat_code: None,
+            source_account,
+            target_account,
+            vat_account: (self.default_vat_rate > Decimal::ZERO).then(|| vat_account.clone()),
+            statement_text: tx.text.clone(),
+            description: tx.text,
+            reference: tx.reference,
+            matched_invoice_id: None,
+            matched_invoice_basis: None,
+            matched_invoice_lines: None,
+            needs_invoice_lines: false,
+            matched_invoice_number: None,
+            matched_invoice_buyer: None,
+            matched_invoice_confidence: None,
+            matched_payroll: None,
+            match_note: None,
+            possible_duplicate: None,
+            is_account_from_rule,
+            is_archive_reference: tx.is_archive_reference,
+            invoice_match: None,
+        }
     }
 }
 
@@ -337,7 +372,7 @@ pub fn csv_statement_rows(events: &[CsvStagingEvent], bank_account: &str) -> Vec
                 CamtDirection::Dbit => -ev.gross_amount,
             },
             reference: ev.reference.clone(),
-            is_archive_reference: false,
+            is_archive_reference: ev.is_archive_reference,
             text: ev.statement_text.clone(),
         })
         .collect()
@@ -353,17 +388,23 @@ pub fn mark_csv_duplicates(events: &mut [CsvStagingEvent], duplicates: Vec<Possi
     }
 }
 
-/// Annotate incoming (`Crdt`) CSV staging events by matching payment references against open
+/// Annotate incoming (`Crdt`) CSV or CAMT.053 staging events by matching payment references against open
 /// (`Issued`) sales invoices.
 ///
-/// On an exact reference + amount match for an accrual-booked invoice, automatically routes
-/// `source_account` to the invoice's receivable account (`1701`), zeroes VAT on the payment entry
-/// (avoiding double-counting), and sets `matched_invoice_id` so committing closes the invoice.
+/// On an exact reference + amount match, `matched_invoice_lines` gets the postings that invoicing
+/// makes for the payment, and `matched_invoice_id` is set so committing closes the invoice. If only
+/// the amount differs, an accrual-booked invoice routes `source_account` to its receivable account.
 /// Returns the number of exact invoice matches found.
 pub fn annotate_csv_events_with_open_invoices(
     events: &mut [CsvStagingEvent],
     open_invoices: &[Invoice],
+    vat_codes: &[VatCode],
+    default_vat_payable_account: &str,
 ) -> usize {
+    let vat_codes: HashMap<String, VatCode> = vat_codes
+        .iter()
+        .map(|v| (v.code.clone(), v.clone()))
+        .collect();
     let mut invoices_by_key: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, inv) in open_invoices.iter().enumerate() {
         for key in canonical_reference_keys(&inv.reference_number) {
@@ -379,7 +420,7 @@ pub fn annotate_csv_events_with_open_invoices(
         .iter_mut()
         .partition(|ev| ev.possible_duplicate.is_none());
     for ev in new.into_iter().chain(booked) {
-        if ev.direction != CamtDirection::Crdt {
+        if ev.direction != CamtDirection::Crdt || ev.is_archive_reference {
             continue;
         }
         let Some(ref ref_no) = ev.reference else {
@@ -414,58 +455,76 @@ pub fn annotate_csv_events_with_open_invoices(
         ev.matched_invoice_number = Some(m.invoice_number);
         ev.matched_invoice_buyer = Some(m.buyer_name.clone());
         ev.matched_invoice_confidence = Some(m.confidence);
-
-        if m.confidence == MatchConfidence::Exact
-            && remaining
-                .iter()
-                .any(|i| i.id == m.invoice_id && !i.payment_fits_one_row())
-        {
-            ev.matched_invoice_number = None;
-            ev.matched_invoice_buyer = None;
-            ev.matched_invoice_confidence = None;
-            ev.match_note = Some(format!(
-                "Maksaa laskun #{} ({}), jonka tiliöinti ei mahdu yhdelle riville (useita tilejä, ALV-koodeja tai hyvityslasku). Jätä rivi pois ja kirjaa maksu Laskutuksessa (F9).",
-                m.invoice_number, m.buyer_name
-            ));
-            ev.settle_in_invoicing = Some(m.invoice_number);
-            continue;
+        if m.is_accrual_booked {
+            ev.source_account = m.receivable_account_code.clone();
+            ev.vat_rate = Decimal::ZERO;
+            ev.vat_code = None;
+            ev.vat_account = None;
         }
 
         match m.confidence {
             MatchConfidence::Exact => {
+                let Some(inv) = remaining.iter().find(|i| i.id == m.invoice_id) else {
+                    continue;
+                };
                 consumed.insert(m.invoice_id.clone());
                 exact_matches += 1;
                 ev.matched_invoice_id = Some(m.invoice_id.clone());
                 ev.matched_invoice_basis = Some(m.payment_basis.clone());
-                ev.description = format!(
-                    "Maksusuoritus Lasku #{} — {}",
-                    m.invoice_number, m.buyer_name
-                );
-                if m.is_accrual_booked {
-                    ev.source_account = m.receivable_account_code.clone();
-                    ev.vat_rate = Decimal::ZERO;
-                    ev.vat_code = None;
-                    ev.vat_account = None;
-                    ev.match_note = Some(format!(
-                        "Täsmäytetty: Lasku #{} ({}) → tili {}",
-                        m.invoice_number, m.buyer_name, m.receivable_account_code
-                    ));
-                } else {
-                    // Cash-basis invoice with one revenue account and VAT code
-                    if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
-                        if let Some(first_line) =
-                            inv.lines.iter().find(|l| l.line_net > Decimal::ZERO)
-                        {
-                            ev.source_account = first_line.account_code.clone();
-                            ev.vat_rate = first_line.vat_rate;
-                            ev.vat_code = first_line.vat_code.clone();
+                ev.needs_invoice_lines = !inv.payment_fits_one_row();
+                if !m.is_accrual_booked {
+                    // The row's own fields, for when the user changes some of them.
+                    let sale = inv.lines.iter().find(|l| l.line_net > Decimal::ZERO);
+                    match sale.filter(|_| !ev.needs_invoice_lines) {
+                        Some(line) => {
+                            ev.source_account = line.account_code.clone();
+                            ev.vat_rate = line.vat_rate;
+                            ev.vat_code = line.vat_code.clone();
+                        }
+                        None => {
+                            ev.vat_rate = Decimal::ZERO;
+                            ev.vat_code = None;
+                            ev.vat_account = None;
                         }
                     }
-                    ev.match_note = Some(format!(
+                }
+                ev.description =
+                    format!("Maksusuoritus {} — {}", inv.display_title(), inv.buyer_name);
+                ev.reference = Some(inv.reference_number.clone());
+                let payment = inv.build_payment_voucher_draft(
+                    "",
+                    ev.entry_date,
+                    &ev.target_account,
+                    &vat_codes,
+                    default_vat_payable_account,
+                    "",
+                );
+                match payment {
+                    Ok(payment) => {
+                        let mut lines = payment.lines;
+                        for line in &mut lines {
+                            line.amount.rescale(2);
+                        }
+                        ev.matched_invoice_lines = Some(lines);
+                    }
+                    // The sale is already on the bank account. Keep the match: without it the
+                    // payment would be booked as new income. The ledger refuses it and tells the
+                    // user what to do.
+                    Err(_) if inv.check_payment_account(&ev.target_account).is_err() => {}
+                    // No lines: the row can't be booked.
+                    Err(_) => ev.matched_invoice_lines = Some(Vec::new()),
+                }
+                ev.match_note = Some(if m.is_accrual_booked {
+                    format!(
+                        "Täsmäytetty: Lasku #{} ({}) → tili {}",
+                        m.invoice_number, m.buyer_name, m.receivable_account_code
+                    )
+                } else {
+                    format!(
                         "Täsmäytetty (maksuperuste): Lasku #{} ({})",
                         m.invoice_number, m.buyer_name
-                    ));
-                }
+                    )
+                });
             }
             MatchConfidence::ReferenceAmountMismatch => {
                 let sign = if m.amount_difference.is_sign_positive() {
@@ -473,12 +532,10 @@ pub fn annotate_csv_events_with_open_invoices(
                 } else {
                     ""
                 };
-                if m.is_accrual_booked {
-                    ev.source_account = m.receivable_account_code.clone();
-                    ev.vat_rate = Decimal::ZERO;
-                    ev.vat_code = None;
-                    ev.vat_account = None;
-                }
+                ev.description = format!(
+                    "Osasuoritus/erotus Lasku #{} — {}",
+                    m.invoice_number, m.buyer_name
+                );
                 ev.match_note = Some(format!(
                     "Viite täsmää laskuun #{} ({}), mutta summa eroaa ({}{} €)",
                     m.invoice_number,
@@ -488,12 +545,13 @@ pub fn annotate_csv_events_with_open_invoices(
                 ));
             }
         }
+        ev.invoice_match = Some(m);
     }
 
     exact_matches
 }
 
-/// Match outgoing (`Dbit`) CSV staging events to open payroll liabilities. A match overrides
+/// Match outgoing (`Dbit`) staging events to open payroll liabilities. A match overrides
 /// the default account, and one payment can be split over several liability accounts. An account set
 /// by a keyword rule is kept unless the match debits it.
 /// Events with VAT are purchases and are never matched, and neither are payments that may already be
@@ -595,6 +653,24 @@ impl CsvStagingEvent {
             )));
         }
 
+        let source = self.source_account.trim();
+        let target = self.target_account.trim();
+        if let Some(ref lines) = self.matched_invoice_lines {
+            // The first line debits the bank account with the payment.
+            let is_payment = self.direction == CamtDirection::Crdt
+                && lines.len() > 1
+                && lines.first().is_some_and(|l| {
+                    l.side == Side::Debit && l.account_code == target && l.amount == gross
+                });
+            if !is_payment {
+                return Err(ImportError::Csv(format!(
+                    "row {}: the lines of the invoice payment do not match the row",
+                    self.row_number
+                )));
+            }
+            return self.voucher_with_lines(fiscal_year_id, series_code, lines.clone());
+        }
+
         // The code of a matched invoice may have another rate, if an earlier version made it, or be
         // no longer in use.
         let explicit_code = self.vat_code.as_deref().map(str::trim).and_then(|code| {
@@ -607,8 +683,6 @@ impl CsvStagingEvent {
             None => self.vat_code_of_rate(self.vat_rate, vat_codes)?,
         };
 
-        let source = self.source_account.trim();
-        let target = self.target_account.trim();
         if source.is_empty() || target.is_empty() {
             return Err(ImportError::Csv(format!(
                 "row {}: both source (Lähdetili) and target (Kohdetili) accounts are required",
@@ -670,13 +744,53 @@ impl CsvStagingEvent {
                 }
             }
         } else {
-            vec![
-                VoucherLineDraft::debit(target, gross),
-                VoucherLineDraft::credit(source, gross),
-            ]
+            // A sale without VAT may still have a code, such as `ALV0`, for the VAT report.
+            let contra = |line: VoucherLineDraft| match vat_code {
+                Some(vc) => line.with_vat(vc.code.clone(), vc.rate, Decimal::ZERO),
+                None => line,
+            };
+            let debit = VoucherLineDraft::debit(target, gross);
+            let credit = VoucherLineDraft::credit(source, gross);
+            match self.direction {
+                CamtDirection::Crdt => vec![debit, contra(credit)],
+                CamtDirection::Dbit => vec![contra(debit), credit],
+            }
         };
 
         self.voucher_with_lines(fiscal_year_id, series_code, lines)
+    }
+
+    /// The voucher of this row and what it settles. `bank_account` is the account the statement is
+    /// imported to.
+    pub fn to_statement_voucher(
+        &self,
+        fiscal_year_id: &str,
+        series_code: &str,
+        vat_codes: &[VatCode],
+        bank_account: &str,
+    ) -> Result<StatementVoucher, ImportError> {
+        let draft = self.to_voucher_draft(fiscal_year_id, series_code, vat_codes)?;
+        Ok(self.statement_voucher(draft, bank_account))
+    }
+
+    /// `draft` with what this row settles.
+    pub fn statement_voucher(&self, draft: VoucherDraft, bank_account: &str) -> StatementVoucher {
+        let bank_row = StatementRow::from_draft(
+            &draft,
+            bank_account,
+            self.direction == CamtDirection::Crdt,
+            &self.statement_text,
+        );
+        StatementVoucher {
+            draft,
+            // Without a basis the postings can't be checked, so they are refused as changed.
+            invoice: self.matched_invoice_id.clone().map(|id| InvoiceToPay {
+                id,
+                basis: self.matched_invoice_basis.clone().unwrap_or_default(),
+            }),
+            payroll: self.matched_payroll.clone(),
+            bank_row,
+        }
     }
 
     /// Build the voucher from lines the user has edited instead of the event's accounts and VAT

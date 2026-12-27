@@ -27,15 +27,15 @@ use kirja_core::{
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
     split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence, PeriodStatus,
-    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus, ReceiptMimeType,
+    ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherDraft,
+    VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
-    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
-    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
+    CsvImportDefaults, CsvStagingEvent,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -601,7 +601,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -2422,28 +2422,10 @@ impl McpServer {
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
         let mut events = stmt.to_staging_events(&defaults);
         check_csv_vat_rates(&events, &self.open_store()?.list_vat_codes()?)?;
-        let duplicates = self
-            .open_store()?
-            .possible_duplicates(&csv_statement_rows(&events, &defaults.bank_account))?;
-        let possible_duplicate_count = duplicates.len();
-        mark_csv_duplicates(&mut events, duplicates);
-        let open_invoices = self
-            .open_store()
-            .and_then(|s| Ok(s.list_open_invoices(None)?))
-            .unwrap_or_default();
-        let matched_invoice_count =
-            annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
-        let mut payables = self
-            .open_store()
-            .and_then(|s| Ok(s.payroll_payables()?))
-            .unwrap_or_default();
-        let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
-
         let store = self.open_store()?;
+        let matches = match_statement(&store, &mut events, &defaults.bank_account)?;
         let vat_codes = store.list_vat_codes()?;
-        // A row that belongs to invoicing is not booked with these postings.
-        let bookable = events.iter().filter(|ev| ev.settle_in_invoicing.is_none());
-        let vat_warnings = store.statement_vat_warnings(bookable.filter_map(|ev| {
+        let vat_warnings = store.statement_vat_warnings(events.iter().filter_map(|ev| {
             // The row may still miss something that the user adds.
             let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
             Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
@@ -2454,9 +2436,9 @@ impl McpServer {
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
-            "matched_invoice_count": matched_invoice_count,
-            "matched_payroll_count": matched_payroll_count,
-            "possible_duplicate_count": possible_duplicate_count,
+            "matched_invoice_count": matches.invoices,
+            "matched_payroll_count": matches.payroll,
+            "possible_duplicate_count": matches.duplicates,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2478,54 +2460,69 @@ impl McpServer {
             None => store.default_series("PA")?,
         };
         let rules = parse_rules_from_args(args)?;
-        let open_invoices = store.list_open_invoices(None)?;
-        let vat_map: std::collections::HashMap<_, _> = store
-            .list_vat_codes()?
-            .into_iter()
-            .map(|v| (v.code.clone(), v))
-            .collect();
-        let default_vat_acc = store
-            .default_vat_payable_account()
-            .unwrap_or_else(|_| "2939".to_string());
-        let duplicates = store.possible_duplicates(&stmt.statement_rows(&bank_account))?;
-        let possible_duplicate_count = duplicates.len();
-        let mut reconciled = stmt.to_voucher_drafts_with_invoices(
-            &fy_id,
-            &series_code,
-            &bank_account,
-            &default_contra,
-            &rules,
-            &open_invoices,
-            &vat_map,
-            &default_vat_acc,
-            duplicates,
-        );
-        let matched_payroll_count = match_camt_drafts_with_payroll(
-            &mut reconciled,
-            &bank_account,
-            &mut store.payroll_payables()?,
-        );
-        let matched_invoice_count = reconciled
+        let mut events = stmt.to_staging_events(&bank_account, &default_contra, &rules);
+        let matches = match_statement(&store, &mut events, &bank_account)?;
+        let vat_codes = store.list_vat_codes()?;
+        let drafts = events
             .iter()
-            .filter(|r| {
-                r.matched_invoice
-                    .as_ref()
-                    .is_some_and(|m| m.confidence == MatchConfidence::Exact)
+            .map(|ev| ev.to_voucher_draft(&fy_id, &series_code, &vat_codes))
+            .collect::<Result<Vec<_>, _>>()?;
+        let reconciled: Vec<Value> = events
+            .iter()
+            .zip(&drafts)
+            .map(|(ev, draft)| {
+                json!({
+                    "draft": draft,
+                    "matched_invoice": ev.invoice_match,
+                    "matched_payroll": ev.matched_payroll,
+                    "possible_duplicate": ev.possible_duplicate,
+                })
             })
-            .count();
-        let drafts: Vec<_> = reconciled.iter().map(|r| &r.draft).collect();
+            .collect();
 
         Ok(json!({
             "skipped_entries": stmt.skipped_entries(),
             "statement": stmt,
             "suggested_draft_count": drafts.len(),
-            "matched_invoice_count": matched_invoice_count,
-            "matched_payroll_count": matched_payroll_count,
-            "possible_duplicate_count": possible_duplicate_count,
+            "matched_invoice_count": matches.invoices,
+            "matched_payroll_count": matches.payroll,
+            "possible_duplicate_count": matches.duplicates,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
         }))
     }
+}
+
+/// How many transactions of a bank statement were matched, and how many may already be booked.
+struct StatementMatches {
+    invoices: usize,
+    payroll: usize,
+    duplicates: usize,
+}
+
+/// Mark the events that may already be booked, and match the others with open invoices and payroll.
+fn match_statement(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    bank_account: &str,
+) -> Result<StatementMatches> {
+    let found = store.possible_duplicates(&csv_statement_rows(events, bank_account))?;
+    let duplicates = found.len();
+    mark_csv_duplicates(events, found);
+    let invoices = annotate_csv_events_with_open_invoices(
+        events,
+        &store.list_open_invoices(None)?,
+        &store.list_vat_codes()?,
+        &store
+            .default_vat_payable_account()
+            .unwrap_or_else(|_| "2939".to_string()),
+    );
+    let payroll = annotate_csv_events_with_payroll(events, &mut store.payroll_payables()?);
+    Ok(StatementMatches {
+        invoices,
+        payroll,
+        duplicates,
+    })
 }
 
 #[derive(Debug, Deserialize)]

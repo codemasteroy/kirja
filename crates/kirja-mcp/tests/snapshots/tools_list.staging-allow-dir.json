@@ -441,7 +441,7 @@
       "name": "inspect_csv_statement"
     },
     {
-      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

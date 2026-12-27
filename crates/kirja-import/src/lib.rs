@@ -7,8 +7,8 @@ pub mod error;
 pub mod tlk;
 
 pub use camt053::{
-    match_camt_drafts_with_payroll, parse_camt053, CamtBalance, CamtDirection, CamtEntry,
-    CamtMappingRule, CamtReconciledDraft, CamtSkippedEntry, CamtStatement,
+    parse_camt053, CamtBalance, CamtDirection, CamtEntry, CamtMappingRule, CamtSkippedEntry,
+    CamtStatement,
 };
 pub use csv_stmt::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -30,12 +30,24 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use encoding_rs::WINDOWS_1252;
-    use kirja_core::Side;
+    use kirja_core::{Invoice, Side, VatCode, VatDirection, VoucherDraft};
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).unwrap()
+    }
+
+    fn camt_drafts(stmt: &CamtStatement, rules: &[CamtMappingRule]) -> Vec<VoucherDraft> {
+        stmt.to_staging_events("1910", "2990", rules)
+            .iter()
+            .map(|ev| ev.to_voucher_draft("fy-1", "PA", &[]).unwrap())
+            .collect()
+    }
+
+    fn match_invoice(events: &mut [CsvStagingEvent], invoice: &Invoice) -> usize {
+        let invoices = std::slice::from_ref(invoice);
+        annotate_csv_events_with_open_invoices(events, invoices, &[], "2939")
     }
 
     #[test]
@@ -264,7 +276,7 @@ mod tests {
             keyword: "elisa".into(),
             contra_account: "8560".into(),
         }];
-        let drafts = stmt.to_voucher_drafts("fy-1", "PA", "1910", "2990", &rules);
+        let drafts = camt_drafts(&stmt, &rules);
         assert_eq!(drafts.len(), 2);
         // Incoming payment -> Debit 1910, Credit 2990
         assert_eq!(drafts[0].lines[0].account_code, "1910");
@@ -549,7 +561,6 @@ mod tests {
         use kirja_core::{
             Invoice, InvoiceKind, InvoiceLine, InvoiceStatus, MatchConfidence, ReferenceFormat,
         };
-        use std::collections::HashMap;
 
         let open_inv = Invoice {
             id: "inv-1001".into(),
@@ -628,8 +639,7 @@ mod tests {
             ..Default::default()
         });
 
-        let matched =
-            annotate_csv_events_with_open_invoices(&mut events, std::slice::from_ref(&open_inv));
+        let matched = match_invoice(&mut events, &open_inv);
         assert_eq!(matched, 1);
         assert_eq!(events[0].matched_invoice_id.as_deref(), Some("inv-1001"));
         assert_eq!(
@@ -662,26 +672,14 @@ mod tests {
 </Document>"#
         );
         let camt = parse_camt053(&camt_xml).unwrap();
-        let reconciled = camt.to_voucher_drafts_with_invoices(
-            "fy-2026",
-            "PA",
-            "1910",
-            "2990",
-            &[],
-            std::slice::from_ref(&open_inv),
-            &HashMap::new(),
-            "2939",
-            Vec::new(),
-        );
-        assert_eq!(reconciled.len(), 1);
-        let m = reconciled[0]
-            .matched_invoice
-            .as_ref()
-            .expect("matched invoice");
+        let mut events = camt.to_staging_events("1910", "2990", &[]);
+        assert_eq!(match_invoice(&mut events, &open_inv), 1);
+        let m = events[0].invoice_match.as_ref().expect("matched invoice");
         assert_eq!(m.confidence, MatchConfidence::Exact);
         assert_eq!(m.invoice_id, "inv-1001");
-        assert_eq!(reconciled[0].draft.lines[0].account_code, "1910");
-        assert_eq!(reconciled[0].draft.lines[1].account_code, "1701");
+        let draft = events[0].to_voucher_draft("fy-2026", "PA", &[]).unwrap();
+        assert_eq!(draft.lines[0].account_code, "1910");
+        assert_eq!(draft.lines[1].account_code, "1701");
 
         // 3. After a partial credit of 25.50 the full amount no longer matches, and 100.00 does.
         let mut note = open_inv.clone();
@@ -696,82 +694,76 @@ mod tests {
         note.total_gross = dec("25.50");
         let mut credited = open_inv.clone();
         credited.derive_status(vec![note]).unwrap();
-        let camt_match = |inv: &Invoice, amount: &str| {
-            parse_camt053(&camt_xml.replace("125.50", amount))
+        // Both formats must give the same match and the same postings.
+        let match_row = |inv: &Invoice, amount: &str| {
+            let xml = camt_xml.replace("125.50", amount);
+            let mut camt = parse_camt053(&xml)
                 .unwrap()
-                .to_voucher_drafts_with_invoices(
-                    "fy-2026",
-                    "PA",
-                    " 1910 ",
-                    "2990",
-                    &[],
-                    std::slice::from_ref(inv),
-                    &HashMap::new(),
-                    "2939",
-                    Vec::new(),
-                )
-                .remove(0)
+                .to_staging_events(" 1910 ", "2990", &[]);
+            let csv = csv.replace("125,50", &amount.replace('.', ","));
+            let mut csv = parse_csv_statement_bytes(csv.as_bytes(), &insp.suggested_mapping)
+                .unwrap()
+                .to_staging_events(&CsvImportDefaults {
+                    bank_account: " 1910 ".into(),
+                    ..Default::default()
+                });
+            match_invoice(&mut camt, inv);
+            match_invoice(&mut csv, inv);
+            let (camt, csv) = (camt.remove(0), csv.remove(0));
+            let draft = csv.to_voucher_draft("fy-2026", "PA", &[]).unwrap();
+            assert_eq!(csv.invoice_match, camt.invoice_match);
+            assert_eq!(csv.match_note, camt.match_note);
+            let mut camt_draft = camt.to_voucher_draft("fy-2026", "PA", &[]).unwrap();
+            if csv.matched_invoice_id.is_none() {
+                // The reference is as on the statement.
+                camt_draft.reference = draft.reference.clone();
+            }
+            assert_eq!(camt_draft, draft);
+            (csv, draft)
         };
-        let csv_match = |inv: &Invoice, amount: &str| {
-            let csv = csv.replace("125,50", amount);
-            let stmt = parse_csv_statement_bytes(csv.as_bytes(), &insp.suggested_mapping).unwrap();
-            let mut events = stmt.to_staging_events(&CsvImportDefaults {
-                bank_account: "1910".into(),
-                credit_account: "2990".into(),
-                ..Default::default()
-            });
-            annotate_csv_events_with_open_invoices(&mut events, std::slice::from_ref(inv));
-            events.remove(0)
-        };
-        let item = camt_match(&credited, "125.50");
-        let m = item.matched_invoice.unwrap();
+        let (ev, draft) = match_row(&credited, "125.50");
+        let m = ev.invoice_match.unwrap();
         assert_eq!(m.confidence, MatchConfidence::ReferenceAmountMismatch);
         assert_eq!(m.amount_difference, dec("25.50"));
-        assert!(csv_match(&credited, "125,50").matched_invoice_id.is_none());
-        let item = camt_match(&credited, "100.00");
-        assert_eq!(
-            item.matched_invoice.unwrap().confidence,
-            MatchConfidence::Exact
-        );
-        assert_eq!(item.draft.lines[1].amount, dec("100.00"));
-        assert!(csv_match(&credited, "100,00").matched_invoice_id.is_some());
-
-        // 4. An unbooked invoice with a booked credit note needs more lines than a CSV row has.
-        credited.voucher_id = None;
-        let ev = csv_match(&credited, "100,00");
         assert!(ev.matched_invoice_id.is_none());
-        assert!(ev
-            .match_note
-            .unwrap()
-            .contains("kirjaa maksu Laskutuksessa"));
-        let draft = camt_match(&credited, "100.00").draft;
+        assert_eq!(draft.lines[1].account_code, "1701");
+        let (ev, draft) = match_row(&credited, "100.00");
+        assert_eq!(ev.matched_invoice_confidence, Some(MatchConfidence::Exact));
+        assert_eq!(ev.matched_invoice_id.as_deref(), Some("inv-1001"));
+        assert_eq!(draft.reference.as_deref(), Some("10016"));
+        assert_eq!(draft.lines[1].amount, dec("100.00"));
+
+        // 4. An unbooked invoice with a booked credit note needs more lines than a row has.
+        credited.voucher_id = None;
+        let (ev, draft) = match_row(&credited, "100.00");
+        assert!(ev.needs_invoice_lines && ev.matched_invoice_id.is_some());
+        assert_eq!(ev.source_account, "2990");
         assert_eq!(draft.lines[0].amount, dec("100.00"));
         assert_eq!(draft.lines.last().unwrap().account_code, "1701");
-        assert_eq!(ev.settle_in_invoicing, Some(1001));
         credited.credit_notes[0].voucher_id = None;
-        let ev = csv_match(&credited, "100,00");
-        assert!(ev.matched_invoice_id.is_some());
+        let (ev, _) = match_row(&credited, "100.00");
+        assert!(!ev.needs_invoice_lines);
         assert_eq!(ev.matched_invoice_basis, Some(credited.payment_basis()));
 
-        // 5. Neither do those of a booked invoice with a credit note that is not booked.
+        // 5. So does a booked invoice with a credit note that is not booked.
         credited.voucher_id = open_inv.voucher_id.clone();
-        let ev = csv_match(&credited, "100,00");
-        assert_eq!(
-            (ev.settle_in_invoicing, ev.matched_invoice_id),
-            (Some(1001), None)
-        );
-        let draft = camt_match(&credited, "100.00").draft;
+        let (ev, draft) = match_row(&credited, "100.00");
+        assert!(ev.needs_invoice_lines && ev.matched_invoice_id.is_some());
         assert_eq!(draft.lines[1].amount, dec("125.50"));
         assert_eq!(draft.lines[2].vat_amount, Some(dec("-5.18")));
+        // The lines hold only for this payment.
+        let mut other = ev;
+        other.gross_amount = dec("99.00");
+        assert!(other.to_voucher_draft("fy-2026", "PA", &[]).is_err());
 
         // The sale is already on the bank account. The match is kept, so that the ledger refuses it.
         let mut to_bank = open_inv.clone();
         to_bank.receivable_account_code = "1910".into();
-        let item = camt_match(&to_bank, "125.50");
-        assert!(item.matched_invoice.is_some());
-        assert!(item.draft.lines.iter().all(|l| l.account_code == "1910"));
+        let (ev, draft) = match_row(&to_bank, "125.50");
+        assert!(ev.matched_invoice_id.is_some());
+        assert!(draft.lines.iter().all(|l| l.account_code == "1910"));
 
-        // 6. An unbooked invoice fits only if it has one account, VAT rate and VAT code.
+        // 6. The fields of the row are enough for one account, VAT rate and VAT code.
         let mut unbooked = open_inv.clone();
         unbooked.voucher_id = None;
         let mut second = unbooked.lines[0].clone();
@@ -780,7 +772,9 @@ mod tests {
         second.line_net = dec("50.00");
         second.line_vat = dec("12.75");
         unbooked.lines.push(second);
-        assert!(csv_match(&unbooked, "125,50").matched_invoice_id.is_some());
+        let (ev, _) = match_row(&unbooked, "125.50");
+        assert!(!ev.needs_invoice_lines);
+        assert_eq!(ev.vat_code.as_deref(), Some("ALV255"));
         let change_line: [fn(&mut kirja_core::InvoiceLine); 3] = [
             |l| l.vat_rate = Decimal::from(10),
             |l| l.account_code = "3100".into(),
@@ -789,18 +783,35 @@ mod tests {
         for change in change_line {
             let mut mixed = unbooked.clone();
             change(&mut mixed.lines[1]);
-            let ev = csv_match(&mixed, "125,50");
-            assert_eq!(
-                (ev.settle_in_invoicing, ev.matched_invoice_id),
-                (Some(1001), None)
-            );
+            let (ev, draft) = match_row(&mixed, "125.50");
+            assert!(ev.needs_invoice_lines && ev.matched_invoice_id.is_some());
+            assert_eq!(ev.vat_rate, Decimal::ZERO);
+            assert_eq!(draft.lines[1].amount, dec("50.00"));
+            assert_eq!(draft.lines[2].amount, dec("50.00"));
         }
-        // A row without VAT would lose the VAT code.
+
+        // 7. A sale without VAT keeps its VAT code, also on another account that the user chose.
         for l in &mut unbooked.lines {
             l.vat_rate = Decimal::ZERO;
             l.vat_code = Some("ALV0".into());
+            l.line_vat = Decimal::ZERO;
         }
-        assert!(csv_match(&unbooked, "125,50").settle_in_invoicing.is_some());
+        let (mut ev, draft) = match_row(&unbooked, "125.50");
+        assert_eq!(draft.lines[1].vat_code.as_deref(), Some("ALV0"));
+        ev.matched_invoice_lines = None;
+        ev.source_account = "3100".into();
+        let alv0 = VatCode {
+            code: "ALV0".into(),
+            description: String::new(),
+            rate: Decimal::ZERO,
+            direction: VatDirection::Sales,
+            vat_account_code: None,
+            is_active: true,
+        };
+        let draft = ev.to_voucher_draft("fy-2026", "PA", &[alv0]).unwrap();
+        assert_eq!(draft.lines[1].account_code, "3100");
+        assert_eq!(draft.lines[1].vat_code.as_deref(), Some("ALV0"));
+        assert_eq!(draft.lines[1].vat_amount, Some(Decimal::ZERO));
     }
 
     #[test]
@@ -1019,7 +1030,7 @@ mod tests {
         let stmt = parse_camt053(&xml).unwrap();
         assert_eq!(stmt.entries.len(), 4);
 
-        let drafts = stmt.to_voucher_drafts("fy", "PA", "1910", "2990", &[]);
+        let drafts = camt_drafts(&stmt, &[]);
         assert_eq!(drafts.len(), 1, "only the plain EUR entry may be booked");
         assert_eq!(drafts[0].lines[0].amount, dec("100.00"));
 

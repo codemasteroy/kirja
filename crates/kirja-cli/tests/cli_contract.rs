@@ -406,7 +406,7 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
 }
 
 #[test]
-fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
+fn csv_import_books_a_payment_that_needs_several_lines() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_ledger(dir.path());
     let f = db.to_str().unwrap();
@@ -469,23 +469,16 @@ fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
     };
     let preview = import(&[]);
     assert_ok(&preview);
-    assert!(stdout(&preview).contains("[DRY-RUN] NOT BOOKED CSV row"));
+    let text = stdout(&preview);
+    assert!(text.contains("4 vientiä"), "{text}");
+    assert!(text.contains("C:3000 100,00 € (ALV0)"), "{text}");
     let done = import(&["--commit"]);
     assert_ok(&done);
-    assert!(
-        stdout(&done).contains("NOT BOOKED CSV row"),
-        "{}",
-        stdout(&done)
-    );
-    assert_eq!(voucher_count(&db), 1);
-    // The place of a possible duplicate is right although an earlier row is left out.
+    let text = stdout(&done);
+    assert!(text.contains("225,50 € [RECONCILED"), "{text}");
+    assert_eq!(voucher_count(&db), 2);
     let again = import(&["--commit", "--skip-duplicates"]);
     assert_ok(&again);
-    assert_eq!(voucher_count(&db), 1);
-
-    let paid = run(&["invoice", "pay", f, "--id", &id, "--date", "2026-02-10"]);
-    assert_ok(&paid);
-    assert!(stdout(&paid).contains("(225,50 €)"), "{}", stdout(&paid));
     assert_eq!(voucher_count(&db), 2);
 }
 

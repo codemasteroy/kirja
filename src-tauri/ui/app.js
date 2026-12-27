@@ -5208,20 +5208,17 @@ async function inspectCsvStatement() {
   }
 }
 
-// The postings a row got from the preview are wrong if its payment must be recorded in invoicing.
-// Another account, amount or lines are the user's own choice.
-const CSV_CHOICE_FIELDS = [".csv-ev-source", ".csv-ev-amount"];
-
-function csvRowBelongsToInvoicing(tr) {
-  return (
-    tr.settleInInvoicing != null &&
-    !tr.customLines &&
-    CSV_CHOICE_FIELDS.every((sel) => tr.querySelector(sel).value.trim() === tr.querySelector(sel).defaultValue)
-  );
+// Whether the row still pays the invoice of the preview: with another amount it doesn't
+function csvRowPaysInvoice(tr) {
+  const cents = (raw) => String(parseEurToCentsExact(raw));
+  const amount = tr.querySelector(".csv-ev-amount");
+  return Boolean(tr.matchedInvoice) && cents(amount.value) === cents(amount.defaultValue);
 }
 
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
+  const invoice = csvRowPaysInvoice(tr) ? tr.matchedInvoice : null;
+  const vat = tr.querySelector(".csv-ev-vat");
   return {
     row_number: parseInt(tr.dataset.rowNumber, 10),
     transaction_label: tr.dataset.txLabel || "",
@@ -5231,8 +5228,9 @@ function csvEventPayload(tr) {
       `rivin ${tr.dataset.rowNumber} päivämäärä`
     ),
     gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
-    vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
-    vat_code: null,
+    vat_rate: vat.value.trim() || "0",
+    // The code of the matched invoice holds until the rate is changed
+    vat_code: vat.value === vat.defaultValue ? tr.vatCode : null,
     source_account: tr.querySelector(".csv-ev-source").value.trim(),
     target_account:
       tr.matchedPayroll && !custom
@@ -5242,9 +5240,9 @@ function csvEventPayload(tr) {
     description: tr.querySelector(".csv-ev-desc").value.trim(),
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
     statement_text: tr.statementText,
-    matched_invoice_id: tr.dataset.matchedInvoiceId || null,
-    matched_invoice_basis: tr.matchedInvoiceBasis,
-    settle_in_invoicing: csvRowBelongsToInvoicing(tr) ? tr.settleInInvoicing : null,
+    matched_invoice_id: invoice ? invoice.id : null,
+    matched_invoice_basis: invoice ? invoice.basis : null,
+    matched_invoice_lines: custom ? null : tr.invoiceLines || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
     lines: custom ? filledLines(tr.lines) : null,
@@ -5373,9 +5371,9 @@ function appendCsvEventRow(ev) {
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
-  tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
-  tr.matchedInvoiceBasis = ev.matched_invoice_basis || null;
-  tr.settleInInvoicing = ev.settle_in_invoicing ?? null;
+  tr.matchedInvoice = ev.matched_invoice_id ? { id: ev.matched_invoice_id, basis: ev.matched_invoice_basis || null } : null;
+  tr.invoiceLines = ev.matched_invoice_lines || null;
+  tr.vatCode = ev.vat_code || null;
   tr.statementText = ev.statement_text || null;
 
   const isIncoming = ev.direction === "CRDT";
@@ -5384,14 +5382,12 @@ function appendCsvEventRow(ev) {
     : '<span class="dir-pill dbit">− Lähtevä</span>';
   let invMatchPill = "";
   if (ev.matched_invoice_id && ev.matched_invoice_number) {
-    invMatchPill = `<span class="inv-badge inv-badge-paid" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.matched_invoice_number))}</span>`;
+    invMatchPill = `<span class="inv-badge inv-badge-paid csv-invoice-pill" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.matched_invoice_number))}</span>`;
   } else if (ev.match_note && ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Viite #${escapeHtml(String(ev.matched_invoice_number))} (erotus)</span>`;
   }
   if (ev.matched_payroll) {
     invMatchPill = `<span class="inv-badge inv-badge-paid csv-payroll-pill" title="${escapeHtml(ev.match_note || "")}">Palkka ${escapeHtml(ev.matched_payroll.voucher_number)}</span>`;
-  } else if (ev.settle_in_invoicing != null) {
-    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.settle_in_invoicing))}: kirjaa Laskutuksessa</span>`;
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
@@ -5402,8 +5398,12 @@ function appendCsvEventRow(ev) {
   const targetText = ev.matched_payroll
     ? ev.matched_payroll.lines.map((l) => l.account_code).join(" + ")
     : ev.target_account;
+  // The payment of an invoice can credit several accounts and VAT codes, shown under Muokkaa
+  const sourceText = ev.needs_invoice_lines
+    ? [...new Set(ev.matched_invoice_lines.filter((l) => l.side === "credit").map((l) => l.account_code))].join(" + ")
+    : ev.source_account;
   const amountFi = String(ev.gross_amount).replace(".", ",");
-  const vatFi = String(ev.vat_rate).replace(".", ",");
+  const vatFi = ev.needs_invoice_lines ? "" : String(ev.vat_rate).replace(".", ",");
 
   tr.innerHTML = `
     <td>
@@ -5417,7 +5417,7 @@ function appendCsvEventRow(ev) {
     <td><input type="text" class="csv-ev-date fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
     <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
     <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
-    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(ev.source_account)}" /></td>
+    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(sourceText)}" /></td>
     <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
     <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
     <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
@@ -5459,6 +5459,28 @@ function appendCsvEventRow(ev) {
     for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput, tr.querySelector(".csv-ev-date")]) {
       el.addEventListener("input", dropMatch);
       el.addEventListener("change", dropMatch);
+    }
+  }
+
+  if (tr.matchedInvoice) {
+    const sourceInput = tr.querySelector(".csv-ev-source");
+    const pill = tr.querySelector(".csv-invoice-pill");
+    // The lines of the invoice hold only for the fields they were made for. After a change the row
+    // is booked with its own fields.
+    const onEdit = () => {
+      if (tr.invoiceLines && !tr.customLines && CSV_QUICK_FIELDS.some((sel) => tr.querySelector(sel).value !== tr.querySelector(sel).defaultValue)) {
+        tr.invoiceLines = null;
+        if (ev.needs_invoice_lines) {
+          // One account and VAT rate are not the payment of this invoice
+          tr.matchedInvoice = null;
+          if (sourceInput.value === sourceText) sourceInput.value = ev.source_account;
+        }
+      }
+      pill.classList.toggle("hidden", !csvRowPaysInvoice(tr));
+    };
+    for (const sel of CSV_QUICK_FIELDS) {
+      tr.querySelector(sel).addEventListener("input", onEdit);
+      tr.querySelector(sel).addEventListener("change", onEdit);
     }
   }
 
@@ -5643,16 +5665,6 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (!tr.editorRow) renderCsvLineEditor(tr);
     tr.editorRow.scrollIntoView({ block: "center" });
     return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
-  }
-
-  const toInvoicing = rows.find(csvRowBelongsToInvoicing);
-  if (toInvoicing) {
-    toInvoicing.scrollIntoView({ block: "center" });
-    toInvoicing.querySelector(".csv-ev-remove").focus();
-    return showToast(
-      `Rivi ${toInvoicing.dataset.rowNumber} maksaa laskun #${toInvoicing.settleInInvoicing}, eikä sen tiliöinti mahdu yhdelle riville. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.`,
-      true
-    );
   }
 
   let events;

@@ -15,8 +15,29 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    canonical_reference_keys, validate_finnish_reference, validate_rf_reference, Side, VoucherDraft,
+    canonical_reference_keys, validate_finnish_reference, validate_rf_reference,
+    PayrollPaymentMatch, Side, VoucherDraft,
 };
+
+/// The invoice that a bank statement entry pays, as it was when the postings were made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceToPay {
+    pub id: String,
+    /// [`crate::Invoice::payment_basis`]. Nothing is written if it is another one now.
+    pub basis: String,
+}
+
+/// A voucher made from one bank statement entry, and what the payment settles.
+#[derive(Debug, Clone)]
+pub struct StatementVoucher {
+    pub draft: VoucherDraft,
+    /// Open sales invoice to mark as paid.
+    pub invoice: Option<InvoiceToPay>,
+    /// Open payroll liabilities that `draft` debits.
+    pub payroll: Option<PayrollPaymentMatch>,
+    /// The bank transaction to look for among the committed vouchers.
+    pub bank_row: Option<StatementRow>,
+}
 
 /// A bank transaction of a statement that is about to be booked.
 #[derive(Debug, Clone, PartialEq, Eq)]

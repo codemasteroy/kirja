@@ -2234,9 +2234,7 @@ impl Invoice {
         let Some(first) = sales.next() else {
             return false;
         };
-        // A row without VAT has no VAT code, so the sale would be missing from the VAT report.
-        let loses_code = first.1.is_zero() && first.2.is_some();
-        !loses_code && sales.all(|s| s == first)
+        sales.all(|s| s == first)
     }
 
     /// Refuse a payment to the account that the sale of a booked invoice was already booked to: the

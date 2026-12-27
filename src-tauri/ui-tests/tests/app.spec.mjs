@@ -3345,7 +3345,18 @@ test("approving a draft tells what really happened to the invoice", async ({ app
   await expect(page.locator("#toast")).toContainText("Lasku #1002 on taas maksettu.");
 });
 
-test.describe("a CSV payment that must be recorded in invoicing", () => {
+test.describe("invoice payments in a CSV statement", () => {
+  const line = (account_code, side, amount, vat_code = null) => ({
+    account_code, side, amount, vat_code, description: null,
+    vat_rate: vat_code === "ALV255" ? "25.5" : vat_code && "0", vat_amount: vat_code === "ALV255" ? "25.50" : vat_code && "0.00",
+  });
+  const mixed = [
+    line("1910", "debit", "225.50"),
+    line("3000", "credit", "100.00", "ALV255"),
+    line("3010", "credit", "100.00", "ALV0"),
+    line("2939", "credit", "25.50"),
+  ];
+  const single = [line("1910", "debit", "125.50"), line("3000", "credit", "100.00", "ALV255"), line("2939", "credit", "25.50")];
   const event = (over) => ({
     row_number: 1,
     transaction_label: "Asiakas Oy",
@@ -3372,16 +3383,18 @@ test.describe("a CSV payment that must be recorded in invoicing", () => {
       },
       csvPreview: {
         events: [
-          event({ settle_in_invoicing: 1001, match_note: "Maksaa laskun #1001 <b>x</b>" }),
           event({
-            row_number: 2,
-            matched_invoice_id: "inv-2",
-            matched_invoice_number: 1002,
-            matched_invoice_basis: "booked:1701",
+            matched_invoice_id: "inv-1", matched_invoice_number: 1001, matched_invoice_basis: "unbooked:1701",
+            match_note: "Lasku <b>x</b>", needs_invoice_lines: true, matched_invoice_lines: mixed,
+          }),
+          event({
+            row_number: 2, gross_amount: "125.50", vat_rate: "25.5", vat_code: "ALV255B", source_account: "3000", vat_account: "2939",
+            matched_invoice_id: "inv-2", matched_invoice_number: 1002, matched_invoice_basis: "unbooked:1701",
+            matched_invoice_lines: single,
           }),
         ],
         skipped_rows: [],
-        matched_invoice_count: 1,
+        matched_invoice_count: 2,
         matched_payroll_count: 0,
       },
     },
@@ -3392,36 +3405,61 @@ test.describe("a CSV payment that must be recorded in invoicing", () => {
     await page.keyboard.press("F6");
     await page.locator("#btn-browse-csv").click();
     await page.locator("#btn-csv-preview").click();
-    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
-    await expect(row).toContainText("Lasku #1001: kirjaa Laskutuksessa");
-    await page.locator("#btn-csv-commit").click();
-    await expect(page.locator("#toast")).toContainText("Rivi 1 maksaa laskun #1001");
-    await expect(row.locator(".csv-ev-remove")).toBeFocused();
-    return row;
+    const rows = page.locator("#csv-events-tbody > .csv-event-row");
+    await expect(rows).toHaveCount(2);
+    return rows;
   };
-
-  test("stops the booking until its row is removed", async ({ app }) => {
-    const row = await preview(app);
-    expect(await app.calls("commit_csv_events")).toHaveLength(0);
-    await row.locator(".csv-ev-remove").click();
+  const book = async (app) => {
     await app.page.locator("#btn-csv-commit").click();
     await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
     const [{ args }] = await app.calls("commit_csv_events");
-    expect(args.req.events.map((e) => [e.row_number, e.matched_invoice_id, e.matched_invoice_basis])).toEqual([
-      [2, "inv-2", "booked:1701"],
+    return args.req.events;
+  };
+
+  test("are shown and booked with the lines of the invoice", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    await expect(rows.first().locator(".csv-invoice-pill")).toHaveText("Lasku #1001");
+    await expect(rows.first().locator(".csv-ev-source")).toHaveValue("3000 + 3010 + 2939");
+    await expect(rows.first().locator(".csv-ev-vat")).toHaveValue("");
+    await rows.first().locator(".csv-ev-lines").click();
+    await expect(page.locator(".csv-editor-row tr[data-lidx]")).toHaveCount(4);
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.matched_invoice_basis, e.vat_code])).toEqual([
+      ["inv-1", "unbooked:1701", null],
+      ["inv-2", "unbooked:1701", "ALV255B"],
+    ]);
+    expect(events.map((e) => e.matched_invoice_lines)).toEqual([mixed, single]);
+  });
+
+  test("are booked with the user's own account, amount or lines", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    const [first, second] = [rows.first(), rows.nth(1)];
+    // One account can't pay an invoice with several, so the row no longer pays it.
+    await first.locator(".csv-ev-amount").fill("200,00");
+    await expect(first.locator(".csv-invoice-pill")).toBeHidden();
+    await expect(first.locator(".csv-ev-source")).toHaveValue("2990");
+    // Another amount is not the payment of this invoice either, but the original one is.
+    await second.locator(".csv-ev-amount").fill("100,00");
+    await expect(second.locator(".csv-invoice-pill")).toBeHidden();
+    await second.locator(".csv-ev-amount").fill("125,5");
+    await expect(second.locator(".csv-invoice-pill")).toBeVisible();
+    await second.locator(".csv-ev-source").fill("3100");
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const events = (await app.calls("commit_csv_events"))[0].args.req.events;
+    expect(events.map((e) => [e.matched_invoice_id, e.source_account, e.vat_code, e.matched_invoice_lines])).toEqual([
+      [null, "2990", null, null],
+      ["inv-2", "3100", "ALV255B", null],
     ]);
   });
 
-  test("is booked when the user chooses another account", async ({ app }) => {
-    const row = await preview(app);
-    await row.locator(".csv-ev-source").fill("3000");
-    await app.page.locator("#btn-csv-commit").click();
-    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
-    const [{ args }] = await app.calls("commit_csv_events");
-    expect(args.req.events.map((e) => [e.source_account, e.settle_in_invoicing])).toEqual([
-      ["3000", null],
-      ["2990", null],
-    ]);
+  test("get the VAT code from the rate after the user changes it", async ({ app }) => {
+    const rows = await preview(app);
+    await rows.nth(1).locator(".csv-ev-vat").fill("14");
+    const events = await book(app);
+    expect([events[1].vat_rate, events[1].vat_code]).toEqual(["14", null]);
   });
 });
 

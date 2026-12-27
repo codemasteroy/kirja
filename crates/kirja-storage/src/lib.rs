@@ -7,15 +7,15 @@ mod opening;
 pub mod store;
 
 pub use error::StorageError;
+pub use kirja_core::{InvoiceToPay, StatementVoucher};
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use opening::{OpeningDifference, OpeningDifferenceRow};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
-    FinalizedInvoice, InitLedgerParams, InvoiceToPay, LedgerStore, OpenNewFiscalYearParams,
-    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, ReversalInvoiceChange, SettledInvoice, StatementOutcome,
-    StatementVoucher, TappioImportOutcome, TappioYearImport,
+    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
+    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
+    ReversalInvoiceChange, SettledInvoice, StatementOutcome, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
