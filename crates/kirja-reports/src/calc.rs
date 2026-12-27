@@ -321,7 +321,7 @@ fn load_context(
     })
 }
 
-fn make_header(
+pub(crate) fn make_header(
     title: &str,
     org: &Organization,
     fy: &FiscalYear,

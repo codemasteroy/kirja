@@ -4,12 +4,16 @@
 pub mod error;
 pub mod migrations;
 mod opening;
+mod report_templates;
 pub mod store;
 
 pub use error::StorageError;
 pub use kirja_core::{InvoiceToPay, StatementVoucher};
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use opening::{OpeningDifference, OpeningDifferenceRow};
+pub use report_templates::{
+    parse_report_template, report_template_json, ReportTemplateInfo, MAX_TEMPLATE_BYTES,
+};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
@@ -103,10 +107,17 @@ mod tests {
             left_out: Vec::new(),
         };
         let checked = store.data_version().unwrap();
-        LedgerStore::open(&path)
-            .unwrap()
-            .commit_voucher(draft.clone())
+        let count = || store.list_vouchers(&fy, None, None).map(|v| v.len());
+        // Reads of one snapshot do not see what the other program writes between them.
+        store
+            .read_snapshot(|| -> Result<(), StorageError> {
+                assert_eq!(count()?, 0);
+                LedgerStore::open(&path)?.commit_voucher(draft.clone())?;
+                assert_eq!(count()?, 0);
+                Ok(())
+            })
             .unwrap();
+        assert_eq!(count().unwrap(), 1);
         let refused = store.commit_statement_vouchers_if_unchanged(items(), &ask, Some(checked));
         assert!(matches!(refused, Err(StorageError::LedgerChangedMeanwhile)));
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap().len(), 1);

@@ -15,9 +15,9 @@ use kirja_core::{
     Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock, PeriodStatus,
     PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
-    ReportGroup, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    TemplateKind, VatCode, VatLine, Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries,
-    MAX_RECEIPT_BYTES,
+    ReportGroup, ReportTemplate, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, TemplateKind, VatCode, VatLine, Voucher, VoucherDraft, VoucherLineDraft,
+    VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -28,16 +28,19 @@ use kirja_import::{
     TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
-    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
-    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
-    generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary, ReportError, ReportKind,
+    build_own_report, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
+    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, render_own_report_csv,
+    render_own_report_pdf, render_own_report_text, AuditPackageSummary, OwnReport, OwnReportPeriod,
+    ReportError, ReportKind,
 };
 use kirja_storage::{
-    compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
-    StorageError, TappioImportOutcome, TappioYearImport,
+    compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, parse_report_template,
+    report_template_json, CaptureImportOutcome, DraftVersionChange, DuplicateAction,
+    DuplicateChoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpeningDifference,
+    RepeatedTappioImport, ReportTemplateInfo, RetainedEarningsAccount, ReversalDateSuggestion,
+    ReversalInvoiceChange, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
+    TappioYearImport, MAX_TEMPLATE_BYTES,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -350,6 +353,7 @@ pub struct LedgerSnapshot {
     /// The fiscal year of the delivery date, by the id of each invoice draft whose sales voucher can be
     /// booked there, see [`LedgerStore::delivery_booking_year`].
     pub invoice_delivery_years: BTreeMap<String, String>,
+    pub report_templates: Vec<ReportTemplateInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1013,6 +1017,7 @@ fn build_snapshot(
         staged_voucher_receipts,
         vat_periods,
         contacts,
+        report_templates: store.list_report_templates().map_err(|e| e.to_string())?,
         invoices,
         receivables,
         next_invoice_number,
@@ -2945,6 +2950,140 @@ fn export_report_file(
     })
 }
 
+/// The dates of an own report. The comparison period is optional.
+#[derive(Debug, Deserialize)]
+pub struct TemplateReportRequest {
+    pub template_id: String,
+    pub fiscal_year_id: String,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+    pub compare_start_date: Option<NaiveDate>,
+    pub compare_end_date: Option<NaiveDate>,
+}
+
+fn make_template_report(
+    store: &LedgerStore,
+    req: &TemplateReportRequest,
+) -> Result<OwnReport, String> {
+    let (_, template) = store
+        .get_report_template(&req.template_id)
+        .map_err(|e| e.to_string())?;
+    let period = OwnReportPeriod {
+        fiscal_year_id: &req.fiscal_year_id,
+        start: req.start_date,
+        end: req.end_date,
+        compare_start: req.compare_start_date,
+        compare_end: req.compare_end_date,
+    };
+    build_own_report(store, &template, period).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn preview_template_report(
+    state: State<'_, AppState>,
+    req: TemplateReportRequest,
+) -> Result<String, String> {
+    let (_path, store) = open_active(&state)?;
+    make_template_report(&store, &req).map(|report| render_own_report_text(&report))
+}
+
+#[tauri::command]
+fn export_template_report(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    req: TemplateReportRequest,
+    format: String,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
+    let store = open_confirmed(&state, &ledger_path, "Raporttia ei tallennettu")?;
+    let report = make_template_report(&store, &req)?;
+    let bytes = match format.as_str() {
+        "pdf" => render_own_report_pdf(&report).map_err(|e| e.to_string())?,
+        "csv" => render_own_report_csv(&report).into_bytes(),
+        "txt" => render_own_report_text(&report).into_bytes(),
+        "json" => serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+        other => return Err(format!("Tuntematon vientimuoto: {other}")),
+    };
+    std::fs::write(&dest, &bytes).map_err(|e| format!("Tiedoston tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path: dest.display().to_string(),
+        byte_size: bytes.len(),
+    })
+}
+
+#[tauri::command]
+fn get_report_template(
+    state: State<'_, AppState>,
+    template_id: String,
+) -> Result<ReportTemplate, String> {
+    let (_path, store) = open_active(&state)?;
+    let (_, template) = store
+        .get_report_template(&template_id)
+        .map_err(|e| e.to_string())?;
+    Ok(template.template().clone())
+}
+
+/// Saves a new template, or replaces the one with `template_id`.
+#[tauri::command]
+fn save_report_template(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    template_id: Option<String>,
+    template: ReportTemplate,
+) -> Result<ReportTemplateInfo, String> {
+    let template = template.checked().map_err(|e| e.to_string())?;
+    let store = open_confirmed(&state, &ledger_path, "Raporttipohjaa ei tallennettu")?;
+    store
+        .save_report_template(template_id.as_deref(), &template)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_report_template(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    template_id: String,
+) -> Result<(), String> {
+    open_confirmed(&state, &ledger_path, "Raporttipohjaa ei poistettu")?
+        .delete_report_template(&template_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_report_template(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    path: String,
+) -> Result<ReportTemplateInfo, String> {
+    let source = require_approved_read_path(&state, &path)?;
+    let bytes = read_bounded_file(&source, MAX_TEMPLATE_BYTES, "Raporttipohjan")?;
+    let template = parse_report_template(&bytes).map_err(|e| e.to_string())?;
+    open_confirmed(&state, &ledger_path, "Raporttipohjaa ei tuotu")?
+        .save_report_template(None, &template)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_report_template(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    template_id: String,
+    output_path: String,
+) -> Result<PdfExportResponse, String> {
+    let dest = require_approved_write_path(&state, &output_path)?;
+    let store = open_confirmed(&state, &ledger_path, "Raporttipohjaa ei tallennettu")?;
+    let json = store
+        .get_report_template(&template_id)
+        .and_then(|(_, template)| report_template_json(&template))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&dest, &json).map_err(|e| format!("Tiedoston tallennus epäonnistui: {e}"))?;
+    Ok(PdfExportResponse {
+        output_path: dest.display().to_string(),
+        byte_size: json.len(),
+    })
+}
+
 #[tauri::command]
 fn export_voucher_pdf(
     state: State<'_, AppState>,
@@ -3900,6 +4039,13 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         preview_report,
         export_report_pdf,
         export_report_file,
+        preview_template_report,
+        export_template_report,
+        get_report_template,
+        save_report_template,
+        delete_report_template,
+        import_report_template,
+        export_report_template,
         export_voucher_pdf,
         export_vouchers_csv,
         export_audit_package_zip,

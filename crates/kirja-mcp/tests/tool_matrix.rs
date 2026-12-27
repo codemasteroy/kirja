@@ -62,6 +62,14 @@ fn id_at(value: &Value, path: &[&str]) -> String {
         .to_string()
 }
 
+fn report_template(name: &str) -> Value {
+    json!({ "name": name, "rows": [
+        { "name": "Ostot", "source": "accounts", "items": "4000-4999", "turn_sign": true },
+        { "name": "Vero", "source": "vat", "items": "OSTO255" },
+        { "name": "Yhteensä", "source": "rows", "items": "1-2" }
+    ]})
+}
+
 /// Ids of records the matrix operates on. Each destructive tool gets its own record so
 /// the order of calls does not matter.
 struct Seed {
@@ -72,6 +80,7 @@ struct Seed {
     staged_to_commit: String,
     staged_receipt_id: String,
     contact_id: String,
+    template_id: String,
     invoice_id: String,
     invoice_to_delete: String,
 }
@@ -145,6 +154,11 @@ fn seed(fx: &Fixture) -> Seed {
         "seed create_contact",
     );
     let contact_id = id_at(&contact, &["id"]);
+    let template = ok(
+        &call(&mut s, "save_report_template", report_template("Kulut")),
+        "seed save_report_template",
+    );
+    let template_id = id_at(&template, &["template", "id"]);
 
     let mut invoice = || {
         let r = ok(
@@ -179,6 +193,7 @@ fn seed(fx: &Fixture) -> Seed {
         staged_to_commit,
         staged_receipt_id,
         contact_id,
+        template_id,
         invoice_id,
         invoice_to_delete,
     }
@@ -197,6 +212,11 @@ fn calls(fx: &Fixture, seed: &Seed) -> Vec<(&'static str, Value)> {
         (
             "get_report",
             json!({ "report_type": "tase", "format": "json" }),
+        ),
+        ("list_report_templates", json!({})),
+        (
+            "run_report_template",
+            json!({ "template": seed.template_id, "start_date": "2026-02-01" }),
         ),
         ("check_integrity", json!({})),
         (
@@ -265,6 +285,7 @@ fn calls(fx: &Fixture, seed: &Seed) -> Vec<(&'static str, Value)> {
             "update_contact",
             json!({ "contact_id": seed.contact_id, "city": "Tampere" }),
         ),
+        ("save_report_template", report_template("Toinen")),
         (
             "create_invoice_draft",
             json!({
@@ -279,6 +300,10 @@ fn calls(fx: &Fixture, seed: &Seed) -> Vec<(&'static str, Value)> {
         (
             "export_report_pdf",
             json!({ "report_type": "tase", "output_path": path("tase.pdf") }),
+        ),
+        (
+            "export_report_template",
+            json!({ "template": "Kulut", "output_path": path("oma.csv") }),
         ),
         (
             "export_invoice_pdf",
@@ -583,4 +608,51 @@ fn an_impossible_period_is_refused_and_not_answered_with_nothing() {
         ok(&res, "list_vouchers")["vouchers"][0]["voucher"]["entry_date"],
         "2026-02-01"
     );
+}
+
+#[test]
+fn a_saved_template_is_calculated_replaced_and_exported() {
+    let fx = Fixture::new();
+    let seed = seed(&fx);
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let args = json!({
+        "template": "Kulut",
+        "start_date": "2026-02-01",
+        "end_date": "2026-02-28",
+        "compare_start_date": "2026-03-01",
+        "compare_end_date": "2026-03-31"
+    });
+    let report = ok(&call(&mut server, "run_report_template", args), "run");
+    assert_eq!(report["rows"][2]["amount"], "10.00");
+    assert_eq!(report["rows"][2]["compare_amount"], "0");
+
+    let mut changed = report_template("Ostot");
+    changed["template_id"] = json!(seed.template_id);
+    changed["rows"][0]["items"] = json!("4000, 9999");
+    ok(
+        &call(&mut server, "save_report_template", changed),
+        "replace",
+    );
+    let listed = ok(
+        &call(&mut server, "list_report_templates", json!({})),
+        "list",
+    );
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["templates"][0]["name"], "Ostot");
+    for name in ["oma.pdf", "oma.csv"] {
+        let path = fx.allowed.join(name);
+        let args = json!({ "template": seed.template_id, "output_path": path });
+        let result = ok(
+            &call(&mut server, "export_report_template", args.clone()),
+            name,
+        );
+        assert!(result["notes"][0].as_str().unwrap().contains("9999"));
+        assert!(std::fs::metadata(&path).unwrap().len() > 50);
+        let again = call(&mut server, "export_report_template", args);
+        assert!(
+            text(&again).contains("refusing to overwrite"),
+            "{}",
+            text(&again)
+        );
+    }
 }

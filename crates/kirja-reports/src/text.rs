@@ -7,7 +7,7 @@ use crate::calc::{
     TuloslaskelmaReport,
 };
 
-fn write_header(buf: &mut String, h: &ReportHeader) {
+pub(crate) fn write_header(buf: &mut String, h: &ReportHeader) {
     let _ = writeln!(
         buf,
         "================================================================================"
@@ -308,7 +308,7 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
     out
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
         s.to_string()

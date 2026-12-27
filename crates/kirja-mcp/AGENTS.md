@@ -8,7 +8,7 @@ The server runs in one of three modes, set in `McpServerConfig`:
 
 | Mode | Flag | Allowed |
 |---|---|---|
-| Staging drafts | *(default)* | Read the ledger; create and edit staged vouchers, invoice drafts and contacts |
+| Staging drafts | *(default)* | Read the ledger; create and edit staged vouchers, invoice drafts, contacts and report templates |
 | Read-only | `--read-only` | Read only. The ledger is opened with `query_only = ON` |
 | Direct commit | `--allow-direct-commit` | Also commits, reversals, receipt attachments, invoice finalization, payments and series mode |
 

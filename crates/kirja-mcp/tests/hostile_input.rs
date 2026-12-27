@@ -743,3 +743,44 @@ fn numbers_and_booleans_sent_as_text_are_used() {
     let r = call(&mut server, "list_vouchers", json!({ "limit": -1 }));
     assert_eq!(text(&r), "'limit' must be at least 1 (got -1)");
 }
+
+#[test]
+fn hostile_report_templates_are_refused() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let row = |source: &str, items: &str| json!({ "name": "A", "source": source, "items": items });
+    let many = vec![row("accounts", "3000"); 201];
+    for (id, rows, reason) in [
+        (None, json!([]), "ei ole yhtään riviä"),
+        (None, json!(many), "liikaa rivejä"),
+        (None, json!([row("rows", "1")]), "vain sitä ylempiä"),
+        (
+            None,
+            json!([row("rows", "2"), row("rows", "1")]),
+            "vain sitä ylempiä",
+        ),
+        (None, json!([row("sql", "x")]), "invalid 'rows'"),
+        (
+            None,
+            json!([row("accounts", &"1".repeat(1_000_000))]),
+            "liian pitkä",
+        ),
+        (Some(""), json!([row("accounts", "3000")]), "ei löydy"),
+        (Some("rt-x"), json!([row("accounts", "3000")]), "ei löydy"),
+    ] {
+        let mut args = json!({ "name": "Oma", "rows": rows });
+        if let Some(id) = id {
+            args["template_id"] = json!(id);
+        }
+        let result = call(&mut server, "save_report_template", args);
+        assert_eq!(result["isError"], true);
+        assert!(
+            text(&result).contains(reason),
+            "{reason}: {}",
+            text(&result)
+        );
+    }
+    let listed = call(&mut server, "list_report_templates", json!({}));
+    assert_eq!(listed["structuredContent"]["count"], 0);
+    assert_integrity(&mut server);
+}

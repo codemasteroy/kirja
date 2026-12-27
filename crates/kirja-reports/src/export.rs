@@ -65,7 +65,7 @@ fn csv_escape_semicolon(field: &str) -> String {
 
 /// Neutralize spreadsheet formula triggers (CSV/DDE injection) in untrusted text fields
 /// before semicolon CSV escaping so Excel / LibreOffice Calc treats them as literal text.
-fn csv_escape_text_field(field: &str) -> String {
+pub(crate) fn csv_escape_text_field(field: &str) -> String {
     let trimmed = field.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let needs_prefix = matches!(
         field.chars().next(),
@@ -79,7 +79,7 @@ fn csv_escape_text_field(field: &str) -> String {
     }
 }
 
-fn format_csv_decimal_fi(val: Decimal) -> String {
+pub(crate) fn format_csv_decimal_fi(val: Decimal) -> String {
     val.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
         .to_string()
         .replace('.', ",")

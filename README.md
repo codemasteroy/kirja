@@ -57,6 +57,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - *Tuloslaskelma* (income statement)
   - *Tase* (balance sheet, checked that *Vastaavaa* equals *Vastattavaa*)
   - *ALV-laskelma* (VAT summary with the amounts for the fields of the OmaVero VAT return)
+  - Your own reports (*omat raportit*): rows that add up the accounts, VAT codes or other rows you choose, saved as a template, with an optional comparison period (also as CSV)
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
 - **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices (exported only when the e-invoice address and operator of both parties have been saved), saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
 - **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line, `Alt+B` to balance the difference and `Alt+V` to split VAT from a total.
@@ -143,6 +144,13 @@ kirja report yritys.kirja --type alv --format pdf --output alv.pdf
 kirja report yritys.kirja --type paivakirja --format csv --output paivakirja.csv
 kirja export-audit yritys.kirja --output tilintarkastus-2026.zip
 
+#    A report of your own, from a template made in the app (F5) and exported to a file
+kirja report-template import yritys.kirja --input kuukausiraportti.json
+kirja report yritys.kirja --template "Kuukausiraportti" \
+  --start 2026-02-01 --end 2026-02-28 \
+  --compare-start 2026-01-01 --compare-end 2026-01-31 \
+  --format pdf --output helmikuu.pdf
+
 # 8. Review drafts (tositeluonnokset) and print the MCP configuration for an AI assistant
 kirja draft list yritys.kirja
 kirja draft commit yritys.kirja --all
@@ -168,9 +176,9 @@ kirja lock-period yritys.kirja --fy fy-...
 
 Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a local `stdio` [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server. The server itself makes no network connections.
 
-- **Default mode (recommended):** The committed ledger is read-only. An assistant can read exact reports (*tuloslaskelma*, *tase*, *ALV-laskelma*), compute VAT splits, create and edit **voucher drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts as base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`). You approve drafts in the desktop app (`F8` *Luonnokset & MCP*) or with `kirja draft commit`.
-- **`--allow-dir <DIR>` (repeatable, opt-in):** Lets MCP tools read and write files only inside the given folders: read receipts by path (`file_path` / `receipt_paths`), preview CSV and CAMT.053 statements, and export PDF reports, invoice PDFs and Finvoice 3.0 XML. Existing files are never overwritten.
-- **`--read-only`:** No drafts, contacts, receipt uploads or file exports.
+- **Default mode (recommended):** The committed ledger is read-only. An assistant can read exact reports (*tuloslaskelma*, *tase*, *ALV-laskelma*) and your own reports (`run_report_template`), save templates for them (`save_report_template`), compute VAT splits, create and edit **voucher drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts as base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`). You approve drafts in the desktop app (`F8` *Luonnokset & MCP*) or with `kirja draft commit`.
+- **`--allow-dir <DIR>` (repeatable, opt-in):** Lets MCP tools read and write files only inside the given folders: read receipts by path (`file_path` / `receipt_paths`), preview CSV and CAMT.053 statements, and export PDF reports, your own reports as PDF or CSV, invoice PDFs and Finvoice 3.0 XML. Existing files are never overwritten.
+- **`--read-only`:** Nothing can be saved: no drafts, contacts, report templates, receipt uploads or file exports. Saved report templates can still be listed and run.
 - **`--allow-direct-commit`:** Opt-in. Adds direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), receipt attachments to committed vouchers (`attach_receipt`), invoice finalization and payments (`finalize_invoice`, `record_invoice_payment`), and switching the voucher series mode (`set_voucher_series_mode`). Locking fiscal years or VAT periods is never possible over MCP.
 
 MCP is an open standard, so the server works with any MCP client that can start a local `stdio` server, and using an assistant is optional. Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, Gemini CLI, LM Studio or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from the **`F8` Luonnokset & MCP** tab in the desktop app.
@@ -218,7 +226,7 @@ Posting counts and fiscal-year balances for every account, a *Vain käytetyt til
 ![kirja chart of accounts (Tilikartta) with account balances and postings](docs/screenshots/06-accounts-ledger.png)
 
 #### Reports and PDF (*Raportit & PDF*, `F5`)
-Text preview and offline PDF, JSON, TXT and audit package (`.zip`) export for *päiväkirja*, *pääkirja*, *tuloslaskelma*, *tase* and *ALV-laskelma*:
+Text preview and offline PDF, JSON, TXT and audit package (`.zip`) export for *päiväkirja*, *pääkirja*, *tuloslaskelma*, *tase* and *ALV-laskelma*, and your own reports from a template:
 
 ![kirja income statement (Tuloslaskelma) report preview with PDF export](docs/screenshots/03-reports.png)
 

@@ -204,4 +204,8 @@ pub enum DomainError {
     /// A whole sentence for the user.
     #[error("{0}")]
     InvalidInvoice(String),
+
+    /// A whole sentence for the user.
+    #[error("{0}")]
+    InvalidReportTemplate(String),
 }

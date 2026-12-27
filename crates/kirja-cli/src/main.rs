@@ -27,15 +27,18 @@ use kirja_import::{
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
-    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
-    generate_voucher_pdf, generate_vouchers_csv, lock_vat_period, ReportError, ReportKind,
+    build_own_report, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
+    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, lock_vat_period,
+    render_own_report_csv, render_own_report_pdf, render_own_report_text, OwnReportPeriod,
+    ReportError, ReportKind,
 };
 use kirja_storage::{
-    ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
-    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
-    RetainedEarningsAccount, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
-    StorageError, TappioImportOutcome, TappioYearImport,
+    ledger_file_exists, parse_report_template, report_template_json, CaptureImportOutcome,
+    DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams,
+    OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount, ReversalInvoiceChange,
+    StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
+    MAX_TEMPLATE_BYTES,
 };
 use rust_decimal::Decimal;
 
@@ -362,12 +365,20 @@ enum Commands {
     },
 
     /// Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma)
+    /// or a report of your own from a template
     Report {
         file: PathBuf,
         /// Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
-        #[arg(long = "type")]
-        report_type: String,
-        /// Output format: text, json, or offline embedded Typst pdf
+        #[arg(
+            long = "type",
+            required_unless_present = "template",
+            conflicts_with = "template"
+        )]
+        report_type: Option<String>,
+        /// Template of a report of your own, by its name or ID (see `kirja report-template`)
+        #[arg(long)]
+        template: Option<String>,
+        /// Output format: text, json, offline embedded Typst pdf, or csv (paivakirja and templates)
         #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
         /// Output file path (required for pdf, optional for text/json)
@@ -382,6 +393,20 @@ enum Commands {
         /// Inclusive period end date (YYYY-MM-DD)
         #[arg(long)]
         end: Option<NaiveDate>,
+        /// First day of a comparison period, in any fiscal year (defaults to the start of the year of
+        /// --compare-end). Only with --template
+        #[arg(long, requires = "template")]
+        compare_start: Option<NaiveDate>,
+        /// Last day of a comparison period (defaults to the end of the year of --compare-start). Only
+        /// with --template
+        #[arg(long, requires = "template")]
+        compare_end: Option<NaiveDate>,
+    },
+
+    /// Manage templates of your own reports, which `kirja report --template` makes
+    ReportTemplate {
+        #[command(subcommand)]
+        action: ReportTemplateCommands,
     },
 
     /// Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
@@ -912,6 +937,35 @@ enum ContactCommands {
         file: PathBuf,
         #[arg(long)]
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ReportTemplateCommands {
+    /// List saved report templates
+    List { file: PathBuf },
+    /// Save a template file in the ledger. Refused if there already is a template with its name
+    Import {
+        file: PathBuf,
+        /// Template file (.json), exported from the app or another ledger or written by hand
+        #[arg(long)]
+        input: PathBuf,
+    },
+    /// Write a template to a file, for editing or another ledger
+    Export {
+        file: PathBuf,
+        /// Name or ID of the template
+        #[arg(long)]
+        template: String,
+        #[arg(long, short)]
+        output: PathBuf,
+    },
+    /// Delete a saved report template
+    Delete {
+        file: PathBuf,
+        /// Name or ID of the template
+        #[arg(long)]
+        template: String,
     },
 }
 
@@ -2227,12 +2281,27 @@ fn run_cli(cli: Cli) -> Result<()> {
         Commands::Report {
             file,
             report_type,
+            template,
             format,
             output,
             fy,
             start,
             end,
+            compare_start,
+            compare_end,
         } => {
+            if let Some(template) = template {
+                let store = LedgerStore::open(&file)?;
+                let period = OwnReportPeriod {
+                    fiscal_year_id: &resolve_fy_id(&store, fy.as_deref())?,
+                    start,
+                    end,
+                    compare_start,
+                    compare_end,
+                };
+                return write_own_report(&file, &store, &template, period, format, output);
+            }
+            let report_type = report_type.unwrap_or_default();
             let kind = ReportKind::parse(&report_type).ok_or_else(|| {
                 anyhow!(
                     "unknown report type '{report_type}'; expected paivakirja, paakirja, tuloslaskelma, tase, or alv"
@@ -2291,6 +2360,46 @@ fn run_cli(cli: Cli) -> Result<()> {
                 }
             }
         }
+
+        Commands::ReportTemplate { action } => match action {
+            ReportTemplateCommands::List { file } => {
+                let templates = LedgerStore::open(&file)?.list_report_templates()?;
+                if templates.is_empty() {
+                    println!("No saved report templates.");
+                }
+                for t in templates {
+                    println!("{}  {}", t.id, t.name);
+                }
+            }
+            ReportTemplateCommands::Import { file, input } => {
+                let bytes = read_bounded_file(&input, MAX_TEMPLATE_BYTES, "template file")?;
+                let template = parse_report_template(&bytes)?;
+                let saved = LedgerStore::open(&file)?.save_report_template(None, &template)?;
+                println!("Saved report template '{}' (id={}).", saved.name, saved.id);
+            }
+            ReportTemplateCommands::Export {
+                file,
+                template,
+                output,
+            } => {
+                let (_, template) = LedgerStore::open(&file)?.get_report_template(&template)?;
+                let json = report_template_json(&template)?;
+                write_export_file(&file, &output, json.as_bytes(), false)?;
+                let name = &template.template().name;
+                println!("Wrote report template '{name}' to '{}'", output.display());
+            }
+            ReportTemplateCommands::Delete { file, template } => {
+                let store = LedgerStore::open(&file)?;
+                // Found from the list, so that a damaged template can be deleted too
+                let templates = store.list_report_templates()?;
+                let found = templates
+                    .iter()
+                    .find(|t| t.id == template)
+                    .or_else(|| templates.iter().find(|t| t.name == template));
+                store.delete_report_template(found.map_or(&template, |t| &t.id))?;
+                println!("Deleted report template '{template}'.");
+            }
+        },
 
         Commands::ExportAudit { file, output, fy } => {
             let store = LedgerStore::open(&file)?;
@@ -3829,6 +3938,42 @@ fn resolve_fy_id_for_good(store: &LedgerStore, explicit: Option<&str>) -> Result
         }
     }
     resolve_fy_id(store, explicit)
+}
+
+/// Make a report from a template of the user's own. What to check in the template is a part of the
+/// text and JSON, and goes to stderr with the others.
+fn write_own_report(
+    ledger_path: &Path,
+    store: &LedgerStore,
+    template: &str,
+    period: OwnReportPeriod<'_>,
+    format: ReportFormat,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    if matches!(format, ReportFormat::Pdf) && output.is_none() {
+        bail!("--output <FILE.pdf> is required when --format pdf is used");
+    }
+    let (_, template) = store.get_report_template(template)?;
+    let report = build_own_report(store, &template, period)?;
+    let bytes = match format {
+        ReportFormat::Pdf => render_own_report_pdf(&report)?,
+        ReportFormat::Text => render_own_report_text(&report).into_bytes(),
+        ReportFormat::Json => (serde_json::to_string_pretty(&report)? + "\n").into_bytes(),
+        ReportFormat::Csv => render_own_report_csv(&report).into_bytes(),
+    };
+    if matches!(format, ReportFormat::Pdf | ReportFormat::Csv) {
+        for note in &report.notes {
+            eprintln!("NOTE: {note}");
+        }
+    }
+    match output {
+        Some(output) => {
+            write_export_file(ledger_path, &output, &bytes, false)?;
+            println!("Wrote '{}' to '{}'", report.header.title, output.display());
+            Ok(())
+        }
+        None => print_report(&String::from_utf8(bytes)?),
+    }
 }
 
 fn parse_line_spec(

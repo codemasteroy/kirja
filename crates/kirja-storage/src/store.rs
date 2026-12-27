@@ -2392,6 +2392,20 @@ impl LedgerStore {
         })
     }
 
+    /// Run several reads on one state of the ledger, also when another program writes to it
+    /// between them.
+    pub fn read_snapshot<T, E: From<StorageError>>(
+        &self,
+        read: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        // Rolled back when dropped: nothing is written.
+        let _tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(StorageError::from)?;
+        read()
+    }
+
     /// List committed vouchers for a fiscal year (with optional inclusive date filter),
     /// ordered chronologically by `(entry_date, series_code, voucher_number)`.
     pub fn list_vouchers(

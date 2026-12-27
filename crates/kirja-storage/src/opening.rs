@@ -617,7 +617,8 @@ impl LedgerStore {
             let account = accounts.iter().find(|a| a.code == *code);
             let is_debit = account.is_some_and(|a| a.account_type.normal_side() == Side::Debit);
             let shown = |d: Decimal| {
-                let mut d = if is_debit { -d } else { d };
+                // Minus zero would be shown as -0,00.
+                let mut d = if is_debit && !d.is_zero() { -d } else { d };
                 d.rescale(2);
                 d
             };
@@ -891,6 +892,14 @@ mod tests {
                 row("1910", "1017.00", "1010.00", "7.00"),
                 row("2280", "916.50", "909.50", "7.00"),
             ]
+        );
+        approve_fix(&mut store, &y27);
+
+        // An account without an opening balance shows 0.00 also on the debit side.
+        book(&mut store, &y26, "2026-12-31", "1701", "3000", "9");
+        assert_eq!(
+            rows(&store.opening_differences().unwrap()[0])[0],
+            row("1701", "9.00", "0.00", "9.00")
         );
         approve_fix(&mut store, &y27);
         assert_eq!(store.opening_differences().unwrap(), []);

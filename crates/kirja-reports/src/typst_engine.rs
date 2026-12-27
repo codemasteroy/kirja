@@ -115,7 +115,7 @@ pub fn compile_typst_to_pdf(markup: String) -> Result<Vec<u8>, ReportError> {
     })
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -132,7 +132,7 @@ fn esc(s: &str) -> String {
     out
 }
 
-fn esc_typst_string(s: &str) -> String {
+pub(crate) fn esc_typst_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -147,7 +147,7 @@ fn esc_typst_string(s: &str) -> String {
     out
 }
 
-fn typst_preamble(h: &ReportHeader) -> String {
+pub(crate) fn typst_preamble(h: &ReportHeader) -> String {
     let bid_line = match &h.business_id {
         Some(b) => format!("Y-tunnus: {}", esc(b)),
         None => String::new(),
@@ -174,8 +174,8 @@ fn typst_preamble(h: &ReportHeader) -> String {
 #grid(
   columns: (1fr, auto),
   [
-    #text(size: 15pt, weight: "bold")[{title}] \
-    #text(size: 11pt, weight: "semibold")[{org}]{domicile}
+    #text(size: 15pt, weight: "bold", "{title}") \
+    #text(size: 11pt, weight: "semibold", "{org}"){domicile}
   ],
   align(right)[
     #text(size: 9pt)[
@@ -189,8 +189,9 @@ fn typst_preamble(h: &ReportHeader) -> String {
 #line(length: 100%, stroke: 0.8pt + luma(60))
 #v(6pt)
 "#,
-        title = esc(&h.title),
-        org = esc(&h.organization_name),
+        // Strings and not markup: a name such as "1. Myynti" would become a list.
+        title = esc_typst_string(&h.title),
+        org = esc_typst_string(&h.organization_name),
         domicile = domicile_line,
         bid = bid_line,
         fy = esc(&h.fiscal_year_name),
