@@ -1553,6 +1553,7 @@ fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
 
     // Another ledger was opened after the user chose the action: nothing is changed.
     let other = "/muu/kopio.kirja";
+    let unsaved = dir.path().join("vaihtui");
     h.approve_read(&file);
     for (command, args) in [
         (
@@ -1571,9 +1572,23 @@ fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
             "import_report_template",
             json!({ "ledgerPath": other, "path": file }),
         ),
+        (
+            "export_template_report",
+            json!({ "ledgerPath": other, "req": request, "format": "csv", "outputPath": unsaved }),
+        ),
+        (
+            "export_report_template",
+            json!({ "ledgerPath": other, "templateId": id, "outputPath": unsaved }),
+        ),
     ] {
-        h.err(command, args);
+        h.approve_write(&unsaved);
+        let e = h.err(command, args);
+        assert!(
+            e.contains("Kirjanpito vaihtui") || command == "save_report_template",
+            "{e}"
+        );
     }
+    assert!(!unsaved.exists());
     assert_eq!(h.ok("get_ledger_snapshot", json!({})), snapshot);
     let e = h.err("import_report_template", json!({ "path": file }));
     assert!(e.contains("on jo olemassa"), "{e}");
@@ -1581,14 +1596,12 @@ fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
     h.err("preview_template_report", json!({ "req": request }));
 
     h.create_ledger(&dir.path().join("toinen.kirja"));
-    let e = h.err(
-        "import_report_template",
-        json!({ "path": dir.path().join("muu.json") }),
-    );
-    assert!(
-        !e.contains("raporttipohja, tai"),
-        "read an unapproved file: {e}"
-    );
+    // The same file without the approval that the dialog gives.
+    let unapproved = dir.path().join("muu.json");
+    std::fs::copy(&file, &unapproved).unwrap();
+    h.err("import_report_template", json!({ "path": unapproved }));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["report_templates"], json!([]));
     let imported = h.ok("import_report_template", json!({ "path": file }));
     assert_eq!(imported["name"], "Kuukausi");
 }

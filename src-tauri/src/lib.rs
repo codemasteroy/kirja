@@ -2990,12 +2990,13 @@ fn preview_template_report(
 #[tauri::command]
 fn export_template_report(
     state: State<'_, AppState>,
+    ledger_path: String,
     req: TemplateReportRequest,
     format: String,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
     let dest = require_approved_write_path(&state, &output_path)?;
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Raporttia ei tallennettu")?;
     let report = make_template_report(&store, &req)?;
     let bytes = match format.as_str() {
         "pdf" => render_own_report_pdf(&report).map_err(|e| e.to_string())?,
@@ -3066,11 +3067,12 @@ fn import_report_template(
 #[tauri::command]
 fn export_report_template(
     state: State<'_, AppState>,
+    ledger_path: String,
     template_id: String,
     output_path: String,
 ) -> Result<PdfExportResponse, String> {
     let dest = require_approved_write_path(&state, &output_path)?;
-    let (_path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Raporttipohjaa ei tallennettu")?;
     let json = store
         .get_report_template(&template_id)
         .and_then(|(_, template)| report_template_json(&template))

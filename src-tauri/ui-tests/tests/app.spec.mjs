@@ -4785,7 +4785,9 @@ test.describe("own reports", () => {
     }
     const exports = (await app.calls("export_template_report")).map((c) => c.args);
     expect(exports).toEqual(
-      ["pdf", "csv", "json", "txt"].map((format) => ({ req, format, outputPath: `/tmp/oma.${format}` })),
+      ["pdf", "csv", "json", "txt"].map((format) => (
+        { ledgerPath: app.snapshot.file_path, req, format, outputPath: `/tmp/oma.${format}` }
+      )),
     );
 
     // The statutory reports have no comparison, CSV or template to edit.
@@ -4827,6 +4829,29 @@ test.describe("own reports", () => {
     // The new report is chosen and shown.
     await expect(page.locator("#rep-type")).toHaveValue("template:rt-new");
     await expect(page.locator("#report-preview")).toHaveText("Oma raportti rt-new");
+  });
+
+  test("does not appear in another ledger that is opened while it is saved", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    await page.locator("#rep-type").selectOption({ label: "<b>Kuukausi</b>" });
+    await page.locator("#btn-edit-template").click();
+    await page.locator("#rep-type").evaluate((el) => { el.value = "tase"; });
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        // A copy has the same templates.
+        if (name === "get_ledger_snapshot") snapshot = { ...snapshot, file_path: "/muu/kopio.kirja" };
+        return res;
+      };
+    });
+    await page.locator("#tpl-submit").click();
+    await expect(page.locator("#toast")).toContainText("tallennettu");
+    await expect.poll(() => page.evaluate(() => snapshot.file_path)).toBe("/muu/kopio.kirja");
+    await expect(page.locator("#rep-type")).toHaveValue("tase");
+    expect(await app.calls("preview_template_report")).toHaveLength(0);
   });
 
   test("keeps its sums when rows are moved and deleted", async ({ app }) => {

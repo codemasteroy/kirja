@@ -3944,9 +3944,10 @@ async function exportOwnReport(format) {
   try {
     // Read before the dialog: the choices can change while it is open.
     const req = templateReportRequest(fy);
+    const ledgerPath = snapshot.file_path;
     const outputPath = await pickExportPath("Tallenna oma raportti", selectedTemplateName(), format);
     if (!outputPath) return;
-    const res = await invoke("export_template_report", { req, format, outputPath });
+    const res = await invoke("export_template_report", { ledgerPath, req, format, outputPath });
     showToast(`Raportti tallennettu: ${res.output_path} (${formatByteSize(res.byte_size)}).`);
   } catch (err) {
     showToast(String(err), true);
@@ -4109,6 +4110,7 @@ $("tpl-cancel").addEventListener("click", () => $("template-dialog").close());
 /// Shows a template that was saved in `ledgerPath`, chosen in the list. Returns whether it is shown.
 async function showSavedTemplate(ledgerPath, saved) {
   await showChangedLedger(ledgerPath);
+  if (snapshot.file_path !== ledgerPath) return false;
   const value = `template:${saved.id}`;
   if (![...$("rep-type").options].some((o) => o.value === value)) return false;
   $("rep-type").value = value;
@@ -4162,10 +4164,11 @@ $("btn-import-template").addEventListener("click", async () => {
 
 $("btn-export-template").addEventListener("click", async () => {
   const templateId = selectedTemplateId();
+  const ledgerPath = snapshot.file_path;
   try {
     const outputPath = await pickExportPath("Vie raporttipohja", selectedTemplateName(), "json");
     if (!outputPath) return;
-    const res = await invoke("export_report_template", { templateId, outputPath });
+    const res = await invoke("export_report_template", { ledgerPath, templateId, outputPath });
     showToast(`Raporttipohja tallennettu: ${res.output_path}.`);
   } catch (err) {
     showToast(String(err), true);

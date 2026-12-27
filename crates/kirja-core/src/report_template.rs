@@ -135,9 +135,8 @@ impl ReportTemplate {
             };
             let what = format!("Rivin {line} kohta {what}");
             let list = clean_items(&clean_text(&row.items, MAX_ITEMS_CHARS, &what)?);
-            if list.is_empty() {
-                return Err(invalid(format!("{what} puuttuu.")));
-            }
+            // Empty if there were only commas, and longer than typed if they had no spaces.
+            let list = clean_text(&list, MAX_ITEMS_CHARS, &what)?;
             let mut sum = BTreeSet::new();
             if row.source == RowSource::Rows {
                 for item in items(&list) {
@@ -550,6 +549,8 @@ mod tests {
                 vec![row("a", Accounts, &"3000,".repeat(101))],
                 "liian pitkä",
             ),
+            // Saved with a space after each comma, so it could not be saved again.
+            (vec![row("a", Accounts, &"3000,".repeat(99))], "liian pitkä"),
             (vec![row("a\nb", Accounts, "3000")], "ohjausmerkit"),
             // A row can't be in its own sum, neither directly nor through another row.
             (vec![sale(), row("Summa", Rows, "2")], "vain sitä ylempiä"),
