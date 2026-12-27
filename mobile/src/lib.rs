@@ -288,12 +288,20 @@ fn is_editing(state: State<AppState>) -> Result<bool, String> {
 }
 
 #[tauri::command(async)]
-fn edit_package(state: State<AppState>, id: Uuid) -> Result<(), String> {
+fn edit_package<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<AppState>,
+    id: Uuid,
+) -> Result<(), String> {
     let store = state.store();
     // The old version may be leaving the phone right now.
     if state.sharing.load(Ordering::Acquire) {
         return Err("Jakaminen on jo käynnissä.".to_string());
     }
+    if state.capturing.load(Ordering::Acquire) {
+        return Err("Kamera on jo auki.".to_string());
+    }
+    camera::refuse_waiting(&store, &camera_dir(&app)?)?;
     store.edit_package(id)
 }
 
@@ -353,10 +361,15 @@ fn share_packages<R: Runtime>(
             state.store().mark_shared(&ids)?;
             Ok(true)
         }
-        not_shared => {
+        Ok(false) => {
             let _ = fs::remove_dir_all(&attempt_dir);
             state.store().forget_sharing(&noted);
-            not_shared
+            Ok(false)
+        }
+        // The note stays: the chosen app may have got the files before the error.
+        Err(e) => {
+            let _ = fs::remove_dir_all(&attempt_dir);
+            Err(e)
         }
     }
 }

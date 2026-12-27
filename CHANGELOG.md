@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Change a Package Before Sharing It:** In *Kirja Kuitti*, a package in *Paketit* that has not been shared has a new button *Muokkaa*. It opens the purchase or trip in the form with its details and receipts, so you can fix a typo or add a missing receipt without entering everything again. The saved package stays as it was until you save the changes, and *Peruuta muokkaus* discards them.
   - Save or empty an unfinished purchase or trip before you open a package.
   - While a package is being edited, it can't be shared or deleted.
-  - A shared package can't be changed, because kirja imports the same package only once. This is also so if the app closed while the share sheet was open: a copy may have been sent.
+  - A shared package can't be changed, because kirja imports the same package only once. This is also so if the app closed while the share sheet was open or sharing failed: a copy may have been sent. Such a package says *Jakaminen jäi kesken*.
+  - A package can't be opened while a camera photo is waiting to be added, because the photo would end up in the wrong package.
 
 ## [0.22.0] - 2026-12-27
 

@@ -121,7 +121,7 @@ async function open(page, {
         if (window.packagesError) throw window.packagesError;
         const shown = state.packages.map((p) => {
           const editing = p.id === state.editing;
-          return { ...p, editing, editable: !p.shared && !editing };
+          return { editable: !p.shared && !editing, ...p, editing };
         });
         return { packages: shown, unreadable: 0 };
       },
@@ -990,6 +990,42 @@ test("a shared package can't be changed", async ({ page }) => {
   await open(page, { packages: [pkg("a", { shared: true })] });
   await openPackages(page);
   await expect(page.locator("#packages").getByRole("button")).toHaveText(["Jaa uudelleen", "Poista"]);
+});
+
+test("a package whose sharing was interrupted says so", async ({ page }) => {
+  await open(page, { packages: [pkg("a", { editable: false })] });
+  await openPackages(page);
+  const item = page.locator("#packages li");
+  await expect(item).toContainText("Jakaminen jäi kesken");
+  await expect(item.getByRole("button")).toHaveText(["Jaa", "Poista"]);
+  await item.getByRole("button", { name: "Poista" }).click();
+  await expect(page.locator("#confirm-text")).toContainText("Varmista ensin, että se on tuotu kirjaan.");
+});
+
+test("a refused opening doesn't lose what is being read from a new photo", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase)] });
+  await page.evaluate(() => {
+    window.reading = { date: "2026-12-05", amount: "8,20" };
+    window.backend.hold = {
+      read_draft_receipt: new Promise((r) => { window.release = r; }),
+      edit_package: new Promise((r) => { window.releaseEdit = r; }),
+    };
+  });
+  await page.locator("#input-camera").setInputFiles(photo);
+  await expect.poll(() => calls(page, "read_draft_receipt")).toHaveLength(1);
+  await page.getByLabel("Muistiinpano").fill("Oma");
+  await openPackages(page);
+  await page.getByRole("button", { name: "Muokkaa" }).click();
+  await expect.poll(() => calls(page, "edit_package")).toHaveLength(1);
+  // The reading finishes while Rust is still deciding.
+  await release(page);
+  await expect(page.locator("#details [name=amount]")).toHaveValue("8,20");
+  await page.evaluate(() => window.releaseEdit());
+  await expect(page.locator("#toast")).toContainText("Lomakkeella on keskeneräinen");
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByLabel("Kuitin päivä")).toHaveValue("2026-12-05");
+  await expect(page.getByLabel("Summa, €")).toHaveValue("8,20");
+  await expect(page.getByLabel("Muistiinpano")).toHaveValue("Oma");
 });
 
 test("an open edit is shown as one after a restart", async ({ page }) => {

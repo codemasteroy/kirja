@@ -72,17 +72,19 @@ impl Details {
         }
     }
 
+    fn is_purchase_started(&self) -> bool {
+        [&self.date, &self.amount, &self.description, &self.note]
+            .into_iter()
+            .any(|text| !text.trim().is_empty())
+    }
+
     /// Whether the user has typed or ticked something that is still in the form. The page never
     /// clears the meals of days that are no longer in the trip, and they mean nothing alone.
-    fn is_started(&self) -> bool {
+    fn is_trip_started(&self) -> bool {
         let trip = &self.trip;
         let costs = trip.costs.iter().flat_map(|c| [&c.description, &c.amount]);
         trip.per_diem
             || [
-                &self.date,
-                &self.amount,
-                &self.description,
-                &self.note,
                 &trip.traveller,
                 &trip.purpose,
                 &trip.destination,
@@ -247,7 +249,8 @@ impl Store {
     }
 
     pub fn is_editing(&self) -> Result<bool> {
-        Ok(self.edited()?.is_some())
+        // Without reading `package.json`, so that even a damaged edit can be cancelled.
+        self.edit().try_exists().map_err(io_error)
     }
 
     /// Open a finished package in the form. The package itself stays as it is until it is saved.
@@ -255,8 +258,16 @@ impl Store {
         if self.is_editing()? {
             return Err(EDITING_ANOTHER.to_string());
         }
-        if !self.draft_files()?.is_empty() || self.draft_details()?.is_started() {
-            return Err(UNFINISHED_FORM.to_string());
+        let details = self.draft_details()?;
+        if !self.draft_files()?.is_empty() {
+            return Err(UNFINISHED_RECEIPTS.to_string());
+        }
+        // The page shows only one kind at a time, so the user must know where to look.
+        if details.is_purchase_started() {
+            return Err(UNFINISHED_PURCHASE.to_string());
+        }
+        if details.is_trip_started() {
+            return Err(UNFINISHED_TRIP.to_string());
         }
         if self.may_have_been_shared(id)? {
             return Err(ALREADY_SHARED.to_string());
@@ -501,7 +512,8 @@ impl Store {
     pub fn packages(&self) -> Result<Packages> {
         let mut packages = Vec::new();
         let mut unreadable = 0;
-        let edited = self.edited()?.map(|e| e.id);
+        // A damaged edit must not hide the packages. It still keeps them from being shared.
+        let edited = self.edited().ok().flatten().map(|e| e.id);
         for entry in fs::read_dir(&self.packages).map_err(io_error)? {
             let path = entry.map_err(io_error)?.path();
             if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION) {
@@ -789,8 +801,12 @@ fn clean_text(raw: &str, multiline: bool) -> Option<String> {
 
 const BAD_AMOUNT: &str = "Tarkista summa. Kirjoita se muodossa 12,50.";
 
-const UNFINISHED_FORM: &str =
-    "Lomakkeella on keskeneräinen kuitti tai matka. Tallenna tai tyhjennä se ensin.";
+const UNFINISHED_RECEIPTS: &str =
+    "Lomakkeella on kuitteja, joita ei ole tallennettu. Tallenna paketti tai poista ne ensin.";
+const UNFINISHED_PURCHASE: &str =
+    "Lomakkeen Kuitti-puolella on keskeneräisiä tietoja. Tallenna tai tyhjennä ne ensin.";
+const UNFINISHED_TRIP: &str =
+    "Lomakkeen Matka-puolella on keskeneräisiä tietoja. Tallenna tai tyhjennä ne ensin.";
 const EDITING_ANOTHER: &str = "Pakettia muokataan jo. Tallenna tai peruuta muutokset ensin.";
 const BEING_EDITED: &str = "Paketin muokkaus on kesken. Tallenna tai peruuta muutokset ensin.";
 const ALREADY_SHARED: &str =
@@ -1175,17 +1191,22 @@ mod tests {
             details
         };
         let details = start(&|d| d.trip.destination = "Tampere".into());
-        refused(UNFINISHED_FORM);
+        refused(UNFINISHED_TRIP);
         assert_eq!(store.draft_details().unwrap(), details);
+        start(&|d| {
+            d.is_trip = true;
+            d.note = "Lounas".into();
+        });
+        refused(UNFINISHED_PURCHASE);
         start(&|d| d.trip.per_diem = true);
-        refused(UNFINISHED_FORM);
+        refused(UNFINISHED_TRIP);
         start(&|d| {
             d.trip.costs = vec![TravelCostInput {
                 amount: "5".into(),
                 ..TravelCostInput::default()
             }]
         });
-        refused(UNFINISHED_FORM);
+        refused(UNFINISHED_TRIP);
 
         // The chosen kind, an empty cost row and meals of days that are gone are not a purchase.
         start(&|d| {
@@ -1194,7 +1215,7 @@ mod tests {
             d.meals_by_day = [("2026-03-03".to_string(), "2".to_string())].into();
         });
         store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
-        refused(UNFINISHED_FORM);
+        refused(UNFINISHED_RECEIPTS);
         assert_eq!(store.draft_receipts().unwrap().len(), 1);
         let receipt = store.draft_receipts().unwrap()[0].id;
         store.remove_draft_receipt(receipt).unwrap();
@@ -1329,6 +1350,23 @@ mod tests {
         assert!(package_bytes(&store, id) == saved);
         assert_eq!(store.packages().unwrap().packages.len(), 1);
         assert!(!store.is_editing().unwrap());
+    }
+
+    #[test]
+    fn a_damaged_edit_can_be_cancelled_and_does_not_hide_the_packages() {
+        let (_dir, store) = store();
+        let id = saved_purchase(&store);
+        store.edit_package(id).unwrap();
+        fs::write(store.edit().join("package.json"), b"{").unwrap();
+        assert!(store.is_editing().unwrap());
+        assert_eq!(store.packages().unwrap().packages.len(), 1);
+        // Which package it was is not known, so none may leave or go.
+        let share = store.packages.join("share");
+        assert!(store.export_packages(&[id], &share).is_err());
+        assert!(store.delete_package(id).is_err());
+        assert!(store.save_package(&Details::default(), later()).is_err());
+        store.cancel_edit().unwrap();
+        store.edit_package(id).unwrap();
     }
 
     #[cfg(unix)]

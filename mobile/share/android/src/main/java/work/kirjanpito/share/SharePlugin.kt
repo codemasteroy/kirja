@@ -562,10 +562,14 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun shareClosed(invoke: Invoke, result: ActivityResult) {
-        // The broadcast can arrive just after the result.
-        mainHandler.postDelayed({
+        val finish = Runnable {
             unregisterActiveReceiver()
             invoke.resolve(JSObject().apply { put("completed", chosen) })
+        }
+        // The broadcast can arrive after the result, on a slow phone clearly after it. Missing it
+        // would tell that nothing was shared, and the package could be changed.
+        mainHandler.postDelayed({
+            if (chosen) finish.run() else mainHandler.postDelayed(finish, 1500)
         }, 500)
     }
 }

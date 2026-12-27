@@ -547,7 +547,11 @@ async function save() {
 
 /** Open a saved package in the form. Rust refuses if the form has something unfinished. */
 async function editPackage(id) {
-  if (!$("details-fields").disabled) {
+  // With receipts in the form Rust refuses, and what is being read from them must still land there.
+  const hasReceipts = $("receipts").children.length > 0;
+  if (hasReceipts && !$("details-fields").disabled) {
+    await storeDetails();
+  } else if (!$("details-fields").disabled) {
     // What was typed just now must be on the disk, or Rust would not know about it.
     setFieldsDisabled(true);
     try {
@@ -560,7 +564,7 @@ async function editPackage(id) {
   try {
     await invoke("edit_package", { id });
   } catch (e) {
-    await loadAll().catch(() => {});
+    if (!hasReceipts) await loadAll().catch(() => {});
     throw e;
   }
   try {
@@ -612,9 +616,14 @@ async function loadPackages() {
 
     const counts = ["ei kuitteja", "1 kuitti"];
     const count = counts[p.receipt_count] ?? `${p.receipt_count} kuittia`;
+    // The app closed while the share sheet was open, or sharing failed: a copy may have left.
+    const interrupted = !p.shared && !p.editing && !p.editable;
+    let unsharedStatus = "Jakamatta";
+    if (p.editing) unsharedStatus = "Muokkaus kesken";
+    else if (interrupted) unsharedStatus = "Jakaminen jäi kesken";
     const status = p.shared
       ? el("span", {}, "Jaettu")
-      : el("span", { className: "new" }, p.editing ? "Muokkaus kesken" : "Jakamatta");
+      : el("span", { className: "new" }, unsharedStatus);
     const meta = el("p", { className: "meta" }, `${formatDate(p.date)} · ${count} · `, status);
     if (p.editing) {
       const continueButton = el("button", { type: "button", className: "btn" }, "Jatka muokkausta");
@@ -633,7 +642,7 @@ async function loadPackages() {
     const deleteButton = el("button", { type: "button", className: "btn" }, "Poista");
     deleteButton.addEventListener("click", async () => {
       if (running || $("confirm").open) return;
-      const text = p.shared
+      const text = p.shared || interrupted
         ? "Poistetaanko paketti puhelimesta? Varmista ensin, että se on tuotu kirjaan."
         : "Pakettia ei ole jaettu. Jos poistat sen, tiedot ja kuitit katoavat pysyvästi. Poistetaanko?";
       if (!(await confirmDelete(text))) return;

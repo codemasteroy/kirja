@@ -127,10 +127,12 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     let list = call(&window, "packages", json!({})).unwrap();
     assert_eq!(list["packages"].as_array().unwrap().len(), 1);
     assert_eq!(list["packages"][0]["captured_at"], captured_at);
-    // Sharing fails on a computer, so the package can still be changed.
+    // Sharing fails on a computer. A phone may have sent a copy before an error, so the package
+    // can't be changed any more.
     assert!(call(&window, "share_packages", json!({ "ids": [id] })).is_err());
     let list = call(&window, "packages", json!({})).unwrap();
-    assert_eq!(list["packages"][0]["editable"], true);
+    assert_eq!(list["packages"][0]["shared"], false);
+    assert_eq!(list["packages"][0]["editable"], false);
 
     // An id is a UUID, never a path.
     assert!(call(&window, "delete_package", json!({ "id": "../x" })).is_err());
