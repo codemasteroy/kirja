@@ -595,11 +595,12 @@ impl CsvStagingEvent {
             )));
         }
 
-        // The code of a matched invoice may have another rate, if an earlier version made it.
+        // The code of a matched invoice may have another rate, if an earlier version made it, or be
+        // no longer in use.
         let explicit_code = self.vat_code.as_deref().map(str::trim).and_then(|code| {
-            vat_codes
-                .iter()
-                .find(|v| v.code.eq_ignore_ascii_case(code) && v.rate == self.vat_rate)
+            vat_codes.iter().find(|v| {
+                v.is_active && v.code.eq_ignore_ascii_case(code) && v.rate == self.vat_rate
+            })
         });
         let vat_code = match explicit_code {
             Some(code) => Some(code),

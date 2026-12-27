@@ -366,6 +366,29 @@ mod tests {
             },
         ];
 
+        // The invoice may have a code that is no longer in use: the one in use is taken.
+        let mut with_retired = vat_codes.clone();
+        with_retired.push(kirja_core::VatCode {
+            code: "MYYNTI255".into(),
+            is_active: false,
+            ..vat_codes[0].clone()
+        });
+        let csv = "Kirjauspäivä;Määrä EUROA;Saaja/Maksaja\n04.05.2026;125,50;Asiakas Oy\n";
+        let mapping = inspect_csv_bytes(csv.as_bytes(), None, true)
+            .unwrap()
+            .suggested_mapping;
+        let mut csv = parse_csv_statement_bytes(csv.as_bytes(), &mapping)
+            .unwrap()
+            .to_staging_events(&CsvImportDefaults::default());
+        csv[0].vat_rate = dec("25.5");
+        for code in ["MYYNTI255", "ALV255"] {
+            csv[0].vat_code = Some(code.into());
+            let draft = csv[0]
+                .to_voucher_draft("fy-1", "PA", &with_retired)
+                .unwrap();
+            assert_eq!(draft.lines[1].vat_code.as_deref(), Some("ALV255"));
+        }
+
         // Incoming 1255.00 @ 25.5% => Debit 1910 1255.00, Credit 3000 1000.00 (ALV255), Credit 2939 255.00
         let d0 = events[0]
             .to_voucher_draft("fy-1", "PA", &vat_codes)
