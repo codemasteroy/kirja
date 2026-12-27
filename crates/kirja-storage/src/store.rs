@@ -5926,8 +5926,18 @@ fn check_credit_bookings(
                     }
                 });
             }
+            let postings = posting_lines(conn, payment_id)?;
+            if is_restored {
+                if let Some(note) = unbooked_credit_left_out(&invoice, &postings, paid)? {
+                    return Err(StorageError::RestoredPaymentLacksUnbookedCredit {
+                        voucher: label,
+                        credit_note: note.invoice_number,
+                        invoice_number: invoice.invoice_number,
+                    });
+                }
+            }
             // Such a payment of a booked invoice only moves the money, so it has no credit notes.
-            if invoice.is_accrual_booked() && posting_lines(conn, payment_id)?.len() == 2 {
+            if invoice.is_accrual_booked() && postings.len() == 2 {
                 continue;
             }
             let twice = invoice.credit_notes.iter().find(|n| {
@@ -5946,6 +5956,55 @@ fn check_credit_bookings(
         }
     }
     Ok(())
+}
+
+/// A credit note that has no voucher and is not in the payment `postings` either, although the
+/// payment was only for what was left after it. `paid` is when the payment was booked.
+fn unbooked_credit_left_out<'a>(
+    invoice: &'a Invoice,
+    postings: &[PostingLine],
+    paid: DateTime<Utc>,
+) -> Result<Option<&'a Invoice>, StorageError> {
+    let mut earlier = invoice.credit_notes.iter().filter(|n| {
+        n.total_gross > Decimal::ZERO && n.issued_at.is_some_and(|issued| issued <= paid)
+    });
+    if !invoice.is_accrual_booked() {
+        // The payment booked the credit notes that had no voucher. This one had a draft then, so the
+        // payment only cleared its receivable, and the draft has been deleted since.
+        return Ok(earlier.find(|n| {
+            !n.is_accrual_booked()
+                && postings.iter().any(|(account, side, amount)| {
+                    *side == Side::Debit
+                        && *account == n.receivable_account_code
+                        && *amount == n.total_gross
+                })
+        }));
+    }
+    // What the payment and the credit notes in the books leave of the receivable. Nothing is left if
+    // the payment also booked the credit note, or if it was for the whole invoice: the credit note
+    // is then money to return to the customer.
+    let mut left = invoice.total_gross;
+    let settled = postings
+        .iter()
+        .filter(|(account, side, _)| {
+            *side == Side::Credit && *account == invoice.receivable_account_code
+        })
+        .map(|(_, _, amount)| *amount);
+    let mut unbooked = None;
+    let mut booked = Vec::new();
+    for note in earlier {
+        if note.is_booked_credit() {
+            booked.push(note.total_gross);
+        } else if !note.is_accrual_booked() {
+            unbooked = unbooked.or(Some(note));
+        }
+    }
+    for amount in settled.chain(booked) {
+        left = left
+            .checked_sub(amount)
+            .ok_or(DomainError::ArithmeticOverflow)?;
+    }
+    Ok(unbooked.filter(|_| left > Decimal::ZERO))
 }
 
 /// Fetch a single invoice with its lines, payments and credit notes.

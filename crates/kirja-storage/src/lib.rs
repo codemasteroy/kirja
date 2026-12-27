@@ -5521,6 +5521,96 @@ mod tests {
     }
 
     #[test]
+    fn an_old_payment_is_not_restored_without_a_credit_note_that_was_never_booked() {
+        let day = "2026-04-01";
+        // The payment of an earlier version: only bank and receivables. A payment of the whole
+        // invoice can be restored, because the credit note is not part of it.
+        for (amount, is_refused) in [("100.40", true), ("125.50", false)] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "25.5")]]);
+            let note = store
+                .finalize_invoice(&ids[0], InvoiceBookingMode::None, None)
+                .unwrap()
+                .invoice;
+            let draft = VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "PA".into(),
+                entry_date: date(day),
+                description: "Maksu".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec(amount)),
+                    VoucherLineDraft::credit("1701", dec(amount)),
+                ],
+            };
+            let (payment, _) = store
+                .commit_voucher_and_reconcile_invoice(draft, &inv.id)
+                .unwrap();
+            let undo = reverse(&mut store, &payment.id, day);
+            let before = posted(&store);
+            let restored = store.reverse_voucher(&undo.id, date(day), None, None);
+            if !is_refused {
+                restored.unwrap();
+                continue;
+            }
+            match restored.unwrap_err() {
+                StorageError::RestoredPaymentLacksUnbookedCredit { credit_note, .. } => {
+                    assert_eq!(credit_note, note.invoice_number)
+                }
+                e => panic!("{e}"),
+            }
+            assert_eq!(posted(&store), before);
+            // Recording the payment again also books the credit note.
+            pay(&mut store, &inv.id, day);
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "100.40"), ("2939", "-20.40"), ("3000", "-80.00")])
+            );
+        }
+    }
+
+    #[test]
+    fn a_payment_is_not_restored_when_the_draft_of_a_credit_note_was_deleted() {
+        let day = "2026-04-01";
+        for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let ids = credit_drafts(
+                &mut store,
+                &inv,
+                vec![vec![line("20.00", "0")], vec![line("5.00", "0")]],
+            );
+            // The payment books this one itself.
+            store
+                .finalize_invoice(&ids[1], InvoiceBookingMode::None, None)
+                .unwrap();
+            let staged = InvoiceBookingMode::StageVoucher;
+            let note = store.finalize_invoice(&ids[0], staged, None).unwrap();
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let undo = reverse(&mut store, &payment.id, day);
+            store
+                .delete_staged_voucher(&note.staged_voucher.unwrap().id)
+                .unwrap();
+            assert!(matches!(
+                store.reverse_voucher(&undo.id, date(day), None, None),
+                Err(StorageError::RestoredPaymentLacksUnbookedCredit { .. })
+            ));
+
+            // A payment that booked the credit note itself can be restored.
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let net_sale = posted(&store);
+            assert_eq!(net_sale, expect(&[("1910", "75.00"), ("3000", "-75.00")]));
+            let undo = reverse(&mut store, &payment.id, day);
+            reverse(&mut store, &undo.id, day);
+            assert_eq!(posted(&store), net_sale, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn a_payment_is_refused_when_the_sale_has_been_reversed() {
         for mode in [
             InvoiceBookingMode::CommitVoucher,
