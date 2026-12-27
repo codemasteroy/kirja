@@ -26,9 +26,9 @@ use kirja_import::{
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportError, ReportKind,
+    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, lock_vat_period, ReportError, ReportKind,
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
@@ -2248,14 +2248,13 @@ fn run_cli(cli: Cli) -> Result<()> {
         } => {
             let store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
-            let alv = build_alv_laskelma(&store, &fy_id, Some(start), Some(end))?;
-            let lock = store.lock_vat_period(&fy_id, start, end, Some(alv.net_vat_payable))?;
+            let lock = lock_vat_period(&store, &fy_id, start, end, None)?;
             println!(
                 "Locked VAT period {}..={} (id={}), net VAT payable: {} €",
                 lock.start_date,
                 lock.end_date,
                 lock.id,
-                format_fi_eur(alv.net_vat_payable)
+                format_fi_eur(lock.net_vat_payable.unwrap_or_default())
             );
         }
 

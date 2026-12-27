@@ -29,10 +29,9 @@ use kirja_import::{
     TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
-    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
-    ReportError, ReportKind,
+    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary, ReportError, ReportKind,
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
@@ -2777,7 +2776,8 @@ fn lock_fiscal_year(
         .map_err(|e| e.to_string())
 }
 
-/// `ledger_path` is the ledger where the user confirmed the lock.
+/// `ledger_path` is the ledger where the user confirmed the lock, and `expected_vat_payable` the VAT
+/// to pay in the question.
 #[tauri::command]
 fn lock_vat_period(
     state: State<'_, AppState>,
@@ -2785,18 +2785,18 @@ fn lock_vat_period(
     fiscal_year_id: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
+    expected_vat_payable: String,
 ) -> Result<PeriodLock, String> {
+    let expected = parse_eur(&expected_vat_payable).map_err(|e| e.to_string())?;
     let store = open_confirmed(&state, &ledger_path, "ALV-kautta ei lukittu")?;
-    let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
-        .map_err(|e| e.to_string())?;
-    store
-        .lock_vat_period(
-            &fiscal_year_id,
-            start_date,
-            end_date,
-            Some(alv.net_vat_payable),
-        )
-        .map_err(|e| e.to_string())
+    kirja_reports::lock_vat_period(
+        &store,
+        &fiscal_year_id,
+        start_date,
+        end_date,
+        Some(expected),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]

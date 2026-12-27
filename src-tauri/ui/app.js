@@ -5752,6 +5752,24 @@ $("btn-lock-vat").addEventListener("click", async () => {
     return showToast(err.message, true);
   }
   const period = `${formatDateFi(startDate)}–${formatDateFi(endDate)}`;
+  const ledgerPath = snapshot.file_path;
+  let expectedVatPayable;
+  try {
+    const report = await invoke("preview_report", {
+      fiscalYearId: fy.id,
+      reportType: "alv",
+      startDate,
+      endDate,
+    });
+    expectedVatPayable = report.json.net_vat_payable;
+  } catch (err) {
+    return showToast(String(err), true);
+  }
+  // Another ledger was opened meanwhile.
+  if (snapshot.file_path !== ledgerPath) return;
+  const vatText = expectedVatPayable.startsWith("-")
+    ? `Palautettava vero: ${formatDecimalFi(expectedVatPayable.slice(1))} €.`
+    : `Maksettava vero: ${formatDecimalFi(expectedVatPayable)} €.`;
   const drafts = snapshot.staged_vouchers.filter(
     ({ draft }) => startDate <= draft.entry_date && draft.entry_date <= endDate,
   ).length;
@@ -5761,9 +5779,15 @@ $("btn-lock-vat").addEventListener("click", async () => {
   await confirmAndRun({
     title: "Lukitse ALV-kausi",
     confirmLabel: "Lukitse pysyvästi",
-    message: `Lukitaanko ALV-kausi ${period} pysyvästi? Toimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
+    message: `Lukitaanko ALV-kausi ${period} pysyvästi? ${vatText}\n\nToimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
     run: (ledgerPath) =>
-      invoke("lock_vat_period", { ledgerPath, fiscalYearId: fy.id, startDate, endDate }),
+      invoke("lock_vat_period", {
+        ledgerPath,
+        fiscalYearId: fy.id,
+        startDate,
+        endDate,
+        expectedVatPayable,
+      }),
     done: `ALV-kausi ${period} lukittu pysyvästi`,
   });
 });

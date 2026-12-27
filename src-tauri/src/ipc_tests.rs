@@ -1266,7 +1266,7 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     );
 
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
-    let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" });
+    let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31", "expectedVatPayable": "0.00" });
     let fy_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy });
     // Another ledger was opened after the user confirmed: nothing is locked.
     let other = json!("/muu/kopio.kirja");
@@ -1279,6 +1279,10 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     }
     assert_eq!(suggest()["date"], "2026-01-31");
 
+    let mut outdated = vat_lock(&ledger);
+    outdated["expectedVatPayable"] = json!("-2.52");
+    let err = h.err("lock_vat_period", outdated);
+    assert!(err.contains("Kautta ei lukittu"), "{err}");
     h.ok("lock_vat_period", vat_lock(&ledger));
     assert_eq!(suggest()["date"], "2026-02-01");
     h.ok("lock_fiscal_year", fy_lock(&ledger));
@@ -1343,7 +1347,10 @@ fn unbalanced_and_out_of_period_vouchers_are_rejected_over_ipc() {
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     h.ok(
         "lock_vat_period",
-        json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
+        json!({
+            "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01",
+            "endDate": "2026-01-31", "expectedVatPayable": "0.00"
+        }),
     );
     h.err(
         "commit_voucher",

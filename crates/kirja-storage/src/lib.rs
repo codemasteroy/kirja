@@ -367,7 +367,6 @@ mod tests {
                 &fy,
                 "2026-01-01".parse().unwrap(),
                 "2026-01-31".parse().unwrap(),
-                None,
             )
             .unwrap();
         let mut overlapping = january();
@@ -1004,7 +1003,6 @@ mod tests {
                 &fy_id,
                 NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
                 NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
-                Some(dec("0.00")),
             )
             .expect("lock jan vat");
 
@@ -3588,9 +3586,7 @@ mod tests {
             ("2026-02-01", "2026-02-28"),
             ("2026-12-01", "2026-12-31"),
         ] {
-            store
-                .lock_vat_period(&fy_id, day(start), day(end), None)
-                .unwrap();
+            store.lock_vat_period(&fy_id, day(start), day(end)).unwrap();
         }
         let s = suggest(&store, &january.id);
         assert_eq!(s.date, Some(day("2026-03-01")));
@@ -3760,7 +3756,7 @@ mod tests {
                 store.lock_fiscal_year(&fy_id).unwrap();
             } else {
                 store
-                    .lock_vat_period(&fy_id, day("2026-03-01"), day("2026-03-31"), None)
+                    .lock_vat_period(&fy_id, day("2026-03-01"), day("2026-03-31"))
                     .unwrap();
             }
             let err = store

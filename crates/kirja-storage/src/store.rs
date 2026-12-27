@@ -1678,14 +1678,42 @@ impl LedgerStore {
         Ok(out)
     }
 
-    /// Irreversibly lock a VAT reporting period (*ALV-kauden lukitus*).
+    /// Irreversibly lock a VAT reporting period (*ALV-kauden lukitus*) without saving the VAT to pay.
+    /// Users lock it with `kirja_reports::lock_vat_period`, which saves it.
     pub fn lock_vat_period(
         &self,
         fiscal_year_id: &str,
         start_date: NaiveDate,
         end_date: NaiveDate,
-        net_vat_payable: Option<Decimal>,
     ) -> Result<PeriodLock, StorageError> {
+        self.lock_vat_period_with(fiscal_year_id, start_date, end_date, |_| Ok(None))
+    }
+
+    /// Lock a VAT period with the VAT to pay that `net_vat_payable` returns. It is called under the
+    /// write lock, so that no other program can book into the period between the calculation and the
+    /// lock. If it fails, nothing is locked.
+    pub fn lock_vat_period_with<E: From<StorageError>>(
+        &self,
+        fiscal_year_id: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        net_vat_payable: impl FnOnce(&Self) -> Result<Option<Decimal>, E>,
+    ) -> Result<PeriodLock, E> {
+        let tx = begin_immediate(&self.conn)?;
+        self.check_vat_period_to_lock(fiscal_year_id, start_date, end_date)?;
+        let net_vat_payable = net_vat_payable(self)?;
+        let lock =
+            insert_vat_period_lock(&tx, fiscal_year_id, start_date, end_date, net_vat_payable)?;
+        tx.commit().map_err(StorageError::from)?;
+        Ok(lock)
+    }
+
+    fn check_vat_period_to_lock(
+        &self,
+        fiscal_year_id: &str,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<(), StorageError> {
         if start_date > end_date {
             return Err(DomainError::InvalidDateRange {
                 start_date,
@@ -1714,32 +1742,7 @@ impl LedgerStore {
                 });
             }
         }
-
-        let id = format!("vat-{}", Uuid::new_v4());
-        let now = Utc::now();
-        let net_str = net_vat_payable.map(|d| format!("{:.2}", d));
-        self.conn.execute(
-            "INSERT INTO vat_periods (id, fiscal_year_id, start_date, end_date, status, locked_at, net_vat_payable)
-             VALUES (?1, ?2, ?3, ?4, 'locked', ?5, ?6)",
-            params![
-                id,
-                fiscal_year_id,
-                start_date.format("%Y-%m-%d").to_string(),
-                end_date.format("%Y-%m-%d").to_string(),
-                now.to_rfc3339(),
-                net_str,
-            ],
-        )?;
-
-        Ok(PeriodLock {
-            id,
-            fiscal_year_id: fiscal_year_id.to_string(),
-            start_date,
-            end_date,
-            status: PeriodStatus::Locked,
-            locked_at: Some(now),
-            net_vat_payable,
-        })
+        Ok(())
     }
 
     /// Validate a voucher draft against all Kirjanpitolaki invariants without modifying the ledger.
@@ -5460,6 +5463,40 @@ impl LedgerStore {
             .or_else(|| on_date.next());
         Ok(found.map_or_else(|| fallback.to_string(), |fy| fy.id.clone()))
     }
+}
+
+fn insert_vat_period_lock(
+    conn: &Connection,
+    fiscal_year_id: &str,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    net_vat_payable: Option<Decimal>,
+) -> Result<PeriodLock, StorageError> {
+    let id = format!("vat-{}", Uuid::new_v4());
+    let now = Utc::now();
+    let net_str = net_vat_payable.map(|d| format!("{:.2}", d));
+    conn.execute(
+        "INSERT INTO vat_periods (id, fiscal_year_id, start_date, end_date, status, locked_at, net_vat_payable)
+         VALUES (?1, ?2, ?3, ?4, 'locked', ?5, ?6)",
+        params![
+            id,
+            fiscal_year_id,
+            start_date.format("%Y-%m-%d").to_string(),
+            end_date.format("%Y-%m-%d").to_string(),
+            now.to_rfc3339(),
+            net_str,
+        ],
+    )?;
+
+    Ok(PeriodLock {
+        id,
+        fiscal_year_id: fiscal_year_id.to_string(),
+        start_date,
+        end_date,
+        status: PeriodStatus::Locked,
+        locked_at: Some(now),
+        net_vat_payable,
+    })
 }
 
 fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StorageError> {

@@ -1,4 +1,6 @@
+use kirja_core::format_fi_eur;
 use kirja_storage::StorageError;
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::finvoice::FinvoiceMissing;
@@ -19,6 +21,9 @@ pub enum ReportError {
 
     #[error("audit archive limit exceeded: {0}")]
     ArchiveLimit(String),
+
+    #[error("ALV-kauden maksettava vero on nyt {} €, ei {} €, koska kaudelle on kirjattu tositteita. Kautta ei lukittu. Tarkista ALV-laskelma (F5) ja lukitse uudelleen.", format_fi_eur(*.now), format_fi_eur(*.expected))]
+    VatPayableChanged { expected: Decimal, now: Decimal },
 
     #[error("{0}")]
     FinvoiceMissing(FinvoiceMissing),

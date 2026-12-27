@@ -1031,7 +1031,7 @@ mod tests {
         let (mut store, y26, y27, opening) = carried();
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
         store
-            .lock_vat_period(&y27, day("2027-01-01"), day("2027-01-31"), None)
+            .lock_vat_period(&y27, day("2027-01-01"), day("2027-01-31"))
             .unwrap();
         let draft = store.draft_opening_difference(&y27).unwrap();
         edit(&mut store, &draft.id, |i| {
@@ -1244,7 +1244,7 @@ mod tests {
                 .unwrap()
         };
         store
-            .lock_vat_period(&y28, day("2028-01-01"), day("2028-01-31"), None)
+            .lock_vat_period(&y28, day("2028-01-01"), day("2028-01-31"))
             .unwrap();
         let text = advice(&store);
         assert!(
@@ -1263,17 +1263,17 @@ mod tests {
         let (mut store, y26, y27, _) = carried();
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "100");
         store
-            .lock_vat_period(&y27, day("2027-01-01"), day("2027-01-31"), None)
+            .lock_vat_period(&y27, day("2027-01-01"), day("2027-01-31"))
             .unwrap();
         store
-            .lock_vat_period(&y27, day("2027-02-01"), day("2027-02-28"), None)
+            .lock_vat_period(&y27, day("2027-02-01"), day("2027-02-28"))
             .unwrap();
         assert_eq!(approve_fix(&mut store, &y27).entry_date, day("2027-03-01"));
         assert_eq!(store.opening_differences().unwrap(), []);
 
         book(&mut store, &y26, "2026-12-31", "8790", "2960", "1");
         store
-            .lock_vat_period(&y27, day("2027-03-01"), day("2027-12-31"), None)
+            .lock_vat_period(&y27, day("2027-03-01"), day("2027-12-31"))
             .unwrap();
         let blocked = |s: &mut LedgerStore, reason: &str| {
             let d = s.opening_differences().unwrap().remove(0);

@@ -1410,6 +1410,7 @@ test.describe("locking a period", () => {
     await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
     const [{ args: question }] = await app.calls("ask_confirm");
     expect(question.message).toContain("01.01.2026–31.01.2026 pysyvästi");
+    expect(question.message).toContain("Maksettava vero: 204,00 €.");
     expect(question.message).toContain("ei voi perua");
     expect(question.message).toContain("ei voi päivätä yhtään tositetta");
     expect(question.message).not.toContain("luonnoksia");
@@ -1427,7 +1428,24 @@ test.describe("locking a period", () => {
       fiscalYearId: snapshot.active_fiscal_year_id,
       startDate: "2026-01-01",
       endDate: "2026-01-31",
+      expectedVatPayable: "204.00",
     }]);
+  });
+
+  test("a VAT period is not locked if the VAT to pay changes during the question", async ({ app }) => {
+    const { page } = app;
+    await fillVat(app);
+    await page.evaluate(() => (window.__kirjaTest.vatPayable = "-10.50"));
+    await holdConfirm(page);
+    await page.locator("#btn-lock-vat").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("Palautettava vero: 10,50 €.");
+    await page.evaluate(() => {
+      window.__kirjaTest.vatPayable = "15.00";
+      window.__answer();
+    });
+    await expect(page.locator("#toast")).toContainText("Kautta ei lukittu");
   });
 
   test("the question warns about drafts dated in the VAT period", async ({ app }) => {

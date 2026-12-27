@@ -253,13 +253,22 @@ function installFakeTauri({ snapshot, opts }) {
       if (state.beforeConfirm) await state.beforeConfirm();
       return state.confirm === "pending" ? new Promise(() => {}) : state.confirm;
     },
-    lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate }) => {
+    // `state.vatPayable` is the VAT to pay of every period.
+    preview_report: () => ({
+      kind: "alv-laskelma",
+      text: "",
+      json: { net_vat_payable: state.vatPayable ?? "204.00" },
+    }),
+    lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate, expectedVatPayable }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. ALV-kautta ei lukittu, yritä uudelleen.";
       }
+      if (expectedVatPayable !== (state.vatPayable ?? "204.00")) {
+        throw "ALV-kauden maksettava vero on muuttunut. Kautta ei lukittu.";
+      }
       const lock = {
         id: "vat-test", fiscal_year_id: fiscalYearId, start_date: startDate, end_date: endDate,
-        status: "locked", locked_at: "2026-03-01T09:00:00Z", net_vat_payable: "0.00",
+        status: "locked", locked_at: "2026-03-01T09:00:00Z", net_vat_payable: expectedVatPayable,
       };
       state.snapshot.vat_periods.push(lock);
       return clone(lock);

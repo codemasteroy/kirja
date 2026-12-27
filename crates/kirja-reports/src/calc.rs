@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 use kirja_core::{
-    is_eu_service_sales_account, Account, AccountType, FiscalYear, Organization, ReportGroup, Side,
-    VatCode, VatDirection, VatReturnGroup, Voucher,
+    is_eu_service_sales_account, Account, AccountType, FiscalYear, Organization, PeriodLock,
+    ReportGroup, Side, VatCode, VatDirection, VatReturnGroup, Voucher,
 };
 use kirja_storage::LedgerStore;
 use rust_decimal::Decimal;
@@ -719,6 +719,28 @@ pub fn build_tase(
         current_period_profit,
         total_equity_and_liabilities,
         is_balanced,
+    })
+}
+
+/// Irreversibly lock a VAT period with the VAT to pay in its report. The report is made and the
+/// period locked in one transaction. `expected` is the VAT to pay that the user was shown: nothing
+/// is locked if it is no longer right.
+pub fn lock_vat_period(
+    store: &LedgerStore,
+    fiscal_year_id: &str,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    expected: Option<Decimal>,
+) -> Result<PeriodLock, ReportError> {
+    store.lock_vat_period_with(fiscal_year_id, start_date, end_date, |store| {
+        let alv = build_alv_laskelma(store, fiscal_year_id, Some(start_date), Some(end_date))?;
+        let now = alv.net_vat_payable;
+        match expected {
+            Some(expected) if expected != now => {
+                Err(ReportError::VatPayableChanged { expected, now })
+            }
+            _ => Ok(Some(now)),
+        }
     })
 }
 

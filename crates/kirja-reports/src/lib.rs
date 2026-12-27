@@ -14,9 +14,10 @@ use kirja_storage::{FinalizedInvoice, LedgerStore, StorageError};
 
 pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
-    AlvLaskelmaReport, JournalLineRow, JournalVoucherRow, LedgerAccountSection, LedgerEntryRow,
-    PaakirjaReport, PaivakirjaReport, ReportHeader, ReportKind, StatementAccountLine,
-    StatementSection, TaseReport, TuloslaskelmaReport, VatReturnField, VatReturnRow, VatSummaryRow,
+    lock_vat_period, AlvLaskelmaReport, JournalLineRow, JournalVoucherRow, LedgerAccountSection,
+    LedgerEntryRow, PaakirjaReport, PaivakirjaReport, ReportHeader, ReportKind,
+    StatementAccountLine, StatementSection, TaseReport, TuloslaskelmaReport, VatReturnField,
+    VatReturnRow, VatSummaryRow,
 };
 pub use error::ReportError;
 pub use export::{
@@ -322,6 +323,70 @@ mod tests {
             .unwrap();
 
         (store, fy_id)
+    }
+
+    #[test]
+    fn a_vat_period_is_locked_with_the_vat_that_is_in_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alv.kirja");
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: day("2026-01-01"),
+                fiscal_year_end: day("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let (start, end) = (day("2026-01-01"), day("2026-01-31"));
+
+        // Another program books a sale after the user was shown 0.00.
+        LedgerStore::open(&path)
+            .unwrap()
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "MU".into(),
+                entry_date: day("2026-01-15"),
+                description: "Myynti".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("125.50")),
+                    VoucherLineDraft::credit("3000", dec("100.00")).with_vat(
+                        "ALV255",
+                        dec("25.5"),
+                        dec("25.50"),
+                    ),
+                    VoucherLineDraft::credit("2939", dec("25.50")),
+                ],
+            })
+            .unwrap();
+        let err = lock_vat_period(&store, &fy, start, end, Some(dec("0.00"))).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("ALV-kauden maksettava vero on nyt 25,50 €, ei 0,00 €"),
+            "{err}"
+        );
+        assert!(store.list_vat_periods(&fy).unwrap().is_empty());
+
+        // The amount is calculated under the write lock.
+        let refused = store.lock_vat_period_with(&fy, start, end, |s| {
+            assert!(!s.connection().is_autocommit());
+            Err::<_, ReportError>(ReportError::ArithmeticOverflow)
+        });
+        assert!(refused.is_err());
+        assert!(store.connection().is_autocommit());
+
+        let lock = lock_vat_period(&store, &fy, start, end, Some(dec("25.5"))).unwrap();
+        assert_eq!(lock.net_vat_payable, Some(dec("25.50")));
+        assert_eq!(store.list_vat_periods(&fy).unwrap(), [lock]);
+        assert!(lock_vat_period(&store, &fy, start, end, None).is_err());
     }
 
     #[test]
