@@ -9,8 +9,8 @@ use rust_decimal::Decimal;
 
 use crate::{
     compute_vat_from_net, format_fi_eur, split_gross_to_net_and_vat, Account, AccountType,
-    DomainError, Invoice, InvoiceKind, Side, VatCode, VatDirection, Voucher, VoucherDraft,
-    VoucherLine, VoucherLineDraft,
+    DomainError, Invoice, InvoiceKind, ReportGroup, Side, VatCode, VatDirection, Voucher,
+    VoucherDraft, VoucherLine, VoucherLineDraft,
 };
 
 /// Sales of services to businesses in other EU countries, for which the buyer is liable for the VAT.
@@ -565,7 +565,7 @@ impl fmt::Display for VatWarning {
                 format_fi_eur(*deducted)
             ),
             Self::PostedWithoutCode => f.write_str(
-                "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia. Tosite jää silloin pois ALV-laskelmasta. Valitse ALV-koodi myynti- tai kuluriville.",
+                "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia. Tosite jää silloin pois ALV-laskelmasta. Valitse ALV-koodi myynnin tai oston riville.",
             ),
             Self::RateNotInForce {
                 rate,
@@ -591,6 +591,8 @@ pub struct VatChecker {
     /// Other VAT accounts, such as those of an imported chart, or one account for all VAT.
     other_accounts: HashSet<String>,
     result_accounts: HashSet<String>,
+    /// Fixed assets and stock, which are bought and sold with VAT.
+    goods_accounts: HashSet<String>,
 }
 
 impl VatChecker {
@@ -613,8 +615,16 @@ impl VatChecker {
             .intersection(&input_accounts)
             .cloned()
             .collect();
-        let mut result_accounts = HashSet::new();
+        let (mut result_accounts, mut goods_accounts) = (HashSet::new(), HashSet::new());
         for a in accounts {
+            if a.account_type == AccountType::Asset
+                && matches!(
+                    a.report_group,
+                    ReportGroup::FixedAssets | ReportGroup::Inventory
+                )
+            {
+                goods_accounts.insert(a.code.clone());
+            }
             if matches!(a.account_type, AccountType::Revenue | AccountType::Expense) {
                 result_accounts.insert(a.code);
             } else if !output_accounts.contains(&a.code)
@@ -630,6 +640,7 @@ impl VatChecker {
             input_accounts,
             other_accounts,
             result_accounts,
+            goods_accounts,
         }
     }
 
@@ -637,9 +648,9 @@ impl VatChecker {
     /// `invoice` the invoice whose sale it books.
     ///
     /// A voucher without any VAT code or VAT amount gives a warning only if it books a sale or
-    /// purchase with VAT, as in [`Self::report_differences`]. VAT settlements, opening balances and
-    /// vouchers imported from Tappio give none. A correction is right if it makes the
-    /// VAT of `corrected` right, so reversing a wrong voucher gives no warning.
+    /// purchase with VAT, also of machinery or stock, as in [`Self::report_differences`]. VAT
+    /// settlements, opening balances and vouchers imported from Tappio give none. A correction is
+    /// right if it makes the VAT of `corrected` right, so reversing a wrong voucher gives no warning.
     ///
     /// The date of the voucher decides which rates were in force. The delivery date of `invoice`
     /// decides instead, and a correction can use the rates of `corrected`.
@@ -730,7 +741,8 @@ impl VatChecker {
         } else if self.books_vat_without_code(
             draft.corrects_voucher_id.as_deref(),
             draft.reference.as_deref(),
-            draft.lines.iter().map(|l| l.account_code.as_str()),
+            &draft.description,
+            draft.lines.iter().map(Into::into),
             &self.totals(draft.lines.iter().map(Into::into)),
         ) {
             warnings.push(VatWarning::PostedWithoutCode);
@@ -966,7 +978,8 @@ impl VatChecker {
             || self.books_vat_without_code(
                 v.corrects_voucher_id.as_deref(),
                 v.reference.as_deref(),
-                v.lines.iter().map(|l| l.account_code.as_str()),
+                &v.description,
+                v.lines.iter().map(Into::into),
                 totals,
             )
     }
@@ -977,16 +990,43 @@ impl VatChecker {
         &self,
         corrects_voucher_id: Option<&str>,
         reference: Option<&str>,
-        mut account_codes: impl Iterator<Item = &'a str>,
+        description: &str,
+        lines: impl Iterator<Item = VatLine<'a>>,
         totals: &VatTotals,
     ) -> bool {
-        if corrects_voucher_id.is_some() {
+        if corrects_voucher_id.is_some() || reference.is_some_and(|r| r.starts_with("TLK-")) {
             return false;
         }
-        let is_from_tappio = reference.is_some_and(|r| r.starts_with("TLK-"));
         // A settlement empties the VAT accounts, but may round a cent to an income account.
-        let adds_vat = totals.posted_output > Decimal::ZERO || totals.posted_input > Decimal::ZERO;
-        adds_vat && !is_from_tappio && account_codes.any(|code| self.result_accounts.contains(code))
+        let adds_input = totals.posted_input > Decimal::ZERO;
+        let adds_output = totals.posted_output > Decimal::ZERO;
+        if !adds_input && !adds_output {
+            return false;
+        }
+        let lines: Vec<VatLine<'_>> = lines.collect();
+        if lines
+            .iter()
+            .any(|l| self.result_accounts.contains(l.account_code))
+        {
+            return true;
+        }
+        // Opening balances have fixed assets and VAT too, but also a bank account or receivables on
+        // the same side. Only a purchase debits nothing but goods and VAT, and a sale credits them.
+        !is_opening_balance(description)
+            && [(adds_input, Side::Debit), (adds_output, Side::Credit)]
+                .into_iter()
+                .any(|(adds_vat, side)| adds_vat && self.has_only_goods_and_vat(&lines, side))
+    }
+
+    fn has_only_goods_and_vat(&self, lines: &[VatLine<'_>], side: Side) -> bool {
+        let is_goods = |l: &VatLine<'_>| self.goods_accounts.contains(l.account_code);
+        let mut on_side = lines.iter().filter(|l| l.side == side);
+        on_side.clone().any(is_goods)
+            && on_side.all(|l| {
+                is_goods(l)
+                    || self.input_accounts.contains(l.account_code)
+                    || self.output_accounts.contains(l.account_code)
+            })
     }
 }
 
@@ -1029,6 +1069,19 @@ impl fmt::Display for VatReportDifference {
         }
         Ok(())
     }
+}
+
+/// Whether a voucher has opening balances, by its description. kirja's own are `Tilinavaus (…)`, and
+/// older Tappio imports `Tilikauden avaus (…)`.
+fn is_opening_balance(description: &str) -> bool {
+    description
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| {
+            ["tilinavau", "avaus", "avaava", "alkusald"]
+                .iter()
+                .any(|w| word.starts_with(w))
+        })
 }
 
 /// The voucher that the chain of corrections of each voucher began with, by voucher ID.
@@ -1268,6 +1321,10 @@ mod tests {
     }
 
     fn checker() -> VatChecker {
+        let in_group = |report_group, account: Account| Account {
+            report_group,
+            ..account
+        };
         use AccountType::{Asset, Expense, Liability, Revenue};
         let mut codes = codes();
         for code in &mut codes {
@@ -1279,6 +1336,15 @@ mod tests {
         }
         VatChecker::new(
             [
+                in_group(
+                    ReportGroup::FixedAssets,
+                    account("1160", "Koneet ja kalusto", Asset),
+                ),
+                in_group(
+                    ReportGroup::Inventory,
+                    account("1510", "Tavarat ja varasto", Asset),
+                ),
+                account("2001", "Osakepääoma", AccountType::Equity),
                 account("1701", "Myyntisaamiset", Asset),
                 account("1763", "Arvonlisäverosaaminen", Asset),
                 account("1910", "Pankkitili", Asset),
@@ -1431,6 +1497,57 @@ mod tests {
                 "{found:?}"
             );
         }
+        // Machinery and stock: bought, bought with reverse charge, and sold.
+        let machine = ["1160:D:1000", "1763:D:255", "1910:C:1255"];
+        for lines in [
+            &machine[..],
+            &["1510:D:100", "1160:D:900", "1763:D:255", "2001:C:1255"],
+            &["1160:D:1000", "1763:D:255", "2939:C:255", "1910:C:1000"],
+            &["1910:D:1255", "1160:C:1000", "2939:C:255"],
+        ] {
+            let found = warnings(lines);
+            assert!(
+                found.len() == 1 && found[0].starts_with(expected),
+                "{lines:?}: {found:?}"
+            );
+        }
+        for lines in [
+            &["1160:D:1000:OSTO255:255", "1763:D:255", "1910:C:1255"][..],
+            // Opening balances and settlements.
+            &[
+                "1160:D:5000",
+                "1510:D:300",
+                "1763:D:40",
+                "1910:D:900",
+                "2939:C:140",
+                "2001:C:6100",
+            ],
+            &["1160:D:5000", "1701:D:10", "1763:D:40", "2001:C:5050"],
+            &["2939:D:255", "1763:C:40", "2940:C:215"],
+            // Depreciation and a purchase without VAT.
+            &["7600:D:100", "1160:C:100"],
+            &["1160:D:1000", "1910:C:1000"],
+        ] {
+            assert_eq!(warnings(lines), [""; 0], "{lines:?}");
+        }
+        let bought = voucher("1", "2026-02-01", &machine);
+        assert_eq!(differences(std::slice::from_ref(&bought)).len(), 1);
+        for description in [
+            "Tilinavaus (loppusaldot kaudelta 2025)",
+            "Tilikauden avaus (Demo)",
+            "Alkusaldot",
+        ] {
+            let mut opening = bought.clone();
+            opening.description = description.into();
+            assert_eq!(checker().warnings(&as_draft(&opening), None, None), []);
+            assert_eq!(differences(&[opening]), [""; 0], "{description}");
+        }
+        let mut draft = as_draft(&bought);
+        draft.reference = Some("TLK-3".into());
+        assert_eq!(checker().warnings(&draft, None, None), []);
+        draft.reference = None;
+        draft.corrects_voucher_id = Some("0".into());
+        assert_eq!(checker().warnings(&draft, None, None), []);
         // Tappio has no VAT codes, and a correction is judged by the voucher it corrects.
         let mut draft = as_draft(&voucher("1", "2026-02-01", &sale));
         draft.reference = Some("TLK-12".into());
