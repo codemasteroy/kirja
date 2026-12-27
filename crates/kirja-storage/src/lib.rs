@@ -5783,6 +5783,95 @@ mod tests {
         }
     }
 
+    fn deleted_draft_notices(store: &LedgerStore) -> Vec<String> {
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        report
+            .warnings
+            .into_iter()
+            .filter(|w| w.check == "invoice_draft_deleted")
+            .map(|w| w.message)
+            .collect()
+    }
+
+    #[test]
+    fn the_check_lists_invoices_whose_voucher_draft_was_deleted() {
+        let day = "2026-04-01";
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let mut ids = Vec::new();
+        for mode in [InvoiceBookingMode::StageVoucher, InvoiceBookingMode::None] {
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, mode, None).unwrap();
+            ids.push((id, done.staged_voucher));
+        }
+        // Neither a draft that waits nor an invoice without a voucher is listed.
+        assert!(deleted_draft_notices(&store).is_empty());
+        let (id, draft) = ids.remove(0);
+        store.delete_staged_voucher(&draft.unwrap().id).unwrap();
+        let notices = deleted_draft_notices(&store);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].starts_with("Laskun #1001 (") && notices[0].contains("125,50 €"),
+            "{notices:?}"
+        );
+        assert!(notices[0].contains("Laskutuksessa (F9)"), "{notices:?}");
+
+        // The payment books the sale. Without the payment it is missing again.
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        assert!(deleted_draft_notices(&store).is_empty());
+        reverse(&mut store, &payment.id, day);
+        assert_eq!(deleted_draft_notices(&store), notices);
+
+        // Marking it as paid without a voucher books nothing.
+        store.mark_invoice_paid(&id, date(day)).unwrap();
+        let notices = deleted_draft_notices(&store);
+        assert!(notices[0].ends_with("Jos se puuttuu, kirjaa se käsin."));
+    }
+
+    #[test]
+    fn the_check_lists_credit_notes_whose_voucher_draft_was_deleted() {
+        let day = "2026-04-01";
+        for (mode, is_listed) in [
+            (InvoiceBookingMode::CommitVoucher, true),
+            // The sale is not in the ledger either.
+            (InvoiceBookingMode::None, false),
+        ] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let notes = credit_drafts(
+                &mut store,
+                &inv,
+                vec![vec![line("20.00", "25.5")], vec![line("10.00", "25.5")]],
+            );
+            let delete_draft = |store: &mut LedgerStore, note: &str| {
+                let staged = InvoiceBookingMode::StageVoucher;
+                let done = store.finalize_invoice(note, staged, None).unwrap();
+                store
+                    .delete_staged_voucher(&done.staged_voucher.unwrap().id)
+                    .unwrap();
+            };
+            delete_draft(&mut store, &notes[0]);
+            let notices = deleted_draft_notices(&store);
+            assert_eq!(notices.len(), usize::from(is_listed), "{notices:?}");
+            if is_listed {
+                assert!(notices[0].starts_with("Hyvityslaskun #1002 ("));
+                assert!(notices[0].contains("laskun #1001 maksun"), "{notices:?}");
+            }
+
+            // The payment books the credit note, but not one that is made later.
+            pay(&mut store, &id, day);
+            assert!(deleted_draft_notices(&store).is_empty());
+            delete_draft(&mut store, &notes[1]);
+            let notices = deleted_draft_notices(&store);
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].starts_with("Hyvityslaskun #1003 ("));
+            assert!(notices[0].ends_with("Jos se puuttuu, kirjaa se käsin."));
+        }
+    }
+
     #[test]
     fn a_payment_is_refused_when_the_sale_has_been_reversed() {
         for mode in [

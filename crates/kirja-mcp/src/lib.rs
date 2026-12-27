@@ -468,7 +468,7 @@ impl McpServer {
             tool_def(
                 "check_integrity",
                 &format!(
-                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
+                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
                     REQUIRED_TRIGGERS.len()
                 ),
                 json!({

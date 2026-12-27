@@ -3943,7 +3943,7 @@ impl LedgerStore {
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
         self.sort_by_booking_order(&mut all_vouchers)?;
-        let warnings = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
+        let mut warnings: Vec<_> = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
             .report_differences(&all_vouchers)
             .iter()
             .map(|d| IntegrityIssue {
@@ -3952,6 +3952,18 @@ impl LedgerStore {
             })
             .collect();
         drop(all_vouchers);
+
+        // 4c. Sales that are missing because their voucher draft was deleted.
+        match deleted_draft_notices(&self.conn) {
+            Ok(notices) => warnings.extend(notices.into_iter().map(|message| IntegrityIssue {
+                check: "invoice_draft_deleted".into(),
+                message,
+            })),
+            Err(e) => issues.push(IntegrityIssue {
+                check: "invoice_draft_deleted".into(),
+                message: format!("invoices without a voucher draft could not be read: {e}"),
+            }),
+        }
 
         // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
@@ -6100,6 +6112,90 @@ fn draft_deletion_is_unknown(conn: &Connection, invoice: &Invoice) -> Result<boo
         (Some(issued), Some(upgraded)) => issued <= upgraded,
         _ => true,
     })
+}
+
+/// Notices of finalized invoices and credit notes that are not in the ledger because their voucher
+/// draft was deleted.
+fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    if !has_column(conn, "invoices", "voucher_draft_deleted_at")? {
+        return Ok(Vec::new());
+    }
+    let ids = conn
+        .prepare(
+            "SELECT id FROM invoices
+             WHERE voucher_draft_deleted_at IS NOT NULL AND voucher_id IS NULL AND status != 'draft'
+             ORDER BY invoice_number",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut notices = Vec::new();
+    for id in ids {
+        let document = load_invoice(conn, &id)?;
+        let Some(deleted) = voucher_draft_deleted_at(conn, &id)? else {
+            continue;
+        };
+        let credited = match (document.kind, document.credits_invoice_id.as_deref()) {
+            (InvoiceKind::CreditNote, Some(original)) => Some(load_invoice(conn, original)?),
+            _ => None,
+        };
+        let paid = credited.as_ref().unwrap_or(&document);
+        let payments: Vec<&str> = paid
+            .payments
+            .iter()
+            .filter(|p| p.is_booked())
+            .filter_map(|p| p.voucher_id.as_deref())
+            .collect();
+        // The sale itself was left out of the ledger on purpose, so there is nothing to credit.
+        if credited.is_some()
+            && payments.is_empty()
+            && !paid.is_accrual_booked()
+            && voucher_draft_deleted_at(conn, &paid.id)?.is_none()
+        {
+            continue;
+        }
+        let mut is_booked = false;
+        for payment in payments {
+            // An earlier payment relied on the draft.
+            is_booked |= voucher_committed_at(conn, payment)? > deleted
+                && payment_books_document(conn, payment, &document)?;
+        }
+        if !is_booked {
+            notices.push(deleted_draft_notice(&document, paid));
+        }
+    }
+    Ok(notices)
+}
+
+/// `paid` is the invoice itself, or the one that a credit note credits.
+fn deleted_draft_notice(document: &Invoice, paid: &Invoice) -> String {
+    let is_open = paid.open_gross > Decimal::ZERO;
+    let details = format!(
+        "#{} ({}, {} €) tositeluonnos on poistettu",
+        document.invoice_number,
+        document.issue_date.format("%-d.%-m.%Y"),
+        kirja_core::format_fi_eur(document.total_gross)
+    );
+    match document.kind {
+        InvoiceKind::Invoice => {
+            let advice = if is_open {
+                "Myynti kirjautuu, kun kirjaat laskun maksun Laskutuksessa (F9). Jos myynti kuuluu kirjanpitoon jo ennen maksua, kirjaa se käsin. Kirjaa silloin myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta."
+            } else {
+                "Jos se puuttuu, kirjaa se käsin."
+            };
+            format!("Laskun {details}. Sen myynti ei ole kirjanpidossa, ellet ole kirjannut sitä käsin. {advice}")
+        }
+        InvoiceKind::CreditNote => {
+            let advice = if is_open {
+                format!(
+                    "Se kirjautuu, kun kirjaat laskun #{} maksun Laskutuksessa (F9).",
+                    paid.invoice_number
+                )
+            } else {
+                "Jos se puuttuu, kirjaa se käsin.".to_string()
+            };
+            format!("Hyvityslaskun {details}. Se ei ole kirjanpidossa, ellet ole kirjannut sitä käsin. {advice}")
+        }
+    }
 }
 
 /// Refuse to bring back a payment of a booked invoice whose sales voucher is reversed, like
