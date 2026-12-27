@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - The allowances go to 7810, tickets, accommodation and other costs to 7800 with its VAT code, and the debt to the traveller to 2960. You can change the accounts and VAT codes. The other charts don't have these accounts, so choose the accounts there.
   - You choose whether to claim per diems. kirja does not measure distances or decide if an allowance is tax-exempt.
   - Trips over the New Year need two claims for the kilometres. The per diem of a travel day that is in both years is not calculated, because the decisions don't say which year's amount it has.
+- **Trips on the Phone:** *Kirja Kuitti* now records work trips too. Choose *Matka* and enter the trip, the kilometres, the free meals and what you paid, with photos of the receipts if there are any. The phone shows no euro amounts for the allowances: kirja calculates them when you import the package in *Luonnokset* (`F8`) or with `kirja draft import-capture`. The trip becomes the same draft as *Matkalasku…* makes, with the PDF, the receipts and the posting lines. Check the VAT codes of the costs against the receipts. If kirja can't calculate or book something, the draft tells why in its notes, keeps the receipts, and can't be approved until you add the lines. Receipt packages with a trip have format version 2, which earlier versions of kirja refuse, so update kirja on the computer first. Packages with a purchase are as before.
 
 ## [0.21.0] - 2026-12-27
 

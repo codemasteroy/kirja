@@ -2,13 +2,14 @@
 
 These add to the root [AGENTS.md](../AGENTS.md).
 
-The phone app does one thing: it collects receipts into `.kuitti` packages ([format](../docs/CAPTURE_FORMAT.md)) and hands them to the share sheet. Accounts, VAT and postings belong in kirja on the computer.
+The phone app collects receipts and the facts of work trips into `.kuitti` packages ([format](../docs/CAPTURE_FORMAT.md)) and hands them to the share sheet. Accounts, VAT, postings and travel allowances belong in kirja on the computer.
 
 ## Rules
 
 - Depend only on `kirja-core`, `kirja-capture` and the share plugin. No SQLite, no ledger.
 - Never use the network. The Android release build has no `INTERNET` permission; keep it that way.
 - Never lose a receipt. Receipts are written to disk when they are added, and a package is deleted only when the user confirms it.
+- A trip has only facts: who, why, where, when, the kilometres, the free meals and what the traveller paid. Never show or store rates or allowances on the phone: they change every year, and the phone may have an old version. Rust counts the travel days (`travel_days`).
 - Photos are redrawn in `ui/app.js` before they are stored, which removes their metadata (such as location). Don't add a path around it.
 - A photo from the Android camera (`src/camera.rs`) stays in `files/camera` until it is stored as a receipt or the user confirms deleting it. An error, its age or the next photo never deletes it.
 - What is read from a photo (`src/reading.rs`) is only a suggestion: it fills empty fields, never replaces what the user typed, and is nothing when in doubt. On-device OCR (`TextReader.swift` on iOS, `TextReader.kt` on Android) feeds deterministic date and amount parsing in Rust, and OS-native on-device AI (`DescriptionSuggester.swift` via `FoundationModels` on iOS 26+, `DescriptionSuggester.kt` via AICore/Gemini Nano on Android) may suggest a short `description` when available. When Android AICore reports `FeatureStatus.DOWNLOADABLE`, Kirja Kuitti asks the system AICore service over IPC to provision the Prompt API feature without needing any network permissions in the app itself. On a fresh supported Android phone (no USB debugging needed), update **Android AICore** and **Private Compute Services** in Google Play, install **Settings → Security and privacy → Updates → Google Play system update**, reboot, and photograph one receipt while connected to Wi-Fi so AICore finishes provisioning. Apple's model did not support Finnish in iOS 27.3, so iPhones suggest no description until it does. Reading starts only after every added file is on disk, and never blocks saving.

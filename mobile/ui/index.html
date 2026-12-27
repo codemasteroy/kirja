@@ -14,6 +14,11 @@
         <span class="version" hidden></span>
       </header>
 
+      <fieldset id="kind" class="kind" aria-label="Mitä tallennetaan" disabled>
+        <label><input type="radio" name="kind" id="kind-purchase" checked /> <span>Kuitti</span></label>
+        <label><input type="radio" name="kind" id="kind-trip" /> <span>Matka</span></label>
+      </fieldset>
+
       <ul id="receipts" class="receipts" aria-label="Lisätyt kuitit"></ul>
       <p id="receipts-empty" class="empty">Kuvaa kuitti tai valitse tiedosto. Saman ostoksen sivut ja liitteet tulevat samaan pakettiin.</p>
 
@@ -26,6 +31,7 @@
 
       <form id="details" autocomplete="off" novalidate>
         <fieldset id="details-fields" disabled>
+        <div id="purchase">
         <p id="reading-status" class="reading" aria-live="polite" hidden></p>
         <p id="suggested" role="status" hidden>Luettu kuitista. Tarkista ennen tallennusta.</p>
         <p class="hint">Kaikki tiedot ovat vapaaehtoisia. Ne helpottavat kirjaamista.</p>
@@ -40,6 +46,62 @@
         <label>Selite
           <input name="description" type="text" maxlength="200" placeholder="Esim. toimistotarvikkeet" enterkeyhint="done" />
         </label>
+        </div>
+        <div id="trip" hidden>
+          <p class="hint">Työmatka Suomessa. Kirja laskee korvaukset tietokoneella.</p>
+          <label>Matkustajan nimi
+            <input id="trip-traveller" type="text" maxlength="100" />
+          </label>
+          <label>Matkan tarkoitus
+            <input id="trip-purpose" type="text" maxlength="200" placeholder="Esim. asiakastapaaminen" />
+          </label>
+          <label>Kohteen osoite
+            <input id="trip-destination" type="text" maxlength="200" placeholder="Esim. Katu 1, Tampere" />
+          </label>
+          <label>Reitti (tarvittaessa)
+            <input id="trip-route" type="text" maxlength="200" />
+          </label>
+          <label>Kulkuneuvo
+            <input id="trip-transport" type="text" maxlength="200" placeholder="Esim. oma auto tai juna" />
+          </label>
+          <div class="row">
+            <label>Lähtöpäivä
+              <input id="trip-start_date" type="date" />
+            </label>
+            <label>Lähtöaika
+              <input id="trip-start_time" type="time" />
+            </label>
+          </div>
+          <div class="row">
+            <label>Paluupäivä
+              <input id="trip-end_date" type="date" />
+            </label>
+            <label>Paluuaika
+              <input id="trip-end_time" type="time" />
+            </label>
+          </div>
+          <div class="row">
+            <label>Omalla autolla, km
+              <input id="trip-kilometres" type="text" inputmode="decimal" placeholder="0" maxlength="10" class="money" />
+            </label>
+            <label>Matkustajia mukana
+              <input id="trip-passengers" type="text" inputmode="numeric" placeholder="0" maxlength="2" class="money" aria-describedby="passengers-hint" />
+            </label>
+          </div>
+          <p id="passengers-hint" class="hint">Laske mukaan vain ne, joiden kuljetus on työnantajan asiana.</p>
+          <label class="check">
+            <input id="trip-per_diem" type="checkbox" />
+            <span>Hae päivärahat</span>
+          </label>
+          <div id="meals" hidden>
+            <p class="hint">Kohteen on oltava yli 15 km:n päässä työpaikasta tai kodista, josta matka alkoi, ja yli 5 km:n päässä molemmista. Montako ilmaista ateriaa sait kunakin matkavuorokautena?</p>
+            <p id="days-missing" class="hint" role="status" hidden></p>
+            <div id="days"></div>
+          </div>
+          <h2>Kulut, jotka maksoit itse</h2>
+          <ul id="costs" class="costs"></ul>
+          <button type="button" id="btn-add-cost" class="btn btn-wide">Lisää kulu</button>
+        </div>
         <label>Muistiinpano
           <textarea name="note" rows="3" maxlength="2000"></textarea>
         </label>
@@ -56,7 +118,7 @@
       <p id="unreadable" class="warning" hidden></p>
       <button type="button" id="btn-share-new" class="btn btn-primary btn-wide" hidden></button>
       <ul id="packages" class="packages"></ul>
-      <p id="packages-empty" class="empty">Ei paketteja. Tallennettu kuittipaketti tulee tänne odottamaan jakamista.</p>
+      <p id="packages-empty" class="empty">Ei paketteja. Tallennettu paketti tulee tänne odottamaan jakamista.</p>
       <p class="hint">Jaa paketti tietokoneelle esimerkiksi AirDropilla, sähköpostilla tai pilvikansion kautta. Tuo se kirjaan näkymässä Luonnokset (F8), Tuo kuittipaketteja…</p>
     </section>
   </main>
@@ -64,7 +126,7 @@
   <p id="toast" class="toast" role="status" hidden></p>
 
   <nav class="tabs" aria-label="Näkymät">
-    <button type="button" id="tab-new" aria-current="page">Uusi kuitti</button>
+    <button type="button" id="tab-new" aria-current="page">Uusi</button>
     <button type="button" id="tab-packages">Paketit <span id="unshared-count" class="badge" hidden></span></button>
   </nav>
 

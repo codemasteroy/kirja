@@ -1,6 +1,7 @@
-//! Phone app that photographs receipts and shares them to kirja as `.kuitti` packages.
+//! Phone app that photographs receipts, records the facts of work trips and shares them to kirja as
+//! `.kuitti` packages.
 //!
-//! It knows nothing about accounts or ledgers and never uses the network: packages leave the
+//! It knows nothing about accounts, ledgers or travel allowances and never uses the network: packages leave the
 //! phone only through the system share sheet.
 
 mod camera;
@@ -13,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{DateTime, FixedOffset, Utc};
-use kirja_core::MAX_RECEIPT_BYTES;
+use chrono::{DateTime, FixedOffset, NaiveDateTime, Utc};
+use kirja_core::{TravelClaimInput, MAX_RECEIPT_BYTES};
 use reading::Reading;
 use serde::Serialize;
 use store::{Details, DraftReceipt, Packages, Store};
@@ -163,6 +164,24 @@ fn draft_details(state: State<AppState>) -> Result<Details, String> {
 #[tauri::command(async)]
 fn save_draft_details(state: State<AppState>, details: Details) -> Result<(), String> {
     state.store().save_draft_details(&details)
+}
+
+/// The start and end of each travel day of a trip. The user tells the free meals for each day.
+#[tauri::command(async)]
+fn travel_days(
+    start_date: String,
+    start_time: String,
+    end_date: String,
+    end_time: String,
+) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, String> {
+    let times = TravelClaimInput {
+        start_date,
+        start_time,
+        end_date,
+        end_time,
+        ..TravelClaimInput::default()
+    };
+    Ok(times.parse().map_err(|e| e.to_string())?.days())
 }
 
 fn decode_receipt(content: String) -> Result<Vec<u8>, String> {
@@ -366,6 +385,7 @@ fn builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         draft_receipts,
         draft_details,
         save_draft_details,
+        travel_days,
         add_draft_receipt,
         draft_receipt_content,
         remove_draft_receipt,
