@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-27
+
 ### Changed
 - **Limits for Voucher Texts and Lines:** The description of a new voucher or draft and of its lines can be at most 1,000 characters, the reference 200 and the notes of a draft 20,000. A voucher can have at most 10,000 lines. Vouchers saved earlier stay as they are, and they can still be reported, corrected and carried forward.
   - Longer texts in a bank statement or a Tappio file are shortened when they are imported, and a Tappio import tells which vouchers have them.
@@ -16,7 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Lines of a Saved Voucher:** The ledger file itself now makes sure that lines can't be added to a saved voucher, and *Tarkistus* (`F7`) and `kirja check` tell if lines have been added afterwards. The ledger file is upgraded (schema v17) when it is opened, and earlier versions of kirja can't open it after that.
-- **Plain Text in the Terminal and Text Reports:** Control characters in names, descriptions and file names are shown as plain text.
 - **Receipt File Names:** Names with control characters or invisible direction marks are refused also when the receipt is read from a path.
 - **Receipts over MCP:** Receipt data that is not valid base64 gives an error message whatever characters it has.
 
