@@ -742,6 +742,29 @@ test("an unfinished trip survives a restart, and so does what was typed for a re
   await expect.poll(async () => (await calls(page, "save_draft_details")).at(-1)?.details.is_trip).toBe(false);
 });
 
+test("free meals stay with their day when the times of the trip change", async ({ page }) => {
+  await open(page);
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  const meals = page.locator("#days input");
+  await meals.nth(0).fill("2");
+  await meals.nth(1).fill("1");
+  await page.getByLabel("Lähtöaika").fill("09:00");
+  await page.getByLabel("Lähtöaika").blur();
+  await expect(page.locator("#days label").first()).toHaveText("3.3. klo 9.00 – 4.3. klo 9.00");
+  await expect(meals.nth(0)).toHaveValue("2");
+  await expect(meals.nth(1)).toHaveValue("1");
+
+  // The trip starts a day later, and is saved at once.
+  await page.locator("#trip-end_date").fill("2026-03-05");
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  const [{ details }] = await calls(page, "save_package");
+  expect(details.trip.free_meals).toEqual(["1", ""]);
+});
+
 test("the trip form fits a narrow phone", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await open(page);

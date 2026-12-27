@@ -348,7 +348,17 @@ const EMPTY_TEXTS = {
 };
 
 /** The free meals of each travel day as typed. Kept also while the days are not known. */
-let freeMeals = [];
+let restoredMeals = []; // In the order of the days, until they are known.
+let mealDays = [];
+const mealsByDay = new Map();
+const freeMeals = () => (mealDays.length ? mealDays.map((day) => mealsByDay.get(day) ?? "") : restoredMeals);
+
+/** Meals belong to a calendar day, so they stay with it when the times of the trip are corrected.
+    Two travel days can start on the same day only when the clocks change in October. */
+function mealDayKeys(starts) {
+  const dates = starts.map((start) => start.slice(0, 10));
+  return dates.map((date, i) => (date === dates[i - 1] ? `${date}+` : date));
+}
 
 /** Everything as typed, also what is in the hidden part of the form. */
 function details() {
@@ -360,7 +370,7 @@ function details() {
     trip: {
       ...Object.fromEntries(trip),
       per_diem: $("trip-per_diem").checked,
-      free_meals: [...freeMeals],
+      free_meals: freeMeals(),
       costs: [...$("costs").children].map((li) => ({
         description: li.querySelector(".cost-description").value,
         amount: li.querySelector(".cost-amount").value,
@@ -373,12 +383,14 @@ function showDetails({ is_trip, trip, ...purchase }) {
   for (const name of PURCHASE_FIELDS) $("details").elements.namedItem(name).value = purchase[name];
   for (const name of TRIP_FIELDS) $(`trip-${name}`).value = trip[name];
   $("trip-per_diem").checked = trip.per_diem;
-  freeMeals = [...trip.free_meals];
+  restoredMeals = [...trip.free_meals];
+  mealDays = [];
+  mealsByDay.clear();
   $("days").replaceChildren();
   $("costs").replaceChildren(...trip.costs.map(costRow));
   $(is_trip ? "kind-trip" : "kind-purchase").checked = true;
   showKind();
-  updateDays();
+  daysShown = updateDays();
 }
 
 function showKind() {
@@ -397,6 +409,7 @@ function setFieldsDisabled(disabled) {
 
 /** Rust counts the travel days. Only the answer to the latest question is shown. */
 let daysQuestion = 0;
+let daysShown = Promise.resolve();
 async function updateDays() {
   const question = ++daysQuestion;
   $("meals").hidden = !$("trip-per_diem").checked;
@@ -410,16 +423,19 @@ async function updateDays() {
     missing = String(e);
   }
   if (question !== daysQuestion) return;
+  if (days.length) {
+    const keys = mealDayKeys(days.map(([start]) => start));
+    if (!mealDays.length) keys.forEach((key, i) => mealsByDay.set(key, restoredMeals[i] ?? ""));
+    mealDays = keys;
+  }
   $("days-missing").textContent = missing;
   $("days-missing").hidden = missing === "";
   $("days").replaceChildren(...days.map(([start, end], i) => {
     const input = el("input", {
-      type: "text", inputMode: "numeric", placeholder: "0", maxLength: 1, className: "money", value: freeMeals[i] ?? "",
+      type: "text", inputMode: "numeric", placeholder: "0", maxLength: 1, className: "money", value: mealsByDay.get(mealDays[i]) ?? "",
     });
-    input.addEventListener("input", () => {
-      while (freeMeals.length < i) freeMeals.push("");
-      freeMeals[i] = input.value;
-    });
+    const day = mealDays[i];
+    input.addEventListener("input", () => mealsByDay.set(day, input.value));
     return el("label", { className: "day" }, el("span", {}, `${formatMoment(start)} – ${formatMoment(end)}`), input);
   }));
 }
@@ -483,6 +499,7 @@ async function save() {
     toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
     return;
   }
+  await daysShown; // The meals follow the days.
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   setFieldsDisabled(true);
@@ -613,7 +630,7 @@ for (const id of ["kind-purchase", "kind-trip"]) {
     storeDetailsInBackground();
   });
 }
-for (const name of [...TRIP_TIMES, "per_diem"]) $(`trip-${name}`).addEventListener("change", updateDays);
+for (const name of [...TRIP_TIMES, "per_diem"]) $(`trip-${name}`).addEventListener("change", () => { daysShown = updateDays(); });
 $("btn-add-cost").addEventListener("click", () => {
   const row = costRow();
   $("costs").append(row);

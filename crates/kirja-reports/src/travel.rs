@@ -14,7 +14,7 @@ use kirja_core::{
 use kirja_storage::{CaptureImportOutcome, LedgerStore, StorageError};
 use serde::Serialize;
 
-use crate::typst_engine::{compile_typst_to_pdf, esc};
+use crate::typst_engine::{compile_typst_to_pdf, esc, esc_typst_string};
 use crate::ReportError;
 
 /// A receipt file: its name, type and content.
@@ -302,7 +302,8 @@ fn build_travel_claim_typst_source(
             .unwrap_or_default(),
     );
     for (label, value) in claim.facts() {
-        let _ = writeln!(doc, "  [*{label}*], [{}],", esc(&value));
+        // A string and not markup: a purpose such as "1. Asiakas" would become a list.
+        let _ = writeln!(doc, "  [*{label}*], [#\"{}\"],", esc_typst_string(&value));
     }
     doc.push_str(")\n");
 
@@ -359,8 +360,8 @@ fn build_travel_claim_typst_source(
         for cost in &claim.costs {
             let _ = writeln!(
                 doc,
-                "  [{}], [{}],",
-                esc(&cost.description),
+                "  [#\"{}\"], [{}],",
+                esc_typst_string(&cost.description),
                 eur(cost.amount)
             );
         }
@@ -384,8 +385,8 @@ fn build_travel_claim_typst_source(
     );
 
     if !attachments.is_empty() {
-        let names: Vec<String> = attachments.iter().map(|n| esc(n)).collect();
-        let _ = writeln!(doc, "#section[Liitteet]\n{}", names.join(", "));
+        let names = esc_typst_string(&attachments.join(", "));
+        let _ = writeln!(doc, "#section[Liitteet]\n#\"{names}\"");
     }
     let mut years: Vec<i32> = calculation
         .days
@@ -711,25 +712,26 @@ mod tests {
         let mut claim = claim();
         claim.purpose = r#"#panic("x") $ [a] *b* \ // "c""#.into();
         claim.costs[0].description = "], [#sys.version".into();
+        claim.destination = "01. Tampere".into();
         let calculation = claim.calculate().unwrap();
         let source =
             build_travel_claim_typst_source(&org, &claim, &calculation, &["#a_b.pdf", "c.jpg"]);
         for text in [
-            "[Testi Matkaaja]",
-            r#"\#panic("x") \$ \[a\] \*b\* \\ \/\/ "c""#,
-            "[Esimerkkikatu 1, Tampere]",
+            r#"[#"Testi Matkaaja"]"#,
+            r##"[#"#panic(\"x\") $ [a] *b* \\ // \"c\""]"##,
+            r#"[#"01. Tampere"]"#,
             "Helsinki–Tampere–Helsinki",
-            "[Oma auto]",
-            "[3.3.2026 klo 8.00]",
-            "[4.3.2026 klo 12.00]",
-            "[360 km]",
+            r#"[#"Oma auto"]"#,
+            r#"[#"3.3.2026 klo 8.00"]"#,
+            r#"[#"4.3.2026 klo 12.00"]"#,
+            r#"[#"360 km"]"#,
             "[Oma auto], [360], [0,55], [198,00]",
             "[Matkustajan lisä × 1], [360], [0,04], [14,40]",
             "[Kokopäiväraha, puolitettu aterioiden vuoksi], [2], [54,00], [27,00]",
             "[Osapäiväraha], [0], [25,00], [25,00]",
-            r"[\], \[\#sys.version], [113,50]",
+            r##"[#"], [#sys.version"], [113,50]"##,
             "*390,45*",
-            r"\#a\_b.pdf, c.jpg",
+            r##"#"#a_b.pdf, c.jpg""##,
             "vuonna 2026",
         ] {
             assert!(source.contains(text), "{text} is not in\n{source}");

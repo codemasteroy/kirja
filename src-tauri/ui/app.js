@@ -3007,6 +3007,8 @@ let travelReceiptPaths = [];
 // Only the answer to the latest question is shown: the user may have typed more meanwhile.
 let travelQuestion = 0;
 let travelTimer = null;
+// The free meals typed for each day, also for days that are not on the form now.
+const travelMeals = new Map();
 
 // What the user has typed stays in the form until it is saved or another ledger is opened, so that
 // Esc loses nothing.
@@ -3044,6 +3046,7 @@ function resetTravelForm() {
   travelQuestion += 1;
   $("travel-form").reset();
   $("tr-days-body").innerHTML = "";
+  travelMeals.clear();
   $("tr-costs-body").innerHTML = "";
   $("tr-days").classList.add("hidden");
   $("tr-costs").classList.add("hidden");
@@ -3091,7 +3094,9 @@ async function refreshTravelCalculation() {
   } catch (err) {
     message = String(err);
   }
-  if (question === travelQuestion) showTravelCalculation(calculation, message);
+  if (question !== travelQuestion) return;
+  // The meals follow their days. If they moved, the amounts were for the old order.
+  if (showTravelCalculation(calculation, message)) await refreshTravelCalculation();
 }
 
 function formatMomentFi(iso) {
@@ -3103,12 +3108,13 @@ function showTravelCalculation(calculation, message) {
   const box = $("tr-result");
   const claimsPerDiem = $("tr-per-diem").checked;
   // While something is missing, the days stay, so that the meals typed for them are not lost.
+  let mealsMoved = false;
   if (calculation || !claimsPerDiem) {
-    renderTravelDays(claimsPerDiem ? calculation.days : []);
+    mealsMoved = renderTravelDays(claimsPerDiem ? calculation.days : []);
   }
   if (!calculation) {
     box.innerHTML = `<p class="muted" style="margin: 0;">${escapeHtml(message)}</p>`;
-    return;
+    return mealsMoved;
   }
   const row = (label, amount, cls = "") =>
     `<dt class="${cls}">${escapeHtml(label)}</dt><dd class="${cls}">${escapeHtml(formatDecimalFi(amount))} €</dd>`;
@@ -3122,12 +3128,24 @@ function showTravelCalculation(calculation, message) {
     ${isZeroDecimal(calculation.cost_total) ? "" : row("Kulut", calculation.cost_total)}
     ${row("Maksetaan matkustajalle", calculation.total, "total")}
   </dl>`;
+  return mealsMoved;
 }
 
-// Rows are kept when the calculation changes, because the user may be typing in one.
+/** Meals belong to a calendar day, so they stay with it when the times of the trip are corrected.
+    Two travel days can start on the same day only when the clocks change in October. */
+function mealDayKeys(starts) {
+  const dates = starts.map((start) => start.slice(0, 10));
+  return dates.map((date, i) => (date === dates[i - 1] ? `${date}+` : date));
+}
+
+// Rows are kept when the calculation changes, because the user may be typing in one. Returns
+// whether the meals on the rows changed.
 function renderTravelDays(days) {
   const body = $("tr-days-body");
+  for (const tr of body.children) travelMeals.set(tr.dataset.day, tr.querySelector(".tr-meals").value);
   while (body.children.length > days.length) body.lastElementChild.remove();
+  const keys = mealDayKeys(days.map((day) => day.start));
+  let moved = false;
   days.forEach((day, idx) => {
     let tr = body.children[idx];
     if (!tr) {
@@ -3135,12 +3153,20 @@ function renderTravelDays(days) {
       tr.innerHTML = `<td></td><td><input type="text" class="tr-meals num" inputmode="numeric" placeholder="0" maxlength="1" aria-label="Ilmaisia aterioita matkavuorokautena ${idx + 1}" /></td><td></td><td class="num"></td>`;
       body.appendChild(tr);
     }
+    if (tr.dataset.day !== keys[idx]) {
+      const input = tr.querySelector(".tr-meals");
+      const meals = travelMeals.get(keys[idx]) ?? "";
+      moved ||= input.value !== meals;
+      input.value = meals;
+      tr.dataset.day = keys[idx];
+    }
     const kinds = { partial: "Osapäiväraha", full: "Kokopäiväraha" };
     tr.children[0].textContent = `${idx + 1}: ${formatMomentFi(day.start)} – ${formatMomentFi(day.end)}`;
     tr.children[2].textContent = `${kinds[day.kind] || "Ei päivärahaa"}${day.is_halved ? ", puolitettu" : ""}`;
     tr.children[3].textContent = formatDecimalFi(day.amount);
   });
   $("tr-days").classList.toggle("hidden", !days.length);
+  return moved;
 }
 
 function addTravelCost() {
@@ -3247,6 +3273,7 @@ $("travel-form").addEventListener("submit", async (e) => {
   $("travel-form").inert = true; // What is typed now would not be saved.
   showTravelError("");
   try {
+    await refreshTravelCalculation(); // The meals on the form may be for other days.
     // The codes on the form may be for an earlier date or account.
     if ([...$("tr-costs-body").children].some((tr) => !tr.vatCodeChosen)) await suggestTravelVat();
     if (snapshot.file_path !== ledgerPath) return;

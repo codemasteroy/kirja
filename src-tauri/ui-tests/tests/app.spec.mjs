@@ -5110,6 +5110,35 @@ test.describe("travel claim", () => {
     await expect(page.locator("#tr-submit")).toBeEnabled();
   });
 
+  test("free meals stay with their day when the trip moves", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#tr-per-diem").check();
+    const meals = page.locator("#tr-days-body .tr-meals");
+    await expect(meals).toHaveCount(2);
+    await meals.nth(0).fill("2");
+    await meals.nth(1).fill("1");
+    await expect(page.locator("#tr-days-body")).toContainText("puolitettu");
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name !== "calculate_travel_claim" || args.claim.start_date !== "2026-03-04") return res;
+        const later = (iso) => iso.replace("03-04", "03-05").replace("03-03", "03-04");
+        return { ...res, days: res.days.map((d) => ({ ...d, start: later(d.start), end: later(d.end) })) };
+      };
+    });
+    await page.locator("#tr-end-date").fill("5.3.2026");
+    await page.locator("#tr-start-date").fill("4.3.2026");
+    // Saved before the new days are shown.
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.claim.free_meals).toEqual(["1", ""]);
+  });
+
   test("is not saved with an old VAT code when the code cannot be read", async ({ app }) => {
     const { page } = app;
     await page.locator("#btn-travel-claim").click();
