@@ -3259,7 +3259,11 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
-            // Two programs open the file at once.
+            // Two programs open the file at once, in the WAL mode that ledgers are used in.
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "journal_mode", "WAL")
+                .unwrap();
             std::thread::scope(|s| {
                 for _ in 0..4 {
                     s.spawn(|| LedgerStore::open(&path).unwrap());

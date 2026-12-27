@@ -1210,32 +1210,19 @@ mod tests {
 </Document>"#,
         )
         .unwrap();
-        let bank = " 1910 ";
-        let mut drafts = camt.to_voucher_drafts_with_invoices(
-            "fy",
-            "PA",
-            bank,
-            "2990",
-            &[],
-            &[],
-            &std::collections::HashMap::new(),
-            "2939",
-            Vec::new(),
-        );
+        let mut events = camt.to_staging_events(" 1910 ", "2990", &[]);
         let mut payables = kirja_core::PayrollPayables::new(&[payroll], &accounts);
         assert_eq!(
-            match_camt_drafts_with_payroll(&mut drafts, bank, &mut payables),
+            annotate_csv_events_with_payroll(&mut events, &mut payables),
             1
         );
-        let codes: Vec<_> = drafts[0]
-            .draft
+        let codes: Vec<_> = events[0]
+            .to_voucher_draft("fy", "PA", &[])
+            .unwrap()
             .lines
-            .iter()
-            .map(|l| l.account_code.as_str())
+            .into_iter()
+            .map(|l| l.account_code)
             .collect();
         assert_eq!(codes, ["2960", "1910"]);
-
-        let plain = camt.to_voucher_drafts("fy", "PA", bank, "2990", &[]);
-        assert_eq!(plain[0].lines[1].account_code, "1910");
     }
 }
