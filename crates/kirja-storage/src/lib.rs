@@ -4,12 +4,16 @@
 pub mod error;
 pub mod migrations;
 mod opening;
+mod report_templates;
 pub mod store;
 
 pub use error::StorageError;
 pub use kirja_core::{InvoiceToPay, StatementVoucher};
 pub use migrations::{KIRJA_APPLICATION_ID, REQUIRED_TRIGGERS};
 pub use opening::{OpeningDifference, OpeningDifferenceRow};
+pub use report_templates::{
+    parse_report_template, report_template_json, ReportTemplateInfo, MAX_TEMPLATE_BYTES,
+};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,

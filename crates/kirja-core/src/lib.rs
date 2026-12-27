@@ -8,6 +8,7 @@ pub mod model;
 pub mod money;
 pub mod payroll;
 pub mod qr;
+pub mod report_template;
 pub mod statement;
 pub mod validation;
 mod vat;
@@ -47,6 +48,9 @@ pub use payroll::{
     PayrollPaymentOutcome, PayrollSettlementLine,
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
+pub use report_template::{
+    CheckedTemplate, ReportTemplate, ReportTemplateRow, ReportTotals, RowSource, MAX_TEMPLATE_ROWS,
+};
 pub use statement::{
     find_possible_duplicates, looks_like_payment_reference, BookedTransaction, InvoiceToPay,
     PossibleDuplicate, StatementRow, StatementVoucher,

@@ -1,10 +1,11 @@
 //! Finnish statutory financial reports (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*,
-//! *Tase*, *ALV-laskelma*) and embedded 100% offline Typst PDF typesetting engine.
+//! *Tase*, *ALV-laskelma*), the user's own reports, and embedded 100% offline Typst PDF typesetting engine.
 
 pub mod calc;
 pub mod error;
 pub mod export;
 pub mod finvoice;
+pub mod own;
 pub mod text;
 pub mod typst_engine;
 
@@ -24,6 +25,10 @@ pub use export::{
     generate_audit_package_zip, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
 };
 pub use finvoice::{generate_finvoice_xml, FinvoiceBuyer, FinvoiceMissing};
+pub use own::{
+    build_own_report, render_own_report_csv, render_own_report_pdf, render_own_report_text,
+    OwnReport, OwnReportPeriod, OwnReportRow,
+};
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,

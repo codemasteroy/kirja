@@ -115,7 +115,7 @@ pub fn compile_typst_to_pdf(markup: String) -> Result<Vec<u8>, ReportError> {
     })
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -132,7 +132,7 @@ fn esc(s: &str) -> String {
     out
 }
 
-fn esc_typst_string(s: &str) -> String {
+pub(crate) fn esc_typst_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -147,7 +147,7 @@ fn esc_typst_string(s: &str) -> String {
     out
 }
 
-fn typst_preamble(h: &ReportHeader) -> String {
+pub(crate) fn typst_preamble(h: &ReportHeader) -> String {
     let bid_line = match &h.business_id {
         Some(b) => format!("Y-tunnus: {}", esc(b)),
         None => String::new(),

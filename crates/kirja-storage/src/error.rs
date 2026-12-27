@@ -238,6 +238,14 @@ pub enum StorageError {
     #[error("Kirjanpito on päivitetty uudemmalla kirja-versiolla. Päivitä kirja (sovellus, komentorivi ja MCP-palvelin), niin voit avata sen.")]
     NewerLedger,
 
+    #[error("Tiedosto ei ole raporttipohja, tai se on vioittunut. Tekninen syy: {0}")]
+    NotAReportTemplate(String),
+
+    #[error(
+        "Raporttipohja on tehty uudemmalla kirja-versiolla. Päivitä kirja, niin voit käyttää sitä."
+    )]
+    NewerReportTemplate,
+
     #[error("Laskun numero {0} on jo käytössä. Valitse toinen numero.")]
     DuplicateInvoiceNumber(i64),
 

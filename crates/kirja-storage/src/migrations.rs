@@ -959,7 +959,7 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 15;
+pub const LATEST_SCHEMA_VERSION: i64 = 16;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -1272,6 +1272,21 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         [chrono::Utc::now().to_rfc3339()],
     )?;
     tx.commit()?;
+
+    // Schema version 16: templates of the user's own reports. They only read the ledger, so they
+    // have no immutability triggers.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS report_templates (
+             id TEXT PRIMARY KEY,
+             name TEXT NOT NULL UNIQUE,
+             definition TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+         );",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
 
     Ok(())
 }
