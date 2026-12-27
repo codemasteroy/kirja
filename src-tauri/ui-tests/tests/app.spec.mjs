@@ -1,5 +1,13 @@
 import { test, expect } from "./harness.mjs";
 
+// Sends a key as another keyboard or system would, which `keyboard.press` can't do. Returns whether
+// the app used it.
+const pressKey = (page, init) =>
+  page.evaluate(
+    (i) => !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...i })),
+    init
+  );
+
 test.describe("opening a ledger", () => {
   test("shows the organization and the journal from the backend snapshot", async ({ app }) => {
     const { page, snapshot } = app;
@@ -2607,6 +2615,14 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(line(3).locator(".led-acc")).toBeFocused();
     await page.keyboard.press("Alt+b");
     await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
+    // Also as a Mac sends them
+    await line(3).locator(".led-debit").fill("");
+    await pressKey(page, { key: "Dead", code: "KeyN", altKey: true });
+    await expect(line(4).locator(".led-acc")).toBeFocused();
+    await line(4).locator(".led-del").click();
+    await line(3).locator(".led-acc").focus();
+    await pressKey(page, { key: "›", code: "KeyB", altKey: true });
+    await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
     await expect(page.locator("#v-lines-body tr")).toHaveCount(2);
     await line(3).locator(".led-acc").fill("1910");
     await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
@@ -3335,6 +3351,47 @@ test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ 
   await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(1);
   const [call] = await app.calls("save_staged_voucher");
   expect(call.args.input.corrects_voucher_id).toBe("v-opening");
+});
+
+test("letter shortcuts work on a Mac and with other keyboard layouts", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F2");
+  const rows = page.locator("#v-lines-body tr");
+  await expect(rows).toHaveCount(2);
+
+  // Alt+N: Option+N on a Mac is a dead key, Dvorak has N on the key of L, Cyrillic has no N
+  let count = 2;
+  for (const [key, code] of [["Dead", "KeyN"], ["n", "KeyN"], ["n", "KeyL"], ["т", "KeyN"]]) {
+    expect(await pressKey(page, { key, code, altKey: true })).toBe(true);
+    await expect(rows).toHaveCount(++count);
+  }
+
+  // Alt+B: Option+B on a Mac types ›, Dvorak has B on the key of N
+  await rows.nth(0).locator(".line-debit").fill("10,00");
+  for (const [key, code] of [["›", "KeyB"], ["b", "KeyB"], ["b", "KeyN"]]) {
+    await rows.nth(1).locator(".line-credit").fill("");
+    await rows.nth(1).locator(".line-credit").focus();
+    expect(await pressKey(page, { key, code, altKey: true })).toBe(true);
+    await expect(page.locator("#v-lines-body .line-credit").filter({ visible: true }).nth(1)).toHaveValue("10,00");
+  }
+  await expect(rows).toHaveCount(count);
+
+  // Typed characters and other letters are left alone
+  for (const init of [
+    { key: "}", code: "KeyN", altKey: true, ctrlKey: true },
+    { key: "{", code: "KeyB", altKey: true, ctrlKey: true },
+    { key: "n", code: "KeyN" },
+    { key: "x", code: "KeyB", altKey: true },
+    { key: "k", code: "KeyV", altKey: true },
+    { key: "r", code: "KeyO", ctrlKey: true },
+  ]) {
+    expect(await pressKey(page, init), JSON.stringify(init)).toBe(false);
+  }
+  await expect(rows).toHaveCount(count);
+
+  expect(await pressKey(page, { key: "√", code: "KeyV", altKey: true })).toBe(true);
+  expect(await pressKey(page, { key: "щ", code: "KeyO", ctrlKey: true })).toBe(true);
 });
 
 test.describe("VAT in voucher entry", () => {

@@ -4425,11 +4425,11 @@ function createLineEditor(cell, opts) {
   });
   // Same shortcuts as in Tositesyöttö (F2), which would otherwise change its lines
   cell.addEventListener("keydown", (ev) => {
-    const key = ev.key.toLowerCase();
-    if (!ev.altKey || (key !== "n" && key !== "b")) return;
+    const isAdd = isAltLetter(ev, "n");
+    if (!isAdd && !isAltLetter(ev, "b")) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (key === "n") add();
+    if (isAdd) add();
     else balance();
   });
   render();
@@ -5906,6 +5906,19 @@ const VIEW_SHORTCUTS = {
   F9: "invoices",
 };
 
+// Whether the event is for the key of `letter`. The letter that is typed decides, because layouts
+// such as Dvorak have it in another place. If no letter from a to z is typed, the place of the key
+// decides: on a Mac, Option+N is a dead key and Option+B types another character.
+function isLetterKey(e, letter) {
+  const typed = e.key.toLowerCase();
+  return /^[a-z]$/.test(typed) ? typed === letter : e.code === `Key${letter.toUpperCase()}`;
+}
+
+// Not with Ctrl: AltGr, which types characters, is Ctrl+Alt on Windows.
+function isAltLetter(e, letter) {
+  return e.altKey && !e.ctrlKey && !e.metaKey && isLetterKey(e, letter);
+}
+
 window.addEventListener("keydown", (e) => {
   // An open dialog is about something else than the view behind it, so shortcuts must not switch
   // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
@@ -5919,19 +5932,18 @@ window.addEventListener("keydown", (e) => {
       e.preventDefault();
       submitVoucher();
     }
-  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "n") {
+  } else if (!dialogOpen && isAltLetter(e, "n")) {
     e.preventDefault();
     addEntryLine();
-  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "b") {
+  } else if (!dialogOpen && isAltLetter(e, "b")) {
     e.preventDefault();
     balanceRemainingLine();
-  } else if (!dialogOpen && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
-    // By the key's place: on a Mac, Option+V types another character.
+  } else if (!dialogOpen && isAltLetter(e, "v")) {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
       postEntryVat(!e.shiftKey);
     }
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
+  } else if ((e.ctrlKey || e.metaKey) && isLetterKey(e, "o") && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
   } else if (e.key === "Escape" && closeInvoiceMenu(true)) {
