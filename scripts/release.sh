@@ -154,7 +154,7 @@ if [[ "$TARGET_VERSION" == "$CURRENT_VERSION" ]]; then
 fi
 
 TAG_NAME="v${TARGET_VERSION}"
-RELEASE_DATE="$(date -u +%Y-%m-%d)"
+RELEASE_DATE="$(date +%Y-%m-%d)"
 
 # Verify tag does not already exist
 if git rev-parse -q --verify "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
