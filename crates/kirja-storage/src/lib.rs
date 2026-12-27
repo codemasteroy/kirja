@@ -3113,7 +3113,7 @@ mod tests {
         assert!(reopened.verify_integrity().unwrap().ok);
     }
 
-    /// Removes what schema version 14 added, so that opening the file upgrades it again.
+    /// Removes what schema version 14 and later added, so that opening the file upgrades it again.
     const DOWN_TO_V13: &str = "
         DELETE FROM accounts
             WHERE code IN ('3310', '3320', '3330', '4110', '4120', '4130', '4140', '4150', '4160',
@@ -3211,6 +3211,63 @@ mod tests {
         assert_eq!(store.list_accounts().unwrap().len(), expected.len() + 1);
         assert_eq!(store.get_account("7800").unwrap(), Some(travel));
         assert_eq!(store.get_account("4120").unwrap(), Some(account));
+    }
+
+    #[test]
+    fn upgrades_v14_and_older_ledgers_to_remember_deleted_drafts() {
+        const DOWN_TO_V14: &str = "ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+             DELETE FROM schema_migrations WHERE version >= 15;";
+        for (from, down) in [(13, DOWN_TO_V13), (14, DOWN_TO_V14)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("vanha.kirja");
+            let mut store = ledger_file(&path, TemplateKind::Liikekirjuri);
+            let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let staged = InvoiceBookingMode::StageVoucher;
+            let done = store.finalize_invoice(&id, staged, None).unwrap();
+            let draft = done.staged_voucher.unwrap().id;
+            // What the user has changed since version 14 stays.
+            let mut travel = store.get_account("7800").unwrap().unwrap();
+            store.connection().execute_batch(down).unwrap();
+            travel.default_vat_code = Some("OSTO10".into());
+            store.update_account(&travel).unwrap();
+            store
+                .connection()
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+                .unwrap();
+            drop(store);
+
+            // The check reads the old file as it is.
+            let before = std::fs::read(&path).unwrap();
+            let store = LedgerStore::open_for_check(&path).unwrap();
+            let report = store.verify_integrity().unwrap();
+            assert!(report.ok && report.warnings.is_empty(), "{report:?}");
+            drop(store);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+            // Two programs open the file at once.
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| LedgerStore::open(&path).unwrap());
+                }
+            });
+            let mut store = LedgerStore::open(&path).unwrap();
+            let version: i64 = store
+                .connection()
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(version, crate::migrations::LATEST_SCHEMA_VERSION);
+            if from == 14 {
+                assert_eq!(store.get_account("7800").unwrap(), Some(travel));
+            }
+            assert!(deleted_draft_notices(&store).is_empty());
+            store.delete_staged_voucher(&draft).unwrap();
+            assert_eq!(deleted_draft_notices(&store).len(), 1);
+        }
     }
 
     #[test]

@@ -6053,7 +6053,7 @@ fn voucher_committed_at(conn: &Connection, id: &str) -> Result<DateTime<Utc>, St
 }
 
 /// When the voucher draft of the invoice or credit note was deleted. Unknown (`None`) for drafts that
-/// versions before schema version 14 deleted.
+/// versions before schema version 15 deleted.
 fn voucher_draft_deleted_at(
     conn: &Connection,
     invoice_id: &str,
