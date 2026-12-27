@@ -2860,6 +2860,7 @@ name = "kirja-reports"
 version = "0.21.0"
 dependencies = [
  "chrono",
+ "kirja-capture",
  "kirja-core",
  "kirja-storage",
  "kirja-templates",
@@ -2872,6 +2873,7 @@ dependencies = [
  "typst",
  "typst-assets",
  "typst-pdf",
+ "uuid",
 ]
 
 [[package]]

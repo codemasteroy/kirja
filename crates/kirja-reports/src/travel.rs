@@ -4,13 +4,14 @@
 use std::fmt::Write;
 
 use chrono::Datelike;
+use kirja_capture::Capture;
 use kirja_core::travel::{format_fi_number, format_moment};
 use kirja_core::{
     format_fi_eur, Account, AccountType, DomainError, MileageLine, Organization, PeriodStatus,
     ReceiptMimeType, Side, StagedVoucher, StagedVoucherInput, TravelCalculation, TravelClaim,
     VatLine, VoucherLineDraft,
 };
-use kirja_storage::{LedgerStore, StorageError};
+use kirja_storage::{CaptureImportOutcome, LedgerStore, StorageError};
 use serde::Serialize;
 
 use crate::typst_engine::{compile_typst_to_pdf, esc};
@@ -92,22 +93,76 @@ pub fn create_travel_claim_draft(
         notes: None,
         lines: travel_lines(store, claim, &calculation, booking)?,
     };
-    let pdf = claim_file(&store.organization()?, claim, &calculation, &receipts)?;
+    let names: Vec<&str> = receipts.iter().map(|(name, ..)| name.as_str()).collect();
+    let pdf = claim_file(&store.organization()?, claim, &calculation, &names)?;
     receipts.insert(0, pdf);
     Ok(store.create_staged_voucher_with_receipts(input, &receipts)?)
+}
+
+/// Import a receipt package (`.kuitti`) from the phone as a draft. A trip becomes the same draft as
+/// [`create_travel_claim_draft`] makes, with the accounts and VAT codes that kirja suggests.
+///
+/// What kirja can't calculate or book is left for the user to finish, with the reason in the notes:
+/// a refused package would leave its receipts on the phone. A draft without lines can't be approved.
+pub fn import_capture(
+    store: &mut LedgerStore,
+    capture: &Capture,
+) -> Result<CaptureImportOutcome, ReportError> {
+    let Some(claim) = &capture.trip else {
+        return Ok(store.import_capture(capture)?);
+    };
+    let mut input = capture.to_staged_input("", "");
+    let mut files = Vec::new();
+    let mut notes = Vec::new();
+    match claim.calculate() {
+        Ok(calculation) => {
+            let names: Vec<&str> = capture.receipts.iter().map(|r| r.filename()).collect();
+            files.push(claim_file(
+                &store.organization()?,
+                claim,
+                &calculation,
+                &names,
+            )?);
+            let accounts = suggest_travel_accounts(store)?;
+            let cost_account = accounts.costs.unwrap_or_default();
+            let vat_code = store
+                .suggested_vat_code(&cost_account, input.entry_date)?
+                .map(|v| v.code);
+            if vat_code.is_some() && !claim.costs.is_empty() {
+                notes.push("Tarkista kulujen ALV-koodit kuiteista.".to_string());
+            }
+            let booking = TravelBooking {
+                allowance_account: accounts.allowances.unwrap_or_default(),
+                cost_account,
+                payable_account: accounts.payable.unwrap_or_default(),
+                cost_vat_codes: vec![vat_code; claim.costs.len()],
+            };
+            match travel_lines(store, claim, &calculation, &booking) {
+                Ok(lines) => input.lines = lines,
+                Err(e) => notes = vec![e.to_string()],
+            }
+            // The PDF has the facts.
+            notes.extend(capture.note.clone().filter(|n| !n.trim().is_empty()));
+        }
+        Err(e) => {
+            notes.push(e.to_string());
+            notes.extend(input.notes.take());
+        }
+    }
+    input.notes = (!notes.is_empty()).then(|| notes.join("\n"));
+    Ok(store.import_capture_as(capture, input, &files)?)
 }
 
 fn claim_file(
     org: &Organization,
     claim: &TravelClaim,
     calculation: &TravelCalculation,
-    receipts: &[ReceiptFile],
+    attachments: &[&str],
 ) -> Result<ReceiptFile, ReportError> {
-    let names: Vec<&str> = receipts.iter().map(|(name, ..)| name.as_str()).collect();
     Ok((
         format!("matkalasku-{}.pdf", claim.start.date()),
         ReceiptMimeType::Pdf,
-        render_travel_claim_pdf(org, claim, calculation, &names)?,
+        render_travel_claim_pdf(org, claim, calculation, attachments)?,
     ))
 }
 
@@ -167,7 +222,7 @@ fn travel_lines(
     }
     if lines.is_empty() {
         return Err(DomainError::InvalidTravelClaim(
-            "Matkalaskun summa on 0 €, joten luonnosta ei tehty. Päivärahan saa yli 6 tunnin matkasta."
+            "Matkalaskun summa on 0 €, joten siinä ei ole kirjattavaa. Päivärahan saa yli 6 tunnin matkasta."
                 .into(),
         )
         .into());
@@ -453,6 +508,114 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["hotelli.pdf", "matkalasku-2026-03-03.pdf"]);
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    fn package(trip: TravelClaim) -> Capture {
+        Capture {
+            id: uuid::Uuid::from_u128(7),
+            captured_at: "2026-03-05T12:00:00+02:00".parse().unwrap(),
+            date: None,
+            amount: None,
+            description: None,
+            note: Some("Laskutetaan asiakkaalta".into()),
+            trip: Some(trip),
+            receipts: vec![
+                kirja_capture::CapturedReceipt::new("kuitti.pdf", b"%PDF-1.4".to_vec()).unwrap(),
+            ],
+        }
+    }
+
+    fn imported(outcome: CaptureImportOutcome) -> StagedVoucher {
+        match outcome {
+            CaptureImportOutcome::Imported(draft) => *draft,
+            other => panic!("not imported: {other:?}"),
+        }
+    }
+
+    fn receipt_names(store: &LedgerStore, draft: &StagedVoucher) -> Vec<String> {
+        let receipts = store.list_staged_voucher_receipts(&draft.id).unwrap();
+        let mut names: Vec<String> = receipts.into_iter().map(|r| r.filename).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn a_trip_from_the_phone_becomes_the_same_draft_once() {
+        let mut store = ledger(TemplateKind::Liikekirjuri);
+        let capture = package(claim());
+        let draft = imported(import_capture(&mut store, &capture).unwrap());
+        assert_eq!(
+            receipt_names(&store, &draft),
+            ["kuitti.pdf", "matkalasku-2026-03-03.pdf"]
+        );
+        assert_eq!(
+            draft.notes.as_deref(),
+            Some("Tarkista kulujen ALV-koodit kuiteista.\nLaskutetaan asiakkaalta")
+        );
+        assert_eq!(draft.source.as_deref(), Some("mobile"));
+        assert_eq!(
+            import_capture(&mut store, &capture).unwrap(),
+            CaptureImportOutcome::AlreadyImported {
+                staged_voucher_id: draft.id.clone()
+            }
+        );
+
+        let lines = |d: &StagedVoucher| -> Vec<_> {
+            let line = |l: &kirja_core::VoucherLine| {
+                (
+                    l.account_code.clone(),
+                    l.side,
+                    l.amount,
+                    l.vat_code.clone(),
+                    l.description.clone(),
+                )
+            };
+            d.lines.iter().map(line).collect()
+        };
+        let codes = [Some("OSTO135"), Some("OSTO135")];
+        let own = create_travel_claim_draft(&mut store, &claim(), &booking(codes), vec![]).unwrap();
+        assert_eq!(lines(&draft), lines(&own));
+        assert_eq!(
+            (&draft.description, draft.entry_date),
+            (&own.description, own.entry_date)
+        );
+        store.commit_staged_voucher(&draft.id).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_trip_that_cannot_be_booked_keeps_its_facts_and_receipts() {
+        // This chart has no travel accounts, so the user chooses them.
+        let mut store = ledger(TemplateKind::Yhdistys);
+        let draft = imported(import_capture(&mut store, &package(claim())).unwrap());
+        assert!(draft.lines.is_empty());
+        assert!(draft.notes.as_deref().unwrap().starts_with("Tili puuttuu."));
+        assert_eq!(receipt_names(&store, &draft).len(), 2);
+        assert!(store.commit_staged_voucher(&draft.id).is_err());
+
+        // A travel day in two years: no amounts, so no PDF.
+        let mut store = ledger(TemplateKind::Liikekirjuri);
+        let mut trip = claim();
+        trip.start = "2025-12-31T12:00:00".parse().unwrap();
+        trip.end = "2026-01-01T12:00:00".parse().unwrap();
+        trip.free_meals = Some(vec![0]);
+        let draft = imported(import_capture(&mut store, &package(trip)).unwrap());
+        assert!(draft.lines.is_empty());
+        let notes = draft.notes.as_deref().unwrap();
+        assert!(notes.contains("Verohallinnon päätöksistä"), "{notes}");
+        assert!(notes.contains("Matkustaja: Testi Matkaaja"), "{notes}");
+        assert!(notes.contains("Laskutetaan asiakkaalta"), "{notes}");
+        assert_eq!(receipt_names(&store, &draft), ["kuitti.pdf"]);
+        assert!(store.commit_staged_voucher(&draft.id).is_err());
+
+        // No open fiscal year: refused as for a purchase, and it can be tried again.
+        let mut trip = claim();
+        trip.start += chrono::TimeDelta::days(365);
+        trip.end += chrono::TimeDelta::days(365);
+        let mut later = package(trip);
+        later.id = uuid::Uuid::from_u128(8);
+        let error = import_capture(&mut store, &later).unwrap_err().to_string();
+        assert!(error.contains("ei ole avointa tilikautta"), "{error}");
     }
 
     #[test]

@@ -250,7 +250,7 @@ Review drafts proposed by an AI assistant or saved earlier, with notes, live val
 
 ![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
-The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Neither is publicly available in the stores yet.
+The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. A trip recorded on the phone becomes a travel claim (*matkalasku*) with its PDF and posting lines, the same as with **Matkalasku…** in `F2`. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Neither is publicly available in the stores yet.
 
 **On-device receipt reading in Kirja Kuitti (no USB debugging needed):**
 - **Date & total (*Kuitin päivä*, *Summa, €*):** Works 100% offline out of the box on both Android and iPhone via bundled on-device OCR.

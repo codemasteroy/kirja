@@ -35,8 +35,8 @@ pub use text::{
     render_tuloslaskelma_text,
 };
 pub use travel::{
-    create_travel_claim_draft, render_travel_claim_pdf, suggest_travel_accounts, ReceiptFile,
-    TravelAccounts, TravelBooking,
+    create_travel_claim_draft, import_capture, render_travel_claim_pdf, suggest_travel_accounts,
+    ReceiptFile, TravelAccounts, TravelBooking,
 };
 pub use typst_engine::{
     build_invoice_typst_source, build_paivakirja_typst_source, compile_typst_to_pdf,

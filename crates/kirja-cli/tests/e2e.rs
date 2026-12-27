@@ -1561,6 +1561,7 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
         amount: None,
         description: Some("Työkaluja".into()),
         note: None,
+        trip: None,
         receipts: vec![kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4".to_vec()).unwrap()],
     };
     let good = dir.path().join("a.kuitti");
@@ -1586,6 +1587,37 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
     let (_, out, _) = run(&["draft", "list", db]);
     assert!(
         out.contains("receipts=1") && out.contains("INVALID"),
+        "{out}"
+    );
+
+    // A trip gets its lines and its PDF.
+    let trip = kirja_core::TravelClaimInput {
+        traveller: "Testi Matkaaja".into(),
+        purpose: "Asiakastapaaminen".into(),
+        destination: "Tampere".into(),
+        transport: "Oma auto".into(),
+        start_date: "2026-03-03".into(),
+        start_time: "8".into(),
+        end_date: "2026-03-03".into(),
+        end_time: "16".into(),
+        kilometres: "100".into(),
+        ..Default::default()
+    };
+    let capture = kirja_capture::Capture {
+        id: uuid::Uuid::new_v4(),
+        description: None,
+        trip: Some(trip.parse().unwrap()),
+        receipts: vec![],
+        ..capture
+    };
+    let path = dir.path().join("matka.kuitti");
+    std::fs::write(&path, capture.encode().unwrap()).unwrap();
+    let (ok, out, err) = run(&["draft", "import-capture", db, path.to_str().unwrap()]);
+    assert!(ok && out.contains("Matkalasku 3.3.2026"), "{out}{err}");
+    let (_, out, _) = run(&["draft", "list", db]);
+    let line = out.lines().find(|l| l.contains("Matkalasku")).unwrap();
+    assert!(
+        line.contains("receipts=1") && !line.contains("INVALID"),
         "{out}"
     );
 }

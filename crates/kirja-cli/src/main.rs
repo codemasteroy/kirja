@@ -29,9 +29,9 @@ use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
     build_own_report, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, lock_vat_period,
-    render_own_report_csv, render_own_report_pdf, render_own_report_text, OwnReportPeriod,
-    ReportError, ReportKind,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, import_capture,
+    lock_vat_period, render_own_report_csv, render_own_report_pdf, render_own_report_text,
+    OwnReportPeriod, ReportError, ReportKind,
 };
 use kirja_storage::{
     ledger_file_exists, parse_report_template, report_template_json, CaptureImportOutcome,
@@ -625,7 +625,7 @@ enum DraftCommands {
         receipts: Vec<PathBuf>,
     },
 
-    /// Import receipt packages (.kuitti) from the phone as drafts without posting lines
+    /// Import receipt packages (.kuitti) from the phone as drafts. Only trips get posting lines
     ImportCapture {
         file: PathBuf,
         /// Receipt packages; ones already imported are skipped
@@ -2508,7 +2508,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let mut failed = 0usize;
                 for path in &packages {
                     let outcome = read_capture_for_cli(path)
-                        .and_then(|capture| Ok(store.import_capture(&capture)?));
+                        .and_then(|capture| Ok(import_capture(&mut store, &capture)?));
                     match outcome {
                         Ok(CaptureImportOutcome::Imported(d)) => println!(
                             "Imported '{}' -> {} ({}) {}",

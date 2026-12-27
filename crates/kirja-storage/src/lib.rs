@@ -4167,6 +4167,7 @@ mod tests {
             amount: Some(dec("12.50")),
             description: Some("Työkaluja".into()),
             note: None,
+            trip: None,
             receipts: vec![
                 kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4 a".to_vec()).unwrap(),
                 kirja_capture::CapturedReceipt::new("b.pdf", b"%PDF-1.4 b".to_vec()).unwrap(),

@@ -268,7 +268,7 @@ Usage: kirja draft <COMMAND>
 
 Commands:
   add             Save a new mutable staging voucher draft (tositeluonnos)
-  import-capture  Import receipt packages (.kuitti) from the phone as drafts without posting lines
+  import-capture  Import receipt packages (.kuitti) from the phone as drafts. Only trips get posting lines
   list            List staging voucher drafts (defaults to pending drafts)
   show            Show details and live validation status of a single staging draft
   commit          Approve and atomically commit a pending staging draft (or all pending drafts) into the immutable ledger
@@ -299,7 +299,7 @@ Options:
   -h, --help                Print help
 
 ===== kirja draft import-capture --help =====
-Import receipt packages (.kuitti) from the phone as drafts without posting lines
+Import receipt packages (.kuitti) from the phone as drafts. Only trips get posting lines
 
 Usage: kirja draft import-capture <FILE> <PACKAGES>...
 

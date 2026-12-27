@@ -213,6 +213,7 @@ impl Store {
             },
             description: clean_text(&details.description, false),
             note: clean_text(&details.note, true),
+            trip: None,
             receipts,
         };
         let bytes = capture.encode().map_err(message)?;

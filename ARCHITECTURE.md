@@ -53,6 +53,7 @@ flowchart TD
     storage --> templates
     import --> core
     reports --> core
+    reports --> capture
     reports --> storage
     mcp --> core
     mcp --> templates
@@ -80,15 +81,15 @@ flowchart TD
 | Crate | Path | Responsibility | Internal Dependencies |
 |---|---|---|---|
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
-| `kirja-capture` | `crates/kirja-capture` | Receipt package (`.kuitti`) format for receipts captured on a phone: encoding, decoding, limits ([specification](docs/CAPTURE_FORMAT.md)) | `kirja-core` |
+| `kirja-capture` | `crates/kirja-capture` | Receipt package (`.kuitti`) format for receipts and work trips recorded on a phone: encoding, decoding, limits ([specification](docs/CAPTURE_FORMAT.md)) | `kirja-core` |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
 | `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v10), 20 statutory + 5 invoice triggers + 1 draft trigger, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
-| `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, & invoices with Code 128C + EPC SEPA QR) | `kirja-core`, `kirja-storage` |
+| `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, travel claims, & invoices with Code 128C + EPC SEPA QR), travel claim drafts, also from the trips of receipt packages | `kirja-core`, `kirja-capture`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | `crates/kirja-cli` | Full-featured CLI (`kirja`) for scripting, automation, imports, invoicing, drafts, MCP, integrity checks, and report generation | all library crates |
 | `kirja-desktop` | `src-tauri` | Tauri v2 desktop backend IPC commands, headless `kirja-desktop mcp`, & keyboard-first vanilla HTML/CSS/JS frontend | all library crates |
-| `kirja-mobile` | `mobile` | Tauri v2 phone app for Android and iOS: photographs receipts, stores them as `.kuitti` packages on the phone and opens the system share sheet through the in-repo plugin `mobile/share`. Never uses the network | `kirja-core`, `kirja-capture` |
+| `kirja-mobile` | `mobile` | Tauri v2 phone app for Android and iOS: photographs receipts and records the facts of work trips, stores them as `.kuitti` packages on the phone and opens the system share sheet through the in-repo plugin `mobile/share`. Never uses the network | `kirja-core`, `kirja-capture` |
 
 ---
 

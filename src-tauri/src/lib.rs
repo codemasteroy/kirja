@@ -31,9 +31,9 @@ use kirja_reports::{
     build_own_report, create_travel_claim_draft, finalize_seen_invoice_with_pdf,
     generate_audit_package_zip, generate_invoice_finvoice_xml, generate_invoice_pdf,
     generate_report_json, generate_report_pdf, generate_report_text, generate_voucher_pdf,
-    generate_vouchers_csv, render_own_report_csv, render_own_report_pdf, render_own_report_text,
-    suggest_travel_accounts, AuditPackageSummary, OwnReport, OwnReportPeriod, ReportError,
-    ReportKind, TravelAccounts, TravelBooking,
+    generate_vouchers_csv, import_capture, render_own_report_csv, render_own_report_pdf,
+    render_own_report_text, suggest_travel_accounts, AuditPackageSummary, OwnReport,
+    OwnReportPeriod, ReportError, ReportKind, TravelAccounts, TravelBooking,
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, parse_report_template,
@@ -1842,7 +1842,7 @@ fn import_captures(
     let mut summary = CaptureImportSummary::default();
     for path in &paths {
         let outcome = read_capture(&state, path)
-            .and_then(|capture| store.import_capture(&capture).map_err(|e| e.to_string()));
+            .and_then(|capture| import_capture(&mut store, &capture).map_err(|e| e.to_string()));
         match outcome {
             Ok(CaptureImportOutcome::Imported(draft)) => {
                 summary.imported += 1;

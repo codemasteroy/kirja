@@ -48,11 +48,11 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | `kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, series | `kirja-core` |
 | `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
-| `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine | `kirja-core`, `kirja-storage` |
+| `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine, travel claims | `kirja-core`, `kirja-capture`, `kirja-storage` |
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
 | `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
-| `mobile` | Tauri v2 phone app (Android, iOS) that collects receipts into `.kuitti` packages; `mobile/share` is its share sheet plugin | `kirja-core`, `kirja-capture` |
+| `mobile` | Tauri v2 phone app (Android, iOS) that collects receipts and the facts of work trips into `.kuitti` packages; `mobile/share` is its share sheet plugin | `kirja-core`, `kirja-capture` |
 
 Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja-core`.
 
