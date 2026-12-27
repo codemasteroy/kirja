@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Your Own Reports:** *Raportit* (`F5`) has a new button *Uusi oma raportti*. You name the rows and choose what each one adds up: accounts and ranges (`3000-3999, 4100`), the net amounts or the VAT of VAT codes, or rows above it. The sign of a row can be turned. The template is saved in the `.kirja` file, and the report can be made for any period within a fiscal year, with a comparison period from any year next to it, as PDF, CSV, JSON or TXT.
+  - Amounts and signs are those of *tuloslaskelma*, *tase* and *ALV-laskelma*: income is positive and costs negative, and balance sheet accounts show their balance at the end of the period.
+  - The preview tells if a row has an account or VAT code that doesn't exist, if an account is on several rows, and if an income or expense account with bookings is on no row.
+  - A template can be exported to a file and imported to another ledger, in the *Lisää* menu or with `kirja report-template`, which also lists and deletes them. `kirja report --template` makes the report, with `--compare-start` and `--compare-end` for the comparison period.
+  - MCP: `list_report_templates` and `run_report_template` work in every mode. `save_report_template` needs a mode that can make drafts, and `export_report_template` also `--allow-dir`.
+  - Templates only read the bookkeeping, and the statutory reports are as before. The ledger file is upgraded (schema v16) when it is opened, and earlier versions of kirja can't open it after that.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added
