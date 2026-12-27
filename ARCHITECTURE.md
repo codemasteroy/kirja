@@ -192,8 +192,9 @@ Schema v17 adds triggers for new rows. A voucher takes only the lines it is save
 - `trg_accounts_no_replace`, `trg_vat_codes_no_replace` (only the ones that vouchers use)
 - `trg_invoices_no_replace`, `trg_invoice_lines_no_replace` (only finalized invoices), `trg_invoice_payments_no_replace`
 - `trg_…_no_update_replace` for the tables whose rows can be updated: the same for `UPDATE OR REPLACE`
+- `trg_…_row_number_insert` and `trg_…_row_number_update` in the same tables: the rowids -1 and 9223372036854775807 are not used
 
-`verify_integrity` checks them in ledgers on v17 or later. In every ledger it also checks that the lines of each voucher were saved together (`voucher_lines_added`): lines are stored in the order they were saved, so a line that comes after the lines of a later voucher was added afterwards. It also checks that the protected tables have no rows with a rowid below 1, which kirja never makes (`unknown_row`).
+`verify_integrity` checks them in ledgers on v17 or later. In every ledger it also checks that the lines of each voucher were saved together (`voucher_lines_added`): lines are stored in the order they were saved, so a line that comes after the lines of a later voucher was added afterwards. It also checks that the protected tables have no rows with a rowid that kirja never makes, below 1 or the largest one (`unknown_row`).
 
 Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft as a voucher without posting lines. `verify_integrity` checks it in ledgers on v10 or later.
 

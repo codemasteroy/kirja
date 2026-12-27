@@ -49,6 +49,7 @@ pub use typst_engine::{
 pub fn generate_invoice_pdf(store: &LedgerStore, invoice_id: &str) -> Result<Vec<u8>, ReportError> {
     let org = store.organization()?;
     let invoice = store.get_invoice(invoice_id)?;
+    store.check_invoice_size(&invoice)?;
     render_invoice_pdf(&org, &invoice)
 }
 
@@ -60,6 +61,7 @@ pub fn generate_invoice_finvoice_xml(
 ) -> Result<String, ReportError> {
     let org = store.organization()?;
     let invoice = store.get_invoice(invoice_id)?;
+    store.check_invoice_size(&invoice)?;
     let buyer = FinvoiceBuyer::find(&invoice, &store.list_contacts()?);
     let original = invoice
         .credits_invoice_id

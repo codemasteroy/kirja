@@ -5023,6 +5023,16 @@ impl LedgerStore {
         Ok(())
     }
 
+    /// Refuse a draft with too many lines or too long texts, which an earlier version may have saved.
+    /// Finalized invoices are not checked: they must stay usable.
+    pub fn check_invoice_size(&self, inv: &Invoice) -> Result<(), StorageError> {
+        if inv.status == InvoiceStatus::Draft {
+            let credited = inv.credits_invoice_id.as_deref();
+            inv.check_size(credited_line_count(&self.conn, credited)?)?;
+        }
+        Ok(())
+    }
+
     /// Return a preview copy of an invoice with refreshed virtual barcode (from current seller IBAN)
     /// ready for offline Typst PDF rendering right before [`Self::finalize_invoice`].
     pub fn prepare_invoice_for_pdf(&self, id: &str) -> Result<Invoice, StorageError> {
@@ -5040,10 +5050,7 @@ impl LedgerStore {
                     .ok();
                 }
             }
-            inv.check_size(credited_line_count(
-                &self.conn,
-                inv.credits_invoice_id.as_deref(),
-            )?)?;
+            self.check_invoice_size(&inv)?;
             settle_late_interest(&mut inv)?;
             check_printed_details(&self.conn, &org, &inv)?;
             inv.status = InvoiceStatus::Issued;
@@ -5086,10 +5093,7 @@ impl LedgerStore {
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        inv.check_size(credited_line_count(
-            &self.conn,
-            inv.credits_invoice_id.as_deref(),
-        )?)?;
+        self.check_invoice_size(&inv)?;
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
@@ -7979,7 +7983,8 @@ fn credited_line_count(conn: &Connection, invoice_id: Option<&str>) -> Result<us
     Ok(count as usize)
 }
 
-/// Final rows that kirja did not save: SQLite numbers the rows of a table from 1.
+/// Final rows that kirja did not save: SQLite numbers the rows of a table from 1
+/// and does not get to the largest number.
 fn unknown_row_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageError> {
     let mut issues = Vec::new();
     // Fixed names. A ledger of an earlier version doesn't have all of the tables.
@@ -8001,7 +8006,10 @@ fn unknown_row_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageE
             [table],
             |r| r.get(0),
         )?;
-        let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid < 1)");
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid < 1 OR rowid = {})",
+            i64::MAX
+        );
         if exists && conn.query_row(&sql, [], |r| r.get(0))? {
             issues.push(IntegrityIssue {
                 check: "unknown_row".into(),

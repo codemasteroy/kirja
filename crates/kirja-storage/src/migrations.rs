@@ -763,8 +763,9 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
 /// of another one.
 ///
 /// Name and SQL, as in [`REQUIRED_TRIGGER_DEFS`]; kept apart because ledgers on earlier versions,
-/// which the check opens as they are, do not have them. `NEW.rowid` is -1 if it was not
-/// given, so that is not compared.
+/// which the check opens as they are, do not have them. In a BEFORE
+/// INSERT trigger `NEW.rowid` is -1 if it was not given, so the `row_number` triggers keep that number
+/// free. After the largest number SQLite would not number the rows in order.
 pub const V17_TRIGGER_DEFS: &[(&str, &str)] = &[
     (
         "trg_voucher_lines_saved_no_insert",
@@ -833,6 +834,74 @@ pub const V17_TRIGGER_DEFS: &[(&str, &str)] = &[
     (
         "trg_invoice_lines_no_update_replace",
         "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_no_update_replace BEFORE UPDATE ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoice_lines WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid OR (invoice_id = NEW.invoice_id AND line_no = NEW.line_no)) AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = invoice_lines.invoice_id AND i.status != 'draft')) BEGIN SELECT RAISE(ABORT, 'Finalized invoice lines cannot be replaced'); END",
+    ),
+    (
+        "trg_vouchers_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vouchers_row_number_insert AFTER INSERT ON vouchers WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_voucher_lines_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_row_number_insert AFTER INSERT ON voucher_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_receipts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_receipts_row_number_insert AFTER INSERT ON receipts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_voucher_receipts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_row_number_insert AFTER INSERT ON voucher_receipts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_fiscal_years_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_row_number_insert AFTER INSERT ON fiscal_years WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_periods_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_row_number_insert AFTER INSERT ON vat_periods WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_accounts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_row_number_insert AFTER INSERT ON accounts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_codes_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_row_number_insert AFTER INSERT ON vat_codes WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoices_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_row_number_insert AFTER INSERT ON invoices WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_lines_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_row_number_insert AFTER INSERT ON invoice_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_payments_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_row_number_insert AFTER INSERT ON invoice_payments WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_fiscal_years_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_row_number_update BEFORE UPDATE ON fiscal_years WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_periods_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_row_number_update BEFORE UPDATE ON vat_periods WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_accounts_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_row_number_update BEFORE UPDATE ON accounts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_codes_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_row_number_update BEFORE UPDATE ON vat_codes WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoices_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_row_number_update BEFORE UPDATE ON invoices WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_lines_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_row_number_update BEFORE UPDATE ON invoice_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
     ),
 ];
 

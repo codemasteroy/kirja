@@ -14,12 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Line breaks and control characters in the texts of a bank statement become spaces.
 - **Bank Statements in Pages over MCP:** `preview_csv_statement` and `preview_camt053` return 100 rows at a time. `limit` (at most 500) and `offset` choose the rows, and the counts are always for the whole statement.
 - **Files That MCP Tools Read:** Tools that read files from `--allow-dir` don't read ledger files.
-- **Limits for Invoices and Customers:** An invoice can have at most 1,000 lines. The description of a line can be at most 2,000 characters, the notes 20,000, and names, addresses and other details 1,000. The same goes for the details of a customer.
+- **Limits for Invoices and Customers:** An invoice can have at most 1,000 lines. The description of a line can be at most 1,000 characters, its unit 100, the notes 20,000, and names, addresses and other details 1,000. The same goes for the details of a customer.
 - **Account Codes in Tappio Files:** A Tappio file is imported only if its account codes have at most 16 letters (a–z), digits, hyphens, underscores or dots.
 
 ### Fixed
 - **Lines of a Saved Voucher:** The ledger file itself now makes sure that lines can't be added to a saved voucher, and *Tarkistus* (`F7`) and `kirja check` tell if lines have been added afterwards. The ledger file is upgraded (schema v17) when it is opened, and earlier versions of kirja can't open it after that.
-- **Receipt File Names:** Names with control characters or invisible direction marks are refused also when the receipt is read from a path.
+- **Receipt File Names:** Names with control characters, or characters that turn the direction of the text, are refused also when the receipt is read from a path.
 - **Receipts over MCP:** Receipt data that is not valid base64 gives an error message whatever characters it has.
 
 ## [0.23.0] - 2026-12-27

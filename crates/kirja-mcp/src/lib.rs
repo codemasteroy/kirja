@@ -3175,13 +3175,10 @@ fn sanitize_inline_filename(raw: &str, mime: ReceiptMimeType) -> Result<String> 
     if trimmed.len() > 255 {
         bail!("receipt filename exceeds maximum length (255 bytes)");
     }
-    if trimmed
-        .chars()
-        .any(|c| c == '/' || c == '\\' || c.is_control())
-    {
-        bail!("receipt filename '{trimmed}' must be a plain filename without path separators or control characters");
-    }
     check_receipt_filename(trimmed)?;
+    if trimmed.contains(['/', '\\']) {
+        bail!("receipt filename '{trimmed}' must be a plain filename without path separators");
+    }
 
     match ReceiptMimeType::from_filename(trimmed) {
         Ok(ext_mime) if ext_mime == mime => Ok(trimmed.to_string()),

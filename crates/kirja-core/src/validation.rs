@@ -16,7 +16,8 @@ pub const MAX_VOUCHER_LINES: usize = 10_000;
 
 /// Limits of new invoices, invoice drafts and customers.
 pub const MAX_INVOICE_LINES: usize = 1_000;
-pub const MAX_INVOICE_LINE_CHARS: usize = 2_000;
+pub const MAX_INVOICE_LINE_CHARS: usize = 1_000;
+pub const MAX_INVOICE_UNIT_CHARS: usize = 100;
 pub const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
 
 /// `text` on one line: line breaks, tabs, other control characters and the characters that turn the
@@ -116,7 +117,7 @@ pub fn check_invoice_lines<'a>(
     )?;
     for (description, unit) in lines {
         check_length("Laskurivin kuvaus", description, MAX_INVOICE_LINE_CHARS)?;
-        check_length("Laskurivin yksikkö", unit, MAX_CONTACT_TEXT_CHARS)?;
+        check_length("Laskurivin yksikkö", unit, MAX_INVOICE_UNIT_CHARS)?;
     }
     Ok(())
 }

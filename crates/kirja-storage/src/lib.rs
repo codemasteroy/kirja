@@ -9471,23 +9471,90 @@ mod tests {
 
     #[test]
     fn a_row_that_kirja_never_makes_is_reported_and_stops_nothing() {
+        for number in [-1, 0, i64::MAX] {
+            let (mut store, fy) = test_ledger();
+            let conn = store.connection();
+            // As in a ledger of an earlier version.
+            downgrade_to_v16(conn);
+            conn.execute(
+                "INSERT INTO vouchers (rowid, id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at)
+                 VALUES (?1, 'x', ?2, 'MU', 1, '2026-01-01', 'x', '2026-01-01T00:00:00Z')",
+                rusqlite::params![number, fy],
+            )
+            .unwrap();
+            crate::migrations::apply_migrations(conn).unwrap();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+            pay(&mut store, &inv.id, "2026-04-01");
+            let report = store.verify_integrity().unwrap();
+            assert!(
+                report.issues.iter().any(|i| i.check == "unknown_row"),
+                "{:?}",
+                report.issues
+            );
+        }
+    }
+
+    #[test]
+    fn no_final_row_can_have_the_number_that_means_none() {
         let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let paid = pay(&mut store, &inv.id, "2026-04-01")
+            .payment_voucher
+            .unwrap();
+        store
+            .store_and_attach_receipt(
+                &paid.id,
+                "a.pdf",
+                ReceiptMimeType::Pdf,
+                b"%PDF-1.4\n%%EOF\n",
+            )
+            .unwrap();
+        store
+            .lock_vat_period(&fy, date("2026-01-01"), date("2026-01-31"))
+            .unwrap();
         let conn = store.connection();
         conn.execute(
-            "INSERT INTO vouchers (rowid, id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at)
-             VALUES (-1, 'x', ?1, 'MU', 1, '2026-01-01', 'x', '2026-01-01T00:00:00Z')",
-            [&fy],
+            "INSERT INTO invoice_payments (invoice_id, paid_at, created_at) VALUES (?1, '2026-04-01', '')",
+            [&inv.id],
         )
         .unwrap();
-        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
-        pay(&mut store, &inv.id, "2026-04-01");
-        let report = store.verify_integrity().unwrap();
-        assert!(!report.ok);
-        assert!(
-            report.issues.iter().any(|i| i.check == "unknown_row"),
-            "{:?}",
-            report.issues
-        );
+        for number in [-1, i64::MAX] {
+            for table in [
+                "vouchers",
+                "voucher_lines",
+                "receipts",
+                "voucher_receipts",
+                "fiscal_years",
+                "vat_periods",
+                "accounts",
+                "vat_codes",
+                "invoices",
+                "invoice_lines",
+                "invoice_payments",
+            ] {
+                let sql = format!("UPDATE {table} SET rowid = {number} WHERE rowid = (SELECT MAX(rowid) FROM {table})");
+                assert!(conn.execute(&sql, []).is_err(), "{sql}");
+            }
+            for (table, columns, values) in [
+                (
+                    "fiscal_years",
+                    "id, name, start_date, end_date, status",
+                    "'x', 'x', '2030-01-01', '2030-12-31', 'open'",
+                ),
+                (
+                    "vat_codes",
+                    "code, description, rate, direction, is_active",
+                    "'x', 'x', '0', 'exempt', 1",
+                ),
+            ] {
+                let sql = format!(
+                    "INSERT OR REPLACE INTO {table} (rowid, {columns}) VALUES ({number}, {values})"
+                );
+                let err = conn.execute(&sql, []).unwrap_err().to_string();
+                assert!(err.contains("row number"), "{sql}: {err}");
+            }
+        }
+        assert!(store.verify_integrity().unwrap().ok);
     }
 
     #[test]
@@ -9503,8 +9570,8 @@ mod tests {
         };
         for bad in [
             change(|i| i.lines = vec![i.lines[0].clone(); 1_001]),
-            change(|i| i.lines[0].description = "a".repeat(2_001)),
-            change(|i| i.lines[0].unit = "a".repeat(1_001)),
+            change(|i| i.lines[0].description = "a".repeat(1_001)),
+            change(|i| i.lines[0].unit = "a".repeat(101)),
             change(|i| i.buyer_name = "a".repeat(1_001)),
             change(|i| i.buyer_address = Some("a".repeat(1_001))),
             change(|i| i.notes = Some("a".repeat(20_001))),
@@ -9544,7 +9611,7 @@ mod tests {
             .create_credit_note_draft(&id, date("2026-05-01"), None)
             .unwrap();
         assert_eq!(note.lines.len(), 1_001);
-        assert_eq!(note.lines[1_000].description.chars().count(), 2_000);
+        assert_eq!(note.lines[1_000].description.chars().count(), 1_000);
 
         let contact = ContactInput {
             name: "a".repeat(1_001),

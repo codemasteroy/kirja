@@ -9,7 +9,7 @@ use crate::{
     check_contact_texts, check_invoice_lines, compute_vat_from_net, find_country, normalize_eur,
     round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, VatCode,
     VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_CONTACT_TEXT_CHARS,
-    MAX_INVOICE_LINE_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS,
+    MAX_INVOICE_LINE_CHARS, MAX_INVOICE_UNIT_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -2163,7 +2163,7 @@ impl Invoice {
                 InvoiceLineInput {
                     description: shorten(&l.description, MAX_INVOICE_LINE_CHARS),
                     quantity,
-                    unit: shorten(&l.unit, MAX_CONTACT_TEXT_CHARS),
+                    unit: shorten(&l.unit, MAX_INVOICE_UNIT_CHARS),
                     unit_price_net,
                     vat_code: l.vat_code.clone(),
                     vat_rate: l.vat_rate,
