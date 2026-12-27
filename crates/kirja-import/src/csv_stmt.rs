@@ -1093,7 +1093,13 @@ pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, Impo
         return Err(ImportError::Csv("Sarakkeen nimi puuttuu.".into()));
     }
 
-    // 1. Exact case-insensitive header match
+    // 1. 0-based column index. First, so that it means the same column also when headers are numbers.
+    let index = trimmed.parse::<usize>().ok();
+    if let Some(idx) = index.filter(|&i| i < headers.len()) {
+        return Ok(idx);
+    }
+
+    // 2. Exact case-insensitive header match
     if let Some((idx, _)) = headers
         .iter()
         .enumerate()
@@ -1102,11 +1108,7 @@ pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, Impo
         return Ok(idx);
     }
 
-    // 2. 0-based numeric column index
-    if let Ok(idx) = trimmed.parse::<usize>() {
-        if idx < headers.len() {
-            return Ok(idx);
-        }
+    if let Some(idx) = index {
         return Err(ImportError::Csv(format!(
             "Saraketta {idx} ei ole. Tiedostossa on {} saraketta, ja numerointi alkaa nollasta.",
             headers.len()

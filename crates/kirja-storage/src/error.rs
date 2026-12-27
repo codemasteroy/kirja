@@ -22,7 +22,7 @@ pub enum StorageError {
     #[error("{0} ei löydy. Se on ehkä poistettu, tai tunnus on väärä.")]
     NotFound(String),
 
-    #[error("'{given}' could mean several vouchers, so give the whole ID of the right one. Nothing was done:\n{}", .matches.join("\n"))]
+    #[error("'{given}' voi tarkoittaa useaa tositetta. Anna oikean tositteen koko tunnus. Mitään ei tehty:\n{}", .matches.join("\n"))]
     AmbiguousVoucher { given: String, matches: Vec<String> },
 
     #[error("Pankkitili puuttuu. Mitään ei kirjattu.")]

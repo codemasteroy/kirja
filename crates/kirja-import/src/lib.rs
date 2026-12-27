@@ -763,6 +763,12 @@ mod tests {
         assert!(ev.matched_invoice_id.is_some());
         assert!(draft.lines.iter().all(|l| l.account_code == "1910"));
 
+        // Also when the row has not got the lines that it needs.
+        credited.receivable_account_code = "1910".into();
+        let (ev, _) = match_row(&credited, "100.00");
+        assert!(ev.needs_invoice_lines && ev.matched_invoice_id.is_some());
+        assert!(ev.matched_invoice_lines.is_none());
+
         // 6. The fields of the row are enough for one account, VAT rate and VAT code.
         let mut unbooked = open_inv.clone();
         unbooked.voucher_id = None;

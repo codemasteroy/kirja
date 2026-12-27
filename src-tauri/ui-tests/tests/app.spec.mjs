@@ -3670,6 +3670,47 @@ test.describe("invoice payments in a CSV statement", () => {
     expect(events.map((e) => e.matched_invoice_lines)).toEqual([mixed, single]);
   });
 
+  test("keep the match when the same amount is written in another way", async ({ app }) => {
+    const rows = await preview(app);
+    const first = rows.first();
+    await first.locator(".csv-ev-amount").fill("225,5");
+    await expect(first.locator(".csv-invoice-pill")).toBeVisible();
+    await expect(first.locator(".csv-ev-source")).toHaveValue("3000 + 3010 + 2939");
+    const [sent] = await book(app);
+    expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(["inv-1", mixed]);
+  });
+
+  test("are shown also when the invoice has no lines for the bank account", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name === "preview_csv_statement") res.events[0].matched_invoice_lines = null;
+        return res;
+      };
+    });
+    const rows = await preview(app);
+    const first = rows.first();
+    await expect(first.locator(".csv-invoice-pill")).toHaveText("Lasku #1001");
+    await expect(first.locator(".csv-ev-source")).toHaveValue("2990");
+    // Fields of its own can't pay an invoice that needs several lines.
+    await first.locator(".csv-ev-target").fill("1920");
+    await expect(first.locator(".csv-invoice-pill")).toBeHidden();
+    const [sent] = await book(app);
+    expect([sent.matched_invoice_id, sent.target_account]).toEqual([null, "1920"]);
+  });
+
+  test("count edited lines on 2990 among several accounts", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    await rows.first().locator(".csv-ev-lines").click();
+    await page.locator(".csv-editor-row tr[data-lidx]").nth(1).locator("input").first().fill("2990");
+    await expect(rows.first().locator(".csv-ev-source")).toHaveValue("2990 + 3010 + 2939");
+    await expect(page.locator("#csv-staging-summary")).toHaveText("2 tapahtumaa valmiina · 1 tilillä 2990");
+  });
+
   test("are booked with the user's own account, amount or lines", async ({ app }) => {
     const { page } = app;
     const rows = await preview(app);

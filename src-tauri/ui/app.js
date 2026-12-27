@@ -4954,7 +4954,7 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     renderTlkImportReport(res);
     const snap = await invoke("get_ledger_snapshot");
     // The import can also open another ledger, and then the entry form starts over.
-    applySnapshot(snap, { preserveEntryForm: snap.file_path === snapshot.file_path && hasEntryInput() });
+    applySnapshot(snap, { preserveEntryForm: snap.file_path === snapshot?.file_path && hasEntryInput() });
     const parts = [`${res.vouchers_committed} kirjattu`];
     if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
     if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
@@ -5140,7 +5140,8 @@ function updateCsvStagingBadge() {
   const rows = csvEventRows();
   const unclassified = rows.filter((tr) => {
     const contra = tr.dataset.direction === "CRDT" ? ".csv-ev-source" : ".csv-ev-target";
-    return tr.querySelector(contra).value.trim() === UNCLASSIFIED_ACCOUNT;
+    // Edited lines can have several accounts, see updateCsvLinesState
+    return tr.querySelector(contra).value.split("+").some((code) => code.trim() === UNCLASSIFIED_ACCOUNT);
   }).length;
   const note = unclassified ? ` · ${unclassified} tilillä ${UNCLASSIFIED_ACCOUNT}` : "";
   $("csv-staging-summary").textContent = `${rows.length} tapahtumaa valmiina${note}`;
@@ -5199,9 +5200,14 @@ async function inspectCsvStatement() {
 
 // Whether the row still pays the invoice of the preview: with another amount it doesn't
 function csvRowPaysInvoice(tr) {
-  const cents = (raw) => String(parseEurToCentsExact(raw));
-  const amount = tr.querySelector(".csv-ev-amount");
-  return Boolean(tr.matchedInvoice) && cents(amount.value) === cents(amount.defaultValue);
+  return Boolean(tr.matchedInvoice) && !csvFieldIsChanged(tr, ".csv-ev-amount");
+}
+
+// The same amount written in another way, such as 225,5 and 225,50, is not a change.
+function csvFieldIsChanged(tr, sel) {
+  const { value, defaultValue } = tr.querySelector(sel);
+  if (sel !== ".csv-ev-amount") return value !== defaultValue;
+  return String(parseEurToCentsExact(value)) !== String(parseEurToCentsExact(defaultValue));
 }
 
 function csvEventPayload(tr) {
@@ -5392,7 +5398,8 @@ function appendCsvEventRow(ev) {
     ? ev.matched_payroll.lines.map((l) => l.account_code).join(" + ")
     : ev.target_account;
   // The payment of an invoice can credit several accounts and VAT codes, shown under Muokkaa
-  const sourceText = ev.needs_invoice_lines
+  // Without the lines the row can't be booked, and the reason is shown under it.
+  const sourceText = ev.needs_invoice_lines && ev.matched_invoice_lines
     ? [...new Set(ev.matched_invoice_lines.filter((l) => l.side === "credit").map((l) => l.account_code))].join(" + ")
     : ev.source_account;
   const amountFi = String(ev.gross_amount).replace(".", ",");
@@ -5461,7 +5468,8 @@ function appendCsvEventRow(ev) {
     // The lines of the invoice hold only for the fields they were made for. After a change the row
     // is booked with its own fields.
     const onEdit = () => {
-      if (tr.invoiceLines && !tr.customLines && CSV_QUICK_FIELDS.some((sel) => tr.querySelector(sel).value !== tr.querySelector(sel).defaultValue)) {
+      const hasLines = tr.invoiceLines || (ev.needs_invoice_lines && tr.matchedInvoice);
+      if (hasLines && !tr.customLines && CSV_QUICK_FIELDS.some((sel) => csvFieldIsChanged(tr, sel))) {
         tr.invoiceLines = null;
         if (ev.needs_invoice_lines) {
           // One account and VAT rate are not the payment of this invoice

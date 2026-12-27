@@ -3131,6 +3131,7 @@ mod tests {
                 OR code LIKE 'TUONTI%' OR code LIKE 'RAK%' OR code LIKE 'ROMU%';
         ALTER TABLE invoice_lines DROP COLUMN vat_reason;
         ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+        ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_after;
         ALTER TABLE invoices DROP COLUMN marked_paid_at;
         UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
             WHERE code = 'EU-OSTO255';
@@ -3219,6 +3220,7 @@ mod tests {
     #[test]
     fn upgrades_v14_and_older_ledgers_to_remember_deleted_drafts() {
         const DOWN_TO_V14: &str = "ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+             ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_after;
              ALTER TABLE invoices DROP COLUMN marked_paid_at;
              DELETE FROM schema_migrations WHERE version >= 15;";
         for (from, down) in [(13, DOWN_TO_V13), (14, DOWN_TO_V14)] {
@@ -4305,6 +4307,7 @@ mod tests {
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_after;
                  ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 13;",
                 crate::migrations::INVOICE_V13_TRIGGER_DEF.0
@@ -5966,6 +5969,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_order_of_a_payment_and_a_deleted_draft_does_not_depend_on_the_clock() {
+        let day = "2026-04-01";
+        for paid_first in [true, false] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let staged = InvoiceBookingMode::StageVoucher;
+            let done = store.finalize_invoice(&id, staged, None).unwrap();
+            let draft = done.staged_voucher.unwrap().id;
+            // The clock is wrong while the draft is deleted.
+            let delete = |store: &mut LedgerStore, time: &str| {
+                store.delete_staged_voucher(&draft).unwrap();
+                store
+                    .connection()
+                    .execute("UPDATE invoices SET voucher_draft_deleted_at = ?1", [time])
+                    .unwrap();
+            };
+            if paid_first {
+                let payment = pay_receivable(&mut store, &fy, &id);
+                let undo = reverse(&mut store, &payment, day);
+                delete(&mut store, "2000-01-01T00:00:00+00:00");
+                assert!(matches!(
+                    store.reverse_voucher(&undo.id, date(day), None, None),
+                    Err(StorageError::RestoredPaymentLacksUnbookedSale { .. })
+                ));
+            } else {
+                delete(&mut store, "2999-01-01T00:00:00+00:00");
+                let payment = pay_receivable(&mut store, &fy, &id);
+                let undo = reverse(&mut store, &payment, day);
+                assert_eq!(deleted_draft_notices(&store).len(), 1);
+                let restored = reverse(&mut store, &undo.id, day);
+                reverse(&mut store, &restored.id, day);
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+                assert!(deleted_draft_notices(&store).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_payment_with_only_a_part_of_the_sale_does_not_have_the_sale() {
+        let day = "2026-04-01";
+        // Net and VAT that the payment posts besides the receivable
+        for (net, vat, has_sale) in [
+            ("5.00", None, false),
+            ("100.00", None, false),
+            ("99.00", Some("26.50"), false),
+            ("100.00", Some("25.50"), true),
+        ] {
+            let mut store_and_draft = Vec::new();
+            for paid_first in [true, false] {
+                let (mut store, fy) = test_ledger();
+                let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+                let id = store.create_invoice(&input).unwrap().id;
+                let staged = InvoiceBookingMode::StageVoucher;
+                let done = store.finalize_invoice(&id, staged, None).unwrap();
+                let mut lines = vec![
+                    VoucherLineDraft::debit("1910", dec("130.50")),
+                    VoucherLineDraft::credit("3000", dec(net)),
+                ];
+                lines.extend(vat.map(|v| VoucherLineDraft::credit("2939", dec(v))));
+                let rest = dec("130.50") - dec(net) - vat.map(dec).unwrap_or_default();
+                lines.push(VoucherLineDraft::credit("1701", rest));
+                let payment = VoucherDraft {
+                    fiscal_year_id: fy,
+                    series_code: "PA".into(),
+                    entry_date: date(day),
+                    description: "Maksu".into(),
+                    reference: None,
+                    corrects_voucher_id: None,
+                    lines,
+                };
+                let draft = done.staged_voucher.unwrap().id;
+                store_and_draft.push((store, id, payment, draft, paid_first));
+            }
+            for (mut store, id, payment, draft, paid_first) in store_and_draft {
+                if !paid_first {
+                    store.delete_staged_voucher(&draft).unwrap();
+                }
+                let (paid, _) = store
+                    .commit_voucher_and_reconcile_invoice(payment, &id)
+                    .unwrap();
+                if paid_first {
+                    let undo = reverse(&mut store, &paid.id, day);
+                    store.delete_staged_voucher(&draft).unwrap();
+                    let restored = store.reverse_voucher(&undo.id, date(day), None, None);
+                    assert_eq!(restored.is_ok(), has_sale, "{net} {vat:?}: {restored:?}");
+                } else {
+                    let notices = deleted_draft_notices(&store);
+                    assert_eq!(notices.is_empty(), has_sale, "{net} {vat:?}: {notices:?}");
+                }
+            }
+        }
+    }
+
     fn deleted_draft_notices(store: &LedgerStore) -> Vec<String> {
         let report = store.verify_integrity().unwrap();
         assert!(report.ok, "{:?}", report.issues);
@@ -7581,6 +7679,7 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_after;
                  ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 14;",
             )
@@ -7796,6 +7895,7 @@ mod tests {
                  ALTER TABLE invoice_lines DROP COLUMN reverse_charge;
                  ALTER TABLE invoice_lines DROP COLUMN vat_reason;
                  ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_at;
+                 ALTER TABLE invoices DROP COLUMN voucher_draft_deleted_after;
                  ALTER TABLE invoices DROP COLUMN marked_paid_at;
                  DELETE FROM schema_migrations WHERE version >= 13;
                  UPDATE contacts SET country = 'Suomi';

@@ -3005,6 +3005,21 @@ fn output_has_plain_values() {
     );
     assert!(text.contains("2026-02-05"), "{text}");
 
+    // Also when a header is a number that could be the place of another column.
+    let csv = write("n.csv", "1;Kirjauspäivä;Määrä;0\n77;06.02.2026;-6,00;88\n");
+    let text = ledger.ok(&["import-csv"], &["--input", &csv, "--inspect"]);
+    let mapping = "--date-col 1 --amount-col 2";
+    assert!(
+        text.contains(&format!("Suggested mapping: {mapping}\n")),
+        "{text}"
+    );
+    let options: Vec<&str> = mapping.split(' ').collect();
+    let text = ledger.ok(
+        &["import-csv"],
+        &[&["--input", &csv, "--fy", &first][..], &options].concat(),
+    );
+    assert!(text.contains("2026-02-06"), "{text}");
+
     let statement = |ids: &str| {
         format!(
             r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt>{ids}</Stmt></BkToCstmrStmt></Document>"#

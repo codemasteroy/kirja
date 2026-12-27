@@ -2913,8 +2913,11 @@ impl LedgerStore {
         if let Some(inv) = &invoice {
             // Without this it would look like one that was finalized without a voucher.
             tx.execute(
-                "UPDATE invoices SET voucher_draft_deleted_at = ?1 WHERE id = ?2",
-                [&Utc::now().to_rfc3339(), &inv.id],
+                "UPDATE invoices SET voucher_draft_deleted_at = ?1,
+                        voucher_draft_deleted_after =
+                            (SELECT id FROM vouchers ORDER BY rowid DESC LIMIT 1)
+                 WHERE id = ?2",
+                [&next_invoice_event_time(&tx)?, &inv.id],
             )?;
         }
         tx.execute(
@@ -6105,7 +6108,42 @@ fn marked_paid_at(
     marked.as_deref().map(parse_dt).transpose()
 }
 
-/// Whether the payment voucher also posts the revenue of the invoice or credit note.
+/// The time to save for deleting a voucher draft or marking an invoice paid. Later than the previous
+/// one also when the clock of the computer has been set back, because the two are compared.
+fn next_invoice_event_time(conn: &Connection) -> Result<String, StorageError> {
+    let latest: Option<String> = conn.query_row(
+        "SELECT MAX(at) FROM (SELECT MAX(voucher_draft_deleted_at) AS at FROM invoices
+                              UNION ALL SELECT MAX(marked_paid_at) FROM invoices)",
+        [],
+        |r| r.get(0),
+    )?;
+    let after_latest = latest
+        .as_deref()
+        .map(parse_dt)
+        .transpose()?
+        .and_then(|at| at.checked_add_signed(chrono::Duration::microseconds(1)));
+    let now = Utc::now();
+    Ok(after_latest.map_or(now, |at| at.max(now)).to_rfc3339())
+}
+
+/// Whether the voucher was booked after the voucher draft of the invoice was deleted. By the order
+/// of the vouchers, because the clock may have been set back in between.
+fn is_booked_after_draft_deletion(
+    conn: &Connection,
+    voucher_id: &str,
+    invoice_id: &str,
+) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT v.rowid > COALESCE((SELECT latest.rowid FROM invoices i
+                                    JOIN vouchers latest ON latest.id = i.voucher_draft_deleted_after
+                                    WHERE i.id = ?2), 0)
+         FROM vouchers v WHERE v.id = ?1",
+        [voucher_id, invoice_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the payment voucher also posts the whole revenue and VAT of the invoice or credit note.
 fn payment_books_document(
     conn: &Connection,
     payment_voucher: &str,
@@ -6115,33 +6153,59 @@ fn payment_books_document(
         InvoiceKind::Invoice => Side::Credit,
         InvoiceKind::CreditNote => Side::Debit,
     };
-    let postings = posting_lines(conn, payment_voucher)?;
-    let posts = |matches: &dyn Fn(&str) -> bool| {
-        postings
-            .iter()
-            .any(|(account, side, _)| *side == revenue_side && matches(account))
-    };
-    // Any payment can post to the receivable account, so there the sale shows only in its VAT.
+    // Any payment can post to the receivable account, so what the sale has there proves nothing.
     let receivable = document.receivable_account_code.as_str();
-    let elsewhere: Vec<&str> = document
-        .lines
-        .iter()
-        .filter(|l| l.line_net > Decimal::ZERO && l.account_code != receivable)
-        .map(|l| l.account_code.as_str())
-        .collect();
-    Ok(if elsewhere.is_empty() {
-        document.total_vat.is_zero()
-            || posts(&|account| account != receivable)
-            // The VAT can go to the same account too, and then only the codes of the lines tell.
-            || conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM voucher_lines
-                 WHERE voucher_id = ?1 AND side = ?2 AND vat_code IS NOT NULL)",
-                [payment_voucher, revenue_side.as_str()],
-                |r| r.get(0),
-            )?
-    } else {
-        posts(&|account| elsewhere.contains(&account))
-    })
+    let mut revenue: HashMap<&str, Decimal> = HashMap::new();
+    for line in &document.lines {
+        if line.line_net > Decimal::ZERO && line.account_code != receivable {
+            add_amount(
+                revenue.entry(&line.account_code).or_default(),
+                line.line_net,
+            )?;
+        }
+    }
+    let mut posted: HashMap<String, Decimal> = HashMap::new();
+    let mut posted_vat = Decimal::ZERO;
+    let mut coded_vat = Decimal::ZERO;
+    let mut stmt = conn.prepare(
+        "SELECT l.account_code, l.amount, l.vat_amount, a.account_type = 'asset'
+         FROM voucher_lines l JOIN accounts a ON a.code = l.account_code
+         WHERE l.voucher_id = ?1 AND l.side = ?2",
+    )?;
+    let mut rows = stmt.query([payment_voucher, revenue_side.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let account: String = row.get(0)?;
+        let amount = parse_dec_col(&row.get::<_, String>(1)?, "voucher_lines.amount")?;
+        if let Some(vat) = row.get::<_, Option<String>>(2)? {
+            let vat = parse_dec_col(&vat, "voucher_lines.vat_amount")?;
+            add_amount(&mut coded_vat, vat.abs())?;
+        }
+        if account == receivable {
+            continue;
+        }
+        // The bank account, on the revenue side of a credit note, has no VAT.
+        let is_asset: bool = row.get(3)?;
+        if !is_asset || revenue.contains_key(account.as_str()) {
+            add_amount(&mut posted_vat, amount)?;
+        }
+        add_amount(posted.entry(account).or_default(), amount)?;
+    }
+    for (account, net) in &revenue {
+        if posted.get(*account).is_none_or(|amount| amount < net) {
+            return Ok(false);
+        }
+        posted_vat -= *net;
+    }
+    // The VAT can go to the receivable account too, and then only the codes of the lines tell.
+    Ok(posted_vat.max(coded_vat) >= document.total_vat)
+}
+
+/// Add to a sum of amounts read from the ledger file, which can be too large to add up.
+fn add_amount(sum: &mut Decimal, amount: Decimal) -> Result<(), StorageError> {
+    *sum = sum
+        .checked_add(amount)
+        .ok_or(DomainError::ArithmeticOverflow)?;
+    Ok(())
 }
 
 /// Whether an earlier version, which saved nothing about it, may have deleted the voucher draft of
@@ -6207,7 +6271,7 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
         let mut is_booked = false;
         for payment in payments {
             // An earlier payment relied on the draft.
-            is_booked |= voucher_committed_at(conn, payment)? > deleted
+            is_booked |= is_booked_after_draft_deletion(conn, payment, &id)?
                 && payment_books_document(conn, payment, &document)?;
         }
         if !is_booked {
@@ -6285,7 +6349,7 @@ fn check_sale_of_restored_payment(
         // A payment recorded after the deletion, or of an invoice that never had a draft, is for a
         // sale that the user has booked by hand.
         let relied_on_draft = match voucher_draft_deleted_at(conn, &after.id)? {
-            Some(deleted) => voucher_committed_at(conn, payment)? <= deleted,
+            Some(_) => !is_booked_after_draft_deletion(conn, payment, &after.id)?,
             None => draft_deletion_is_unknown(conn, after)?,
         };
         let is_to_receivable = posting_lines(conn, payment)?
@@ -6596,7 +6660,7 @@ fn settle_invoice_in_tx(
     if payment_voucher.is_none() {
         conn.execute(
             "UPDATE invoices SET marked_paid_at = ?1 WHERE id = ?2",
-            params![now, id],
+            params![next_invoice_event_time(conn)?, id],
         )?;
     }
     // The first payment stays as it is on the invoice, also when its voucher has been reversed.
