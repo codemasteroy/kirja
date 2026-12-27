@@ -5,9 +5,16 @@
 //! draft/id                 id of the package being saved, removed when the draft is empty
 //! draft/details.json       what the user has typed so far
 //! draft/<number>_name.jpg  its receipts, in order
+//! draft/edit/              a package opened for changes: `package.json` and the same files
+//! draft/edit.tmp/          the same while it is being opened, or after it was closed
 //! packages/<id>.kuitti     finished packages
+//! packages/<id>.sharing    empty; the share sheet has been opened, so a copy may have left
 //! packages/<id>.shared     empty; the package has been shared at least once
 //! ```
+//!
+//! While `draft/edit` exists, the form shows it and the package itself cannot be shared or
+//! deleted. It appears and disappears with one rename, so it is always complete. It is inside
+//! `draft` because the share plugin reads text only from photos there.
 //!
 //! Receipts go to disk as soon as they are added, because Android may close the app while
 //! the camera is open.
@@ -19,13 +26,17 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use kirja_capture::{
     Capture, CaptureError, CapturedReceipt, FILE_EXTENSION, MAX_DESCRIPTION_CHARS, MAX_NOTE_CHARS,
     MAX_PACKAGE_BYTES, MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
 };
 
-use kirja_core::{format_fi_eur, parse_eur, DomainError, TravelClaim, TravelClaimInput};
+use kirja_core::travel::format_fi_number;
+use kirja_core::{
+    format_fi_eur, parse_eur, DomainError, TravelClaim, TravelClaimInput, TravelCostInput,
+};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -47,6 +58,115 @@ pub struct Details {
     pub meals_by_day: BTreeMap<String, String>,
 }
 
+impl Details {
+    /// The details of a finished package, as the user would type them.
+    fn from_package(capture: &Capture) -> Self {
+        Self {
+            date: capture.date.map(|d| d.to_string()).unwrap_or_default(),
+            amount: capture.amount.map(typed_eur).unwrap_or_default(),
+            description: capture.description.clone().unwrap_or_default(),
+            note: capture.note.clone().unwrap_or_default(),
+            is_trip: capture.trip.is_some(),
+            trip: capture.trip.as_ref().map(typed_trip).unwrap_or_default(),
+            meals_by_day: capture.trip.as_ref().map(meals_by_day).unwrap_or_default(),
+        }
+    }
+
+    /// Whether the user has typed or ticked something that is still in the form. The page never
+    /// clears the meals of days that are no longer in the trip, and they mean nothing alone.
+    fn is_started(&self) -> bool {
+        let trip = &self.trip;
+        let costs = trip.costs.iter().flat_map(|c| [&c.description, &c.amount]);
+        trip.per_diem
+            || [
+                &self.date,
+                &self.amount,
+                &self.description,
+                &self.note,
+                &trip.traveller,
+                &trip.purpose,
+                &trip.destination,
+                &trip.route,
+                &trip.transport,
+                &trip.start_date,
+                &trip.start_time,
+                &trip.end_date,
+                &trip.end_time,
+                &trip.kilometres,
+                &trip.passengers,
+            ]
+            .into_iter()
+            .chain(costs)
+            .any(|text| !text.trim().is_empty())
+    }
+}
+
+/// `1234,50`
+fn typed_eur(amount: Decimal) -> String {
+    format!("{amount:.2}").replace('.', ",")
+}
+
+/// A field that was left empty means none.
+fn typed_count(count: u32) -> String {
+    match count {
+        0 => String::new(),
+        count => count.to_string(),
+    }
+}
+
+fn typed_trip(trip: &TravelClaim) -> TravelClaimInput {
+    let time = |t: NaiveDateTime| t.format("%H:%M").to_string();
+    let meals = trip.free_meals.iter().flatten();
+    TravelClaimInput {
+        traveller: trip.traveller.clone(),
+        purpose: trip.purpose.clone(),
+        destination: trip.destination.clone(),
+        route: trip.route.clone().unwrap_or_default(),
+        transport: trip.transport.clone(),
+        start_date: trip.start.date().to_string(),
+        start_time: time(trip.start),
+        end_date: trip.end.date().to_string(),
+        end_time: time(trip.end),
+        kilometres: match trip.kilometres {
+            km if km.is_zero() => String::new(),
+            km => format_fi_number(km),
+        },
+        passengers: typed_count(trip.passengers),
+        per_diem: trip.free_meals.is_some(),
+        free_meals: meals.map(|count| typed_count(*count)).collect(),
+        costs: trip
+            .costs
+            .iter()
+            .map(|cost| TravelCostInput {
+                description: cost.description.clone(),
+                amount: typed_eur(cost.amount),
+            })
+            .collect(),
+    }
+}
+
+/// The keys are those of `mealDayKeys` in `ui/app.js`: the day on which the travel day starts,
+/// with a `+` for a second one on the same day in October.
+fn meals_by_day(trip: &TravelClaim) -> BTreeMap<String, String> {
+    let mut meals = BTreeMap::new();
+    let counts = trip.free_meals.iter().flatten();
+    for ((start, _), count) in trip.days().into_iter().zip(counts) {
+        let mut day = start.date().to_string();
+        if meals.contains_key(&day) {
+            day.push('+');
+        }
+        meals.insert(day, typed_count(*count));
+    }
+    meals
+}
+
+/// The package that is open in the form.
+#[derive(Debug, Serialize, Deserialize)]
+struct Edited {
+    id: Uuid,
+    captured_at: DateTime<FixedOffset>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DraftReceipt {
     pub id: u64,
@@ -64,6 +184,11 @@ pub struct Package {
     pub description: Option<String>,
     pub receipt_count: usize,
     pub shared: bool,
+    /// Open in the form.
+    pub editing: bool,
+    /// `false` if a copy may have left the phone: kirja skips an id it has already imported, so
+    /// changes would never arrive.
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -88,15 +213,102 @@ impl Store {
         };
         fs::create_dir_all(&store.draft).map_err(io_error)?;
         fs::create_dir_all(&store.packages).map_err(io_error)?;
+        let _ = remove_dir(&store.closed_edit()); // Opening a package tries again.
         sync_dir(dir).map_err(io_error)?;
         Ok(store)
     }
 
-    /// The receipts of the unfinished purchase with their files, in the order they were added.
+    fn edit(&self) -> PathBuf {
+        self.draft.join("edit")
+    }
+
+    fn closed_edit(&self) -> PathBuf {
+        self.draft.join("edit.tmp")
+    }
+
+    /// The directory of what the form shows: the opened package or the unfinished purchase.
+    fn form(&self) -> Result<PathBuf> {
+        let edit = self.edit();
+        Ok(match edit.try_exists().map_err(io_error)? {
+            true => edit,
+            false => self.draft.clone(),
+        })
+    }
+
+    fn edited(&self) -> Result<Option<Edited>> {
+        let edit = self.edit();
+        if !edit.try_exists().map_err(io_error)? {
+            return Ok(None);
+        }
+        let json = fs::read(edit.join("package.json")).map_err(io_error)?;
+        serde_json::from_slice(&json)
+            .map(Some)
+            .map_err(|e| io_error(e.into()))
+    }
+
+    pub fn is_editing(&self) -> Result<bool> {
+        Ok(self.edited()?.is_some())
+    }
+
+    /// Open a finished package in the form. The package itself stays as it is until it is saved.
+    pub fn edit_package(&self, id: Uuid) -> Result<()> {
+        if self.is_editing()? {
+            return Err(EDITING_ANOTHER.to_string());
+        }
+        if !self.draft_files()?.is_empty() || self.draft_details()?.is_started() {
+            return Err(UNFINISHED_FORM.to_string());
+        }
+        if self.may_have_been_shared(id)? {
+            return Err(ALREADY_SHARED.to_string());
+        }
+        let capture = Capture::decode(&self.read_package(id)?).map_err(message)?;
+
+        let new = self.closed_edit();
+        remove_dir(&new).map_err(io_error)?;
+        let written = self.write_edit(&new, id, &capture);
+        if written.is_err() {
+            let _ = remove_dir(&new);
+        }
+        written
+    }
+
+    fn write_edit(&self, new: &Path, id: Uuid, capture: &Capture) -> Result<()> {
+        fs::create_dir(new).map_err(io_error)?;
+        // Like the ids of added receipts, so that none is ever given to another one.
+        let first_id = Utc::now().timestamp_millis().unsigned_abs();
+        for (receipt, receipt_id) in capture.receipts.iter().zip(first_id..) {
+            let name = format!("{receipt_id}_{}", receipt.filename());
+            write_atomically(&new.join(name), receipt.content())?;
+        }
+        write_details(new, &Details::from_package(capture))?;
+        let edited = Edited {
+            id,
+            captured_at: capture.captured_at,
+        };
+        let json = serde_json::to_vec(&edited).map_err(|e| e.to_string())?;
+        write_atomically(&new.join("package.json"), &json)?;
+        fs::rename(new, self.edit()).map_err(io_error)?;
+        sync_dir(&self.draft).map_err(io_error)
+    }
+
+    /// Close the opened package without saving. The package stays as it was.
+    pub fn cancel_edit(&self) -> Result<()> {
+        if !self.edit().try_exists().map_err(io_error)? {
+            return Ok(());
+        }
+        let closed = self.closed_edit();
+        remove_dir(&closed).map_err(io_error)?;
+        fs::rename(self.edit(), &closed).map_err(io_error)?;
+        sync_dir(&self.draft).map_err(io_error)?;
+        let _ = remove_dir(&closed); // The next start or opening tries again.
+        Ok(())
+    }
+
+    /// The receipts of the form with their files, in the order they were added.
     fn draft_files(&self) -> Result<Vec<(DraftReceipt, PathBuf)>> {
         self.clear_saved_draft()?;
         let mut files = Vec::new();
-        for entry in fs::read_dir(&self.draft).map_err(io_error)? {
+        for entry in fs::read_dir(self.form()?).map_err(io_error)? {
             let path = entry.map_err(io_error)?.path();
             let Some((id, filename)) = path
                 .file_name()
@@ -158,13 +370,13 @@ impl Store {
         let id = files.last().map_or(now, |(r, _)| now.max(r.id + 1));
         let name = format!("{id}_{}", receipt.filename());
         note(id)?;
-        write_atomically(&self.draft.join(name), receipt.content())?;
+        write_atomically(&self.form()?.join(name), receipt.content())?;
         Ok(id)
     }
 
     pub fn draft_details(&self) -> Result<Details> {
         self.clear_saved_draft()?;
-        match fs::read(self.draft.join("details.json")) {
+        match fs::read(self.form()?.join("details.json")) {
             Ok(json) => Ok(serde_json::from_slice(&json).unwrap_or_default()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Details::default()),
             Err(e) => Err(io_error(e)),
@@ -173,11 +385,7 @@ impl Store {
 
     pub fn save_draft_details(&self, details: &Details) -> Result<()> {
         self.clear_saved_draft()?;
-        let json = serde_json::to_vec(details).map_err(|e| e.to_string())?;
-        if json.len() > MAX_DRAFT_DETAILS_BYTES {
-            return Err("Kuittitiedot ovat liian pitkät.".to_string());
-        }
-        write_atomically(&self.draft.join("details.json"), &json)
+        write_details(&self.form()?, details)
     }
 
     pub fn draft_receipt_content(&self, id: u64) -> Result<Vec<u8>> {
@@ -196,7 +404,8 @@ impl Store {
             .ok_or_else(|| "Kuittia ei löydy.".to_string())
     }
 
-    /// Turn the unfinished purchase into a package and start a new one.
+    /// Turn the form into a package and start a new one. An opened package is replaced: it keeps
+    /// its id and time.
     pub fn save_package(&self, details: &Details, now: DateTime<FixedOffset>) -> Result<Uuid> {
         let files = self.draft_files()?;
         let trip = details.is_trip.then(|| read_trip(&details.trip));
@@ -216,9 +425,18 @@ impl Store {
                     .map_err(message)
             })
             .collect::<Result<Vec<_>>>()?;
+        let edited = self.edited()?;
+        let is_edited = edited.is_some();
+        let Edited { id, captured_at } = match edited {
+            Some(edited) => edited,
+            None => Edited {
+                id: self.draft_id()?,
+                captured_at: now,
+            },
+        };
         let capture = Capture {
-            id: self.draft_id()?,
-            captured_at: now,
+            id,
+            captured_at,
             date: purchase(&details.date)
                 .map(|d| NaiveDate::from_str(&d).map_err(|_| "Tarkista päivämäärä.".to_string()))
                 .transpose()?,
@@ -233,7 +451,12 @@ impl Store {
         let bytes = capture.encode().map_err(message)?;
         write_atomically(&self.package_path(capture.id), &bytes)?;
 
-        self.clear_saved_draft()?;
+        if is_edited {
+            // If the app closes before this, the form still has what was just saved.
+            self.cancel_edit()?;
+        } else {
+            self.clear_saved_draft()?;
+        }
         Ok(capture.id)
     }
 
@@ -264,7 +487,7 @@ impl Store {
         let id_file = self.draft.join("id");
         for entry in fs::read_dir(&self.draft).map_err(io_error)? {
             let path = entry.map_err(io_error)?.path();
-            if path != id_file {
+            if path != id_file && !path.is_dir() {
                 fs::remove_file(path).map_err(io_error)?;
             }
         }
@@ -278,6 +501,7 @@ impl Store {
     pub fn packages(&self) -> Result<Packages> {
         let mut packages = Vec::new();
         let mut unreadable = 0;
+        let edited = self.edited()?.map(|e| e.id);
         for entry in fs::read_dir(&self.packages).map_err(io_error)? {
             let path = entry.map_err(io_error)?.path();
             if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION) {
@@ -307,6 +531,8 @@ impl Store {
                 },
                 receipt_count: capture.receipts.len(),
                 shared: self.shared_marker(capture.id).exists(),
+                editing: edited == Some(capture.id),
+                editable: edited != Some(capture.id) && !self.may_have_been_shared(capture.id)?,
             });
         }
         packages.sort_by_key(|p| std::cmp::Reverse((p.captured_at, p.id)));
@@ -323,15 +549,13 @@ impl Store {
         if ids.is_empty() {
             return Err("Valitse ensin paketti.".to_string());
         }
+        for id in ids {
+            self.refuse_edited(*id)?;
+        }
         fs::create_dir_all(dir).map_err(io_error)?;
         ids.iter()
             .map(|id| {
-                let pkg_path = self.package_path(*id);
-                let meta = fs::metadata(&pkg_path).map_err(io_error)?;
-                if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES as u64 {
-                    return Err(message(CaptureError::TooLarge));
-                }
-                let bytes = fs::read(&pkg_path).map_err(io_error)?;
+                let bytes = self.read_package(*id)?;
                 let capture = Capture::decode(&bytes).map_err(message)?;
                 let date = capture.entry_date();
                 let kind = capture.trip.map_or("kuitti", |_| "matka");
@@ -345,12 +569,66 @@ impl Store {
             .collect()
     }
 
+    fn read_package(&self, id: Uuid) -> Result<Vec<u8>> {
+        let path = self.package_path(id);
+        let meta = fs::metadata(&path).map_err(io_error)?;
+        if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES as u64 {
+            return Err(message(CaptureError::TooLarge));
+        }
+        fs::read(&path).map_err(io_error)
+    }
+
+    /// The opened package will be replaced under the same id, so its old version must not leave.
+    fn refuse_edited(&self, id: Uuid) -> Result<()> {
+        match self.edited()? {
+            Some(edited) if edited.id == id => Err(BEING_EDITED.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    fn may_have_been_shared(&self, id: Uuid) -> Result<bool> {
+        for marker in [self.shared_marker(id), self.sharing_marker(id)] {
+            if marker.try_exists().map_err(io_error)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Note that copies are about to leave the phone, so that these packages can't be changed
+    /// even if the app closes before `mark_shared`. Returns the ones that were not noted before,
+    /// for `forget_sharing`.
+    pub fn note_sharing(&self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        let mut noted = Vec::new();
+        for id in ids {
+            let result = self.may_have_been_shared(*id).and_then(|shared| {
+                if !shared {
+                    noted.push(*id);
+                    write_atomically(&self.sharing_marker(*id), b"")?;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.forget_sharing(&noted);
+                return Err(e);
+            }
+        }
+        Ok(noted)
+    }
+
+    /// Nothing left the phone after all.
+    pub fn forget_sharing(&self, noted: &[Uuid]) {
+        for id in noted {
+            let _ = fs::remove_file(self.sharing_marker(*id));
+        }
+    }
+
     /// One failure doesn't keep the other packages from being marked.
     pub fn mark_shared(&self, ids: &[Uuid]) -> Result<()> {
         let mut result = Ok(());
         for id in ids {
-            if let Err(e) = fs::write(self.shared_marker(*id), b"") {
-                result = Err(io_error(e));
+            if let Err(e) = write_atomically(&self.shared_marker(*id), b"") {
+                result = Err(e);
             }
         }
         result
@@ -360,11 +638,15 @@ impl Store {
         // The package may be the only sign that a leftover draft was saved. Without it, the
         // draft could be saved again under an id that kirja has already imported.
         self.clear_saved_draft()?;
+        self.refuse_edited(id)?;
         fs::remove_file(self.package_path(id)).map_err(io_error)?;
-        match fs::remove_file(self.shared_marker(id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(e)),
-            _ => Ok(()),
+        for marker in [self.shared_marker(id), self.sharing_marker(id)] {
+            match fs::remove_file(marker) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(e)),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     fn package_path(&self, id: Uuid) -> PathBuf {
@@ -373,6 +655,10 @@ impl Store {
 
     fn shared_marker(&self, id: Uuid) -> PathBuf {
         self.packages.join(format!("{id}.shared"))
+    }
+
+    fn sharing_marker(&self, id: Uuid) -> PathBuf {
+        self.packages.join(format!("{id}.sharing"))
     }
 }
 
@@ -432,6 +718,21 @@ pub fn remove_old_exports(dir: &Path) {
     }
 }
 
+fn write_details(dir: &Path, details: &Details) -> Result<()> {
+    let json = serde_json::to_vec(details).map_err(|e| e.to_string())?;
+    if json.len() > MAX_DRAFT_DETAILS_BYTES {
+        return Err("Kuittitiedot ovat liian pitkät.".to_string());
+    }
+    write_atomically(&dir.join("details.json"), &json)
+}
+
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Never leaves half a receipt behind under its real name. Once this returns, the file is
 /// still there after a power cut.
 pub fn write_atomically(path: &Path, content: &[u8]) -> Result<()> {
@@ -487,6 +788,13 @@ fn clean_text(raw: &str, multiline: bool) -> Option<String> {
 }
 
 const BAD_AMOUNT: &str = "Tarkista summa. Kirjoita se muodossa 12,50.";
+
+const UNFINISHED_FORM: &str =
+    "Lomakkeella on keskeneräinen kuitti tai matka. Tallenna tai tyhjennä se ensin.";
+const EDITING_ANOTHER: &str = "Pakettia muokataan jo. Tallenna tai peruuta muutokset ensin.";
+const BEING_EDITED: &str = "Paketin muokkaus on kesken. Tallenna tai peruuta muutokset ensin.";
+const ALREADY_SHARED: &str =
+    "Paketti on jo jaettu, tai sen jakaminen on jäänyt kesken. Sitä ei voi enää muokata.";
 
 fn io_error(e: io::Error) -> String {
     format!("Tallennus puhelimeen ei onnistunut: {e}")
@@ -708,6 +1016,338 @@ mod tests {
         store.save_draft_details(&details).unwrap();
         fs::write(dir.path().join("draft/id"), id.to_string()).unwrap();
         assert_eq!(store.draft_details().unwrap(), Details::default());
+    }
+
+    fn package_bytes(store: &Store, id: Uuid) -> Vec<u8> {
+        fs::read(store.package_path(id)).unwrap()
+    }
+
+    /// A package with two receipts, the first of which is a photo.
+    fn saved_purchase(store: &Store) -> Uuid {
+        store
+            .add_draft_receipt("kuitti.jpg", JPEG.to_vec())
+            .unwrap();
+        store.add_draft_receipt("lasku.pdf", PDF.to_vec()).unwrap();
+        let details = Details {
+            date: "2026-12-20".into(),
+            amount: "1 234,5".into(),
+            description: "Kahvi".into(),
+            note: "rivi 1\nrivi 2".into(),
+            ..Details::default()
+        };
+        store.save_package(&details, now()).unwrap()
+    }
+
+    fn later() -> DateTime<FixedOffset> {
+        "2026-12-31T12:00:00+02:00".parse().unwrap()
+    }
+
+    #[test]
+    fn an_opened_purchase_is_changed_and_keeps_its_id_and_time() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+        assert!(store.is_editing().unwrap());
+        let mut details = store.draft_details().unwrap();
+        assert_eq!(
+            (details.date.as_str(), details.amount.as_str()),
+            ("2026-12-20", "1234,50")
+        );
+        assert_eq!(details.note, "rivi 1\nrivi 2");
+        let receipts = store.draft_receipts().unwrap();
+        assert_eq!(receipts[0].filename, "kuitti.jpg");
+        assert_eq!(store.draft_receipt_content(receipts[0].id).unwrap(), JPEG);
+        assert_eq!(store.draft_receipt_content(receipts[1].id).unwrap(), PDF);
+        // The share plugin reads text only from photos in `draft`.
+        let file = store.draft_file(receipts[0].id).unwrap();
+        assert!(file.starts_with(dir.path().join("draft")));
+
+        // Saving without changes gives the same package.
+        store.save_package(&details, later()).unwrap();
+        assert!(!store.is_editing().unwrap());
+        assert!(package_bytes(&store, id) == original);
+
+        store.edit_package(id).unwrap();
+        let receipts = store.draft_receipts().unwrap();
+        store.remove_draft_receipt(receipts[0].id).unwrap();
+        store
+            .add_draft_receipt("uusi.jpg", b"\xFF\xD8\xFF\xE0 new".to_vec())
+            .unwrap();
+        details.amount = "5".into();
+        assert!(package_bytes(&store, id) == original);
+        assert_eq!(store.save_package(&details, later()).unwrap(), id);
+
+        let c = Capture::decode(&package_bytes(&store, id)).unwrap();
+        assert_eq!((c.id, c.captured_at), (id, now()));
+        assert_eq!(c.amount.unwrap().to_string(), "5.00");
+        let names: Vec<_> = c.receipts.iter().map(|r| r.filename()).collect();
+        assert_eq!(names, ["lasku.pdf", "uusi.jpg"]);
+        assert_eq!(store.packages().unwrap().packages.len(), 1);
+        // The next purchase starts empty and becomes a package of its own.
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+        assert_ne!(saved_purchase(&store), id);
+    }
+
+    #[test]
+    fn an_opened_trip_is_as_the_user_typed_it() {
+        let (_dir, store) = store();
+        let mut details = typed_trip();
+        details.trip.passengers = "2".into();
+        details.trip.costs = vec![TravelCostInput {
+            description: "Hotelli".into(),
+            amount: "1113,5".into(),
+        }];
+        let id = store.save_package(&details, now()).unwrap();
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+
+        let opened = store.draft_details().unwrap();
+        // What was typed for a purchase is not in the package.
+        assert_eq!(
+            (opened.amount.as_str(), opened.description.as_str()),
+            ("", "")
+        );
+        let mut expected = details.trip;
+        expected.purpose = "Asiakas tapaaminen".into();
+        expected.free_meals = vec!["2".into(), "".into()];
+        expected.costs[0].amount = "1113,50".into();
+        assert_eq!(opened.trip, expected);
+        let meals = [("2026-03-03", "2"), ("2026-03-04", "")];
+        let meals = meals.map(|(day, count)| (day.to_string(), count.to_string()));
+        assert_eq!(opened.meals_by_day, meals.into());
+
+        store.save_package(&opened, later()).unwrap();
+        assert!(package_bytes(&store, id) == original);
+    }
+
+    #[test]
+    fn meals_get_the_same_days_as_in_the_form_when_the_clocks_change() {
+        // From 0.30 to 23.30 is 24 hours when the clocks are turned back.
+        let input = TravelClaimInput {
+            start_date: "2026-10-25".into(),
+            start_time: "00:30".into(),
+            end_date: "2026-10-26".into(),
+            end_time: "12:00".into(),
+            per_diem: true,
+            free_meals: vec!["1".into(), "2".into()],
+            ..TravelClaimInput::default()
+        };
+        let trip = input.parse().unwrap();
+        let meals = [("2026-10-25", "1"), ("2026-10-25+", "2")];
+        let meals = meals.map(|(day, count)| (day.to_string(), count.to_string()));
+        assert_eq!(meals_by_day(&trip), meals.into());
+        let mut without = trip;
+        without.free_meals = None;
+        assert!(meals_by_day(&without).is_empty());
+        assert!(!super::typed_trip(&without).per_diem);
+    }
+
+    #[test]
+    fn a_cancelled_edit_leaves_the_package_as_it_was() {
+        let (_dir, store) = store();
+        let id = saved_purchase(&store);
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+        let receipt = store.draft_receipts().unwrap()[0].id;
+        store.remove_draft_receipt(receipt).unwrap();
+        store.save_draft_details(&typed_trip()).unwrap();
+        store.cancel_edit().unwrap();
+        assert!(package_bytes(&store, id) == original);
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+        store.cancel_edit().unwrap(); // Nothing is open any more.
+        assert!(store.packages().unwrap().packages[0].editable);
+    }
+
+    #[test]
+    fn a_package_is_not_opened_over_an_unfinished_form() {
+        let (_dir, store) = store();
+        let id = saved_purchase(&store);
+        let refused = |error: &str| {
+            assert_eq!(store.edit_package(id).unwrap_err(), error);
+        };
+        let start = |change: &dyn Fn(&mut Details)| {
+            let mut details = Details::default();
+            change(&mut details);
+            store.save_draft_details(&details).unwrap();
+            details
+        };
+        let details = start(&|d| d.trip.destination = "Tampere".into());
+        refused(UNFINISHED_FORM);
+        assert_eq!(store.draft_details().unwrap(), details);
+        start(&|d| d.trip.per_diem = true);
+        refused(UNFINISHED_FORM);
+        start(&|d| {
+            d.trip.costs = vec![TravelCostInput {
+                amount: "5".into(),
+                ..TravelCostInput::default()
+            }]
+        });
+        refused(UNFINISHED_FORM);
+
+        // The chosen kind, an empty cost row and meals of days that are gone are not a purchase.
+        start(&|d| {
+            d.is_trip = true;
+            d.trip.costs = vec![TravelCostInput::default()];
+            d.meals_by_day = [("2026-03-03".to_string(), "2".to_string())].into();
+        });
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        refused(UNFINISHED_FORM);
+        assert_eq!(store.draft_receipts().unwrap().len(), 1);
+        let receipt = store.draft_receipts().unwrap()[0].id;
+        store.remove_draft_receipt(receipt).unwrap();
+        store.edit_package(id).unwrap();
+        refused(EDITING_ANOTHER);
+    }
+
+    #[test]
+    fn an_opened_package_is_neither_shared_nor_deleted() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        let other = saved_purchase(&store);
+        store.edit_package(id).unwrap();
+        let share = dir.path().join("share");
+        assert_eq!(
+            store.export_packages(&[other, id], &share).unwrap_err(),
+            BEING_EDITED
+        );
+        assert!(!share.exists());
+        assert_eq!(store.delete_package(id).unwrap_err(), BEING_EDITED);
+        store.export_packages(&[other], &share).unwrap();
+        store.delete_package(other).unwrap();
+        let package = &store.packages().unwrap().packages[0];
+        assert!(package.editing && !package.editable);
+        store.cancel_edit().unwrap();
+        store.delete_package(id).unwrap();
+    }
+
+    #[test]
+    fn a_package_that_may_have_been_shared_is_not_opened() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        let noted = store.note_sharing(&[id]).unwrap();
+        assert_eq!(noted, [id]);
+        // The app closes while the share sheet is open.
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.edit_package(id).unwrap_err(), ALREADY_SHARED);
+        let package = &store.packages().unwrap().packages[0];
+        assert!(!package.shared && !package.editable);
+        // Closing the sheet the next time says nothing about the first one.
+        let noted = store.note_sharing(&[id]).unwrap();
+        store.forget_sharing(&noted);
+        assert_eq!(store.edit_package(id).unwrap_err(), ALREADY_SHARED);
+
+        let cancelled = saved_purchase(&store);
+        let noted = store.note_sharing(&[cancelled]).unwrap();
+        store.forget_sharing(&noted);
+        store.edit_package(cancelled).unwrap();
+        store.cancel_edit().unwrap();
+        store.mark_shared(&[cancelled]).unwrap();
+        assert_eq!(store.edit_package(cancelled).unwrap_err(), ALREADY_SHARED);
+
+        store.delete_package(id).unwrap();
+        assert!(!store.sharing_marker(id).exists());
+    }
+
+    #[test]
+    fn an_edit_survives_a_restart_and_a_refused_save() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+        store.add_draft_receipt("c.jpg", JPEG.to_vec()).unwrap();
+        let mut details = store.draft_details().unwrap();
+        details.amount = "abc".into();
+        store.save_draft_details(&details).unwrap();
+        assert!(store.save_package(&details, later()).is_err());
+
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.is_editing().unwrap());
+        assert_eq!(store.draft_details().unwrap(), details);
+        assert_eq!(store.draft_receipts().unwrap().len(), 3);
+        assert!(package_bytes(&store, id) == original);
+    }
+
+    #[test]
+    fn an_interrupted_opening_or_cancelling_leaves_an_empty_form() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+        // As if the app had been closed just before the last rename of an opening, or just
+        // after the first one of a cancelled or saved edit.
+        fs::rename(store.edit(), store.closed_edit()).unwrap();
+        assert!(!store.is_editing().unwrap());
+        assert!(store.draft_receipts().unwrap().is_empty());
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+        store.edit_package(id).unwrap(); // Also over the leftovers.
+        fs::rename(store.edit(), store.closed_edit()).unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+        assert!(!store.closed_edit().exists());
+        assert!(!store.is_editing().unwrap());
+        assert!(package_bytes(&store, id) == original);
+        store.edit_package(id).unwrap();
+        assert_eq!(store.draft_receipts().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_opening_leaves_an_empty_form() {
+        let (_dir, store) = store();
+        let id = saved_purchase(&store);
+        let bytes = package_bytes(&store, id);
+        fs::write(store.package_path(id), &bytes[..bytes.len() - 1]).unwrap();
+        assert!(store.edit_package(id).is_err());
+        assert!(store.edit_package(Uuid::new_v4()).is_err());
+        assert!(!store.is_editing().unwrap());
+        assert!(store.draft_receipts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_save_of_an_edit_is_repeated_into_the_same_package() {
+        let (dir, store) = store();
+        let id = saved_purchase(&store);
+        store.edit_package(id).unwrap();
+        let mut details = store.draft_details().unwrap();
+        details.amount = "5".into();
+        store.save_draft_details(&details).unwrap();
+        // The new version is on disk, but closing the form fails.
+        let blocker = store.closed_edit();
+        fs::write(&blocker, b"").unwrap();
+        assert!(store.save_package(&details, later()).is_err());
+        let saved = package_bytes(&store, id);
+        let capture = Capture::decode(&saved).unwrap();
+        assert_eq!(capture.amount.unwrap().to_string(), "5.00");
+        fs::remove_file(&blocker).unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.is_editing().unwrap());
+        assert_eq!(store.draft_details().unwrap(), details);
+        assert_eq!(store.save_package(&details, later()).unwrap(), id);
+        assert!(package_bytes(&store, id) == saved);
+        assert_eq!(store.packages().unwrap().packages.len(), 1);
+        assert!(!store.is_editing().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_old_version_and_the_edit_stay_if_the_new_one_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, store) = store();
+        let id = saved_purchase(&store);
+        let original = package_bytes(&store, id);
+        store.edit_package(id).unwrap();
+        let mode = |mode| {
+            fs::set_permissions(&store.packages, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        assert!(store.save_package(&Details::default(), later()).is_err());
+        mode(0o700);
+        assert!(package_bytes(&store, id) == original);
+        assert!(store.is_editing().unwrap());
+        assert_eq!(store.draft_receipts().unwrap().len(), 2);
     }
 
     #[test]

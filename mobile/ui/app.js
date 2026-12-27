@@ -44,9 +44,11 @@ async function run(action, { wait = false } = {}) {
   await running;
 }
 
-function confirmDelete(text) {
+function confirmDelete(text, { ok = "Poista", cancel = "Peruuta" } = {}) {
   const dialog = $("confirm");
   $("confirm-text").textContent = text;
+  $("confirm-ok").textContent = ok;
+  $("confirm-cancel").textContent = cancel;
   dialog.returnValue = "cancel";
   dialog.showModal();
   dialog.focus({ preventScroll: true });
@@ -347,6 +349,9 @@ const EMPTY_TEXTS = {
   trip: "Kuvaa matkan kuitit, jos niitä on, esimerkiksi majoituksesta ja pysäköinnistä.",
 };
 
+/** Whether the form shows a saved package. Rust knows it over a restart. */
+let editing = false;
+
 /** The free meals as typed, also of days that the trip does not have now. */
 const mealsByDay = new Map();
 /** The days of the trip, when they were last known. */
@@ -395,7 +400,9 @@ function showDetails({ is_trip, trip, meals_by_day, ...purchase }) {
 
 function showKind() {
   const isTrip = $("kind-trip").checked;
-  $("title-new").textContent = isTrip ? "Uusi matka" : "Uusi kuitti";
+  $("title-new").textContent = editing
+    ? (isTrip ? "Muokkaa matkaa" : "Muokkaa kuittia")
+    : (isTrip ? "Uusi matka" : "Uusi kuitti");
   $("receipts-empty").textContent = isTrip ? EMPTY_TEXTS.trip : EMPTY_TEXTS.purchase;
   $("purchase").hidden = isTrip;
   $("trip").hidden = !isTrip;
@@ -484,7 +491,11 @@ function storeDetailsInBackground() {
 
 /** The fields stay disabled if this fails, so that an empty form can't replace what is stored. */
 async function restoreDetails() {
-  showDetails(await invoke("draft_details"));
+  const [stored, isEditing] = await Promise.all([invoke("draft_details"), invoke("is_editing")]);
+  editing = isEditing;
+  $("editing").hidden = !editing;
+  $("btn-save").textContent = editing ? "Tallenna muutokset" : "Tallenna paketti";
+  showDetails(stored);
   setFieldsDisabled(false);
   showSuggestions();
 }
@@ -501,6 +512,7 @@ async function save() {
     await shown;
   }
   const values = details();
+  const wasEditing = editing;
   // Whatever was typed while saving would end up in neither package.
   setFieldsDisabled(true);
   updateReadingStatus();
@@ -528,7 +540,51 @@ async function save() {
   }
   await loadAll();
   show("packages");
-  toast("Paketti on tallennettu puhelimeen. Jaa se seuraavaksi.");
+  toast(wasEditing
+    ? "Muutokset on tallennettu. Jaa paketti seuraavaksi."
+    : "Paketti on tallennettu puhelimeen. Jaa se seuraavaksi.");
+}
+
+/** Open a saved package in the form. Rust refuses if the form has something unfinished. */
+async function editPackage(id) {
+  if (!$("details-fields").disabled) {
+    // What was typed just now must be on the disk, or Rust would not know about it.
+    setFieldsDisabled(true);
+    try {
+      await storeDetails();
+    } catch (e) {
+      setFieldsDisabled(false);
+      throw e;
+    }
+  }
+  try {
+    await invoke("edit_package", { id });
+  } catch (e) {
+    await loadAll().catch(() => {});
+    throw e;
+  }
+  try {
+    await loadAll();
+  } finally {
+    show("new");
+  }
+}
+
+async function cancelEdit() {
+  setFieldsDisabled(true);
+  clearTimeout(detailsTimer);
+  detailsTimer = null;
+  await detailsWritten.catch(() => {}); // A late write would land in the next purchase.
+  unread.clear();
+  updateReadingStatus();
+  try {
+    await invoke("cancel_edit");
+  } catch (e) {
+    await loadAll().catch(() => {});
+    throw e;
+  }
+  await loadAll();
+  show("packages");
 }
 
 // --- Packages
@@ -548,7 +604,7 @@ async function share(ids) {
 
 async function loadPackages() {
   const { packages, unreadable } = await invoke("packages");
-  const unshared = packages.filter((p) => !p.shared).map((p) => p.id);
+  const unshared = packages.filter((p) => !p.shared && !p.editing).map((p) => p.id);
 
   $("packages").replaceChildren(...packages.map((p) => {
     const head = el("div", { className: "head" }, el("span", {}, p.description || "Kuitti"));
@@ -558,11 +614,22 @@ async function loadPackages() {
     const count = counts[p.receipt_count] ?? `${p.receipt_count} kuittia`;
     const status = p.shared
       ? el("span", {}, "Jaettu")
-      : el("span", { className: "new" }, "Jakamatta");
+      : el("span", { className: "new" }, p.editing ? "Muokkaus kesken" : "Jakamatta");
     const meta = el("p", { className: "meta" }, `${formatDate(p.date)} · ${count} · `, status);
+    if (p.editing) {
+      const continueButton = el("button", { type: "button", className: "btn" }, "Jatka muokkausta");
+      continueButton.addEventListener("click", () => show("new"));
+      return el("li", {}, head, meta, el("div", { className: "add" }, continueButton));
+    }
 
     const shareButton = el("button", { type: "button", className: "btn" }, p.shared ? "Jaa uudelleen" : "Jaa");
     shareButton.addEventListener("click", () => run(() => share([p.id])));
+    const buttons = [shareButton];
+    if (p.editable) {
+      const editButton = el("button", { type: "button", className: "btn" }, "Muokkaa");
+      editButton.addEventListener("click", () => run(() => editPackage(p.id)));
+      buttons.push(editButton);
+    }
     const deleteButton = el("button", { type: "button", className: "btn" }, "Poista");
     deleteButton.addEventListener("click", async () => {
       if (running || $("confirm").open) return;
@@ -575,7 +642,8 @@ async function loadPackages() {
         await loadPackages();
       }, { wait: true });
     });
-    return el("li", {}, head, meta, el("div", { className: "add" }, shareButton, deleteButton));
+    buttons.push(deleteButton);
+    return el("li", {}, head, meta, el("div", { className: "add" }, ...buttons));
   }));
 
   $("packages-empty").hidden = packages.length > 0;
@@ -633,6 +701,12 @@ for (const id of ["kind-purchase", "kind-trip"]) {
 for (const name of [...TRIP_TIMES, "per_diem"]) {
   $(`trip-${name}`).addEventListener("input", () => { daysShown = updateDays(); });
 }
+$("btn-cancel-edit").addEventListener("click", async () => {
+  if (running || $("confirm").open) return;
+  const text = "Hylätäänkö muutokset? Tallennettu paketti säilyy ennallaan, mutta nyt lisätyt kuitit poistetaan.";
+  if (!(await confirmDelete(text, { ok: "Hylkää muutokset", cancel: "Jatka muokkausta" }))) return;
+  await run(cancelEdit, { wait: true }); // A photo may have started processing behind the dialog.
+});
 $("btn-add-cost").addEventListener("click", () => {
   const row = costRow();
   $("costs").append(row);

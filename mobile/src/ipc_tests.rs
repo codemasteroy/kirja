@@ -100,6 +100,38 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     let captured_at = list["packages"][0]["captured_at"].as_str().unwrap();
     assert!(captured_at.ends_with("+02:00"));
 
+    // The package is opened, changed and saved again. Not while a copy may be leaving the phone.
+    let is_editing = || call(&window, "is_editing", json!({})).unwrap();
+    assert_eq!(list["packages"][0]["editable"], true);
+    let sharing = |on: bool| app.state::<AppState>().sharing.store(on, Ordering::Release);
+    sharing(true);
+    assert!(call(&window, "edit_package", json!({ "id": id })).is_err());
+    sharing(false);
+    assert_eq!(is_editing(), false);
+    call(&window, "edit_package", json!({ "id": id })).unwrap();
+    assert_eq!(is_editing(), true);
+    let opened = call(&window, "draft_details", json!({})).unwrap();
+    assert_eq!(opened["amount"], "12,50");
+    let receipts = call(&window, "draft_receipts", json!({})).unwrap();
+    let args = json!({ "id": receipts[0]["id"] });
+    assert_eq!(
+        call(&window, "draft_receipt_content", args).unwrap(),
+        content
+    );
+    assert!(call(&window, "share_packages", json!({ "ids": [id] })).is_err());
+    assert!(call(&window, "delete_package", json!({ "id": id })).is_err());
+    call(&window, "cancel_edit", json!({})).unwrap();
+    assert_eq!(is_editing(), false);
+    call(&window, "edit_package", json!({ "id": id })).unwrap();
+    assert_eq!(save(120).unwrap(), id);
+    let list = call(&window, "packages", json!({})).unwrap();
+    assert_eq!(list["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(list["packages"][0]["captured_at"], captured_at);
+    // Sharing fails on a computer, so the package can still be changed.
+    assert!(call(&window, "share_packages", json!({ "ids": [id] })).is_err());
+    let list = call(&window, "packages", json!({})).unwrap();
+    assert_eq!(list["packages"][0]["editable"], true);
+
     // An id is a UUID, never a path.
     assert!(call(&window, "delete_package", json!({ "id": "../x" })).is_err());
     call(&window, "delete_package", json!({ "id": id })).unwrap();
