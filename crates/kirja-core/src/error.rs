@@ -22,6 +22,15 @@ pub enum DomainError {
     #[error("Tositteella on oltava vähintään kaksi riviä, tai ei yhtään. Nyt rivejä on {0}.")]
     InsufficientLines(usize),
 
+    #[error("Tositteella on liikaa rivejä ({0}). Rivejä voi olla enintään {max}.", max = crate::MAX_VOUCHER_LINES)]
+    TooManyLines(usize),
+
+    #[error("{field} on liian pitkä. Siinä voi olla enintään {max_chars} merkkiä.")]
+    VoucherTextTooLong {
+        field: &'static str,
+        max_chars: usize,
+    },
+
     #[error("Rivin {line_no} summa on {amount}. Summan on oltava suurempi kuin nolla.")]
     NonPositiveAmount { line_no: usize, amount: Decimal },
 
@@ -127,6 +136,11 @@ pub enum DomainError {
 
     #[error("Tiedosto '{0}' ei kelpaa kuitiksi. Vain PDF-, JPEG- ja PNG-tiedostot käyvät.")]
     UnsupportedReceiptMimeType(String),
+
+    #[error(
+        "Kuitin tiedostonimessä '{0}' on merkkejä, jotka eivät kelpaa. Nimeä tiedosto uudelleen."
+    )]
+    InvalidReceiptFilename(String),
 
     #[error("Kuitin '{filename}' sisältö ei ole sen tiedostotyypin mukainen ({expected_mime}).")]
     InvalidReceiptContent {

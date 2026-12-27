@@ -60,7 +60,12 @@ pub use travel::{
     is_unsafe_char, MileageLine, PerDiemKind, TravelCalculation, TravelClaim, TravelClaimInput,
     TravelCost, TravelCostInput, TravelDay,
 };
-pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
+pub use validation::{
+    check_draft_texts, check_receipt_filename, check_voucher_line_count, check_voucher_texts,
+    is_valid_account_code, one_line, shorten, validate_account, ValidatedVoucher,
+    ValidationContext, MAX_DRAFT_NOTES_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_LINES,
+    MAX_VOUCHER_REFERENCE_CHARS,
+};
 pub use vat::{
     check_vat_code_rate, invoice_vat_warnings, is_vat_account_name, reported_vat,
     vat_code_for_rate, vat_code_on_date, vat_of_line, zero_rate_without_code, VatChecker,
@@ -595,6 +600,69 @@ mod tests {
                     dec("-2.55")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn long_texts_and_too_many_lines_are_refused() {
+        let (fy, accounts, vat_codes, locks) = sample_context();
+        let ctx = ValidationContext {
+            fiscal_year: &fy,
+            accounts: &accounts,
+            vat_codes: &vat_codes,
+            vat_periods: &locks,
+        };
+        let draft = |description: usize, reference: usize, line: usize, pairs: usize| {
+            let text = |n| "ä".repeat(n);
+            VoucherDraft {
+                fiscal_year_id: fy.id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
+                description: text(description),
+                reference: Some(text(reference)),
+                corrects_voucher_id: None,
+                lines: (0..pairs)
+                    .flat_map(|_| {
+                        [
+                            VoucherLineDraft::debit("1910", dec("1.00"))
+                                .with_description(text(line)),
+                            VoucherLineDraft::credit("3000", dec("1.00")),
+                        ]
+                    })
+                    .collect(),
+            }
+        };
+        assert!(draft(1_000, 200, 1_000, 5_000).validate(&ctx).is_ok());
+        for (bad, message) in [
+            (
+                draft(1_001, 1, 1, 1),
+                "Selite on liian pitkä. Siinä voi olla enintään 1000 merkkiä.",
+            ),
+            (
+                draft(1, 201, 1, 1),
+                "Viite on liian pitkä. Siinä voi olla enintään 200 merkkiä.",
+            ),
+            (
+                draft(1, 1, 1_001, 1),
+                "Rivin selite on liian pitkä. Siinä voi olla enintään 1000 merkkiä.",
+            ),
+            (
+                draft(1, 1, 1, 5_001),
+                "Tositteella on liikaa rivejä (10002). Rivejä voi olla enintään 10000.",
+            ),
+        ] {
+            assert_eq!(bad.validate(&ctx).unwrap_err().to_string(), message);
+        }
+    }
+
+    #[test]
+    fn texts_are_shortened_by_characters_and_put_on_one_line() {
+        assert_eq!(shorten("ääkköset", 8), "ääkköset");
+        assert_eq!(shorten("ääkköset", 5), "ääkk…");
+        assert_eq!(one_line("a\r\nb\tc\u{1b}\u{202e}\u{2028}ä"), "a  b c   ä");
+        assert!(check_receipt_filename("lasku – ä.pdf").is_ok());
+        for name in ["a\nb.pdf", "lasku\u{202e}fdp.exe.pdf", "a\u{2028}.pdf"] {
+            assert!(check_receipt_filename(name).is_err(), "{name:?}");
         }
     }
 }

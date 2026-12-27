@@ -2,7 +2,7 @@ use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::DomainError;
+use crate::{shorten, DomainError, MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_REFERENCE_CHARS};
 
 /// Supported built-in Finnish chart-of-accounts templates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -721,12 +721,14 @@ impl Voucher {
         series_code: impl Into<String>,
         custom_description: Option<String>,
     ) -> VoucherDraft {
+        // The texts can be longer than those of a new voucher may be.
         let description = custom_description.unwrap_or_else(|| {
-            format!(
+            let text = format!(
                 "Korjaustosite (peruutus): {} — {}",
                 self.display_number(),
                 self.description
-            )
+            );
+            shorten(&text, MAX_VOUCHER_DESCRIPTION_CHARS)
         });
         let lines = self
             .lines
@@ -735,7 +737,8 @@ impl Voucher {
                 account_code: line.account_code.clone(),
                 side: line.side.opposite(),
                 amount: line.amount,
-                description: line.description.clone(),
+                description: (line.description.as_deref())
+                    .map(|d| shorten(d, MAX_VOUCHER_DESCRIPTION_CHARS)),
                 vat_code: line.vat_code.clone(),
                 vat_rate: line.vat_rate,
                 vat_amount: line.vat_amount.map(|v| -v),
@@ -747,7 +750,7 @@ impl Voucher {
             series_code: series_code.into(),
             entry_date: reversal_date,
             description,
-            reference: self.reference.clone(),
+            reference: (self.reference.as_deref()).map(|r| shorten(r, MAX_VOUCHER_REFERENCE_CHARS)),
             corrects_voucher_id: Some(self.id.clone()),
             lines,
         }

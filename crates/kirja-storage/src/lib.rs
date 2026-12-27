@@ -9397,6 +9397,79 @@ mod tests {
     }
 
     #[test]
+    fn a_v16_ledger_with_large_vouchers_is_upgraded_and_can_be_corrected() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Vanha Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "V".repeat(1_500),
+                fiscal_year_start: day(2026, 1, 1),
+                fiscal_year_end: day(2026, 12, 31),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        store.commit_voucher(simple_draft(&fy, "MU", 1)).unwrap();
+        let conn = store.connection();
+        downgrade_to_v16(conn);
+        conn.execute_batch(&format!(
+            "INSERT INTO vouchers VALUES ('v-old', '{fy}', 'MU', 2, '2026-03-02',
+                 printf('%.*c', 5000, 'x'), printf('%.*c', 900, 'y'), NULL, '2026-03-02T12:00:00Z');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10002)
+             INSERT INTO voucher_lines SELECT 'old-' || i, 'v-old', i,
+                 CASE i % 2 WHEN 1 THEN '1910' ELSE '3000' END,
+                 CASE i % 2 WHEN 1 THEN 'debit' ELSE 'credit' END,
+                 '1.00', printf('%.*c', 1500, 'z'), NULL, NULL, NULL FROM n;"
+        ))
+        .unwrap();
+        drop(store);
+
+        // The check opens the file as it is.
+        let old = LedgerStore::open_read_only(&path).unwrap();
+        let report = old.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        drop(old);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        assert!(store.connection().execute(ADD_LINES, ["v-old"]).is_err());
+        crate::migrations::apply_migrations(store.connection()).unwrap();
+
+        let undo = store
+            .reverse_voucher("v-old", day(2026, 3, 3), None, None)
+            .unwrap();
+        assert_eq!(undo.lines.len(), 10_002);
+        assert_eq!(undo.description.chars().count(), 1_000);
+        assert!(undo
+            .description
+            .starts_with("Korjaustosite (peruutus): MU-0002 — xxx"));
+        store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: "2027".into(),
+                start_date: day(2027, 1, 1),
+                end_date: day(2027, 12, 31),
+                carry_forward_from_fy_id: Some(fy.clone()),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+            .unwrap();
+        // The opening voucher still tells which year it is from.
+        assert!(store.opening_differences().unwrap().is_empty());
+        store.commit_voucher(simple_draft(&fy, "MU", 4)).unwrap();
+        let differences = store.opening_differences().unwrap();
+        assert_eq!(differences.len(), 1);
+        let to = differences[0].to_fiscal_year_id.clone();
+        store.draft_opening_difference(&to).unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+    }
+
+    #[test]
     fn lines_added_with_an_earlier_version_are_found() {
         for (memo, expected) in [(false, "MU-0001"), (true, "MU-0002")] {
             let (mut store, fy_id) = test_ledger();
@@ -9418,5 +9491,51 @@ mod tests {
             assert_eq!(issues[0].check, "voucher_lines_added");
             assert!(issues[0].message.contains(expected), "{issues:?}");
         }
+    }
+
+    #[test]
+    fn drafts_have_the_limits_of_vouchers_and_receipts_plain_names() {
+        let (mut store, fy_id) = test_ledger();
+        let input = |description: &str, notes: &str, pairs: usize| kirja_core::StagedVoucherInput {
+            fiscal_year_id: fy_id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+            description: description.into(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: None,
+            notes: Some(notes.into()),
+            lines: std::iter::repeat_n(simple_draft(&fy_id, "MU", 1).lines, pairs)
+                .flatten()
+                .collect(),
+        };
+        for bad in [
+            input(&"a".repeat(1_001), "", 1),
+            input("a", &"b".repeat(20_001), 1),
+            input("a", "", 5_001),
+        ] {
+            assert!(store.create_staged_voucher(bad).is_err());
+        }
+        assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
+        let draft = store
+            .create_staged_voucher(input("a", &"b".repeat(20_000), 5_000))
+            .unwrap();
+        let v = store.commit_staged_voucher(&draft.id).unwrap();
+        let pdf = b"%PDF-1.4\n%%EOF\n";
+        let other = store.create_staged_voucher(input("b", "", 1)).unwrap();
+        for name in ["a\nb.pdf", "lasku\u{202e}fdp.pdf"] {
+            let mime = ReceiptMimeType::Pdf;
+            assert!(store
+                .attach_staged_receipt(&other.id, name, mime, pdf)
+                .is_err());
+            assert!(store
+                .store_and_attach_receipt(&v.id, name, mime, pdf)
+                .is_err());
+            let receipts = [(name.to_string(), mime, pdf.to_vec())];
+            assert!(store
+                .commit_voucher_with_receipts(simple_draft(&fy_id, "MU", 2), &receipts)
+                .is_err());
+        }
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
     }
 }

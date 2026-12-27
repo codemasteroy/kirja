@@ -1705,4 +1705,52 @@ mod tests {
         assert_eq!(credited.total_sales_vat, before.total_sales_vat);
         assert_eq!(credited.net_vat_payable, before.net_vat_payable);
     }
+
+    #[test]
+    fn texts_of_the_ledger_stay_on_their_line_in_text_reports() {
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let mut store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Testi\nOy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026\u{1b}[1A".into(),
+            fiscal_year_start: day(1, 1),
+            fiscal_year_end: day(12, 31),
+        })
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        for code in ["1910", "3000"] {
+            let mut account = store.get_account(code).unwrap().unwrap();
+            account.name = format!("Tili\n  {code} toinen\u{202e}");
+            store.upsert_account(&account).unwrap();
+        }
+        store
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "MU".into(),
+                entry_date: day(2, 1),
+                description: "ostos\nMU-0002    16.02.2026 Osinko".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("10.00")),
+                    VoucherLineDraft::credit("3000", dec("10.00")),
+                ],
+            })
+            .unwrap();
+        for kind in [
+            ReportKind::Paivakirja,
+            ReportKind::Paakirja,
+            ReportKind::Tuloslaskelma,
+            ReportKind::Tase,
+            ReportKind::AlvLaskelma,
+        ] {
+            let text = generate_report_text(&store, &fy, kind, None, None).unwrap();
+            assert!(text.contains("Testi Oy\n"), "{text}");
+            assert!(text.contains("Tilikausi: 2026\\u001b[1A |"), "{text}");
+            assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+            assert!(!text.contains("\nMU-0002") && !text.contains("\n  1910 toinen"));
+        }
+    }
 }

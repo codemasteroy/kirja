@@ -847,3 +847,71 @@ fn ledgers_are_not_read_as_statements_under_any_name() {
         }
     }
 }
+
+#[test]
+fn receipt_names_are_checked_on_both_routes() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let pdf = b"%PDF-1.4\n%%EOF\n";
+    let voucher = json!({
+        "entry_date": "2026-03-01", "description": "Kuitti",
+        "lines": [
+            { "account_code": "4000", "side": "debit", "amount": "5.00" },
+            { "account_code": "1910", "side": "credit", "amount": "5.00" }
+        ]
+    });
+    let r = call(&mut server, "create_staged_voucher", voucher);
+    let id = r["structuredContent"]["staged_voucher"]["id"].clone();
+    let mut names = vec!["lasku\u{202e}fdp.exe.pdf"];
+    if cfg!(unix) {
+        names.push("a\nb.pdf");
+    }
+    for name in names {
+        let path = fx.allowed.join(name);
+        std::fs::write(&path, pdf).unwrap();
+        for args in [
+            json!({ "staged_voucher_id": id, "file_path": path.display().to_string() }),
+            json!({ "staged_voucher_id": id, "filename": name, "content_base64": B64.encode(pdf) }),
+        ] {
+            let r = call(&mut server, "attach_staged_receipt", args);
+            assert_eq!(r["isError"], true, "{name:?}");
+        }
+    }
+}
+
+#[test]
+fn voucher_texts_and_lines_have_limits() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let long = "a".repeat(30_000);
+    let args = |field: &str, lines: usize| {
+        let line = |side: &str| json!({ "account_code": "1910", "side": side, "amount": "1.00" });
+        let mut args = json!({
+            "entry_date": "2026-03-01", "description": "Tosite",
+            "lines": (0..lines).map(|i| line(["debit", "credit"][i % 2])).collect::<Vec<_>>()
+        });
+        match field {
+            "" => {}
+            "line" => args["lines"][0]["description"] = json!(long),
+            field => args[field] = json!(long),
+        }
+        args
+    };
+    for (field, lines) in [
+        ("description", 2),
+        ("reference", 2),
+        ("line", 2),
+        ("", 20_000),
+    ] {
+        for tool in ["commit_voucher", "create_staged_voucher"] {
+            let r = call(&mut server, tool, args(field, lines));
+            assert_eq!(r["isError"], true, "{tool} {field}");
+        }
+    }
+    let r = call(&mut server, "create_staged_voucher", args("notes", 2));
+    assert_eq!(r["isError"], true);
+    let r = call(&mut server, "list_staged_vouchers", json!({}));
+    assert_eq!(r["structuredContent"]["staged_vouchers"], json!([]));
+    assert_eq!(committed_count(&mut server), 0);
+    assert_integrity(&mut server);
+}

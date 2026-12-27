@@ -6,7 +6,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
-    canonical_reference_keys, check_vat_code_rate, compute_receivables_summary, derive_fi_vat_id,
+    canonical_reference_keys, check_draft_texts, check_receipt_filename, check_vat_code_rate,
+    check_voucher_line_count, check_voucher_texts, compute_receivables_summary, derive_fi_vat_id,
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
     is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
     normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
@@ -2139,6 +2140,7 @@ impl LedgerStore {
     ) -> Result<(Voucher, Vec<ReceiptMeta>), StorageError> {
         let v = self.validate_voucher_draft_internal(&draft)?;
         for (filename, mime, bytes) in receipts {
+            check_receipt_filename(filename)?;
             mime.validate_content(filename, bytes)?;
         }
         let tx = self
@@ -2567,6 +2569,7 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<ReceiptMeta, StorageError> {
+        check_receipt_filename(filename)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -7505,6 +7508,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
     };
 
     let original_lines = posting_lines(conn, orig_id)?;
+    check_voucher_line_count(v.lines.len(), original_lines.len())?;
     let draft_lines = v
         .lines
         .iter()
@@ -8205,6 +8209,9 @@ pub(crate) fn normalize_staged_input(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    check_voucher_texts(&input.description, input.reference.as_deref(), &input.lines)?;
+    check_draft_texts(input.source.as_deref(), input.notes.as_deref())?;
+    let mut corrected_lines = 0;
     if let Some(ref orig_id) = input.corrects_voucher_id {
         let orig_exists: bool = store.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
@@ -8216,7 +8223,9 @@ pub(crate) fn normalize_staged_input(
                 "Korjattavaa tositetta '{orig_id}'"
             )));
         }
+        corrected_lines = posting_lines(&store.conn, orig_id)?.len();
     }
+    check_voucher_line_count(input.lines.len(), corrected_lines)?;
 
     for (idx, line) in input.lines.iter_mut().enumerate() {
         line.account_code = line.account_code.trim().to_string();
@@ -8364,6 +8373,7 @@ fn insert_staged_receipt_in_tx(
     mime_type: ReceiptMimeType,
     bytes: &[u8],
 ) -> Result<StagedReceiptMeta, StorageError> {
+    check_receipt_filename(filename)?;
     mime_type.validate_content(filename, bytes)?;
     let id = format!("srcpt-{}", Uuid::new_v4());
     let sha256_hex = compute_sha256_hex(bytes);

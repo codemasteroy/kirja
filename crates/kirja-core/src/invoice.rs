@@ -6,8 +6,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, find_country, normalize_eur, round_eur, vat_code_for_rate, AccountType,
-    DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft, VoucherLineDraft,
+    compute_vat_from_net, find_country, normalize_eur, round_eur, shorten, vat_code_for_rate,
+    AccountType, DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft,
+    VoucherLineDraft, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -1965,13 +1966,15 @@ impl Invoice {
         let mut lines = Vec::new();
 
         // 1. Receivable / bank line for total gross
-        let rec_desc = format!("{} — {}", self.display_title(), self.buyer_name);
+        // An invoice can have longer texts than a voucher.
+        let voucher_text = |text: &str| shorten(text, MAX_VOUCHER_DESCRIPTION_CHARS);
+        let rec_desc = voucher_text(&format!("{} — {}", self.display_title(), self.buyer_name));
         let receivable_line = if is_credit_note {
             VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
-                .with_description(rec_desc)
+                .with_description(&rec_desc)
         } else {
             VoucherLineDraft::debit(&self.receivable_account_code, self.total_gross)
-                .with_description(rec_desc)
+                .with_description(&rec_desc)
         };
         lines.push(receivable_line);
 
@@ -1986,7 +1989,7 @@ impl Invoice {
             } else {
                 VoucherLineDraft::credit(&item.account_code, item.line_net)
             }
-            .with_description(item.description.clone());
+            .with_description(voucher_text(&item.description));
 
             if let Some(ref vc) = item.vat_code {
                 // A credit note reduces reported sales VAT, so its VAT amount is negative.
@@ -2038,7 +2041,7 @@ impl Invoice {
             fiscal_year_id: self.fiscal_year_id.clone(),
             series_code: series_code.to_string(),
             entry_date: self.issue_date,
-            description: format!("{} — {}", self.display_title(), self.buyer_name),
+            description: rec_desc,
             reference: Some(self.reference_number.clone()),
             corrects_voucher_id: None,
             lines,
@@ -2291,12 +2294,15 @@ impl Invoice {
         }
 
         self.check_payment_account(bank)?;
-        if self.is_accrual_booked() {
-            let desc = format!(
+        let desc = shorten(
+            &format!(
                 "Maksusuoritus {} — {}",
                 self.display_title(),
                 self.buyer_name
-            );
+            ),
+            MAX_VOUCHER_DESCRIPTION_CHARS,
+        );
+        if self.is_accrual_booked() {
             let mut receivable = self.open_gross;
             let mut credited = Vec::new();
             for note in &self.credit_notes {
@@ -2384,11 +2390,7 @@ impl Invoice {
                 series_code,
             )?);
         }
-        draft.description = format!(
-            "Maksusuoritus {} — {}",
-            self.display_title(),
-            self.buyer_name
-        );
+        draft.description = desc;
         Ok(draft)
     }
 

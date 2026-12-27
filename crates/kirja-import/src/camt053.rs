@@ -7,7 +7,7 @@ use quick_xml::{Reader, XmlVersion};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::csv_stmt::StagedTransaction;
+use crate::csv_stmt::{statement_text, StagedTransaction};
 use crate::{CsvImportDefaults, CsvStagingEvent, ImportError};
 
 /// Credit (`CRDT`, incoming money) or Debit (`DBIT`, outgoing money) indicator in ISO 20022 CAMT.053.
@@ -297,9 +297,9 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 text_buf.push(resolved);
             }
             Ok(Event::End(e)) => {
-                let text = text_buf.trim().to_string();
+                let text = statement_text(&text_buf);
                 text_buf.clear();
-                if !text.is_empty() {
+                if let Some(text) = text {
                     // Header & statement metadata
                     if ends_with(&path, &["GrpHdr", "MsgId"]) && stmt.message_id.is_none() {
                         stmt.message_id = Some(text);
@@ -414,7 +414,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                             let remittance_info = if en.remittance_parts.is_empty() {
                                 None
                             } else {
-                                Some(en.remittance_parts.join(" "))
+                                statement_text(&en.remittance_parts.join(" "))
                             };
                             stmt.entries.push(CamtEntry {
                                 amount,

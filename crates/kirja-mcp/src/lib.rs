@@ -23,13 +23,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use chrono::{Duration, Local, NaiveDate};
 use kirja_core::{
-    build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
-    compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
-    format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
-    split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus, ReceiptMimeType,
-    ReferenceFormat, ReportTemplate, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    build_epc_sepa_qr_payload, build_virtual_barcode, check_receipt_filename,
+    compute_finnish_reference, compute_vat_from_net, finnish_to_rf_reference, format_fi_eur,
+    format_finnish_reference, format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
+    shorten, split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus,
+    ReceiptMimeType, ReferenceFormat, ReportTemplate, Side, StagedVoucher, StagedVoucherInput,
+    StagedVoucherStatus, StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -617,7 +617,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date. Returns `events`, their `vat_warnings` and `skipped_rows` in parts of `limit`: repeat with a larger `offset` until it reaches both `event_count` and `skipped_row_count`. The other counts are for the whole file.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -638,6 +638,8 @@ impl McpServer {
                             "debit_account": { "type": "string", "description": "Default outgoing contra account: 2990" },
                             "vat_debit_account": { "type": "string", "description": "Default: 1763" },
                             "vat_credit_account": { "type": "string", "description": "Default: 2939" },
+                            "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max events to return (default: 100)." },
+                            "offset": { "type": "integer", "minimum": 0, "description": "Events to leave out from the start (default: 0)." },
                             "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\". A rate without a VAT code in the ledger is refused." },
                             "rules": {
                                 "type": "array",
@@ -658,13 +660,15 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_camt053",
-                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`.",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. Returns the entries in parts of `limit`: repeat with a larger `offset` until it reaches `entry_count`. The counts are for the whole file.",
                     json!({
                         "type": "object",
                         "properties": {
                             "xml_path": { "type": "string" },
                             "bank_account": { "type": "string", "description": "Default: 1910" },
                             "default_contra": { "type": "string", "description": "Default: 2990" },
+                            "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max entries to return (default: 100)." },
+                            "offset": { "type": "integer", "minimum": 0, "description": "Entries to leave out from the start (default: 0)." },
                             "series_code": { "type": "string", "description": "Default: PA (or the ledger's single series)" },
                             "rules": {
                                 "type": "array",
@@ -1269,6 +1273,7 @@ impl McpServer {
             .and_then(|s| s.to_str())
             .ok_or_else(|| anyhow!("invalid receipt filename '{}'", canon.display()))?
             .to_string();
+        check_receipt_filename(&filename)?;
         let mime = ReceiptMimeType::from_filename(&filename)?;
         mime.validate_content(&filename, &bytes)?;
         Ok((filename, mime, bytes))
@@ -2512,7 +2517,11 @@ impl McpServer {
             .get("has_header")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let inspection = inspect_csv_bytes(&bytes, delimiter, has_header)?;
+        let mut inspection = inspect_csv_bytes(&bytes, delimiter, has_header)?;
+        let cells = inspection.sample_rows.iter_mut().flatten();
+        for cell in inspection.headers.iter_mut().chain(cells) {
+            *cell = shorten(cell, 200);
+        }
         Ok(serde_json::to_value(inspection)?)
     }
 
@@ -2598,7 +2607,9 @@ impl McpServer {
             })
             .collect::<Result<_>>()?;
         let blocked_count = mark_blocked(&store, &mut events, &items)?;
-        let vat_warnings = store.statement_vat_warnings(events.iter().filter_map(|ev| {
+        let page = Page::from_args(args);
+        let shown = page.of(&events);
+        let vat_warnings = store.statement_vat_warnings(shown.iter().filter_map(|ev| {
             // The row may still miss something that the user adds.
             let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
             Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
@@ -2609,12 +2620,15 @@ impl McpServer {
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
+            "skipped_row_count": stmt.skipped_rows.len(),
+            "offset": page.offset,
+            "returned": shown.len(),
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
             "blocked_count": blocked_count,
-            "events": events,
-            "skipped_rows": stmt.skipped_rows,
+            "events": shown,
+            "skipped_rows": page.of(&stmt.skipped_rows),
         }))
     }
 
@@ -2623,7 +2637,7 @@ impl McpServer {
             self.read_allowed_file(required_str(args, "xml_path")?, MAX_IMPORT_FILE_BYTES)?;
         let xml = String::from_utf8(bytes)
             .with_context(|| format!("CAMT.053 XML '{}' is not valid UTF-8", canon.display()))?;
-        let stmt = parse_camt053(&xml)?;
+        let mut stmt = parse_camt053(&xml)?;
         let store = self.open_store()?;
         let bank_account = opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into());
         let default_contra = opt_account(args, "default_contra")?.unwrap_or_else(|| "2990".into());
@@ -2649,9 +2663,20 @@ impl McpServer {
                 .filter(|_| ev.blocked.is_none())
                 .map(|i| i.draft.clone())
         };
-        let reconciled: Vec<Value> = events
+        let suggested_draft_count = events
             .iter()
             .zip(&items)
+            .filter(|(ev, item)| ev.blocked.is_none() && item.is_ok())
+            .count();
+        // The rows are numbered from 1, by their place among the entries.
+        let page = Page::from_args(args);
+        let shown = || {
+            events
+                .iter()
+                .zip(&items)
+                .filter(|(ev, _)| page.has(ev.row_number - 1))
+        };
+        let reconciled: Vec<Value> = shown()
             .map(|(ev, item)| {
                 json!({
                     "draft": bookable_draft(ev, item),
@@ -2662,16 +2687,23 @@ impl McpServer {
                 })
             })
             .collect();
-        let drafts: Vec<_> = events
-            .iter()
-            .zip(&items)
+        let drafts: Vec<_> = shown()
             .filter_map(|(ev, item)| bookable_draft(ev, item))
             .collect();
+        let mut skipped = stmt.skipped_entries();
+        let skipped_entry_count = skipped.len();
+        skipped.retain(|s| page.has(s.index));
+        let entry_count = stmt.entries.len();
+        stmt.entries = page.of(&stmt.entries).to_vec();
 
         Ok(json!({
-            "skipped_entries": stmt.skipped_entries(),
+            "entry_count": entry_count,
+            "skipped_entry_count": skipped_entry_count,
+            "offset": page.offset,
+            "returned": stmt.entries.len(),
+            "skipped_entries": skipped,
             "statement": stmt,
-            "suggested_draft_count": drafts.len(),
+            "suggested_draft_count": suggested_draft_count,
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
@@ -2692,6 +2724,34 @@ fn is_database(bytes: &[u8]) -> bool {
     ]
     .iter()
     .any(|start| bytes.starts_with(start))
+}
+
+/// The part of a statement that a preview returns.
+struct Page {
+    offset: usize,
+    limit: usize,
+}
+
+impl Page {
+    fn from_args(args: &Value) -> Self {
+        let number = |key| args.get(key).and_then(Value::as_u64);
+        Self {
+            offset: number("offset")
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+            limit: number("limit").unwrap_or(100).clamp(1, 500) as usize,
+        }
+    }
+
+    fn of<'a, T>(&self, all: &'a [T]) -> &'a [T] {
+        let rest = all.get(self.offset..).unwrap_or_default();
+        &rest[..rest.len().min(self.limit)]
+    }
+
+    /// Whether the page has the item at `index`.
+    fn has(&self, index: usize) -> bool {
+        index >= self.offset && index - self.offset < self.limit
+    }
 }
 
 /// How many transactions of a bank statement were matched, and how many may already be booked.
@@ -3121,6 +3181,7 @@ fn sanitize_inline_filename(raw: &str, mime: ReceiptMimeType) -> Result<String> 
     {
         bail!("receipt filename '{trimmed}' must be a plain filename without path separators or control characters");
     }
+    check_receipt_filename(trimmed)?;
 
     match ReceiptMimeType::from_filename(trimmed) {
         Ok(ext_mime) if ext_mime == mime => Ok(trimmed.to_string()),
