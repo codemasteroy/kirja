@@ -505,3 +505,37 @@ fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
         text(&res)
     );
 }
+
+#[test]
+fn an_impossible_period_is_refused_and_not_answered_with_nothing() {
+    let fx = Fixture::new();
+    seed(&fx);
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let pdf = fx.allowed.join("raportti.pdf").display().to_string();
+    let mut list = |tool: &str, start: &str, end: &str| {
+        let mut args = json!({ "start_date": start, "end_date": end });
+        if tool != "list_vouchers" {
+            args["report_type"] = json!("paivakirja");
+        }
+        if tool == "export_report_pdf" {
+            args["output_path"] = json!(pdf);
+        }
+        call(&mut server, tool, args)
+    };
+    for tool in ["list_vouchers", "get_report", "export_report_pdf"] {
+        for (start, end, reason) in [
+            ("2026-12-31", "2026-01-01", "Alkupäivä 31.12.2026 on"),
+            ("2025-01-01", "2025-12-31", "Päivä 1.1.2025 ei ole"),
+            ("2026-12-01", "2027-01-31", "Päivä 31.1.2027 ei ole"),
+        ] {
+            let res = list(tool, start, end);
+            assert_eq!(res["isError"], true, "{tool}");
+            assert!(text(&res).contains(reason), "{tool}: {}", text(&res));
+        }
+    }
+    let res = list("list_vouchers", "2026-02-01", "2026-02-01");
+    assert_eq!(
+        ok(&res, "list_vouchers")["vouchers"][0]["voucher"]["entry_date"],
+        "2026-02-01"
+    );
+}

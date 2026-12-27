@@ -1441,8 +1441,11 @@ impl McpServer {
         let store = self.open_store()?;
         let fys = store.list_fiscal_years()?;
         let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
-        let start_date = parse_opt_date(args, "start_date")?;
-        let end_date = parse_opt_date(args, "end_date")?;
+        // As in reports: an empty list for an impossible period looks like there are no vouchers.
+        let (start_date, end_date) = store.get_fiscal_year(&fy_id)?.report_period(
+            parse_opt_date(args, "start_date")?,
+            parse_opt_date(args, "end_date")?,
+        )?;
         let series_code = args
             .get("series_code")
             .and_then(Value::as_str)
@@ -1461,7 +1464,7 @@ impl McpServer {
 
         let receipts_map = store.list_fiscal_year_receipts(&fy_id)?;
         let all: Vec<_> = store
-            .list_vouchers(&fy_id, start_date, end_date)?
+            .list_vouchers(&fy_id, Some(start_date), Some(end_date))?
             .into_iter()
             .filter(|v| series_code.as_ref().is_none_or(|s| v.series_code == *s))
             .filter(|v| {
