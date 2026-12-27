@@ -6175,6 +6175,7 @@ mod tests {
         InvoiceToPay {
             id: id.into(),
             basis: store.get_invoice(id).unwrap().payment_basis(),
+            is_partial: false,
         }
     }
 

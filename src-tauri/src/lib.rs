@@ -525,6 +525,8 @@ pub struct CsvCommitEventInput {
     /// From the preview, if the user has not chosen other postings for the row.
     #[serde(default)]
     pub matched_invoice_lines: Option<Vec<VoucherLineDraft>>,
+    #[serde(default)]
+    pub partial_invoice_id: Option<String>,
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
@@ -2571,6 +2573,7 @@ fn csv_event_voucher(
         matched_invoice_basis: ev.matched_invoice_basis.clone(),
         matched_invoice_lines: ev.matched_invoice_lines.clone(),
         needs_invoice_lines: false,
+        partial_invoice_id: ev.partial_invoice_id.clone(),
         matched_invoice_number: None,
         matched_invoice_buyer: None,
         matched_invoice_confidence: None,
@@ -2692,7 +2695,10 @@ fn commit_events_into_store(
         .map(|ev| csv_event_voucher(ev, &req.fiscal_year_id, &series, &vat_codes, bank_account))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
+    let invoice_rows: Vec<bool> = items
+        .iter()
+        .map(|i| i.invoice.as_ref().is_some_and(|inv| !inv.is_partial))
+        .collect();
     let outcome = store
         .commit_statement_vouchers(items, choice)
         .map_err(|e| {

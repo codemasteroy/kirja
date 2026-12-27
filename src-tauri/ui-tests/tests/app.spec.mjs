@@ -3033,7 +3033,7 @@ test.describe("payroll payments in a CSV statement", () => {
       backend: {
         csvPreview: {
           events: [
-            { ...event(1, null), match_note: null, blocked: "Kausi on lukittu <b>x</b>" },
+            { ...event(1, null), match_note: null, blocked: "Kausi on lukittu <b>x</b>", partial_invoice_id: "inv-9" },
             { ...event(2, null), match_note: null, blocked: "Tiliä 9999 ei ole", possible_duplicate: { ...mark, index: 1 } },
           ],
           skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0, possible_duplicate_count: 1,
@@ -3062,6 +3062,8 @@ test.describe("payroll payments in a CSV statement", () => {
       // The other one may already be booked, so it can be left out in that question.
       await page.locator("#btn-csv-commit").click();
       await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+      const [{ args }] = await app.calls("commit_csv_events");
+      expect(args.req.events.map((e) => e.partial_invoice_id)).toEqual(["inv-9", null]);
     });
 
     test("a row that can't be booked is removed with its reason", async ({ app }) => {

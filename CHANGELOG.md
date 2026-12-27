@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **No Old Report After an Error:** If a report can't be shown in *Raportit* (`F5`), for example because of its dates, the previous report is cleared from the screen, so it can't be taken for the new one. A slow answer to an earlier request no longer replaces a newer report either.
 - **A Blank Price or Quantity on an Invoice Line:** *Laskutus* (`F9`) now says which one is missing when you save the invoice. Before, a blank price was saved as 0 € and a blank quantity as 1.
 - **CSV Payments Keep the VAT Code of the Invoice:** In the desktop app, a CSV row that paid an invoice got its VAT code from the VAT rate, which could be another code than on the invoice, or be refused if two codes had the same rate. The code of the invoice is now kept unless you change the rate.
+- **Partial Payment of a Reversed Sale:** When a bank transaction has the reference of an invoice but another amount, it was booked against receivables also if the sales voucher of the invoice had been reversed. The preview now marks such a payment and booking refuses it, as for a payment of the right amount. Restore the sale first, or choose another account.
 
 ## [0.18.0] - 2026-12-27
 

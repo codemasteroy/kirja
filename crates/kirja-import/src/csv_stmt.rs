@@ -193,6 +193,10 @@ pub struct CsvStagingEvent {
     /// the invoice has several VAT rates. Without the lines the row doesn't pay the invoice.
     #[serde(default)]
     pub needs_invoice_lines: bool,
+    /// The booked invoice whose reference the row has, if the amount differs. The row pays its
+    /// receivable and leaves the invoice open.
+    #[serde(default)]
+    pub partial_invoice_id: Option<String>,
     /// Matched invoice number for UI/CLI display.
     #[serde(default)]
     pub matched_invoice_number: Option<i64>,
@@ -349,6 +353,7 @@ impl CsvImportDefaults {
             matched_invoice_basis: None,
             matched_invoice_lines: None,
             needs_invoice_lines: false,
+            partial_invoice_id: None,
             matched_invoice_number: None,
             matched_invoice_buyer: None,
             matched_invoice_confidence: None,
@@ -531,6 +536,7 @@ pub fn annotate_csv_events_with_open_invoices(
                 });
             }
             MatchConfidence::ReferenceAmountMismatch => {
+                ev.partial_invoice_id = m.is_accrual_booked.then(|| m.invoice_id.clone());
                 let sign = if m.amount_difference.is_sign_positive() {
                     "+"
                 } else {
@@ -785,12 +791,18 @@ impl CsvStagingEvent {
             self.direction == CamtDirection::Crdt,
             &self.statement_text,
         );
+        let is_partial = self.matched_invoice_id.is_none();
+        let invoice_id = self
+            .matched_invoice_id
+            .as_ref()
+            .or(self.partial_invoice_id.as_ref());
         StatementVoucher {
             draft,
             // Without a basis the postings can't be checked, so they are refused as changed.
-            invoice: self.matched_invoice_id.clone().map(|id| InvoiceToPay {
-                id,
+            invoice: invoice_id.map(|id| InvoiceToPay {
+                id: id.clone(),
                 basis: self.matched_invoice_basis.clone().unwrap_or_default(),
+                is_partial,
             }),
             payroll: self.matched_payroll.clone(),
             bank_row,

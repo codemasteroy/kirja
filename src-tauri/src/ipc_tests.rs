@@ -2542,6 +2542,61 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
 }
 
 #[test]
+fn a_partial_payment_of_a_reversed_sale_is_marked_and_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "invoice_id": null, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "kind": "invoice", "credits_invoice_id": null, "issue_date": "2026-02-01",
+            "due_date": "2026-02-15", "payment_terms_days": 14, "reference_format": "fi",
+            "receivable_account_code": "1701", "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
+                "vat_code": "ALV255", "vat_rate": "25.5", "account_code": "3000"
+            }]
+        } }),
+    );
+    let mut args = finalization(&h, &saved["invoice"]["id"]);
+    args["bookingMode"] = json!("commit");
+    let sale = h.ok("finalize_invoice_cmd", args);
+    let reference = sale["invoice"]["reference_number"].as_str().unwrap();
+    let csv = dir.path().join("tiliote.csv");
+    let preview = |date: &str| {
+        let rows = format!("{date};50,00;Asiakas;{reference}\n");
+        preview_csv(&h, &csv, &rows)["events"].clone()
+    };
+    let commit = |events: &Value| {
+        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+                         "events": events, "duplicate_choice": unasked(&h, events) }})
+    };
+    // Part of the payment is booked against the receivable, and the invoice stays open.
+    let events = preview("10.02.2026");
+    assert!(events[0]["blocked"].is_null(), "{events}");
+    let res = h.ok("commit_csv_events", commit(&events));
+    assert_eq!(res["vouchers_committed"], 1);
+    assert_eq!(res["invoices_reconciled"], 0);
+
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    h.ok(
+        "reverse_voucher",
+        json!({ "ledgerPath": ledger, "voucherId": sale["invoice"]["voucher_id"],
+                "reversalDate": "2026-02-20", "customDescription": null }),
+    );
+    let mut events = preview("21.02.2026");
+    let reason = events[0]["blocked"].as_str().unwrap().to_string();
+    assert!(reason.contains("on peruttu"), "{reason}");
+    let before = voucher_count(&h);
+    let e = h.err("commit_csv_events", commit(&events));
+    assert!(e.contains(&reason), "{e}");
+    assert_eq!(voucher_count(&h), before);
+    // Another account is the user's own choice.
+    events[0]["source_account"] = json!("2990");
+    h.ok("commit_csv_events", commit(&events));
+}
+
+#[test]
 fn a_preview_marks_the_rows_that_booking_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

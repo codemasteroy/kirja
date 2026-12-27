@@ -1972,7 +1972,10 @@ impl LedgerStore {
         })?;
         for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
-            if let Some((invoice, paid)) = invoice {
+            if let Some((invoice, _)) = invoice.as_ref().filter(|(i, _)| i.is_partial) {
+                let lines: Vec<_> = voucher.lines.iter().map(PostedLine::from).collect();
+                check_partial_payment(&tx, &load_invoice(&tx, &invoice.id)?, &lines)?;
+            } else if let Some((invoice, paid)) = invoice {
                 let before = load_invoice(&tx, &invoice.id)?;
                 let date = voucher.entry_date;
                 settle_invoice_in_tx(&tx, &invoice.id, date, Some(&voucher), paid)?;
@@ -2096,7 +2099,10 @@ impl LedgerStore {
                         Some(invoice) => {
                             let paid = item.bank_row.as_ref().map(|r| r.amount);
                             let inv = load_invoice(&self.conn, &invoice.id)?;
-                            let lines = draft.lines.iter().map(PostedLine::from).collect();
+                            let lines: Vec<_> = draft.lines.iter().map(PostedLine::from).collect();
+                            if invoice.is_partial {
+                                return check_partial_payment(&self.conn, &inv, &lines);
+                            }
                             check_invoice_payment(&self.conn, &inv, Some(lines), paid)?;
                             check_payment_basis(&inv, invoice)
                         }
@@ -5862,6 +5868,14 @@ fn check_payment_of_booked_sale(
     if !inv.is_accrual_booked() {
         return Ok(());
     }
+    check_sale_not_reversed(conn, inv)?;
+    for line in payment.iter().filter(|l| l.side == Side::Debit) {
+        inv.check_payment_account(line.account_code)?;
+    }
+    Ok(())
+}
+
+fn check_sale_not_reversed(conn: &Connection, inv: &Invoice) -> Result<(), StorageError> {
     if let Some(sale) = committed_voucher_id(conn, inv)? {
         if cancelled_vouchers(conn)?.contains(&sale) {
             return Err(StorageError::PaymentOfReversedSale {
@@ -5870,8 +5884,21 @@ fn check_payment_of_booked_sale(
             });
         }
     }
-    for line in payment.iter().filter(|l| l.side == Side::Debit) {
-        inv.check_payment_account(line.account_code)?;
+    Ok(())
+}
+
+/// Refuse a payment of another amount than what is open, if it goes to the receivable of an invoice
+/// whose sale has been reversed. It can still be booked to another account.
+fn check_partial_payment(
+    conn: &Connection,
+    inv: &Invoice,
+    payment: &[PostedLine],
+) -> Result<(), StorageError> {
+    let pays_receivable = payment
+        .iter()
+        .any(|l| l.side == Side::Credit && l.account_code == inv.receivable_account_code);
+    if inv.is_accrual_booked() && pays_receivable {
+        check_sale_not_reversed(conn, inv)?;
     }
     Ok(())
 }

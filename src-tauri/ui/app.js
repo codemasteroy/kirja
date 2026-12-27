@@ -5198,6 +5198,7 @@ function csvEventPayload(tr) {
     statement_text: tr.statementText,
     matched_invoice_id: invoice ? invoice.id : null,
     matched_invoice_basis: invoice ? invoice.basis : null,
+    partial_invoice_id: tr.partialInvoiceId,
     matched_invoice_lines: custom ? null : tr.invoiceLines || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
@@ -5330,6 +5331,7 @@ function appendCsvEventRow(ev) {
   tr.dataset.txLabel = ev.transaction_label;
   tr.matchedInvoice = ev.matched_invoice_id ? { id: ev.matched_invoice_id, basis: ev.matched_invoice_basis || null } : null;
   tr.invoiceLines = ev.matched_invoice_lines || null;
+  tr.partialInvoiceId = ev.partial_invoice_id || null;
   tr.vatCode = ev.vat_code || null;
   tr.statementText = ev.statement_text || null;
 

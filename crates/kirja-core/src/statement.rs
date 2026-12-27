@@ -25,13 +25,16 @@ pub struct InvoiceToPay {
     pub id: String,
     /// [`crate::Invoice::payment_basis`]. Nothing is written if it is another one now.
     pub basis: String,
+    /// The payment has the reference of the invoice but another amount, so the invoice stays open.
+    /// `basis` is not used.
+    pub is_partial: bool,
 }
 
 /// A voucher made from one bank statement entry, and what the payment settles.
 #[derive(Debug, Clone)]
 pub struct StatementVoucher {
     pub draft: VoucherDraft,
-    /// Open sales invoice to mark as paid.
+    /// Open sales invoice to mark as paid, or to pay partially.
     pub invoice: Option<InvoiceToPay>,
     /// Open payroll liabilities that `draft` debits.
     pub payroll: Option<PayrollPaymentMatch>,
