@@ -325,8 +325,8 @@ impl CheckedTemplate {
     /// What the user may have to correct in the template: accounts and VAT codes that don't exist,
     /// accounts on several rows, and accounts with bookings that are on no row.
     ///
-    /// The last ones are given only for the statement, *tuloslaskelma* or *tase*, that the template
-    /// has accounts from. Otherwise a report about sales would always list the bank account.
+    /// The last ones are only income and expense accounts, and only if the template has some.
+    /// Otherwise a report with the bank account would always list the rest of the balance sheet.
     pub fn notes(
         &self,
         totals: &[&ReportTotals],
@@ -363,16 +363,14 @@ impl CheckedTemplate {
 
         let postable = || accounts.iter().filter(|a| !a.is_heading);
         let is_income = |a: &Account| a.account_type.is_income_statement();
-        let statements: BTreeSet<bool> = postable()
-            .filter(|a| rows_of_account.contains_key(a.code.as_str()))
-            .map(is_income)
-            .collect();
+        let has_income =
+            postable().any(|a| is_income(a) && rows_of_account.contains_key(a.code.as_str()));
         let on_several: Vec<&str> = postable()
             .map(|a| a.code.as_str())
             .filter(|code| rows_of_account.get(code).is_some_and(|rows| *rows > 1))
             .collect();
         let on_none: Vec<&str> = postable()
-            .filter(|a| statements.contains(&is_income(a)))
+            .filter(|a| has_income && is_income(a))
             .map(|a| a.code.as_str())
             .filter(|code| !rows_of_account.contains_key(code))
             .filter(|code| totals.iter().any(|t| t.accounts.contains_key(*code)))
@@ -613,5 +611,11 @@ mod tests {
             ]
         );
         assert!(notes(vec![row("Tulos", Accounts, "3000-4999")]).is_empty());
+        // One account of the balance sheet does not call for the others.
+        let one_balance_account = vec![
+            row("Tulos", Accounts, "3000-4999"),
+            row("Pankki", Accounts, "1910"),
+        ];
+        assert!(notes(one_balance_account).is_empty());
     }
 }
