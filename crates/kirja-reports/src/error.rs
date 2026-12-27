@@ -1,4 +1,4 @@
-use kirja_core::format_fi_eur;
+use kirja_core::{format_fi_eur, DomainError};
 use kirja_storage::StorageError;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -9,6 +9,9 @@ use crate::finvoice::FinvoiceMissing;
 pub enum ReportError {
     #[error(transparent)]
     Storage(#[from] StorageError),
+
+    #[error(transparent)]
+    Domain(#[from] DomainError),
 
     #[error("Typst compilation failed: {0}")]
     TypstCompile(String),

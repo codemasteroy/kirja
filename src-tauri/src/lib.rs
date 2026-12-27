@@ -769,11 +769,9 @@ fn build_account_ledger(
         ));
     }
 
-    let p_start = start_date.unwrap_or(fy.start_date);
-    let p_end = end_date.unwrap_or(fy.end_date);
-    if p_start > p_end {
-        return Err("Alkupäivämäärä ei voi olla loppupäivämäärää myöhäisempi.".to_string());
-    }
+    let (p_start, p_end) = fy
+        .report_period(start_date, end_date)
+        .map_err(|e| e.to_string())?;
 
     let vouchers = store
         .list_vouchers(fiscal_year_id, None, Some(p_end))
@@ -4632,7 +4630,7 @@ mod tests {
         assert_eq!(feb_only.entries.len(), 1);
         assert_eq!(feb_only.entries[0].running_balance, "85.50");
 
-        // Verify heading account, unknown account, and inverted date range are rejected
+        // Verify heading account, unknown account, and wrong date ranges are rejected
         assert!(build_account_ledger(&store, &fy_id, "1000", None, None).is_err());
         assert!(build_account_ledger(&store, &fy_id, "9999", None, None).is_err());
         assert!(build_account_ledger(
@@ -4643,6 +4641,8 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 4, 1),
         )
         .is_err());
+        let next_year = NaiveDate::from_ymd_opt(2027, 1, 1);
+        assert!(build_account_ledger(&store, &fy_id, "1910", None, next_year).is_err());
     }
 
     #[test]

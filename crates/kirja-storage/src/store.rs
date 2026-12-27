@@ -1681,22 +1681,8 @@ impl LedgerStore {
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<(), StorageError> {
-        if start_date > end_date {
-            return Err(DomainError::InvalidDateRange {
-                start_date,
-                end_date,
-            }
-            .into());
-        }
-        let fy = self.get_fiscal_year(fiscal_year_id)?;
-        if start_date < fy.start_date || end_date > fy.end_date {
-            return Err(DomainError::DateOutsideFiscalYear {
-                entry_date: start_date,
-                start_date: fy.start_date,
-                end_date: fy.end_date,
-            }
-            .into());
-        }
+        self.get_fiscal_year(fiscal_year_id)?
+            .report_period(Some(start_date), Some(end_date))?;
         let existing = self.list_vat_periods(fiscal_year_id)?;
         for p in &existing {
             if p.status == PeriodStatus::Locked

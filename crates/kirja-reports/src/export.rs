@@ -98,7 +98,10 @@ pub fn generate_vouchers_csv(
         .into_iter()
         .map(|a| (a.code, a.name))
         .collect();
-    let vouchers = store.list_vouchers(fiscal_year_id, start_date, end_date)?;
+    let (start, end) = store
+        .get_fiscal_year(fiscal_year_id)?
+        .report_period(start_date, end_date)?;
+    let vouchers = store.list_vouchers(fiscal_year_id, Some(start), Some(end))?;
 
     let mut out = String::from("\u{FEFF}");
     out.push_str(

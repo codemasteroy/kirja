@@ -2948,3 +2948,22 @@ fn commands_find_a_voucher_by_its_number_or_the_listed_id() {
     );
     assert!(text.contains(&format!("reversing {}", march.id)), "{text}");
 }
+
+#[test]
+fn report_with_an_impossible_period_fails_and_writes_nothing() {
+    let ledger = TwoYears::new();
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let file = std::path::Path::new(&ledger.db).with_extension("txt");
+    for format in ["text", "json", "csv", "pdf"] {
+        #[rustfmt::skip]
+        let (ok, text) = ledger.run(&["report"], &[
+            "--type", "paivakirja", "--format", format, "--output", file.to_str().unwrap(),
+            "--fy", &first, "--start", "2026-12-31", "--end", "2026-01-01",
+        ]);
+        assert!(
+            !ok && text.contains("on loppupäivän 1.1.2026 jälkeen"),
+            "{text}"
+        );
+        assert!(!file.exists());
+    }
+}
