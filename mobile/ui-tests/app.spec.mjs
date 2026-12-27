@@ -113,6 +113,7 @@ async function open(page, {
     window.__TAURI__ = { core: { async invoke(name, args) {
       state.calls.push({ name, args });
       await state.hold?.[name];
+      if (name === "travel_days") await window.beforeDays?.();
       return structuredClone(commands[name](args));
     } } };
   }, { packages, chooseTarget, saveError, shareError, nativeCamera, cameraCapture, pendingCameraPhotos, capturing });
@@ -760,6 +761,43 @@ test("free meals stay with their day when the times of the trip change", async (
   await page.locator("#trip-end_date").fill("2026-03-05");
   await page.locator("#trip-start_date").fill("2026-03-04");
   await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  const [{ details }] = await calls(page, "save_package");
+  expect(details.trip.free_meals).toEqual(["1", ""]);
+});
+
+test("meals are stored for the right days when the days are slow to come", async ({ page }) => {
+  await open(page);
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  const meals = page.locator("#days input");
+  await meals.nth(0).fill("2");
+  await meals.nth(1).fill("1");
+  await page.evaluate(() => {
+    window.beforeDays = () => new Promise((r) => { (window.releaseDays ??= []).push(r); });
+  });
+  const stored = async () => (await calls(page, "save_draft_details")).at(-1)?.details.trip;
+  await page.locator("#trip-end_date").fill("2026-03-05");
+  await page.locator("#trip-end_date").blur();
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await page.locator("#trip-start_date").blur();
+  await expect.poll(async () => (await stored())?.start_date).toBe("2026-03-04");
+  expect((await stored()).free_meals).toEqual(["2", "1"]);
+  await page.evaluate(() => window.releaseDays.splice(0).forEach((r) => r()));
+  await expect.poll(async () => (await stored()).free_meals).toEqual(["1", ""]);
+
+  // The date changes again while saving waits for the days.
+  await page.locator("#trip-start_date").fill("2026-03-03");
+  await page.locator("#trip-start_date").blur();
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await page.locator("#trip-start_date").blur();
+  await expect.poll(() => page.evaluate(() => window.releaseDays.length)).toBe(2);
+  await page.evaluate(() => window.releaseDays.shift()());
+  await page.evaluate(() => new Promise((r) => { setTimeout(r, 100); }));
+  expect(await calls(page, "save_package")).toEqual([]);
+  await page.evaluate(() => window.releaseDays.shift()());
   await expect(page.locator("#packages li")).toHaveCount(1);
   const [{ details }] = await calls(page, "save_package");
   expect(details.trip.free_meals).toEqual(["1", ""]);

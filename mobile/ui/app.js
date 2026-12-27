@@ -425,8 +425,10 @@ async function updateDays() {
   if (question !== daysQuestion) return;
   if (days.length) {
     const keys = mealDayKeys(days.map(([start]) => start));
+    const moved = mealDays.length && keys.join() !== mealDays.join();
     if (!mealDays.length) keys.forEach((key, i) => mealsByDay.set(key, restoredMeals[i] ?? ""));
     mealDays = keys;
+    if (moved) storeDetailsInBackground(); // The dates may have been stored with the old days.
   }
   $("days-missing").textContent = missing;
   $("days-missing").hidden = missing === "";
@@ -499,7 +501,11 @@ async function save() {
     toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
     return;
   }
-  await daysShown; // The meals follow the days.
+  // The meals follow the days. The dates can still change during the wait.
+  for (let shown; shown !== daysShown;) {
+    shown = daysShown;
+    await shown;
+  }
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   setFieldsDisabled(true);
