@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Locking Asks for the Fiscal Year:** `kirja lock-period` without `--fy` locked the latest fiscal year, and a lock can't be undone. When several fiscal years are open, it now refuses and lists them with their IDs. `kirja draft commit --all` does the same, because it booked only the drafts of the latest year. **Scripts:** both commands now need `--fy` when several fiscal years are open. With one open year they work as before.
+
 ## [0.18.0] - 2026-12-27
 
 ### Added

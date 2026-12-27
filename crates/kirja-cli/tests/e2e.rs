@@ -2715,3 +2715,101 @@ fn invoice_create_asks_for_the_vat_code_of_a_0_percent_line() {
     let (ok, err) = create("x|1|h|100|0");
     assert!(ok, "{err}");
 }
+
+/// Runs `kirja` on one ledger with the fiscal years 2026 and 2027, both open.
+struct TwoYears {
+    _dir: tempfile::TempDir,
+    db: String,
+}
+
+impl TwoYears {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("two.kirja").to_str().unwrap().to_string();
+        let ledger = Self { _dir: dir, db };
+        #[rustfmt::skip]
+        ledger.ok(&["init"], &[
+            "--org", "Esimerkki Oy", "--fy-name", "Vuosi 2026", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31",
+        ]);
+        #[rustfmt::skip]
+        ledger.ok(&["new-period"], &[
+            "--name", "Vuosi 2027", "--start", "2027-01-01", "--end", "2027-12-31",
+        ]);
+        ledger
+    }
+
+    /// The outcome and everything that was printed.
+    fn run(&self, command: &[&str], args: &[&str]) -> (bool, String) {
+        let args = [command, &[self.db.as_str()], args].concat();
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    }
+
+    fn ok(&self, command: &[&str], args: &[&str]) -> String {
+        let (success, text) = self.run(command, args);
+        assert!(success, "{command:?} {args:?}: {text}");
+        text
+    }
+
+    fn store(&self) -> kirja_storage::LedgerStore {
+        kirja_storage::LedgerStore::open(&self.db).unwrap()
+    }
+
+    /// 2026 and 2027.
+    fn years(&self) -> [kirja_core::FiscalYear; 2] {
+        self.store()
+            .list_fiscal_years()
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    /// `voucher add` or `draft add`.
+    fn add(&self, command: &str, args: &[&str]) -> (bool, String) {
+        #[rustfmt::skip]
+        let lines = ["--desc", "Kahvi", "--line", "4000:D:10.00", "--line", "1910:C:10.00"];
+        self.run(&[command, "add"], &[args, &lines].concat())
+    }
+}
+
+fn is_open(fy: &kirja_core::FiscalYear) -> bool {
+    fy.status == kirja_core::PeriodStatus::Open
+}
+
+#[test]
+fn permanent_commands_ask_which_of_several_open_fiscal_years_is_meant() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years();
+    for date in ["2026-12-30", "2027-01-02"] {
+        let year = if date < "2027" { &first.id } else { &second.id };
+        let (ok, text) = ledger.add("draft", &["--date", date, "--fy", year]);
+        assert!(ok, "{text}");
+    }
+    for (command, args) in [
+        (&["lock-period"][..], &[][..]),
+        (&["draft", "commit"][..], &["--all"][..]),
+    ] {
+        let (ok, text) = ledger.run(command, args);
+        assert!(!ok && text.contains("--fy <ID>"), "{text}");
+        for fy in [&first, &second] {
+            assert!(text.contains(&fy.id) && text.contains(&fy.name), "{text}");
+        }
+    }
+    assert!(ledger.years().iter().all(is_open));
+    let text = ledger.ok(&["draft", "commit"], &["--all", "--fy", &first.id]);
+    assert!(
+        text.contains("2026-12-30") && !text.contains("2027"),
+        "{text}"
+    );
+
+    ledger.ok(&["lock-period"], &["--fy", &first.id]);
+    assert_eq!(ledger.years().map(|fy| is_open(&fy)), [false, true]);
+    // Only one open year is left, so it is the one that is meant.
+    ledger.ok(&["draft", "commit"], &["--all"]);
+    ledger.ok(&["lock-period"], &[]);
+    assert_eq!(ledger.years().map(|fy| is_open(&fy)), [false, false]);
+}

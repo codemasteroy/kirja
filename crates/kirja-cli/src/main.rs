@@ -312,6 +312,7 @@ enum Commands {
     /// Irreversibly lock a fiscal year (tilikausi)
     LockPeriod {
         file: PathBuf,
+        /// Fiscal year ID. Required when several fiscal years are open
         #[arg(long)]
         fy: Option<String>,
     },
@@ -608,6 +609,7 @@ enum DraftCommands {
         /// Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
         #[arg(long, conflicts_with = "id")]
         all: bool,
+        /// Fiscal year ID for --all. Required when several fiscal years are open
         #[arg(long)]
         fy: Option<String>,
         /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
@@ -2232,7 +2234,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
         Commands::LockPeriod { file, fy } => {
             let store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
             let locked = store.lock_fiscal_year(&fy_id)?;
             println!(
                 "Locked fiscal year '{}' ({}) at {:?}",
@@ -2638,7 +2640,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } => {
                 let mut store = LedgerStore::open(&file)?;
                 if all {
-                    let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                    let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
                     let drafts = store
                         .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
                     let mut vat_warnings = Vec::new();
@@ -3670,6 +3672,26 @@ fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> 
         .or_else(|| fys.last())
         .map(|f| f.id.clone())
         .ok_or_else(|| anyhow!("ledger contains no fiscal years"))
+}
+
+/// The fiscal year for a command that can't be undone and has no date to choose the year from. It is
+/// never guessed when several years are open.
+fn resolve_fy_id_for_good(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+    if explicit.is_none() {
+        let mut open = store.list_fiscal_years()?;
+        open.retain(|f| f.status == PeriodStatus::Open);
+        if open.len() > 1 {
+            let years: Vec<String> = open
+                .iter()
+                .map(|f| format!("  {}  {} ({}..={})", f.id, f.name, f.start_date, f.end_date))
+                .collect();
+            bail!(
+                "several fiscal years are open and this can't be undone, so choose one with --fy <ID>. Nothing was changed:\n{}",
+                years.join("\n")
+            );
+        }
+    }
+    resolve_fy_id(store, explicit)
 }
 
 fn parse_line_spec(

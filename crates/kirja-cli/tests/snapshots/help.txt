@@ -347,7 +347,7 @@ Arguments:
 Options:
       --id <ID>  
       --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID for --all. Required when several fiscal years are open
   -y, --yes      Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help     Print help
 
@@ -978,7 +978,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID. Required when several fiscal years are open
   -h, --help     Print help
 
 ===== kirja lock-vat --help =====
