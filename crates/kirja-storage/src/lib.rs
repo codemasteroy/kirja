@@ -4694,22 +4694,27 @@ mod tests {
 
     #[test]
     fn a_ledger_of_an_earlier_version_cannot_have_a_trigger_with_the_name_of_a_later_one() {
-        let (store, _) = test_ledger();
-        store
-            .connection()
-            .execute_batch(
-                "DELETE FROM schema_migrations WHERE version >= 17;
-                 DROP TRIGGER trg_vouchers_no_replace;",
-            )
-            .unwrap();
-        assert!(store.verify_integrity().unwrap().ok);
-        store
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER trg_vouchers_no_replace BEFORE INSERT ON vouchers BEGIN SELECT 1; END;",
-            )
-            .unwrap();
-        assert!(!store.verify_integrity().unwrap().ok);
+        for (since, name) in [
+            (4, "trg_invoices_issued_no_delete"),
+            (10, "trg_staged_vouchers_capture_needs_lines"),
+            (11, "trg_invoices_issued_no_downgrade"),
+            (17, "trg_vouchers_no_replace"),
+        ] {
+            let (store, _) = test_ledger();
+            let change = |sql: &str| store.connection().execute_batch(sql).unwrap();
+            let is_reported = || {
+                let issues = store.verify_integrity().unwrap().issues;
+                issues.iter().any(|i| i.message.contains(name))
+            };
+            change(&format!(
+                "DELETE FROM schema_migrations WHERE version >= {since}; DROP TRIGGER {name};"
+            ));
+            assert!(!is_reported(), "{name}");
+            change(&format!(
+                "CREATE TRIGGER {name} BEFORE INSERT ON vouchers BEGIN SELECT 1; END;"
+            ));
+            assert!(is_reported(), "{name}");
+        }
     }
 
     #[test]

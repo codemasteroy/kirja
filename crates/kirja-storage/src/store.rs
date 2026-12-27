@@ -3743,58 +3743,6 @@ impl LedgerStore {
             [],
             |r| r.get(0),
         )?;
-        if schema_version >= 4 {
-            for &(req_name, expected_sql) in INVOICE_V4_TRIGGER_DEFS {
-                match existing_triggers.get(req_name) {
-                    Some(actual_sql) => {
-                        if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql)
-                        {
-                            issues.push(IntegrityIssue {
-                                check: "invoice_triggers".into(),
-                                message: format!(
-                                    "Laskujen muuttamisen estävää suojausta '{req_name}' on muutettu."
-                                ),
-                            });
-                        }
-                    }
-                    None => {
-                        issues.push(IntegrityIssue {
-                            check: "invoice_triggers".into(),
-                            message: format!(
-                                "Laskujen muuttamisen estävä suojaus '{req_name}' puuttuu."
-                            ),
-                        });
-                    }
-                }
-            }
-        }
-        let (guard, guard_sql) = CAPTURE_GUARD_TRIGGER_DEF;
-        if schema_version >= 10
-            && existing_triggers
-                .get(guard)
-                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(guard_sql))
-        {
-            issues.push(IntegrityIssue {
-                check: "draft_triggers".into(),
-                message: format!(
-                    "Tositeluonnosten suojaus '{guard}' puuttuu tai sitä on muutettu."
-                ),
-            });
-        }
-        let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
-        if schema_version >= 11
-            && existing_triggers
-                .get(inv_v11_guard)
-                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(inv_v11_sql))
-        {
-            issues.push(IntegrityIssue {
-                check: "invoice_triggers".into(),
-                message: format!(
-                    "Laskujen muuttamisen estävä suojaus '{inv_v11_guard}' puuttuu tai sitä on muutettu."
-                ),
-            });
-        }
-
         // An older ledger doesn't have the trigger yet, but another one can't have its name.
         let is_missing_or_changed = |since: i64, name: &str, expected_sql: &str| {
             existing_triggers
@@ -3803,6 +3751,37 @@ impl LedgerStore {
                     normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
                 })
         };
+        for &(name, expected_sql) in INVOICE_V4_TRIGGER_DEFS {
+            if is_missing_or_changed(4, name, expected_sql) {
+                issues.push(IntegrityIssue {
+                    check: "invoice_triggers".into(),
+                    message: if existing_triggers.contains_key(name) {
+                        format!("Laskujen muuttamisen estävää suojausta '{name}' on muutettu.")
+                    } else {
+                        format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu.")
+                    },
+                });
+            }
+        }
+        let (guard, guard_sql) = CAPTURE_GUARD_TRIGGER_DEF;
+        if is_missing_or_changed(10, guard, guard_sql) {
+            issues.push(IntegrityIssue {
+                check: "draft_triggers".into(),
+                message: format!(
+                    "Tositeluonnosten suojaus '{guard}' puuttuu tai sitä on muutettu."
+                ),
+            });
+        }
+        let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
+        if is_missing_or_changed(11, inv_v11_guard, inv_v11_sql) {
+            issues.push(IntegrityIssue {
+                check: "invoice_triggers".into(),
+                message: format!(
+                    "Laskujen muuttamisen estävä suojaus '{inv_v11_guard}' puuttuu tai sitä on muutettu."
+                ),
+            });
+        }
+
         let since_v12 = INVOICE_V12_TRIGGER_DEFS
             .iter()
             .map(|def| (12, def))

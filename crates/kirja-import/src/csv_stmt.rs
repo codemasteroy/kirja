@@ -1444,7 +1444,7 @@ pub(crate) fn statement_value(raw: &str) -> Option<String> {
         .zip(line.chars())
         .map(|(c, shown)| if c == shown { c } else { '\u{FFFD}' })
         .collect();
-    (!value.is_empty()).then_some(value)
+    (!value.is_empty()).then(|| shorten(&value, 200))
 }
 
 /// Detect the most likely CSV delimiter (`';'`, `','`, or `'\t'`) across the first few lines.
