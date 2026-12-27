@@ -115,6 +115,7 @@ pub fn compile_typst_to_pdf(markup: String) -> Result<Vec<u8>, ReportError> {
     })
 }
 
+/// Escape text from the user or a file, so that Typst shows it as it is.
 pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
