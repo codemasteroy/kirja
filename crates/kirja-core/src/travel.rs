@@ -10,7 +10,7 @@
 //! kirja calculates what the user claims. It does not decide whether the payment is tax-free for
 //! this traveller, and does not measure the distances that a per diem needs.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike, Weekday};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -206,7 +206,7 @@ pub struct TravelClaim {
     pub destination: String,
     pub route: Option<String>,
     pub transport: String,
-    /// Local time, in whole minutes.
+    /// Finnish time, in whole minutes.
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
     /// Driven in the traveller's own car.
@@ -312,10 +312,18 @@ impl TravelClaim {
         {
             return Err(invalid("Matkan päivä ei kelpaa. Tarkista vuosi."));
         }
-        if self.end <= self.start {
+        if [self.start, self.end]
+            .iter()
+            .any(|t| t.second() != 0 || t.nanosecond() != 0)
+        {
+            return Err(invalid(
+                "Matkan kellonajoissa voi olla vain tunnit ja minuutit.",
+            ));
+        }
+        if to_utc(self.end) <= to_utc(self.start) {
             return Err(invalid("Matkan on päätyttävä alkamisen jälkeen."));
         }
-        if self.end - self.start > TimeDelta::days(MAX_TRAVEL_DAYS as i64) {
+        if to_utc(self.end) - to_utc(self.start) > TimeDelta::days(MAX_TRAVEL_DAYS as i64) {
             return Err(invalid(format!(
                 "Matka voi kestää enintään {MAX_TRAVEL_DAYS} vuorokautta."
             )));
@@ -375,7 +383,12 @@ impl TravelClaim {
         let mut days = Vec::new();
         let mut start = self.start;
         while start < self.end && days.len() <= MAX_TRAVEL_DAYS {
-            let end = (start + TimeDelta::days(1)).min(self.end);
+            let next = to_utc(start) + TimeDelta::days(1);
+            let end = if next < to_utc(self.end) {
+                from_utc(next)
+            } else {
+                self.end
+            };
             days.push((start, end));
             start = end;
         }
@@ -432,6 +445,11 @@ impl TravelClaim {
             cost_total,
             total: sum(&mut [mileage_total, per_diem_total, cost_total].into_iter())?,
         })
+    }
+
+    /// The day to book the claim on.
+    pub fn last_day(&self) -> NaiveDate {
+        last_minute(self.end).date()
     }
 
     /// `3.3.2026`, or `3.3.2026–4.3.2026`.
@@ -509,7 +527,7 @@ fn per_diem(
     end: NaiveDateTime,
     free_meals: u32,
 ) -> Result<TravelDay, DomainError> {
-    let length = end - start;
+    let length = to_utc(end) - to_utc(start);
     let hours = TimeDelta::hours;
     let kind = if index == 0 {
         // The whole trip, or its first 24 hours.
@@ -559,6 +577,33 @@ fn per_diem(
         day.rate
     };
     Ok(day)
+}
+
+/// Whether Finland has summer time: from the last Sunday of March to the last Sunday of October,
+/// both at 1.00 UTC.
+fn is_summer_time(utc: NaiveDateTime) -> bool {
+    let change = |month| {
+        (25..=31)
+            .filter_map(|day| NaiveDate::from_ymd_opt(utc.year(), month, day))
+            .find(|d| d.weekday() == Weekday::Sun)
+            .and_then(|d| d.and_hms_opt(1, 0, 0))
+    };
+    change(3).is_some_and(|start| utc >= start) && change(10).is_some_and(|end| utc < end)
+}
+
+/// Finnish time in UTC, so that trips are as long as they really are when the clocks change. In
+/// October 3.00–4.00 comes twice: this takes the first one.
+fn to_utc(local: NaiveDateTime) -> NaiveDateTime {
+    let summer = local - TimeDelta::hours(3);
+    if is_summer_time(summer) {
+        summer
+    } else {
+        local - TimeDelta::hours(2)
+    }
+}
+
+fn from_utc(utc: NaiveDateTime) -> NaiveDateTime {
+    utc + TimeDelta::hours(if is_summer_time(utc) { 3 } else { 2 })
 }
 
 /// A trip that ends at midnight does not reach the next day.
@@ -700,6 +745,41 @@ mod tests {
     }
 
     #[test]
+    fn length_is_real_time_when_the_clocks_change() {
+        // 29.3.2026 has 23 hours and 25.10.2026 has 25.
+        for (start, end, expected) in [
+            ("2026-03-29 00:00", "2026-03-29 11:00", "25.00"),
+            ("2026-03-29 00:00", "2026-03-29 11:01", "54.00"),
+            ("2026-03-29 04:00", "2026-03-29 14:01", "54.00"),
+            ("2026-10-25 00:00", "2026-10-25 09:00", "25.00"),
+            ("2026-10-25 00:00", "2026-10-25 09:01", "54.00"),
+        ] {
+            assert_eq!(per_diems(&claim(start, end)), [expected], "{start} – {end}");
+        }
+        for (start, second, end) in [
+            ("2026-03-28 12:00", "2026-03-29 13:00", "2026-03-30 13:00"),
+            ("2026-10-24 12:00", "2026-10-25 11:00", "2026-10-26 11:00"),
+        ] {
+            let days = claim(start, end).days();
+            assert_eq!(days, [(at(start), at(second)), (at(second), at(end))]);
+        }
+        // Summer time started at 3.00, so this is the same moment.
+        let mut none = claim("2026-03-29 03:00", "2026-03-29 05:00");
+        none.end = at("2026-03-29 04:00");
+        refused(&none, "päätyttävä");
+    }
+
+    #[test]
+    fn a_trip_that_ends_at_midnight_is_booked_on_the_day_before() {
+        for (end, day) in [
+            ("2027-01-01 00:00", "2026-12-31"),
+            ("2027-01-01 00:01", "2027-01-01"),
+        ] {
+            assert_eq!(claim("2026-12-31 20:00", end).last_day().to_string(), day);
+        }
+    }
+
+    #[test]
     fn free_meals_halve_the_per_diem() {
         let mut c = claim("2026-03-03 08:00", "2026-03-05 11:00");
         for (meals, expected) in [
@@ -817,7 +897,7 @@ mod tests {
         assert_eq!(largest.calculate().unwrap().days.len(), MAX_TRAVEL_DAYS);
 
         type Change = fn(&mut TravelClaim);
-        let changes: [(Change, &str); 20] = [
+        let changes: [(Change, &str); 21] = [
             (|c| c.traveller = " ".into(), "nimi puuttuu"),
             (|c| c.traveller = "ä".repeat(101), "liian pitkä"),
             (|c| c.purpose = "a\nb".into(), "kiellettyjä"),
@@ -826,6 +906,7 @@ mod tests {
             (|c| c.transport.clear(), "Kulkuneuvo puuttuu"),
             (|c| c.end = c.start, "päätyttävä"),
             (|c| c.end += TimeDelta::days(100), "enintään 100"),
+            (|c| c.start += TimeDelta::seconds(1), "tunnit ja minuutit"),
             (|c| c.start = NaiveDateTime::MIN, "Tarkista vuosi"),
             (|c| c.end = NaiveDateTime::MAX, "Tarkista vuosi"),
             (|c| c.kilometres = dec("10000.1"), "enintään 10000"),

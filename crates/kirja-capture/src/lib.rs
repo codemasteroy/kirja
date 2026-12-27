@@ -526,7 +526,7 @@ impl Capture {
     pub fn entry_date(&self) -> NaiveDate {
         self.trip
             .as_ref()
-            .map(|t| t.end.date())
+            .map(TravelClaim::last_day)
             .or(self.date)
             .unwrap_or_else(|| self.captured_at.date_naive())
     }

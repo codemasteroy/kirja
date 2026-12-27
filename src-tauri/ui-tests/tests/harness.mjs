@@ -426,7 +426,8 @@ function installFakeTauri({ snapshot, opts }) {
         total: "1238.60",
       };
     },
-    save_travel_claim: ({ claim }) => {
+    save_travel_claim: async ({ claim }) => {
+      if (state.beforeSaveTravel) await state.beforeSaveTravel();
       if (state.failTravelClaim) throw state.failTravelClaim;
       return { id: "draft-travel", fiscal_year_id: state.snapshot.active_fiscal_year_id, description: claim.purpose };
     },

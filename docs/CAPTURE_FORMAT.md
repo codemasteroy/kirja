@@ -41,7 +41,7 @@ With a `trip`, `date`, `amount` and `description` must be missing.
 | `start`, `end` | yes | Local time without an offset, `YYYY-MM-DDTHH:MM`. The trip lasts at most 100 days |
 | `kilometres` | no | Driven in the traveller's own car, as a string with a dot, at most one decimal and no extra zeros: `"120.5"`. At most `"10000"` |
 | `passengers` | no | 0–8, whose transport is the employer's responsibility. Needs `kilometres` |
-| `free_meals` | no | The free meals, 0–9, of each travel day: a list with one number for every 24 hours from `start`, the last of which may be shorter. The user claims per diems only if the field is there |
+| `free_meals` | no | The free meals, 0–9, of each travel day: a list with one number for every 24 hours from `start` (real hours, also when the clocks change), the last of which may be shorter. The user claims per diems only if the field is there |
 | `costs` | no | Up to 30 objects with `description` (1–200 characters) and `amount` (as above, including VAT): what the traveller paid |
 
 At least one of `kilometres`, `free_meals` and `costs` must be there.

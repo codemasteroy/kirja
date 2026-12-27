@@ -3007,6 +3007,8 @@ let travelReceiptPaths = [];
 // Only the answer to the latest question is shown: the user may have typed more meanwhile.
 let travelQuestion = 0;
 let travelTimer = null;
+// The latest suggestion of VAT codes for the costs. Saving waits for it.
+let travelVat = Promise.resolve();
 
 // What the user has typed stays in the form until it is saved or another ledger is opened, so that
 // Esc loses nothing.
@@ -3162,17 +3164,18 @@ function addTravelCost() {
   $("tr-costs-body").appendChild(tr);
   $("tr-costs").classList.remove("hidden");
   tr.querySelector(".tr-cost-desc").focus();
-  suggestTravelVat();
+  travelVat = suggestTravelVat();
 }
 
 // The VAT code of the cost account, as on the last day of the trip, until the user chooses another.
 async function suggestTravelVat() {
+  const ledgerPath = snapshot.file_path;
   const account = $("tr-acc-costs").value.trim();
   const entryDate = parseFiDateToIso($("tr-end-date").value);
   let code;
   try {
     ({ vat_code: code } = await invoke("entry_line_vat", {
-      ledgerPath: snapshot.file_path,
+      ledgerPath,
       line: { account_code: account, side: "debit", amount: "", vat_code: null, vat_amount: null },
       useDefaultCode: true,
       entryDate,
@@ -3180,6 +3183,7 @@ async function suggestTravelVat() {
   } catch {
     return; // The user can still choose the code.
   }
+  if (snapshot.file_path !== ledgerPath) return;
   if (account !== $("tr-acc-costs").value.trim() || entryDate !== parseFiDateToIso($("tr-end-date").value)) return;
   for (const tr of $("tr-costs-body").children) {
     if (!tr.vatCodeChosen) tr.querySelector(".tr-cost-vat").value = code || "";
@@ -3226,21 +3230,26 @@ $("btn-tr-add-receipt").addEventListener("click", async () => {
 $("travel-form").addEventListener("input", () => {
   showTravelError("");
   clearTimeout(travelTimer);
+  travelQuestion += 1; // An answer to what was typed before could remove days and their meals.
   travelTimer = setTimeout(refreshTravelCalculation, 200);
 });
 // The date picker gives only this event.
 $("travel-form").addEventListener("change", (e) => {
   refreshTravelCalculation();
-  if (["tr-end-date", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) suggestTravelVat();
+  if (["tr-end-date", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) travelVat = suggestTravelVat();
 });
 $("travel-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if ($("tr-submit").disabled) return;
   const ledgerPath = snapshot.file_path;
   const buttons = [$("tr-submit"), $("tr-cancel")];
+  const focused = document.activeElement;
   buttons.forEach((b) => { b.disabled = true; });
+  $("travel-form").inert = true; // What is typed now would not be saved.
   showTravelError("");
   try {
+    await travelVat;
+    if (snapshot.file_path !== ledgerPath) return;
     const draft = await invoke("save_travel_claim", {
       ledgerPath,
       claim: travelClaimInput(),
@@ -3266,7 +3275,9 @@ $("travel-form").addEventListener("submit", async (e) => {
     if ($("travel-dialog").open) showTravelError(String(err));
     else showToast(String(err), true);
   } finally {
+    $("travel-form").inert = false;
     buttons.forEach((b) => { b.disabled = false; });
+    if ($("travel-dialog").open) focused.focus();
   }
 });
 

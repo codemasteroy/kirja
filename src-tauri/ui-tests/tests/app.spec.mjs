@@ -5049,6 +5049,60 @@ test.describe("travel claim", () => {
     await expect(codes.nth(0).locator("option[value=ALV255]")).toHaveCount(0);
   });
 
+  test("meals stay when an answer comes while the user types", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#tr-per-diem").check();
+    const meals = page.locator("#tr-days-body .tr-meals");
+    await expect(meals).toHaveCount(2);
+    await meals.nth(1).fill("2");
+    await page.evaluate(() => {
+      // The first answer has one day, and comes after the user has typed more.
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name !== "calculate_travel_claim" || args.claim.end_time !== "1") return res;
+        const end = document.getElementById("tr-end-time");
+        end.value = "10.00";
+        end.dispatchEvent(new Event("input", { bubbles: true }));
+        return { ...res, days: res.days.slice(0, 1) };
+      };
+    });
+    await page.locator("#tr-end-time").fill("1");
+    await expect.poll(async () => (await app.calls("calculate_travel_claim")).at(-1).args.claim.end_time).toBe("10.00");
+    expect((await app.calls("calculate_travel_claim")).at(-1).args.claim.free_meals).toEqual(["", "2"]);
+  });
+
+  test("saving waits for the VAT code, and nothing can be typed meanwhile", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    await expect(page.locator(".tr-cost-vat")).toHaveValue("OSTO135");
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.beforeLineVat = () => new Promise((r) => { t.releaseVat = r; });
+      t.beforeSaveTravel = () => new Promise((r) => { t.releaseSave = r; });
+      t.failTravelClaim = "Tili puuttuu.";
+    });
+    await page.locator("#tr-end-date").fill("31.12.2025");
+    await page.locator("#tr-submit").click();
+    await page.waitForFunction(() => window.__kirjaTest.releaseVat);
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+    await page.evaluate(() => window.__kirjaTest.releaseVat());
+    await page.waitForFunction(() => window.__kirjaTest.releaseSave);
+    await page.keyboard.type("x");
+    await page.evaluate(() => window.__kirjaTest.releaseSave());
+    await expect(page.locator("#tr-error")).toHaveText("Tili puuttuu.");
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.booking.cost_vat_codes).toEqual(["OSTO14"]);
+    await expect(page.locator("#tr-purpose")).toHaveValue("Asiakastapaaminen");
+    await page.locator("#tr-purpose").fill("Messut");
+    await expect(page.locator("#tr-submit")).toBeEnabled();
+  });
+
   test("a late answer does not replace a newer one", async ({ app }) => {
     const { page } = app;
     await page.locator("#btn-travel-claim").click();

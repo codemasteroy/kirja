@@ -76,7 +76,7 @@ pub fn create_travel_claim_draft(
 ) -> Result<StagedVoucher, ReportError> {
     claim.check()?;
     let calculation = claim.calculate()?;
-    let date = claim.end.date();
+    let date = claim.last_day();
     let fiscal_year = store
         .list_fiscal_years()?
         .into_iter()
