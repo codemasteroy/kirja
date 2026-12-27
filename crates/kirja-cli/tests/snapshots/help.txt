@@ -104,7 +104,7 @@ Options:
       --input <INPUT>
           Source CAMT.053 XML file path
       --fy <FY>
-          Target fiscal year ID (defaults to first open fiscal year)
+          Target fiscal year ID (defaults to latest open fiscal year)
       --bank-account <BANK_ACCOUNT>
           Bank account code in the chart of accounts [default: 1910]
       --default-contra <DEFAULT_CONTRA>
@@ -244,7 +244,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
   -h, --help     Print help
 
 ===== kirja voucher pdf --help =====
@@ -1019,7 +1019,7 @@ Options:
       --type <REPORT_TYPE>  Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
       --format <FORMAT>     Output format: text, json, or offline embedded Typst pdf [default: text] [possible values: text, json, pdf, csv]
   -o, --output <OUTPUT>     Output file path (required for pdf, optional for text/json)
-      --fy <FY>             Fiscal year ID (defaults to first fiscal year)
+      --fy <FY>             Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
       --start <START>       Inclusive period start date (YYYY-MM-DD)
       --end <END>           Inclusive period end date (YYYY-MM-DD)
   -h, --help                Print help
@@ -1034,6 +1034,6 @@ Arguments:
 
 Options:
   -o, --output <OUTPUT>  Output ZIP archive path
-      --fy <FY>          Fiscal year ID (defaults to latest open fiscal year)
+      --fy <FY>          Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
   -h, --help             Print help
 

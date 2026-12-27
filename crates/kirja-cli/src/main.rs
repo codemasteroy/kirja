@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, SecondsFormat};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
@@ -21,8 +21,8 @@ use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
     csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
     parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
-    resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
-    TlkSortOrder,
+    resolve_column_spec, CamtMappingRule, CsvColumnMapping, CsvImportDefaults, TlkImportOptions,
+    TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -169,7 +169,7 @@ enum Commands {
         /// Source CAMT.053 XML file path
         #[arg(long)]
         input: PathBuf,
-        /// Target fiscal year ID (defaults to first open fiscal year)
+        /// Target fiscal year ID (defaults to latest open fiscal year)
         #[arg(long)]
         fy: Option<String>,
         /// Bank account code in the chart of accounts
@@ -349,7 +349,7 @@ enum Commands {
         /// Output file path (required for pdf, optional for text/json)
         #[arg(long, short)]
         output: Option<PathBuf>,
-        /// Fiscal year ID (defaults to first fiscal year)
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
         /// Inclusive period start date (YYYY-MM-DD)
@@ -366,7 +366,7 @@ enum Commands {
         /// Output ZIP archive path
         #[arg(long, short)]
         output: PathBuf,
-        /// Fiscal year ID (defaults to latest open fiscal year)
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
     },
@@ -531,6 +531,7 @@ enum VoucherCommands {
     /// List committed vouchers
     List {
         file: PathBuf,
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
     },
@@ -1477,9 +1478,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 .count();
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
-                stmt.statement_id,
-                stmt.account_iban,
+                "CAMT.053 Statement {} | IBAN: {} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
+                printable(stmt.statement_id.as_deref().unwrap_or("-")),
+                printable(stmt.account_iban.as_deref().unwrap_or("-")),
                 stmt.entries.len(),
                 reconciled.len(),
                 exact_match_count,
@@ -1638,7 +1639,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .unwrap_or("");
                     println!("  [{i}] {h:<28} (sample: {sample})");
                 }
-                println!("Suggested mapping: {:?}", info.suggested_mapping);
+                println!(
+                    "Suggested mapping: {}",
+                    csv_mapping_flags(&info.suggested_mapping)
+                );
                 return Ok(());
             }
 
@@ -2249,8 +2253,13 @@ fn run_cli(cli: Cli) -> Result<()> {
             let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
             let locked = store.lock_fiscal_year(&fy_id)?;
             println!(
-                "Locked fiscal year '{}' ({}) at {:?}",
-                locked.name, locked.id, locked.locked_at
+                "Locked fiscal year '{}' ({}) at {}",
+                locked.name,
+                locked.id,
+                locked
+                    .locked_at
+                    .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+                    .unwrap_or_default()
             );
         }
 
@@ -3489,6 +3498,39 @@ fn run_cli(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Text from a file for the terminal: control characters, which could change what the terminal
+/// shows, are escaped.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\'' | '"' | '\\' => out.push(c),
+            c => out.extend(c.escape_debug()),
+        }
+    }
+    out
+}
+
+/// The column options of `import-csv` that choose the same columns as `mapping`.
+fn csv_mapping_flags(mapping: &CsvColumnMapping) -> String {
+    let columns = [
+        ("--date-col", Some(mapping.date_column)),
+        ("--amount-col", mapping.amount_column),
+        ("--debit-col", mapping.debit_column),
+        ("--credit-col", mapping.credit_column),
+        ("--direction-col", mapping.direction_column),
+        ("--counterparty-col", mapping.counterparty_column),
+        ("--desc-col", mapping.description_column),
+        ("--type-col", mapping.transaction_type_column),
+        ("--ref-col", mapping.reference_column),
+    ];
+    let flags: Vec<String> = columns
+        .iter()
+        .filter_map(|(flag, column)| Some(format!("{flag} {}", (*column)?)))
+        .collect();
+    flags.join(" ")
 }
 
 /// Marks a transaction of a dry run that may already be booked.

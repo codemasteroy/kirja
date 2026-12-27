@@ -2967,3 +2967,64 @@ fn report_with_an_impossible_period_fails_and_writes_nothing() {
         assert!(!file.exists());
     }
 }
+
+#[test]
+fn output_has_plain_values() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years().map(|fy| fy.id);
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let write = |name: &str, content: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+
+    let csv = write(
+        "t.csv",
+        "Kirjauspäivä;Saaja/Maksaja;Määrä\n05.02.2026;Kahvila;-5,00\n",
+    );
+    let text = ledger.ok(&["import-csv"], &["--input", &csv, "--inspect"]);
+    let mapping = "--date-col 0 --amount-col 2 --counterparty-col 1";
+    assert!(
+        text.contains(&format!("Suggested mapping: {mapping}\n")),
+        "{text}"
+    );
+    // The import takes the options as they are.
+    let options: Vec<&str> = mapping.split(' ').collect();
+    let text = ledger.ok(
+        &["import-csv"],
+        &[&["--input", &csv, "--fy", &first][..], &options].concat(),
+    );
+    assert!(text.contains("2026-02-05"), "{text}");
+
+    let statement = |ids: &str| {
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt>{ids}</Stmt></BkToCstmrStmt></Document>"#
+        )
+    };
+    let ids = "<Id>S1</Id><Acct><Id><IBAN>FI2112345600000785</IBAN></Id></Acct>";
+    for (ids, start) in [
+        (ids, "CAMT.053 Statement S1 | IBAN: FI2112345600000785 | 0 "),
+        ("<Id>S1</Id>", "CAMT.053 Statement S1 | IBAN: - | 0 "),
+        // Not as such to the terminal
+        (
+            "<Id>S'1\u{1b}[2J</Id>",
+            "CAMT.053 Statement S'1\\u{1b}[2J | IBAN: - | 0 ",
+        ),
+    ] {
+        let xml = write("t.xml", &statement(ids));
+        let text = ledger.ok(&["import-camt"], &["--input", &xml]);
+        assert!(text.starts_with(start), "{text}");
+    }
+
+    let text = ledger.ok(&["lock-period"], &["--fy", &first]);
+    let time = text.trim_end().rsplit(" at ").next().unwrap();
+    assert!(time.len() == 20 && time.ends_with('Z'), "{text}");
+
+    // The help of `report` says that the latest open year is the default.
+    let text = ledger.ok(&["report"], &["--type", "paivakirja"]);
+    assert!(text.contains("Vuosi 2027"), "{text}");
+    ledger.ok(&["lock-period"], &["--fy", &second]);
+    let text = ledger.ok(&["report"], &["--type", "paivakirja"]);
+    assert!(text.contains("Vuosi 2027"), "{text}");
+}
