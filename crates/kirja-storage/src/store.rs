@@ -5110,9 +5110,7 @@ impl LedgerStore {
         let now_dt = Utc::now();
         let now_str = now_dt.to_rfc3339();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin_immediate(&self.conn)?;
 
         // The draft was read before the write lock, so another program may have changed it.
         let current = load_invoice(&tx, id)?;
@@ -5123,17 +5121,9 @@ impl LedgerStore {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
         }
         // The same goes for the period of the delivery date. A draft in a locked one can't be approved.
-        if let Some((year, date)) = &delivery_booking {
-            let is_open: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fiscal_years WHERE id = ?1 AND status = 'open')
-                    AND NOT EXISTS(SELECT 1 FROM fiscal_years
-                                   WHERE status = 'locked' AND start_date > ?2)
-                    AND NOT EXISTS(SELECT 1 FROM vat_periods WHERE fiscal_year_id = ?1
-                                   AND status = 'locked' AND ?2 BETWEEN start_date AND end_date)",
-                params![year, date.format("%Y-%m-%d").to_string()],
-                |r| r.get(0),
-            )?;
-            if !is_open {
+        if let Some((year, _)) = &delivery_booking {
+            let still = self.delivery_booking_year(&current)?;
+            if still.is_none_or(|y| y.id != *year) {
                 return Err(StorageError::DeliveryDateNotForVoucher(inv.invoice_number));
             }
         }
