@@ -702,7 +702,7 @@ mod tests {
                 .to_voucher_drafts_with_invoices(
                     "fy-2026",
                     "PA",
-                    "1910",
+                    " 1910 ",
                     "2990",
                     &[],
                     std::slice::from_ref(inv),

@@ -315,9 +315,9 @@ fn amounts_on(rows: &[String], words: &[&str]) -> Vec<Decimal> {
             let row = simplify(row);
             let has = |words: &[&str]| words.iter().any(|w| row.contains(w));
             // "Yhteensä (sis. alv)" is a total, "ALV yhteensä" is not.
-            // "Palvelut yhteensä" has the letters too, but not as a word.
+            // "Palvelut yhteensä" has the letters too, but not at the start or end of a word.
             let mut found = row.split(|c: char| !c.is_alphabetic());
-            let has_vat = found.any(|word| word.starts_with("alv"));
+            let has_vat = found.any(|word| word.starts_with("alv") || word.ends_with("alv"));
             has(words) && !has(NOT_TOTAL) && (!has_vat || row.contains("sis"))
         })
         .flat_map(|row| amounts(row))
@@ -449,6 +449,7 @@ mod tests {
         // "Palvelut" has the letters of "ALV", but is not VAT.
         assert_eq!(amount(&["Palvelut yhteensä 30,00"]), Some("30,00".into()));
         assert_eq!(amount(&["Palvelut 30,00", "ALV yhteensä 6,10"]), None);
+        assert_eq!(amount(&["Myyntialv yhteensä 6,10"]), None);
         // Net, VAT and gross.
         assert_eq!(amount(&["Yhteensä 10,00 2,55 12,55"]), Some("12,55".into()));
         assert_eq!(amount(&["Korttimaksu 8,20"]), Some("8,20".into()));

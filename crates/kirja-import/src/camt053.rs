@@ -243,7 +243,7 @@ impl CamtStatement {
             .filter_map(|e| {
                 let amount = normalize_eur(e.amount).ok()?;
                 Some(StatementRow {
-                    bank_account: bank_account.to_string(),
+                    bank_account: bank_account.trim().to_string(),
                     date: e.booking_date.or(e.value_date)?,
                     amount: match e.direction {
                         CamtDirection::Crdt => amount,
@@ -349,6 +349,7 @@ impl CamtStatement {
         default_vat_payable_account: &str,
         duplicates: Vec<PossibleDuplicate>,
     ) -> Vec<CamtReconciledDraft> {
+        let bank_account = bank_account.trim();
         let mut out = Vec::new();
         let mut consumed_invoices: HashSet<String> = HashSet::new();
         let mut invoices_by_key: HashMap<String, Vec<usize>> = HashMap::new();
