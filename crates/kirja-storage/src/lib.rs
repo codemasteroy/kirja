@@ -5458,6 +5458,125 @@ mod tests {
     }
 
     #[test]
+    fn a_payment_is_refused_when_the_sale_has_been_reversed() {
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+        ] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, mode, None).unwrap();
+            let sale = match done.staged_voucher {
+                Some(draft) => store.commit_staged_voucher(&draft.id).unwrap(),
+                None => done.voucher.unwrap(),
+            };
+            let day = "2026-04-01";
+            let undo = reverse(&mut store, &sale.id, day);
+            let err = store
+                .record_invoice_payment(&id, date(day), None, true, None)
+                .unwrap_err();
+            assert!(matches!(err, StorageError::PaymentOfReversedSale { .. }));
+            let text = err.to_string();
+            assert!(text.contains("#1001"), "{text}");
+            assert!(text.contains("MY-0001 (1.4.2026)"), "{text}");
+
+            // Not from a bank statement either.
+            let draft = store
+                .get_invoice(&id)
+                .unwrap()
+                .build_payment_voucher_draft(
+                    &fy,
+                    date(day),
+                    "1910",
+                    &std::collections::HashMap::new(),
+                    "2939",
+                    "PA",
+                )
+                .unwrap();
+            let item = StatementVoucher {
+                bank_row: kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu"),
+                draft,
+                invoice: Some(to_pay(&store, &id)),
+                payroll: None,
+            };
+            assert!(matches!(
+                store.commit_statement_vouchers(vec![item], &unasked()),
+                Err(StorageError::PaymentOfReversedSale { .. })
+            ));
+            assert_eq!(posted(&store), expect(&[]));
+            let open = store.get_invoice(&id).unwrap();
+            assert_eq!(open.status, InvoiceStatus::Issued);
+
+            // Both ways out that the message names work.
+            if mode == InvoiceBookingMode::CommitVoucher {
+                reverse(&mut store, &undo.id, day);
+                pay(&mut store, &id, day);
+                assert_eq!(
+                    posted(&store),
+                    expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")])
+                );
+            } else {
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+            }
+            assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Paid);
+        }
+    }
+
+    #[test]
+    fn a_payment_to_the_receivable_account_does_not_book_the_sale_again() {
+        let (mut store, fy) = test_ledger();
+        let mut input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        input.receivable_account_code = "1910".into();
+        let inv = issue(&mut store, &input);
+        let sale = expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")]);
+        let day = date("2026-04-01");
+        let err = store
+            .record_invoice_payment(&inv.id, day, Some(" 1910 "), true, None)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("jo kirjattu tilille 1910"),
+            "{err}"
+        );
+
+        // The voucher of a bank statement row that was matched to the invoice.
+        let draft = VoucherDraft {
+            fiscal_year_id: fy.clone(),
+            series_code: "PA".into(),
+            entry_date: day,
+            description: "Maksu".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("125.50")),
+                VoucherLineDraft::credit("1910", dec("125.50")),
+            ],
+        };
+        let err = store
+            .commit_voucher_and_reconcile_invoice(draft, &inv.id)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("jo kirjattu tilille 1910"),
+            "{err}"
+        );
+        assert_eq!(posted(&store), sale);
+
+        store.mark_invoice_paid(&inv.id, day).unwrap();
+        assert_eq!(posted(&store), sale);
+
+        // An invoice that is not booked is paid to the same account as before.
+        let id = store.create_invoice(&input).unwrap().id;
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .unwrap();
+        pay(&mut store, &id, "2026-04-01");
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "251.00"), ("2939", "-51.00"), ("3000", "-200.00")])
+        );
+    }
+
+    #[test]
     fn a_payment_and_the_credit_note_it_was_made_with_stay_together() {
         for mode in [
             InvoiceBookingMode::CommitVoucher,

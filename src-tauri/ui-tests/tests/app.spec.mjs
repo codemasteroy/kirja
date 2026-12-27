@@ -2237,6 +2237,14 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(1);
   const [{ args }] = await app.calls("record_invoice_payment_cmd");
   expect(args.expectedOpen).toBe("313.75");
+
+  // A refusal is shown in the dialog, and is gone when the dialog is opened again.
+  await page.evaluate(() => (window.__kirjaTest.failPayment = "Laskun #1001 <b>myyntitosite</b> on peruttu."));
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect(page.locator("#pay-inv-error")).toHaveText("Laskun #1001 <b>myyntitosite</b> on peruttu.");
+  await page.locator("#pay-inv-cancel").click();
+  await rows.nth(2).locator(".inv-act-paid").click();
+  await expect(page.locator("#pay-inv-error")).toBeHidden();
 });
 
 test("open invoices of another year are labelled and paid today", async ({ app }) => {

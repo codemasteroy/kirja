@@ -5629,20 +5629,58 @@ fn query_credit_notes(
     if cancelled.is_empty() {
         return Ok(notes);
     }
-    let mut approved =
-        conn.prepare("SELECT committed_voucher_id FROM staged_vouchers WHERE id = ?1")?;
     for note in &mut notes {
-        let voucher_id = match (&note.voucher_id, &note.staged_voucher_id) {
-            (Some(id), _) => Some(id.clone()),
-            (None, Some(draft)) => approved
-                .query_row([draft], |r| r.get::<_, Option<String>>(0))
-                .optional()?
-                .flatten(),
-            (None, None) => None,
-        };
-        note.is_voucher_reversed = voucher_id.is_some_and(|id| cancelled.contains(&id));
+        note.is_voucher_reversed =
+            committed_voucher_id(conn, note)?.is_some_and(|id| cancelled.contains(&id));
     }
     Ok(notes)
+}
+
+/// The voucher in the ledger that the invoice or credit note was booked with, also through a draft.
+fn committed_voucher_id(conn: &Connection, inv: &Invoice) -> Result<Option<String>, StorageError> {
+    match (&inv.voucher_id, &inv.staged_voucher_id) {
+        (Some(id), _) => Ok(Some(id.clone())),
+        (None, Some(draft)) => Ok(conn
+            .prepare_cached("SELECT committed_voucher_id FROM staged_vouchers WHERE id = ?1")?
+            .query_row([draft], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten()),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Refuse the payment voucher of a booked invoice if it doesn't fit how the sale is in the ledger:
+/// the sale has been reversed, or it was booked to the account that the payment goes to.
+fn check_payment_of_booked_sale(
+    conn: &Connection,
+    inv: &Invoice,
+    payment: &Voucher,
+) -> Result<(), StorageError> {
+    if !inv.is_accrual_booked() {
+        return Ok(());
+    }
+    if let Some(sale) = committed_voucher_id(conn, inv)? {
+        if cancelled_vouchers(conn)?.contains(&sale) {
+            return Err(StorageError::PaymentOfReversedSale {
+                invoice_number: inv.invoice_number,
+                voucher: stored_voucher_label(conn, &sale)?,
+            });
+        }
+    }
+    for line in payment.lines.iter().filter(|l| l.side == Side::Debit) {
+        inv.check_payment_account(&line.account_code)?;
+    }
+    Ok(())
+}
+
+/// [`voucher_label`] of a committed voucher.
+fn stored_voucher_label(conn: &Connection, id: &str) -> Result<String, StorageError> {
+    let (series, number, date) = conn.query_row(
+        "SELECT series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+    )?;
+    Ok(voucher_label(&series, number, parse_date(&date)?))
 }
 
 const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
@@ -5757,15 +5795,11 @@ fn check_restored_payments(
             continue;
         }
         let payment = before.payments.iter().rev().find(|p| p.is_booked());
-        let payment = conn.query_row(
-            "SELECT series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
-            [payment.and_then(|p| p.voucher_id.as_deref())],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
-        )?;
+        let payment = payment.and_then(|p| p.voucher_id.as_deref());
         return Err(StorageError::InvoicePaidAgain {
             voucher: label,
             invoice_number: after.invoice_number,
-            payment: voucher_label(&payment.0, payment.1, parse_date(&payment.2)?),
+            payment: stored_voucher_label(conn, payment.unwrap_or_default())?,
         });
     }
     Ok(())
@@ -5933,6 +5967,7 @@ fn settle_invoice_in_tx(
         });
     }
     if let Some(voucher) = payment_voucher {
+        check_payment_of_booked_sale(conn, &inv, voucher)?;
         check_payment_vat_codes(conn, &inv, voucher)?;
     }
     let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());

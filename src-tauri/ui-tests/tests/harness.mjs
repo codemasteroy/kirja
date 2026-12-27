@@ -314,6 +314,10 @@ function installFakeTauri({ snapshot, opts }) {
       draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
     }),
     // Like the backend: only the draft that the user saw is finalized.
+    // Only refusals are faked.
+    record_invoice_payment_cmd: () => {
+      throw state.failPayment ?? "maksua ei voi kirjata testissä";
+    },
     finalize_invoice_cmd: async ({ invoice }) => {
       if (state.finalizeGate) await state.finalizeGate;
       if (state.failFinalize) throw state.failFinalize;

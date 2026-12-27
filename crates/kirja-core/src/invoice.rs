@@ -2220,10 +2220,23 @@ impl Invoice {
         !loses_code && sales.all(|s| s == first)
     }
 
+    /// Refuse a payment to the account that the sale of a booked invoice was already booked to: the
+    /// money is there, so the payment has nothing to book.
+    pub fn check_payment_account(&self, bank_account: &str) -> Result<(), DomainError> {
+        if self.is_accrual_booked() && self.receivable_account_code == bank_account {
+            return Err(DomainError::InvalidInvoice(format!(
+                "Laskun #{} myynti on jo kirjattu tilille {bank_account}, joten maksua ei voi kirjata samalle tilille. Mitään ei kirjattu. Merkitse lasku maksetuksi ilman maksutositetta.",
+                self.invoice_number
+            )));
+        }
+        Ok(())
+    }
+
     /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
     /// `open_gross`, what is left of this invoice after its credit notes.
     ///
-    /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
+    /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present). `bank_account` must not
+    ///   be its `receivable_account_code`, see [`Self::check_payment_account`]:
     ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
     ///   for `open_gross`, settling the receivable with zero double-counting of revenue or VAT.
     ///   Credit notes that are not booked are booked here: their revenue and VAT are debited, and
@@ -2260,7 +2273,8 @@ impl Invoice {
             ));
         }
 
-        if self.is_accrual_booked() && self.receivable_account_code != bank {
+        self.check_payment_account(bank)?;
+        if self.is_accrual_booked() {
             let desc = format!(
                 "Maksusuoritus {} — {}",
                 self.display_title(),

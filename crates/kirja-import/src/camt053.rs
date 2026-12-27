@@ -404,14 +404,39 @@ impl CamtStatement {
                     if let Some(m) = match_reference_to_open_invoice(ref_no, amount, &remaining) {
                         if m.confidence == MatchConfidence::Exact {
                             if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
-                                if let Ok(pay_draft) = inv.build_payment_voucher_draft(
+                                let pay_draft = inv.build_payment_voucher_draft(
                                     fiscal_year_id,
                                     entry_date,
                                     bank_account,
                                     vat_codes,
                                     default_vat_payable_account,
                                     series_code,
-                                ) {
+                                );
+                                // The sale is already on the bank account. Without the match the
+                                // payment would be booked as new income, so keep it: the ledger
+                                // then refuses it and tells the user what to do.
+                                let pay_draft = match pay_draft {
+                                    Err(_) if inv.check_payment_account(bank_account).is_err() => {
+                                        Some(VoucherDraft {
+                                            fiscal_year_id: fiscal_year_id.to_string(),
+                                            series_code: series_code.to_string(),
+                                            entry_date,
+                                            description: format!(
+                                                "Maksusuoritus {} — {}",
+                                                inv.display_title(),
+                                                inv.buyer_name
+                                            ),
+                                            reference: Some(inv.reference_number.clone()),
+                                            corrects_voucher_id: None,
+                                            lines: vec![
+                                                VoucherLineDraft::debit(bank_account, amount),
+                                                VoucherLineDraft::credit(bank_account, amount),
+                                            ],
+                                        })
+                                    }
+                                    other => other.ok(),
+                                };
+                                if let Some(pay_draft) = pay_draft {
                                     consumed_invoices.insert(inv.id.clone());
                                     out.push((
                                         index,

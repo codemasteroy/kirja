@@ -6734,6 +6734,7 @@ function openPayInvoiceModal(inv) {
   $("pay-inv-voucher-hint").textContent = isAccrual
     ? `Kirjaa PA-maksutosite kirjanpitoon (Debet ${bankAcc} / Kredit ${inv.receivable_account_code} Myyntisaamiset).`
     : `Kirjaa maksuperusteinen PA-myyntitosite (Debet ${bankAcc} / Kredit myyntitilit + ALV).`;
+  $("pay-inv-error").classList.add("hidden");
   $("pay-invoice-dialog").showModal();
 }
 
@@ -6881,7 +6882,11 @@ $("pay-inv-cancel")?.addEventListener("click", () => $("pay-invoice-dialog").clo
 
 $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pendingPayInvoiceId) return;
+  const invoiceId = pendingPayInvoiceId;
+  if (!invoiceId) return;
+  // The dialog may be closed and opened for another invoice before the answer comes.
+  const ownsDialog = () => $("pay-invoice-dialog").open && pendingPayInvoiceId === invoiceId;
+  $("pay-inv-error").classList.add("hidden");
   const paidIso = parseFiDateToIso($("pay-inv-date").value);
   if (!paidIso) {
     showToast("Tarkista maksupäivä (pp.kk.vvvv).", true);
@@ -6893,13 +6898,13 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   try {
     const res = await invoke("record_invoice_payment_cmd", {
       ledgerPath,
-      invoiceId: pendingPayInvoiceId,
+      invoiceId,
       paidAt: paidIso,
       bankAccount: bankAcc,
       createVoucher,
       expectedOpen: pendingPayOpenGross,
     });
-    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true }) && ownsDialog()) {
       $("pay-invoice-dialog").close();
       pendingPayInvoiceId = null;
     }
@@ -6909,7 +6914,13 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
       showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
     }
   } catch (err) {
-    showToast(String(err), true);
+    // A toast would be behind the dialog.
+    if (ownsDialog()) {
+      $("pay-inv-error").textContent = String(err);
+      $("pay-inv-error").classList.remove("hidden");
+    } else {
+      showToast(String(err), true);
+    }
   }
 });
 

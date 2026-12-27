@@ -115,6 +115,12 @@ pub enum StorageError {
     #[error("Laskulla #{invoice_number} on ostojen ALV-koodi {code}, joten maksutositetta ei kirjattu. Hyvitä lasku ja tee uusi, tai merkitse se maksetuksi ilman tositetta.")]
     PaymentWithPurchaseVatCode { invoice_number: i64, code: String },
 
+    #[error("Laskun #{invoice_number} myyntitosite {voucher} on peruttu, joten maksua ei voi kirjata: myynti ja sen ALV jäisivät pois kirjanpidosta. Mitään ei kirjattu. Jos myynti on voimassa, palauta se perumalla perumistosite Päiväkirjassa (F3) ja kirjaa maksu sitten. Jos olet kirjannut myynnin käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.")]
+    PaymentOfReversedSale {
+        invoice_number: i64,
+        voucher: String,
+    },
+
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
     CreditsUnfinishedInvoice,
 

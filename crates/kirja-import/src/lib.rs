@@ -741,6 +741,13 @@ mod tests {
         assert_eq!(draft.lines[1].amount, dec("125.50"));
         assert_eq!(draft.lines[2].vat_amount, Some(dec("-5.18")));
 
+        // The sale is already on the bank account. The match is kept, so that the ledger refuses it.
+        let mut to_bank = open_inv.clone();
+        to_bank.receivable_account_code = "1910".into();
+        let item = camt_match(&to_bank, "125.50");
+        assert!(item.matched_invoice.is_some());
+        assert!(item.draft.lines.iter().all(|l| l.account_code == "1910"));
+
         // 6. An unbooked invoice fits only if it has one account, VAT rate and VAT code.
         let mut unbooked = open_inv.clone();
         unbooked.voucher_id = None;
