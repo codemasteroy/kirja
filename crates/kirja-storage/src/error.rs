@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use kirja_core::{format_fi_eur, DomainError, ReverseChargeIssue};
+use kirja_core::{format_fi_eur, BuyerVatIdIssue, DomainError, VatReason};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -71,6 +71,9 @@ pub enum StorageError {
     #[error("staged voucher '{0}' has been changed since it was opened")]
     StagedVoucherChanged(String),
 
+    #[error("the pending drafts have changed since they were checked; check them again")]
+    StagedVouchersChanged,
+
     #[error("no open fiscal year contains the date {0}")]
     NoOpenFiscalYear(NaiveDate),
 
@@ -96,14 +99,38 @@ pub enum StorageError {
     #[error("Laskua ei voi viimeistellä, koska yrityksen laskutustiedoissa on virhe. {0} Korjaa se kohdassa Laskutus → Laskutustiedot tai komennolla kirja org update.")]
     SellerDetails(DomainError),
 
-    #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
-    ReverseCharge(ReverseChargeIssue),
+    #[error("Laskua ei voi viimeistellä. {}", buyer_vat_id_advice(.reason, .issue))]
+    BuyerVatIdNeeded {
+        reason: VatReason,
+        issue: BuyerVatIdIssue,
+    },
 
     #[error("Rivin {line_no} ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")]
     PurchaseVatCode { line_no: i64, code: String },
 
+    #[error("Rivi {line_no}: {source}")]
+    InvoiceLineVat {
+        line_no: i64,
+        #[source]
+        source: DomainError,
+    },
+
     #[error("Laskulla #{invoice_number} on ostojen ALV-koodi {code}, joten maksutositetta ei kirjattu. Hyvitä lasku ja tee uusi, tai merkitse se maksetuksi ilman tositetta.")]
     PaymentWithPurchaseVatCode { invoice_number: i64, code: String },
+
+    #[error("Laskun #{invoice_number} myyntitosite {voucher} on peruttu, joten maksua ei voi kirjata: myynti ja sen ALV jäisivät pois kirjanpidosta. Mitään ei kirjattu. Jos myynti on voimassa, palauta se perumalla perumistosite Päiväkirjassa (F3) ja kirjaa maksu sitten. Jos olet kirjannut myynnin käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.")]
+    PaymentOfReversedSale {
+        invoice_number: i64,
+        voucher: String,
+    },
+
+    #[error("Luonnosta ei poistettu. Se kirjaa {document}, ja laskun #{invoice_number} maksu {payment} on jo kirjattu sen mukaan, joten ilman sitä myyntisaamiset jäisivät väärin. Hyväksy luonnos, tai peru ensin tosite {payment}.")]
+    DraftNeededByPayment {
+        /// In the genitive, such as "laskun #1001".
+        document: String,
+        invoice_number: i64,
+        payment: String,
+    },
 
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
     CreditsUnfinishedInvoice,
@@ -146,8 +173,28 @@ pub enum StorageError {
         payment: String,
     },
 
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta laskun myyntitosite {sale} on peruttu: myynti ja sen ALV jäisivät pois kirjanpidosta. Mitään ei kirjattu. Jos myynti on voimassa, palauta ensin se perumalla sen perumistosite Päiväkirjassa (F3). Jos olet kirjannut myynnin käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.")]
+    RestoredPaymentLacksSale {
+        voucher: String,
+        invoice_number: i64,
+        sale: String,
+    },
+
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta laskun myyntiä ei ole kirjattu, koska sen tositeluonnos on poistettu. Mitään ei kirjattu. Kirjaa maksu uudelleen Laskutuksessa (F9), niin myynti ja sen ALV tulevat mukaan. Jos olet kirjannut myynnin käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.")]
+    RestoredPaymentLacksUnbookedSale {
+        voucher: String,
+        invoice_number: i64,
+    },
+
     #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta sen hyvityslasku #{credit_note} ei ole enää kirjanpidossa. Mitään ei kirjattu. Palauta ensin hyvityslaskun tosite, tai kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
     RestoredPaymentLacksCredit {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+    },
+
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta sen hyvityslaskua #{credit_note} ei ole kirjattu. Mitään ei kirjattu. Kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
+    RestoredPaymentLacksUnbookedCredit {
         voucher: String,
         credit_note: i64,
         invoice_number: i64,
@@ -238,18 +285,35 @@ pub enum StorageError {
     },
 }
 
-fn reverse_charge_advice(issue: &ReverseChargeIssue) -> &'static str {
-    match issue {
-        ReverseChargeIssue::NoVatId => {
+fn buyer_vat_id_advice(reason: &VatReason, issue: &BuyerVatIdIssue) -> String {
+    let sale = match reason {
+        VatReason::EuService => "EU-palvelumyynnissä (käännetty verovelvollisuus)",
+        VatReason::EuGoods => "EU-tavaramyynnissä (yhteisömyynti)",
+        VatReason::Construction => "Rakentamispalvelun myynnissä (käännetty verovelvollisuus)",
+        VatReason::ScrapMetal => "Metalliromun myynnissä (käännetty verovelvollisuus)",
+    };
+    let is_domestic = matches!(reason, VatReason::Construction | VatReason::ScrapMetal);
+    let advice = match issue {
+        BuyerVatIdIssue::NoVatId if is_domestic => {
+            "laskulla on oltava ostajan Y-tunnus tai ALV-tunnus. Lisää se laskuluonnokseen."
+        }
+        BuyerVatIdIssue::NoVatId => {
             "laskulla on oltava ostajan ALV-tunnus. Lisää se laskuluonnokseen."
         }
-        ReverseChargeIssue::VatIdNotFromOtherEuCountry => {
-            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille."
+        BuyerVatIdIssue::NotFinnish => {
+            "ostajalla on oltava suomalainen Y-tunnus tai ALV-tunnus. Myynnille toiseen EU-maahan on ALV-koodi EU-TAV0."
         }
-        ReverseChargeIssue::BuyerCountry => {
+        BuyerVatIdIssue::VatIdNotFromOtherEuCountry if *reason == VatReason::EuGoods => {
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Myynnille Suomeen ja EU:n ulkopuolelle on oma ALV-koodi."
+        }
+        BuyerVatIdIssue::VatIdNotFromOtherEuCountry => {
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille ja ALV-koodille."
+        }
+        BuyerVatIdIssue::BuyerCountry => {
             "ostajan maa ei voi olla Suomi tai puuttua. Korjaa se laskuluonnokseen."
         }
-    }
+    };
+    format!("{sale} {advice}")
 }
 
 fn reversal_advice(last_in_chain: &Option<String>) -> String {

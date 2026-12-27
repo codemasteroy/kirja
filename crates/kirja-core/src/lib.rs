@@ -10,6 +10,7 @@ pub mod payroll;
 pub mod qr;
 pub mod statement;
 pub mod validation;
+mod vat;
 
 pub use country::{find_country, Country, COUNTRIES};
 pub use error::DomainError;
@@ -23,11 +24,11 @@ pub use invoice::{
     match_reference_to_open_invoice, normalize_bic, normalize_business_id, normalize_finnish_iban,
     normalize_finnish_reference, normalize_reference, normalize_rf_reference, normalize_vat_id,
     parse_late_interest, references_match, resolve_bank_name, validate_finnish_iban,
-    validate_finnish_reference, validate_rf_reference, BarcodeBar, Code128Barcode, Contact,
-    ContactInput, CreditExcess, Invoice, InvoiceBookingMode, InvoiceCreditRate, InvoiceCredits,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceLineInput, InvoicePayment,
-    InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown, LateInterest, MatchConfidence,
-    OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat, ReverseChargeIssue,
+    validate_finnish_reference, validate_rf_reference, BarcodeBar, BuyerVatIdIssue, Code128Barcode,
+    Contact, ContactInput, CreditExcess, Invoice, InvoiceBookingMode, InvoiceCreditRate,
+    InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoiceLineInput,
+    InvoicePayment, InvoicePaymentMatch, InvoiceStatus, InvoiceVatBreakdown, LateInterest,
+    MatchConfidence, OpenReceivableItem, ReceivablesAging, ReceivablesSummary, ReferenceFormat,
     STATUTORY_LATE_INTEREST,
 };
 pub use model::{
@@ -51,6 +52,13 @@ pub use statement::{
     StatementRow,
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
+pub use vat::{
+    check_vat_code_rate, invoice_vat_warnings, is_vat_account_name, reported_vat,
+    vat_code_for_rate, vat_code_on_date, vat_of_line, zero_rate_without_code, VatChecker,
+    VatDifference, VatKind, VatLine, VatPosting, VatReason, VatReportDifference, VatReturnGroup,
+    VatTotals, VatWarning, CONSTRUCTION_SALES_CODE, EU_GOODS_SALES_CODE, EU_SERVICE_SALES_CODE,
+    SCRAP_METAL_SALES_CODE,
+};
 
 #[cfg(test)]
 mod tests {

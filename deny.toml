@@ -19,6 +19,11 @@ ignore = [
     { id = "RUSTSEC-2026-0195", reason = "only via typst bibliography code, unused by kirja" },
     # chrono is unmaintained, but has no known vulnerability. Moving to jiff is a separate change.
     { id = "RUSTSEC-2026-0543", reason = "no known vulnerability; migration to jiff tracked separately" },
+    # zbus 5 reaches kirja only through tauri-plugin-single-instance, on Linux, on the user's own
+    # session bus. A program of the same user could stop kirja from receiving files opened while it
+    # runs; the ledger is not affected. Fixed in zbus 6.9.0, which the plugin does not allow yet.
+    # Remove once the plugin updates: https://github.com/tauri-apps/plugins-workspace/pull/3759
+    { id = "RUSTSEC-2026-0724", reason = "only via tauri-plugin-single-instance on the session bus; no compatible fix yet" },
 ]
 
 [licenses]

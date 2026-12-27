@@ -19,6 +19,9 @@ let editingDraftCorrects = null;
 let editingDraftVersion = null;
 // The rows as suggested, if they still lack accounts or amounts (see entryRowsState).
 let unfinishedSuggestion = null;
+// Changes when the entry form gets another draft or is emptied, so that an action that waits does
+// not go on with a voucher it was not started for.
+let entryFormId = 0;
 let activePreviewReceipt = null;
 let appInfoCache = null;
 let selectedAccountCode = null;
@@ -1209,35 +1212,72 @@ function buildVatOptions() {
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
       opts.push(
-        `<option value="${escapeHtml(vc.code)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`
+        `<option value="${escapeHtml(vc.code)}" title="${escapeHtml(vc.description)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`
       );
     }
   }
   return opts.join("");
 }
 
-function addEntryLine(prefill = {}) {
+/// `after` is the row that the new one follows; without it, the row goes last. A `vatLine` is made by
+/// *Lisää ALV*: moved to a cost account, it is still tax and gets no VAT code of its own.
+function addEntryLine(prefill = {}, after = null) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${escapeHtml(prefill.account || "")}" /></td>
     <td class="money-lead"><input type="text" class="line-debit num" placeholder="0,00" value="${escapeHtml(prefill.debit || "")}" /></td>
     <td class="money money-end"><input type="text" class="line-credit num" placeholder="0,00" value="${escapeHtml(prefill.credit || "")}" /></td>
-    <td><select class="line-vat">${buildVatOptions()}</select></td>
+    <td><select class="line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
+    <td class="num">
+      <input type="text" class="line-vat-amount num" aria-label="ALV €" title="Tämän rivin ALV ALV-laskelmaan" disabled />
+      <small class="line-vat-note hidden" role="status"></small>
+    </td>
     <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${escapeHtml(prefill.desc || "")}" /></td>
     <td><button type="button" class="btn-icon" title="Poista rivi">&times;</button></td>
   `;
   if (prefill.vat) {
     tr.querySelector(".line-vat").value = prefill.vat;
   }
+  const accInput = tr.querySelector(".line-account");
   const debInput = tr.querySelector(".line-debit");
   const credInput = tr.querySelector(".line-credit");
+  const vatSelect = tr.querySelector(".line-vat");
+  const vatInput = tr.querySelector(".line-vat-amount");
+  // Whether the user or a draft chose the code. Otherwise it follows the account. A draft line
+  // without a code stays so until its account changes.
+  tr.vatCodeChosen = Boolean(prefill.vat || prefill.account);
+  let followsNextAccount = !prefill.vat;
+  // Whether the user or a draft gave the VAT amount. Then it stays until the line changes.
+  tr.vatAmountGiven = Boolean(prefill.vatAmount);
+  tr.vatRate = prefill.vatRate || null;
+  if (prefill.vatAmount) vatInput.value = formatAmountInput(prefill.vatAmount);
   debInput.addEventListener("input", () => {
     if (debInput.value.trim()) credInput.value = "";
     recalcBalance();
+    lineVatChanged(tr);
   });
   credInput.addEventListener("input", () => {
     if (credInput.value.trim()) debInput.value = "";
     recalcBalance();
+    lineVatChanged(tr);
+  });
+  accInput.addEventListener("input", () => {
+    if (prefill.vatLine) return;
+    if (!accInput.value.trim() || followsNextAccount) tr.vatCodeChosen = false;
+    followsNextAccount = false;
+    if (!tr.vatCodeChosen) lineVatChanged(tr);
+  });
+  vatSelect.addEventListener("change", () => {
+    tr.vatCodeChosen = true;
+    lineVatChanged(tr);
+  });
+  vatInput.addEventListener("input", () => {
+    tr.vatAmountGiven = Boolean(vatInput.value.trim());
+    showLineVatNote(tr, "");
+  });
+  // An emptied field gets the calculated amount again.
+  vatInput.addEventListener("change", () => {
+    if (!tr.vatAmountGiven) refreshLineVat(tr);
   });
   tr.querySelector(".btn-icon").addEventListener("click", () => {
     if ($("v-lines-body").children.length > 2) {
@@ -1245,12 +1285,225 @@ function addEntryLine(prefill = {}) {
       recalcBalance();
     }
   });
-  $("v-lines-body").appendChild(tr);
+  if (after) after.after(tr);
+  else $("v-lines-body").appendChild(tr);
   recalcBalance();
+  if (prefill.vat && !tr.vatAmountGiven) refreshLineVat(tr);
+  else updateLineVatField(tr);
   return tr;
 }
 
+/// `1234.50` from Rust as it is typed in an amount field.
+function formatAmountInput(amount) {
+  return String(amount).replace(".", ",").replace(/^(-?\d+)(?:,(\d?))?$/, (_, whole, frac = "") => `${whole},${frac.padEnd(2, "0")}`);
+}
+
+function showLineVatNote(tr, text) {
+  const note = tr.querySelector(".line-vat-note");
+  note.textContent = text;
+  note.classList.toggle("hidden", !text);
+}
+
+/// Without VAT the field is off, so that Tab passes it.
+function updateLineVatField(tr) {
+  const code = snapshot && snapshot.vat_codes.find((v) => v.code === tr.querySelector(".line-vat").value);
+  tr.querySelector(".line-vat-amount").disabled = !tr.vatAmountGiven && !(code && Number(code.rate) > 0);
+}
+
+/// The amount, the code or the account of the line changed, so a VAT amount that was given for the
+/// earlier line no longer holds. The user sees what it was.
+function lineVatChanged(tr) {
+  if (tr.vatAmountGiven) {
+    tr.vatAmountGiven = false;
+    tr.replacedVat = tr.querySelector(".line-vat-amount").value.trim();
+  }
+  refreshLineVat(tr);
+}
+
+function entryLineInput(tr) {
+  const debit = tr.querySelector(".line-debit").value.trim();
+  return {
+    account_code: tr.querySelector(".line-account").value.trim(),
+    side: debit ? "debit" : "credit",
+    amount: debit || tr.querySelector(".line-credit").value.trim(),
+    vat_code: tr.querySelector(".line-vat").value || null,
+    vat_amount: tr.vatAmountGiven ? tr.querySelector(".line-vat-amount").value.trim() : null,
+  };
+}
+
+/// Fills in the VAT code of the account, unless one has been chosen, and the VAT amount. Rust
+/// decides both. While one answer is awaited, further changes wait for the next round.
+function refreshLineVat(tr) {
+  tr.vatStale = true;
+  if (!tr.vatRefresh) {
+    tr.vatRefresh = refreshStaleLineVat(tr).finally(() => {
+      tr.vatRefresh = null;
+    });
+  }
+  return tr.vatRefresh;
+}
+
+async function refreshStaleLineVat(tr) {
+  while (tr.vatStale && tr.isConnected) {
+    tr.vatStale = false;
+    const line = entryLineInput(tr);
+    const useDefaultCode = !tr.vatCodeChosen;
+    const account = snapshot && snapshot.accounts.find((a) => a.code === line.account_code);
+    let vat = { vat_code: null, vat_rate: null, vat_amount: null };
+    if (useDefaultCode ? account && account.default_vat_code : line.vat_code) {
+      try {
+        vat = await invoke("entry_line_vat", {
+          ledgerPath: snapshot.file_path,
+          line,
+          useDefaultCode,
+          entryDate: parseFiDateToIso($("v-date").value.trim()) || null,
+        });
+      } catch (err) {
+        if (tr.isConnected) showToast(String(err), true);
+        vat.vat_code = useDefaultCode ? null : line.vat_code;
+      }
+    }
+    if (tr.vatStale || !tr.isConnected) continue;
+    if (useDefaultCode) tr.querySelector(".line-vat").value = vat.vat_code || "";
+    tr.vatRate = vat.vat_rate;
+    // The user can have typed the amount meanwhile.
+    if (!tr.vatAmountGiven) {
+      const shown = vat.vat_amount ? formatAmountInput(vat.vat_amount) : "";
+      tr.querySelector(".line-vat-amount").value = shown;
+      if (tr.replacedVat) showLineVatNote(tr, tr.replacedVat === shown ? "" : `oli ${tr.replacedVat}`);
+    }
+    updateLineVatField(tr);
+  }
+}
+
+function isEntryVatPending() {
+  return [...$("v-lines-body").children].some((tr) => tr.vatRefresh);
+}
+
+/// Waits until the VAT of every line is up to date, also of those edited during the wait. False if
+/// another ledger was opened meanwhile.
+async function settleEntryVat() {
+  const ledgerPath = snapshot && snapshot.file_path;
+  while (isEntryVatPending()) {
+    await Promise.all([...$("v-lines-body").children].map((tr) => tr.vatRefresh));
+  }
+  return Boolean(snapshot) && snapshot.file_path === ledgerPath;
+}
+
+// The row that the user last worked on: a click on a button moves the focus away from it.
+let lastEntryRow = null;
+
+/// The row whose VAT to post: the current one, or else the only one that has a code with VAT and no
+/// VAT lines yet.
+function entryRowForVat() {
+  const rows = [...$("v-lines-body").children];
+  const hasVat = (tr) => {
+    const code = snapshot.vat_codes.find((v) => v.code === tr.querySelector(".line-vat").value);
+    return Boolean(code) && Number(code.rate) > 0;
+  };
+  if (rows.includes(lastEntryRow) && hasVat(lastEntryRow)) return lastEntryRow;
+  const withVat = rows.filter(hasVat);
+  if (withVat.length === 1) return withVat[0];
+  const waiting = withVat.filter((tr) => !postedVatRows(tr).length);
+  if (waiting.length === 1) return waiting[0];
+  const first = rows.includes(lastEntryRow) ? lastEntryRow : rows[0];
+  if (withVat.length) {
+    showToast("Siirry ensin riville, jonka ALV kirjataan.", true);
+  } else {
+    showToast("Valitse ensin riville ALV-koodi, jossa on veroa.", true);
+    first.querySelector(".line-vat").focus();
+  }
+  return null;
+}
+
+/// The VAT lines made for `tr` that are still in the form.
+function postedVatRows(tr) {
+  return (tr.vatRows || []).filter((row) => row.isConnected);
+}
+
+// The running `postEntryVat`, which tells whether the lines are in the form.
+let entryVatPosting = null;
+
+function isEntryFormPending() {
+  return Boolean(entryVatPosting) || isEntryVatPending();
+}
+
+/// Waits before saving or booking until the form has its VAT, also the lines that are being added.
+/// False if they could not be added, or if another ledger was opened meanwhile.
+async function settleEntryForm() {
+  const ledgerPath = snapshot && snapshot.file_path;
+  while (isEntryFormPending()) {
+    if (entryVatPosting && !(await entryVatPosting)) return false;
+    if (!(await settleEntryVat())) return false;
+  }
+  return Boolean(snapshot) && snapshot.file_path === ledgerPath;
+}
+
+function postEntryVat(includesVat) {
+  if (!snapshot || entryVatPosting) return;
+  entryVatPosting = addEntryVatLines(includesVat).finally(() => {
+    entryVatPosting = null;
+  });
+}
+
+/// Adds the VAT account lines of the current row. If `includesVat`, its amount is the total, and
+/// the VAT is taken out of it. True if the row has its VAT lines.
+async function addEntryVatLines(includesVat) {
+  try {
+    const form = currentEntryForm();
+    if (!(await settleEntryVat())) return false;
+    if (!hasSameEntryForm(form, "ALV-rivejä ei lisätty.")) return false;
+    const tr = entryRowForVat();
+    if (!tr) return false;
+    const earlier = postedVatRows(tr);
+    const line = entryLineInput(tr);
+    if (earlier.length && tr.vatPostedFor === JSON.stringify(line)) {
+      showToast("Rivin ALV on jo lisätty omalle rivilleen.");
+      return true;
+    }
+    const others = [...$("v-lines-body").children].filter((row) => row !== tr && !earlier.includes(row));
+    const posting = await invoke("post_entry_line_vat", {
+      ledgerPath: snapshot.file_path,
+      line,
+      otherLines: others.map(entryLineInput),
+      includesVat,
+    });
+    if (!tr.isConnected) return false;
+    if (JSON.stringify(entryLineInput(tr)) !== JSON.stringify(line)) {
+      showToast("Rivi muuttui, joten ALV:tä ei lisätty. Yritä uudelleen.", true);
+      return false;
+    }
+    for (const row of earlier) row.remove();
+    tr.querySelector(`.line-${line.side}`).value = formatAmountInput(posting.amount);
+    tr.querySelector(".line-vat-amount").value = formatAmountInput(posting.vat_amount);
+    showLineVatNote(tr, "");
+    tr.replacedVat = "";
+    // The code and the amount now belong with the VAT line.
+    tr.vatCodeChosen = true;
+    tr.vatAmountGiven = true;
+    let last = tr;
+    tr.vatRows = posting.vat_lines.map((l) => {
+      last = addEntryLine({ account: l.account_code, [l.side]: formatAmountInput(l.amount), vatLine: true }, last);
+      return last;
+    });
+    tr.vatPostedFor = JSON.stringify(entryLineInput(tr));
+    updateLineVatField(tr);
+    recalcBalance();
+    if (!posting.vat_lines.length) showToast("ALV on 0,00 €, joten ALV-riviä ei tarvita.");
+    // Reverse charge has the deduction first, then the tax.
+    if (posting.vat_lines.length > 1) {
+      const deduction = posting.vat_lines[0].account_code;
+      showToast(`Jos veroa ei saa vähentää, vaihda rivin ${deduction} tiliksi oston kulutili. Jos siitä saa vähentää osan, jaa rivi.`);
+    }
+    return true;
+  } catch (err) {
+    showToast(String(err), true);
+    return false;
+  }
+}
+
 function resetEntryLines() {
+  entryFormId += 1;
   $("v-lines-body").innerHTML = "";
   addEntryLine();
   addEntryLine();
@@ -1311,22 +1564,8 @@ function balanceRemainingLine() {
     target.querySelector(".line-debit").value = formatCentsFi(-diff).replace(/\s/g, "");
   }
   recalcBalance();
+  lineVatChanged(target);
   target.querySelector(".line-account").focus();
-}
-
-function computeVatCentsExact(netCents, rateStr) {
-  const cleaned = String(rateStr ?? "0").trim().replace(",", ".");
-  const m = cleaned.match(/^(\d+)(?:\.(\d+))?$/);
-  if (!m) return 0;
-  const intPart = m[1];
-  const fracPart = m[2] || "";
-  const scale = 10n ** BigInt(fracPart.length);
-  const rateScaled = BigInt(intPart) * scale + BigInt(fracPart || "0");
-  const denom = 100n * scale;
-  const num = BigInt(netCents) * rateScaled;
-  // Exact MidpointAwayFromZero rounding matching kirja_core::compute_vat_from_net
-  const rounded = (num + denom / 2n) / denom;
-  return Number(rounded);
 }
 
 function collectEntryFormLines() {
@@ -1344,19 +1583,11 @@ function collectEntryFormLines() {
       showToast("Virheellinen rahasumma vientirivillä.", true);
       return null;
     }
-    let vat_rate = null;
-    let vat_amount = null;
-    if (vatCode && snapshot) {
-      const vc = snapshot.vat_codes.find((v) => v.code === vatCode);
-      if (vc) {
-        vat_rate = vc.rate;
-        const vatCents = computeVatCentsExact(cents, vc.rate);
-        // Credit notes and refunds are posted opposite to the VAT code's normal side and reduce
-        // reported VAT (matches kirja_core::VatDirection::signed_amount).
-        const normalSide = ["purchase", "reverse_charge"].includes(vc.direction) ? "debit" : "credit";
-        const absAmount = centsToDecimalString(vatCents);
-        vat_amount = side !== normalSide && vatCents > 0 ? `-${absAmount}` : absAmount;
-      }
+    const vatRaw = tr.querySelector(".line-vat-amount").value.trim();
+    const vatCents = parseCents(vatRaw);
+    if (Number.isNaN(vatCents)) {
+      showToast("Virheellinen ALV-määrä vientirivillä.", true);
+      return null;
     }
     lines.push({
       account_code,
@@ -1364,8 +1595,8 @@ function collectEntryFormLines() {
       amount: centsToDecimalString(cents),
       description: desc,
       vat_code: vatCode,
-      vat_rate,
-      vat_amount,
+      vat_rate: tr.vatRate,
+      vat_amount: vatRaw ? `${vatCents < 0 ? "-" : ""}${centsToDecimalString(vatCents)}` : null,
     });
   }
   return lines;
@@ -1374,9 +1605,40 @@ function collectEntryFormLines() {
 function entryRowsState() {
   return JSON.stringify(
     [...$("v-lines-body").children].map((tr) =>
-      [...tr.querySelectorAll("input, select")].map((el) => el.value.trim())
+      [...tr.querySelectorAll("input, select")]
+        // A calculated VAT amount is not something the user typed.
+        .filter((el) => tr.vatAmountGiven || !el.classList.contains("line-vat-amount"))
+        .map((el) => el.value.trim())
     )
   );
+}
+
+/// What the entry form is now, for `hasSameEntryForm` after a wait.
+function currentEntryForm() {
+  return { id: entryFormId, ledgerPath: snapshot && snapshot.file_path };
+}
+
+/// Whether the entry form still has the voucher it had as `form`. If not, says so.
+function hasSameEntryForm(form, notDone) {
+  const isSameLedger = Boolean(snapshot) && snapshot.file_path === form.ledgerPath;
+  if (isSameLedger && form.id === entryFormId) return true;
+  showToast(`${isSameLedger ? "Lomakkeen tosite" : "Kirjanpito"} vaihtui. ${notDone}`, true);
+  return false;
+}
+
+/// Empties the entry form after its voucher was saved or booked, unless it has another one by now.
+async function finishEntryForm(form) {
+  if (form.id === entryFormId) {
+    $("v-desc").value = "";
+    $("v-ref").value = "";
+    pendingReceiptPaths = [];
+    clearDraftEditingState();
+    renderPendingReceipts();
+  }
+  const fresh = await invoke("get_ledger_snapshot");
+  const isReplaced = form.id !== entryFormId;
+  applySnapshot(fresh, { preserveEntryForm: isReplaced });
+  if (!isReplaced) $("v-desc").focus();
 }
 
 async function saveCurrentAsDraft() {
@@ -1384,6 +1646,11 @@ async function saveCurrentAsDraft() {
   if (!fy) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
+  }
+  const form = currentEntryForm();
+  if (isEntryFormPending()) {
+    const isSettled = await settleEntryForm();
+    if (!hasSameEntryForm(form, "Mitään ei tallennettu.") || !isSettled) return;
   }
   // An unfinished suggestion the user has not touched is not theirs to save: the draft stays
   // without lines, and its date or description can still be changed.
@@ -1425,25 +1692,48 @@ async function saveCurrentAsDraft() {
         ? "Tositeluonnos päivitetty."
         : "Tositeluonnos tallennettu (Luonnokset & MCP — F8)."
     );
-    $("v-desc").value = "";
-    $("v-ref").value = "";
-    pendingReceiptPaths = [];
-    clearDraftEditingState();
-    renderPendingReceipts();
-    const fresh = await invoke("get_ledger_snapshot");
-    applySnapshot(fresh);
-    $("v-desc").focus();
+    await finishEntryForm(form);
   } catch (err) {
     showToast(String(err), true);
   }
 }
 
+// Asks whether to book although the VAT looks wrong. Rust decides what to warn about.
+async function confirmVatWarnings(warnings, confirmLabel = "Kirjaa silti") {
+  if (!warnings.length) return true;
+  const shown = warnings.slice(0, 6);
+  if (warnings.length > shown.length) shown.push(`… ja ${warnings.length - shown.length} muuta huomautusta.`);
+  return invoke("ask_confirm", {
+    title: "Tarkista ALV",
+    message: `${shown.join("\n\n")}\n\nKirjausta ei voi muuttaa jälkikäteen. Kirjataanko silti?`,
+    confirmLabel,
+  });
+}
+
+let submittingVoucher = false;
+
 async function submitVoucher(e) {
   if (e) e.preventDefault();
+  // The questions below leave the form open, and it must not be booked twice.
+  if (submittingVoucher) return;
+  submittingVoucher = true;
+  try {
+    await bookEntryForm();
+  } finally {
+    submittingVoucher = false;
+  }
+}
+
+async function bookEntryForm() {
   const fy = activeFiscalYear();
   if (!fy) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
+  }
+  const form = currentEntryForm();
+  if (isEntryFormPending()) {
+    const isSettled = await settleEntryForm();
+    if (!hasSameEntryForm(form, "Mitään ei kirjattu.") || !isSettled) return;
   }
   if (entryRowsState() === unfinishedSuggestion) {
     showToast("Täydennä tiliöinnit ennen hyväksymistä.", true);
@@ -1460,32 +1750,45 @@ async function submitVoucher(e) {
       message: "Tositteella ei ole yhtään vientiriviä (0,00 €). Tallennetaanko se muistiotositteena kirjanpitoon?",
       confirmLabel: "Tallenna pysyvästi",
     });
-    if (!ok) return;
+    if (!ok || !hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
   }
 
   try {
-    const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
+    // Read before the question, so that what is booked is what was checked.
+    const draft = {
+      fiscal_year_id: fy.id,
+      series_code: $("v-series").value,
+      entry_date: requireDateInputIso($("v-date"), "päivämäärä"),
+      description: $("v-desc").value.trim(),
+      reference: $("v-ref").value.trim() || null,
+      corrects_voucher_id: editingDraftId ? editingDraftCorrects : null,
+      lines,
+    };
+    const draftId = editingDraftId;
+    const draftVersion = editingDraftVersion;
+    const source = editingDraftSource || "desktop";
+    const notes = editingDraftNotes || null;
     const receiptPaths = pendingReceiptPaths.slice();
+    if (lines.length) {
+      const warnings = await invoke("check_voucher_vat", { ledgerPath, draft, draftId });
+      if (!hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
+      if (!(await confirmVatWarnings(warnings))) return;
+      if (!hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
+    }
     let committed;
-    if (editingDraftId) {
+    if (draftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
       const saved = await invoke("save_staged_voucher", {
         ledgerPath,
-        draftId: editingDraftId,
-        draftVersion: editingDraftVersion,
-        input: {
-          fiscal_year_id: fy.id,
-          series_code: $("v-series").value,
-          entry_date: entryDate,
-          description: $("v-desc").value.trim(),
-          reference: $("v-ref").value.trim() || null,
-          corrects_voucher_id: editingDraftCorrects,
-          source: editingDraftSource || "desktop",
-          notes: editingDraftNotes || null,
-          lines,
-        },
+        draftId,
+        draftVersion,
+        input: { ...draft, source, notes },
         receiptPaths,
       });
+      if (!hasSameEntryForm(form, "Luonnos tallennettiin, mutta sitä ei kirjattu.")) {
+        await refreshSnapshotIfChanged();
+        return;
+      }
       // If the approval fails, the form is still open and can be saved again.
       editingDraftVersion = saved.updated_at;
       // They are on the draft now, and must not be attached again. Ones picked meanwhile are not.
@@ -1493,19 +1796,10 @@ async function submitVoucher(e) {
       renderPendingReceipts();
       committed = await invoke("commit_staged_voucher", {
         ledgerPath,
-        stagedVoucherId: editingDraftId,
+        stagedVoucherId: draftId,
         draftVersion: saved.updated_at,
       });
     } else {
-      const draft = {
-        fiscal_year_id: fy.id,
-        series_code: $("v-series").value,
-        entry_date: entryDate,
-        description: $("v-desc").value.trim(),
-        reference: $("v-ref").value.trim() || null,
-        corrects_voucher_id: null,
-        lines,
-      };
       committed = await invoke("commit_voucher", { ledgerPath, draft, receiptPaths });
     }
     const receiptNote =
@@ -1517,14 +1811,7 @@ async function submitVoucher(e) {
     showToast(
       `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.${invoiceChangesNote(committed.invoice_changes)}`
     );
-    $("v-desc").value = "";
-    $("v-ref").value = "";
-    pendingReceiptPaths = [];
-    clearDraftEditingState();
-    renderPendingReceipts();
-    const fresh = await invoke("get_ledger_snapshot");
-    applySnapshot(fresh);
-    $("v-desc").focus();
+    await finishEntryForm(form);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -2234,6 +2521,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
 
 function loadDraftIntoEntryForm(item) {
   const d = item.draft;
+  entryFormId += 1;
   editingDraftId = d.id;
   editingDraftSource = d.source || "desktop";
   editingDraftNotes = d.notes || null;
@@ -2258,6 +2546,8 @@ function loadDraftIntoEntryForm(item) {
       debit: l.side === "debit" ? amount : "",
       credit: l.side === "credit" ? amount : "",
       vat: l.vat_code || "",
+      vatRate: l.vat_rate,
+      vatAmount: l.vat_amount,
       desc: l.description || "",
     });
   }
@@ -2316,6 +2606,12 @@ function deleteDraftQuestion(d, receiptCount) {
   if (d.notes) lost.push("huomio / perustelu");
   const parts = [`Poistetaanko luonnos ${draftTitle(d)}? Toimintoa ei voi perua.`];
   if (lost.length) parts.push(`Samalla poistetaan: ${lost.join(" ja ")}.`);
+  const isOfInvoice = (snapshot.invoices || []).some((i) => i.staged_voucher_id === d.id);
+  if (isOfInvoice || d.source === "invoice") {
+    parts.push(
+      "Luonnos kirjaa viimeistellyn laskun tai hyvityslaskun, eikä kirja tee sitä uudelleen. Jos poistat sen, laskun myynti kirjataan vasta maksun yhteydessä. Hyvitys kirjataan vain, jos laskun maksu on vielä kirjaamatta."
+    );
+  }
   if (editingDraftId === d.id) parts.push("Luonnos on auki Tositesyötössä (F2). Myös lomake tyhjennetään.");
   return parts.join("\n\n");
 }
@@ -2367,6 +2663,11 @@ function renderDrafts() {
       ? `<div class="draft-notes draft-invoice-note">${escapeHtml(invoiceNote)}</div>`
       : "";
 
+    const vatWarnings = item.vat_warnings || [];
+    const vatWarningsHtml = vatWarnings.length
+      ? `<div class="draft-notes draft-vat-warnings"><strong>Tarkista ALV:</strong> ${vatWarnings.map(escapeHtml).join("<br>")}</div>`
+      : "";
+
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
           <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length})</div>
@@ -2411,6 +2712,7 @@ function renderDrafts() {
         </div>
       </div>
       ${invoiceNoteHtml}
+      ${vatWarningsHtml}
       ${notesHtml}
       <table class="ledger">
         ${LEDGER_COLS_HTML}
@@ -2422,9 +2724,11 @@ function renderDrafts() {
     `;
 
     card.querySelector(".btn-commit-draft").addEventListener("click", async () => {
+      const ledgerPath = snapshot.file_path;
       try {
+        if (!(await confirmVatWarnings(vatWarnings))) return;
         const committed = await invoke("commit_staged_voucher", {
-          ledgerPath: snapshot.file_path,
+          ledgerPath,
           stagedVoucherId: d.id,
           draftVersion: d.updated_at,
         });
@@ -2577,6 +2881,17 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 $("btn-add-line").addEventListener("click", () => addEntryLine());
 $("btn-balance-line").addEventListener("click", balanceRemainingLine);
+$("btn-split-vat").addEventListener("click", () => postEntryVat(true));
+$("btn-add-vat").addEventListener("click", () => postEntryVat(false));
+$("v-lines-body").addEventListener("focusin", (e) => {
+  lastEntryRow = e.target.closest("tr");
+});
+// The date decides which VAT rate an account suggests.
+$("v-date").addEventListener("change", () => {
+  for (const tr of $("v-lines-body").children) {
+    if (!tr.vatCodeChosen && !tr.vatAmountGiven) refreshLineVat(tr);
+  }
+});
 $("btn-save-draft").addEventListener("click", saveCurrentAsDraft);
 $("btn-cancel-draft-edit").addEventListener("click", cancelDraftEdit);
 $("btn-refresh-drafts").addEventListener("click", async () => {
@@ -2670,13 +2985,17 @@ $("btn-import-captures").addEventListener("click", async () => {
 });
 $("btn-commit-all-drafts").addEventListener("click", async () => {
   if (!snapshot) return;
-  const drafts = (snapshot.staged_vouchers || [])
-    .filter((it) => !it.validation_error)
-    .map(({ draft }) => ({ id: draft.id, updated_at: draft.updated_at }));
+  const ledgerPath = snapshot.file_path;
+  const ready = (snapshot.staged_vouchers || []).filter((it) => !it.validation_error);
+  const drafts = ready.map(({ draft }) => ({ id: draft.id, updated_at: draft.updated_at }));
   if (!drafts.length) return;
+  const vatWarnings = ready.flatMap((it) =>
+    (it.vat_warnings || []).map((w) => `${draftTitle(it.draft)}: ${w}`)
+  );
   let result;
   try {
-    result = await invoke("commit_all_staged_vouchers", { ledgerPath: snapshot.file_path, drafts });
+    if (!(await confirmVatWarnings(vatWarnings, "Kirjaa kaikki silti"))) return;
+    result = await invoke("commit_all_staged_vouchers", { ledgerPath, drafts });
   } catch (err) {
     showToast(String(err), true);
     return;
@@ -2786,11 +3105,10 @@ $("btn-ad-new-entry").addEventListener("click", () => {
   if (!selectedAccountCode) return;
   if (!editingDraftId) {
     const accountInputs = Array.from(document.querySelectorAll("#v-lines-body .line-account"));
-    const emptyInput = accountInputs.find((inp) => !inp.value.trim());
-    if (emptyInput) {
-      emptyInput.value = selectedAccountCode;
-    } else if (accountInputs.length) {
-      accountInputs[0].value = selectedAccountCode;
+    const input = accountInputs.find((inp) => !inp.value.trim()) || accountInputs[0];
+    if (input) {
+      input.value = selectedAccountCode;
+      input.dispatchEvent(new Event("input"));
     } else {
       addEntryLine({ account: selectedAccountCode });
     }
@@ -5325,6 +5643,16 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
+    // Another ledger can be opened from the OS while the question is open, also a copy of this one.
+    const ledgerPath = snapshot.file_path;
+    if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
+    if (snapshot.file_path !== ledgerPath) {
+      return showToast("Kirjanpito vaihtui. Mitään ei kirjattu. Lue tiliote uudelleen.", true);
+    }
+    const shown = csvEventRows();
+    if (shown.length !== rows.length || rows.some((tr, i) => tr !== shown[i])) {
+      return showToast("Tiliotteen rivit vaihtuivat. Mitään ei kirjattu. Tarkista rivit ja yritä uudelleen.", true);
+    }
     // Marked rows were not matched to invoices or payroll, whatever has been edited since.
     const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
@@ -5359,6 +5687,12 @@ $("btn-run-check").addEventListener("click", async () => {
     $("audit-result").innerHTML = rep.ok
       ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta ja ${Number(rep.receipts_checked)} kuittia tarkistettu, ei poikkeamia.`
       : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
+    const warnings = rep.warnings || [];
+    if (warnings.length) {
+      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
+        .map((w) => `<li>${escapeHtml(w.message)}</li>`)
+        .join("")}</ul></div>`;
+    }
   } catch (err) {
     showToast(String(err), true);
   }
@@ -5505,6 +5839,24 @@ $("btn-lock-vat").addEventListener("click", async () => {
     return showToast(err.message, true);
   }
   const period = `${formatDateFi(startDate)}–${formatDateFi(endDate)}`;
+  const ledgerPath = snapshot.file_path;
+  let expectedVatPayable;
+  try {
+    const report = await invoke("preview_report", {
+      fiscalYearId: fy.id,
+      reportType: "alv",
+      startDate,
+      endDate,
+    });
+    expectedVatPayable = report.json.net_vat_payable;
+  } catch (err) {
+    return showToast(String(err), true);
+  }
+  // Another ledger was opened meanwhile.
+  if (snapshot.file_path !== ledgerPath) return;
+  const vatText = expectedVatPayable.startsWith("-")
+    ? `Palautettava vero: ${formatDecimalFi(expectedVatPayable.slice(1))} €.`
+    : `Maksettava vero: ${formatDecimalFi(expectedVatPayable)} €.`;
   const drafts = snapshot.staged_vouchers.filter(
     ({ draft }) => startDate <= draft.entry_date && draft.entry_date <= endDate,
   ).length;
@@ -5514,9 +5866,15 @@ $("btn-lock-vat").addEventListener("click", async () => {
   await confirmAndRun({
     title: "Lukitse ALV-kausi",
     confirmLabel: "Lukitse pysyvästi",
-    message: `Lukitaanko ALV-kausi ${period} pysyvästi? Toimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
+    message: `Lukitaanko ALV-kausi ${period} pysyvästi? ${vatText}\n\nToimintoa ei voi perua. Lukituksen jälkeen kaudelle ei voi päivätä yhtään tositetta, ei edes ilman ALV:a.${draftWarning}`,
     run: (ledgerPath) =>
-      invoke("lock_vat_period", { ledgerPath, fiscalYearId: fy.id, startDate, endDate }),
+      invoke("lock_vat_period", {
+        ledgerPath,
+        fiscalYearId: fy.id,
+        startDate,
+        endDate,
+        expectedVatPayable,
+      }),
     done: `ALV-kausi ${period} lukittu pysyvästi`,
   });
 });
@@ -5567,6 +5925,12 @@ window.addEventListener("keydown", (e) => {
   } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     balanceRemainingLine();
+  } else if (!dialogOpen && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
+    // By the key's place: on a Mac, Option+V types another character.
+    if ($("view-entry").classList.contains("active")) {
+      e.preventDefault();
+      postEntryVat(!e.shiftKey);
+    }
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
@@ -5657,7 +6021,7 @@ function parseLocaleNumberJs(raw) {
 function defaultInvoiceVatCode() {
   if (!snapshot) return "";
   if (snapshot.organization && snapshot.organization.vat_registered) {
-    if (snapshot.vat_codes.some((v) => v.code === "ALV255")) return "ALV255";
+    return snapshot.vat_codes.some((v) => v.code === "ALV255") ? "ALV255" : "";
   }
   if (snapshot.vat_codes.some((v) => v.code === "VEROTON")) return "VEROTON";
   if (snapshot.vat_codes.some((v) => v.code === "ALV0")) return "ALV0";
@@ -5670,18 +6034,46 @@ function isSalesVatCode(vc) {
 }
 
 /// A draft from an earlier version can have a VAT code for purchases. A credit note keeps the
-/// codes of its invoice, so there the backend tells if one is wrong.
+/// codes of its invoice, so there the backend tells if one is wrong. The same goes for a line with 0 %
+/// and no code.
 function showInvoiceVatCodeError() {
   const wrong = editingInvoiceKind === "credit_note" ? [] : [...document.querySelectorAll("#inv-lines-body tr")]
     .map((tr, i) => ({ line: i + 1, opt: tr.querySelector(".inv-l-vat").selectedOptions[0] }))
-    .filter(({ opt }) => opt && "purchase" in opt.dataset)
-    .map(({ line, opt }) => `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`);
+    .filter(({ opt }) => opt)
+    .flatMap(({ line, opt }) => {
+      if ("purchase" in opt.dataset) return `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`;
+      if ("missing" in opt.dataset) return `Riviltä ${line} puuttuu ALV-koodi. Valitse, mitä 0 %:n myyntiä se on.`;
+      return [];
+    });
   $("inv-vat-code-error").textContent = wrong.join(" ");
   $("inv-vat-code-error").classList.toggle("hidden", !wrong.length);
 }
 
-function buildInvoiceVatOptions(selectedCode = "") {
-  const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
+/// The rate doesn't tell the 0 % codes apart, so they are shown with their description.
+function salesCodeText(vc) {
+  if (Number(vc.rate) === 0 && vc.description) return `${vc.code}: ${vc.description}`;
+  return `${vc.code} (${String(vc.rate).replace(".", ",")} %)`;
+}
+
+/// `rate` is the one saved on the line. If it is not the rate of the code, the line keeps both until
+/// the user chooses another code, so that opening a draft does not change its VAT.
+function buildInvoiceVatOptions(selectedCode = "", rate = null) {
+  const percent = (r) => `${escapeHtml(String(r).replace(".", ","))} %`;
+  // A seller registered for VAT has to choose what kind of 0 % sale the line is.
+  const needsCode = Boolean(snapshot && snapshot.organization && snapshot.organization.vat_registered) &&
+    editingInvoiceKind !== "credit_note";
+  const opts = [];
+  if (!needsCode) opts.push('<option value="" data-rate="0">ALV 0 %</option>');
+  else if (!selectedCode && !Number(rate)) {
+    opts.push('<option value="" data-rate="0" data-missing>0 %, valitse koodi</option>');
+  }
+  const savedCode = snapshot && snapshot.vat_codes.find((vc) => vc.code === selectedCode);
+  if (rate !== null && Number(rate) !== Number(savedCode ? savedCode.rate : 0)) {
+    const label = selectedCode ? `${escapeHtml(selectedCode)}, rivillä ${percent(rate)}` : `${percent(rate)}, ei koodia`;
+    const purchase = savedCode && !isSalesVatCode(savedCode) ? " data-purchase" : "";
+    opts.push(`<option value="${escapeHtml(selectedCode)}" data-rate="${escapeHtml(rate)}"${purchase} selected>${label}</option>`);
+    selectedCode = "";
+  }
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
       const selected = vc.code === selectedCode;
@@ -5689,7 +6081,7 @@ function buildInvoiceVatOptions(selectedCode = "") {
       // A code already on the line is shown even if it can't be chosen, or saving would change it.
       if (!selected && !(vc.is_active && forSales)) continue;
       opts.push(
-        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(salesCodeText(vc))}</option>`
       );
     }
   }
@@ -5707,7 +6099,7 @@ function addInvoiceLineRow(prefill = {}) {
     <td><input type="text" class="inv-l-qty num" value="${escapeHtml(prefill.quantity || "1")}" /></td>
     <td><input type="text" class="inv-l-unit" value="${escapeHtml(prefill.unit || "kpl")}" /></td>
     <td><input type="text" class="inv-l-price num" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
-    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat)}</select></td>
+    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat, prefill.vat_rate)}</select></td>
     <td><input type="text" class="inv-l-acc" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
     <td class="num money-lead inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
     <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi">&times;</button></td>
@@ -5947,6 +6339,7 @@ function openInvoiceEditor(existingInvoice = null) {
         unit: l.unit,
         unit_price_net: formatDecimalFi(l.unit_price_net),
         vat_code: l.vat_code || "",
+        vat_rate: l.vat_rate,
         account_code: l.account_code,
       });
     }
@@ -6367,16 +6760,23 @@ function deliveryYearNote(inv) {
 /// What to check before an invoice to another EU country is locked.
 function buyerVatNote(inv) {
   const lines = inv.lines || [];
-  if (lines.some((l) => l.reverse_charge)) {
-    return "Laskulle tulee merkintä käännetystä verovelvollisuudesta. kirja tarkistaa vain ostajan ALV-tunnuksen muodon. " +
-      "Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.";
+  const reasons = new Set(lines.map((l) => l.vat_reason).filter(Boolean));
+  const notes = [];
+  if (lines.some((l) => l.reverse_charge)) notes.push("Laskulle tulee merkintä käännetystä verovelvollisuudesta.");
+  if (reasons.has("eu_goods")) notes.push("Laskulle tulee merkintä yhteisömyynnistä.");
+  if (reasons.has("eu_service") || reasons.has("eu_goods")) {
+    notes.push("kirja tarkistaa vain ostajan ALV-tunnuksen muodon. Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.");
   }
+  if (reasons.has("construction")) {
+    notes.push("Tarkista, että ostaja myy rakentamispalveluja muutenkin kuin satunnaisesti. Muuten myyntiin lisätään ALV.");
+  }
+  if (reasons.has("scrap_metal")) notes.push("Tarkista, että ostaja on arvonlisäverovelvollisten rekisterissä.");
+  if (notes.length) return notes.join(" ");
   const prefix = (inv.buyer_vat_id || "").slice(0, 2);
   const isEu = ["EL", "XI"].includes(prefix) || countries.some((c) => c.is_eu && c.code === prefix);
   if (prefix === "FI" || !isEu || !lines.some((l) => Number(l.vat_rate) === 0)) return "";
-  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää käännetystä verovelvollisuudesta. " +
-    "Jos myyt palvelua, käytä rivillä EU-palvelumyynnin tiliä. " +
-    "Jos myyt tavaraa yhteisömyyntinä, kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
+  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää verottomuuden syystä. " +
+    "Jos myyt palvelua, valitse riville ALV-koodi EU-PALV0. Jos myyt tavaraa yhteisömyyntinä, valitse EU-TAV0.";
 }
 
 function openFinalizeInvoiceModal(inv) {
@@ -6388,6 +6788,9 @@ function openFinalizeInvoiceModal(inv) {
   const deliveryNote = deliveryYearNote(inv);
   $("fin-inv-delivery-note").textContent = deliveryNote;
   $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
+  const vatWarnings = (snapshot.invoice_vat_warnings || {})[inv.id] || [];
+  $("fin-inv-rate-note").textContent = vatWarnings.join(" ");
+  $("fin-inv-rate-note").classList.toggle("hidden", !vatWarnings.length);
   const vatNote = buyerVatNote(inv);
   $("fin-inv-vat-note").textContent = vatNote;
   $("fin-inv-vat-note").classList.toggle("hidden", !vatNote);
@@ -6418,6 +6821,7 @@ function openPayInvoiceModal(inv) {
   $("pay-inv-voucher-hint").textContent = isAccrual
     ? `Kirjaa PA-maksutosite kirjanpitoon (Debet ${bankAcc} / Kredit ${inv.receivable_account_code} Myyntisaamiset).`
     : `Kirjaa maksuperusteinen PA-myyntitosite (Debet ${bankAcc} / Kredit myyntitilit + ALV).`;
+  $("pay-inv-error").classList.add("hidden");
   $("pay-invoice-dialog").showModal();
 }
 
@@ -6565,10 +6969,20 @@ $("pay-inv-cancel")?.addEventListener("click", () => $("pay-invoice-dialog").clo
 
 $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pendingPayInvoiceId) return;
+  const invoiceId = pendingPayInvoiceId;
+  if (!invoiceId) return;
+  // The dialog may be closed and opened for another invoice before the answer comes.
+  const ownsDialog = () => $("pay-invoice-dialog").open && pendingPayInvoiceId === invoiceId;
+  // A toast would be behind the dialog.
+  const showError = (message) => {
+    $("pay-inv-error").textContent = message;
+    $("pay-inv-error").classList.remove("hidden");
+  };
+  $("pay-inv-error").classList.add("hidden");
   const paidIso = parseFiDateToIso($("pay-inv-date").value);
   if (!paidIso) {
-    showToast("Tarkista maksupäivä (pp.kk.vvvv).", true);
+    showError("Tarkista maksupäivä (pp.kk.vvvv).");
+    $("pay-inv-date").focus();
     return;
   }
   const bankAcc = $("pay-inv-bank").value.trim() || "1910";
@@ -6577,13 +6991,13 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   try {
     const res = await invoke("record_invoice_payment_cmd", {
       ledgerPath,
-      invoiceId: pendingPayInvoiceId,
+      invoiceId,
       paidAt: paidIso,
       bankAccount: bankAcc,
       createVoucher,
       expectedOpen: pendingPayOpenGross,
     });
-    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true }) && ownsDialog()) {
       $("pay-invoice-dialog").close();
       pendingPayInvoiceId = null;
     }
@@ -6593,7 +7007,11 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
       showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
     }
   } catch (err) {
-    showToast(String(err), true);
+    if (ownsDialog()) {
+      showError(String(err));
+    } else {
+      showToast(String(err), true);
+    }
   }
 });
 

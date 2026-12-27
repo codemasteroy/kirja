@@ -819,6 +819,9 @@ pub struct IntegrityCheckReport {
     pub receipts_checked: usize,
     pub triggers_verified: usize,
     pub issues: Vec<IntegrityIssue>,
+    /// What the user should look at, although the ledger is intact. They don't affect `ok`.
+    #[serde(default)]
+    pub warnings: Vec<IntegrityIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

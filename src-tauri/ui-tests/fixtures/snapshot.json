@@ -387,10 +387,40 @@
     {
       "account_type": "revenue",
       "code": "3300",
-      "default_vat_code": "ALV0",
+      "default_vat_code": "EU-PALV0",
       "is_active": true,
       "is_heading": false,
       "name": "EU-palvelumyynti (käännetty ALV)",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3310",
+      "default_vat_code": "EU-TAV0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "EU-tavaramyynti",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3320",
+      "default_vat_code": "RAK0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Rakentamispalvelujen myynti (käännetty ALV)",
+      "parent_code": "3000H",
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3330",
+      "default_vat_code": "ROMU0",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Metalliromun myynti (käännetty ALV)",
       "parent_code": "3000H",
       "report_group": "revenue"
     },
@@ -446,11 +476,81 @@
     },
     {
       "account_type": "expense",
-      "code": "4100",
-      "default_vat_code": "EU-OSTO255",
+      "code": "4110",
+      "default_vat_code": "EU-PALV255",
       "is_active": true,
       "is_heading": false,
-      "name": "EU-palvelu- ja tavaraostot (käännetty ALV)",
+      "name": "EU-palveluostot (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4120",
+      "default_vat_code": "EU-TAV255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "EU-tavaraostot (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4130",
+      "default_vat_code": "ULKO-PALV255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Palveluostot EU:n ulkopuolelta (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4140",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tavaraostot EU:n ulkopuolelta (tuonti)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4150",
+      "default_vat_code": "TUONTI255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tuonnin ALV:n peruste (tullauspäätös)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4160",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Tuonnin ALV:n perusteen vastatili",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4170",
+      "default_vat_code": "RAK255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Rakentamispalvelujen ostot (käännetty ALV)",
+      "parent_code": "4000H",
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4180",
+      "default_vat_code": "ROMU255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Metalliromun ostot (käännetty ALV)",
       "parent_code": "4000H",
       "report_group": "materials_and_services"
     },
@@ -577,10 +677,20 @@
     {
       "account_type": "expense",
       "code": "7800",
-      "default_vat_code": "OSTO10",
+      "default_vat_code": "OSTO135",
       "is_active": true,
       "is_heading": false,
-      "name": "Matkakulut ja päivärahat",
+      "name": "Matkaliput ja majoitus",
+      "parent_code": "7000H",
+      "report_group": "other_operating_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "7810",
+      "default_vat_code": null,
+      "is_active": true,
+      "is_heading": false,
+      "name": "Päivärahat ja kilometrikorvaukset",
       "parent_code": "7000H",
       "report_group": "other_operating_expenses"
     },
@@ -724,6 +834,7 @@
       "status": "open"
     }
   ],
+  "invoice_vat_warnings": {},
   "invoices": [],
   "next_invoice_number": 1001,
   "opening_differences": [],
@@ -818,7 +929,8 @@
       "suggested_lines": [],
       "total_credit": "49.90",
       "total_debit": "49.90",
-      "validation_error": null
+      "validation_error": null,
+      "vat_warnings": []
     }
   ],
   "vat_codes": [
@@ -872,10 +984,82 @@
     },
     {
       "code": "EU-OSTO255",
-      "description": "EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)",
+      "description": "EU-osto 25,5 % ilman erittelyä (käytä koodia EU-PALV255 tai EU-TAV255)",
       "direction": "reverse_charge",
       "is_active": true,
       "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-PALV0",
+      "description": "EU-palvelumyynti 0 % (käännetty verovelvollisuus)",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    },
+    {
+      "code": "EU-PALV10",
+      "description": "EU-palveluosto 10 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-PALV135",
+      "description": "EU-palveluosto 13,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-PALV255",
+      "description": "EU-palveluosto 25,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-TAV0",
+      "description": "EU-tavaramyynti 0 % (yhteisömyynti)",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    },
+    {
+      "code": "EU-TAV10",
+      "description": "EU-tavaraosto 10 % (yhteisöhankinta)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-TAV135",
+      "description": "EU-tavaraosto 13,5 % (yhteisöhankinta)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-TAV255",
+      "description": "EU-tavaraosto 25,5 % (yhteisöhankinta)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "EU-TAVOSTO0",
+      "description": "Veroton EU-tavaraosto 0 % (yhteisöhankinta)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "0.0",
       "vat_account_code": "2939"
     },
     {
@@ -917,6 +1101,94 @@
       "is_active": true,
       "rate": "25.5",
       "vat_account_code": "1763"
+    },
+    {
+      "code": "RAK0",
+      "description": "Rakentamispalvelun myynti 0 % (käännetty verovelvollisuus)",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    },
+    {
+      "code": "RAK255",
+      "description": "Rakentamispalvelun osto 25,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ROMU0",
+      "description": "Metalliromun myynti 0 % (käännetty verovelvollisuus)",
+      "direction": "exempt",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": null
+    },
+    {
+      "code": "ROMU255",
+      "description": "Metalliromun osto 25,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "TUONTI0",
+      "description": "Veroton tavaran maahantuonti EU:n ulkopuolelta 0 % (peruste tullauspäätöksestä)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "0.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "TUONTI10",
+      "description": "Tavaran maahantuonti EU:n ulkopuolelta 10 % (peruste tullauspäätöksestä)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "TUONTI135",
+      "description": "Tavaran maahantuonti EU:n ulkopuolelta 13,5 % (peruste tullauspäätöksestä)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "TUONTI255",
+      "description": "Tavaran maahantuonti EU:n ulkopuolelta 25,5 % (peruste tullauspäätöksestä)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ULKO-PALV10",
+      "description": "Palveluosto EU:n ulkopuolelta 10 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "10.0",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ULKO-PALV135",
+      "description": "Palveluosto EU:n ulkopuolelta 13,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "13.5",
+      "vat_account_code": "2939"
+    },
+    {
+      "code": "ULKO-PALV255",
+      "description": "Palveluosto EU:n ulkopuolelta 25,5 % (käännetty verovelvollisuus)",
+      "direction": "reverse_charge",
+      "is_active": true,
+      "rate": "25.5",
+      "vat_account_code": "2939"
     },
     {
       "code": "VEROTON",

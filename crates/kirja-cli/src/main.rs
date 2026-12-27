@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use std::str::FromStr;
@@ -14,19 +14,21 @@ use kirja_core::{
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     InvoiceStatus, LateInterest, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
     PossibleDuplicate, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, VatReason, Voucher, VoucherDraft,
+    VoucherLineDraft,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
+    resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
+    TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportError, ReportKind,
+    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, lock_vat_period, ReportError, ReportKind,
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
@@ -432,7 +434,7 @@ struct ImportCsvArgs {
     /// Sales VAT payable account code (ALV-velka)
     #[arg(long, default_value = "2939")]
     vat_credit_account: String,
-    /// Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5)
+    /// Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5). A rate without a VAT code is refused
     #[arg(long, default_value = "0")]
     vat_rate: String,
     /// Mapping rule in `keyword=account_code` format (repeatable)
@@ -441,6 +443,10 @@ struct ImportCsvArgs {
     /// Commit parsed vouchers to the ledger (omit for dry-run preview)
     #[arg(long)]
     commit: bool,
+    /// With --commit, commit without asking even if the VAT looks wrong. Scripts are never asked: the
+    /// warnings go to stderr and the command goes on
+    #[arg(long, short)]
+    yes: bool,
     #[command(flatten)]
     duplicates: DuplicateArgs,
 }
@@ -498,6 +504,10 @@ enum VoucherCommands {
         /// Optional receipt files (PDF/JPEG/PNG) to store & attach
         #[arg(long = "receipt")]
         receipts: Vec<PathBuf>,
+        /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
 
     /// Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
@@ -600,6 +610,10 @@ enum DraftCommands {
         all: bool,
         #[arg(long)]
         fy: Option<String>,
+        /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
 
     /// Discard and delete a pending staging draft
@@ -880,8 +894,8 @@ struct InvoiceCreateArgs {
     buyer: Option<String>,
     #[arg(long)]
     buyer_id: Option<String>,
-    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU
-    /// service sales (reverse charge). Only the format is checked, not VIES
+    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing sales
+    /// of services or goods to businesses in other EU countries. Only the format is checked, not VIES
     #[arg(long)]
     buyer_vat_id: Option<String>,
     #[arg(long)]
@@ -933,7 +947,9 @@ struct InvoiceCreateArgs {
     your_ref: Option<String>,
     #[arg(long)]
     notes: Option<String>,
-    /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+    /// Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable).
+    /// At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0, RAK0,
+    /// ROMU0 or VEROTON
     #[arg(long = "line", required = true)]
     lines: Vec<String>,
 }
@@ -973,6 +989,10 @@ enum InvoiceCommands {
         /// Optional path to write the rendered offline Typst PDF
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// Finalize without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Export an invoice or credit note as an offline Typst PDF with Finnish barcode & EPC SEPA QR code
     Pdf {
@@ -1578,6 +1598,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 vat_rate,
                 rules,
                 commit,
+                yes,
                 duplicates,
             } = *args;
             let bytes = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CSV file")?;
@@ -1681,6 +1702,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
+            check_csv_vat_rates(&events, &vat_codes)?;
             let mut bank_rows = csv_statement_rows(&events, &bank_account);
             let found = store.possible_duplicates(&bank_rows)?;
             let found_count = found.len();
@@ -1733,7 +1755,15 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })
                 .collect();
 
+            let vat_warnings = store.statement_vat_warnings(
+                events
+                    .iter()
+                    .zip(&drafts)
+                    .filter(|(ev, _)| ev.settle_in_invoicing.is_none())
+                    .map(|(ev, d)| (ev.row_number, d.clone(), ev.matched_invoice_id.clone())),
+            )?;
             if commit {
+                confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
                 let mut found = found;
                 let mut place = 0;
                 let places: Vec<Option<usize>> = events
@@ -1824,6 +1854,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 for row in &to_invoicing {
                     println!("  [DRY-RUN] NOT BOOKED {row}");
                 }
+                print_vat_warnings(&vat_warnings);
                 println!(
                     "Re-run with --commit to write these vouchers to '{}'.",
                     file.display()
@@ -1841,6 +1872,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 fy,
                 lines,
                 receipts,
+                yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
                 let fy_id = resolve_fy_id(&store, fy.as_deref())?;
@@ -1878,18 +1910,22 @@ fn run_cli(cli: Cli) -> Result<()> {
                     Some(s) => s,
                     None => store.default_series("MU")?,
                 };
-                let (v, _) = store.commit_voucher_with_receipts(
-                    VoucherDraft {
-                        fiscal_year_id: fy_id,
-                        series_code: series,
-                        entry_date: date,
-                        description: desc,
-                        reference,
-                        corrects_voucher_id: None,
-                        lines: parsed_lines,
-                    },
-                    &prepared_receipts,
-                )?;
+                let draft = VoucherDraft {
+                    fiscal_year_id: fy_id,
+                    series_code: series,
+                    entry_date: date,
+                    description: desc,
+                    reference,
+                    corrects_voucher_id: None,
+                    lines: parsed_lines,
+                };
+                let vat_warnings = store.vat_warnings(&draft, None)?;
+                if !vat_warnings.is_empty() {
+                    // Don't ask about a voucher that is refused anyway.
+                    store.validate_voucher_draft(&draft)?;
+                    confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
+                }
+                let (v, _) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
                 println!(
                     "Committed voucher {} (id={}) on {} — {} €",
@@ -2212,14 +2248,13 @@ fn run_cli(cli: Cli) -> Result<()> {
         } => {
             let store = LedgerStore::open(&file)?;
             let fy_id = resolve_fy_id(&store, fy.as_deref())?;
-            let alv = build_alv_laskelma(&store, &fy_id, Some(start), Some(end))?;
-            let lock = store.lock_vat_period(&fy_id, start, end, Some(alv.net_vat_payable))?;
+            let lock = lock_vat_period(&store, &fy_id, start, end, None)?;
             println!(
                 "Locked VAT period {}..={} (id={}), net VAT payable: {} €",
                 lock.start_date,
                 lock.end_date,
                 lock.id,
-                format_fi_eur(alv.net_vat_payable)
+                format_fi_eur(lock.net_vat_payable.unwrap_or_default())
             );
         }
 
@@ -2247,6 +2282,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 }
             }
             if !json {
+                for w in &report.warnings {
+                    println!("NOTE: {}", w.message);
+                }
                 for d in &differences {
                     print_opening_difference(d);
                 }
@@ -2426,6 +2464,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     format_fi_eur(draft.total_credit()),
                     validation_status
                 );
+                print_vat_warnings(&store.staged_vat_warnings(&draft)?);
             }
 
             DraftCommands::ImportCapture { file, packages } => {
@@ -2486,6 +2525,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             ),
                             StagedVoucherStatus::Pending => {
                                 match store.validate_staged_voucher(d) {
+                                    Ok(()) if !store.staged_vat_warnings(d)?.is_empty() => {
+                                        "PENDING (READY, CHECK VAT)".to_string()
+                                    }
                                     Ok(()) => "PENDING (READY)".to_string(),
                                     Err(e) => format!("PENDING (INVALID: {e})"),
                                 }
@@ -2516,6 +2558,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                     StagedVoucherStatus::Committed => Ok(()),
                     StagedVoucherStatus::Pending => store.validate_staged_voucher(&draft),
                 };
+                let vat_warnings: Vec<String> = match draft.status {
+                    StagedVoucherStatus::Committed => Vec::new(),
+                    StagedVoucherStatus::Pending => store
+                        .staged_vat_warnings(&draft)?
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                };
                 if json {
                     println!(
                         "{}",
@@ -2524,6 +2574,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             "receipts": receipts,
                             "valid": validation.is_ok(),
                             "validation_error": validation.err().map(|e| e.to_string()),
+                            "vat_warnings": vat_warnings,
                         }))?
                     );
                 } else {
@@ -2572,15 +2623,35 @@ fn run_cli(cli: Cli) -> Result<()> {
                         Ok(()) => println!("  Validation:  OK (ready to commit)"),
                         Err(e) => println!("  Validation:  FAILED ({e})"),
                     }
+                    for warning in &vat_warnings {
+                        println!("  Check VAT:   {warning}");
+                    }
                 }
             }
 
-            DraftCommands::Commit { file, id, all, fy } => {
+            DraftCommands::Commit {
+                file,
+                id,
+                all,
+                fy,
+                yes,
+            } => {
                 let mut store = LedgerStore::open(&file)?;
                 if all {
                     let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                    let drafts = store
+                        .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
+                    let mut vat_warnings = Vec::new();
+                    for d in &drafts {
+                        for w in store.staged_vat_warnings(d)? {
+                            vat_warnings.push(format!("{} ({}): {w}", d.description, d.entry_date));
+                        }
+                    }
+                    confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
+                    // Another program can have changed the drafts meanwhile.
+                    let seen: Vec<_> = drafts.into_iter().map(|d| (d.id, d.updated_at)).collect();
                     let result = store
-                        .commit_pending_staged_vouchers(&fy_id)
+                        .commit_pending_staged_vouchers(&fy_id, &seen)
                         .context("no drafts were committed")?;
                     if result.committed.is_empty() && result.skipped.is_empty() {
                         println!("No pending staging drafts to commit.");
@@ -2603,8 +2674,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                     warn_if_carried_forward(&store, &vouchers);
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
-                    let (v, invoices) =
-                        store.commit_staged_voucher_with_changes(&draft_id, None)?;
+                    let draft = store.get_staged_voucher(&draft_id)?;
+                    let vat_warnings = store.staged_vat_warnings(&draft)?;
+                    if draft.status == StagedVoucherStatus::Pending && !vat_warnings.is_empty() {
+                        store.validate_staged_voucher(&draft)?;
+                        confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
+                    }
+                    let (v, invoices) = store
+                        .commit_staged_voucher_with_changes(&draft_id, Some(draft.updated_at))?;
                     println!(
                         "Committed draft {} -> {} ({}) {} — {} € (id: {})",
                         draft_id,
@@ -2621,8 +2698,11 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             DraftCommands::Delete { file, id } => {
                 let mut store = LedgerStore::open(&file)?;
-                store.delete_staged_voucher(&id)?;
+                let invoice = store.delete_staged_voucher(&id)?;
                 println!("Deleted pending staging draft '{id}'.");
+                if let Some(inv) = invoice {
+                    eprintln!("Note: {}", inv.unbooked_note());
+                }
             }
         },
 
@@ -3000,10 +3080,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                             l.vat_rate,
                             format_fi_eur(l.line_gross),
                             l.account_code,
-                            if l.reverse_charge {
-                                " reverse charge"
-                            } else {
-                                ""
+                            match l.vat_reason {
+                                Some(VatReason::EuService) => " reverse charge",
+                                Some(VatReason::EuGoods) => " intra-Community supply",
+                                Some(VatReason::Construction) => {
+                                    " reverse charge (construction)"
+                                }
+                                Some(VatReason::ScrapMetal) => " reverse charge (scrap metal)",
+                                None => "",
                             }
                         );
                     }
@@ -3147,6 +3231,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if let Some(note) = store.delivery_year_note(&inv)? {
                     eprintln!("Note: {note}");
                 }
+                print_vat_warnings(&kirja_core::invoice_vat_warnings(&inv));
                 if let Some(ref bc) = inv.virtual_barcode {
                     println!("Virtual barcode: {bc}");
                 }
@@ -3157,6 +3242,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 id,
                 booking,
                 output,
+                yes,
             } => {
                 let mode = InvoiceBookingMode::parse(&booking).ok_or_else(|| {
                     anyhow!("invalid --booking '{booking}'; use stage, commit, or none")
@@ -3169,6 +3255,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if let Some(note) = store.delivery_year_note(&draft)? {
                     eprintln!("Note: {note}");
                 }
+                confirm_vat_warnings(
+                    &kirja_core::invoice_vat_warnings(&draft),
+                    yes,
+                    "Finalize anyway? A finalized invoice cannot be edited.",
+                )?;
                 let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;
@@ -3483,6 +3574,38 @@ fn commit_statement(
     Ok(())
 }
 
+const COMMIT_ANYWAY: &str = "Commit anyway? A committed voucher cannot be edited.";
+
+fn print_vat_warnings(warnings: &[impl std::fmt::Display]) {
+    for warning in warnings {
+        eprintln!("Check VAT: {warning}");
+    }
+}
+
+/// Show the warnings and ask whether to commit anyway, if there is someone to ask. Returns whether
+/// the user was asked.
+fn confirm_vat_warnings(
+    warnings: &[impl std::fmt::Display],
+    yes: bool,
+    question: &str,
+) -> Result<bool> {
+    print_vat_warnings(warnings);
+    let has_user = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if warnings.is_empty() || yes || !has_user {
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(
+        answer.trim().to_lowercase().as_str(),
+        "y" | "yes" | "k" | "kyllä"
+    ) {
+        bail!("nothing was changed");
+    }
+    Ok(true)
+}
+
 /// Not an integrity error: the books of both years are sound, but the later one opened with other
 /// balances than the earlier one now ends with.
 fn print_opening_difference(d: &OpeningDifference) {
@@ -3656,7 +3779,7 @@ fn parse_invoice_line_arg(
         None => {
             if vat_registered && vat_codes.contains_key("ALV255") {
                 (Some("ALV255".to_string()), vat_codes["ALV255"].rate)
-            } else if vat_codes.contains_key("VEROTON") {
+            } else if !vat_registered && vat_codes.contains_key("VEROTON") {
                 (Some("VEROTON".to_string()), Decimal::ZERO)
             } else {
                 (None, Decimal::ZERO)

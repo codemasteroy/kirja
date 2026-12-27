@@ -172,11 +172,13 @@ Options:
       --vat-credit-account <VAT_CREDIT_ACCOUNT>
           Sales VAT payable account code (ALV-velka) [default: 2939]
       --vat-rate <VAT_RATE>
-          Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5) [default: 0]
+          Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5). A rate without a VAT code is refused [default: 0]
       --rule <RULES>
           Mapping rule in `keyword=account_code` format (repeatable)
       --commit
           Commit parsed vouchers to the ledger (omit for dry-run preview)
+  -y, --yes
+          With --commit, commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
       --skip-duplicates
           With --commit, leave out transactions that may already be booked and commit the rest
       --force
@@ -215,6 +217,7 @@ Options:
       --fy <FY>             
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to store & attach
+  -y, --yes                 Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help                Print help
 
 ===== kirja voucher reverse --help =====
@@ -345,6 +348,7 @@ Options:
       --id <ID>  
       --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
       --fy <FY>  
+  -y, --yes      Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help     Print help
 
 ===== kirja draft delete --help =====
@@ -765,7 +769,7 @@ Options:
       --buyer-id <BUYER_ID>
           
       --buyer-vat-id <BUYER_VAT_ID>
-          Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU service sales (reverse charge). Only the format is checked, not VIES
+          Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing sales of services or goods to businesses in other EU countries. Only the format is checked, not VIES
       --buyer-address <BUYER_ADDRESS>
           
       --buyer-postal-code <BUYER_POSTAL_CODE>
@@ -803,7 +807,7 @@ Options:
       --notes <NOTES>
           
       --line <LINES>
-          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable)
+          Invoice line item in `DESCRIPTION|QTY|UNIT|UNIT_PRICE_NET[|VAT_CODE[|ACCOUNT]]` format (repeatable). At 0 % a VAT registered seller has to give a code, such as ALV0, EU-PALV0, EU-TAV0, RAK0, ROMU0 or VEROTON
   -h, --help
           Print help
 
@@ -819,6 +823,7 @@ Options:
       --id <ID>            
       --booking <BOOKING>  Bookkeeping mode: stage (default), commit, or none (PDF only) [default: stage]
   -o, --output <OUTPUT>    Optional path to write the rendered offline Typst PDF
+  -y, --yes                Finalize without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help               Print help
 
 ===== kirja invoice pdf --help =====

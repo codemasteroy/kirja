@@ -2432,3 +2432,286 @@ fn invalid_business_details_are_refused_and_old_ones_are_named() {
         "{err}"
     );
 }
+
+#[test]
+fn import_csv_refuses_a_vat_rate_without_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("z.kirja");
+    let db = db.to_str().unwrap();
+    let csv = dir.path().join("a.csv");
+    let csv = csv.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    #[rustfmt::skip]
+    let init = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(init.0, "{}", init.1);
+    std::fs::write(
+        csv,
+        "Pvm;Summa;Saaja\n02.02.2026;125,50;Bee\n03.02.2026;-12,55;Kauppa\n",
+    )
+    .unwrap();
+    let import = |rate: &str, commit: &[&str]| {
+        #[rustfmt::skip]
+        let args = [
+            "import-csv", db, "--input", csv, "--credit-account", "3000", "--debit-account", "4000",
+            "--vat-rate", rate,
+        ];
+        run(&[&args[..], commit].concat())
+    };
+    for rate in ["25", "77"] {
+        for commit in [&[][..], &["--commit"]] {
+            let (ok, text) = import(rate, commit);
+            let expected = format!("Rivi 2: Verokannalle {rate} % ei ole ALV-koodia. Mahdolliset verokannat: 25,5 % (ALV255), 13,5 % (ALV135), 10 % (ALV10), 0 %.");
+            assert!(!ok && text.contains(&expected), "{text}");
+        }
+    }
+    let store = kirja_storage::LedgerStore::open(db).unwrap();
+    let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+    assert!(store.list_vouchers(&fy, None, None).unwrap().is_empty());
+    drop(store);
+    let (ok, text) = import("25,5", &["--commit"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["report", db, "--type", "alv"]);
+    assert!(
+        ok && text.contains("25,50") && text.contains("2,55"),
+        "{text}"
+    );
+}
+
+#[test]
+fn invoice_vat_given_as_a_rate_is_in_the_vat_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    #[rustfmt::skip]
+    let init = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(init.0, "{}", init.1);
+    let create = |rate: &str| {
+        let line = format!("Työ|1|h|100|{rate}|3000");
+        #[rustfmt::skip]
+        let args = ["invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01", "--line", &line];
+        run(&args)
+    };
+    let (ok, text) = create("25");
+    assert!(!ok && text.contains("Rivi 1: Verokannalle 25 %"), "{text}");
+    let (ok, text) = create("25,5 %");
+    assert!(ok, "{text}");
+    let id = text
+        .split("[id=")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap();
+    let (ok, text) = run(&["invoice", "finalize", db, "--id", id, "--booking", "commit"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["report", db, "--type", "alv"]);
+    assert!(
+        ok && text.contains("ALV255") && text.contains("25,50"),
+        "{text}"
+    );
+}
+
+#[test]
+fn cli_warns_about_vat_before_booking_but_never_asks_a_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {err}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
+    };
+    run(&["init", db, "--org", "A Oy", "--fy-start", "2026-01-01"]);
+    let add = |command: &str, vat: &str| {
+        let line = format!("3000:C:100.00:ALV255{vat}");
+        run(&[
+            command,
+            "add",
+            db,
+            "--date",
+            "2026-01-15",
+            "--desc",
+            "Myynti",
+            "--line",
+            "1910:D:125.50",
+            "--line",
+            &line,
+            "--line",
+            "2939:C:25.50",
+        ])
+    };
+    let (out, err) = add("voucher", "");
+    assert!(out.contains("Committed voucher MU-0001"), "{out}");
+    assert_eq!(err, "");
+    assert!(!run(&["check", db]).0.contains("NOTE"));
+
+    let (out, err) = add("voucher", ":99.00");
+    assert!(out.contains("Committed voucher MU-0002"), "{out}");
+    assert!(
+        err.contains("Check VAT: Vientirivi 2, tili 3000: ALV on 99,00 €"),
+        "{err}"
+    );
+    assert!(!err.contains("[y/N]"), "{err}");
+
+    let (_, err) = add("draft", ":99.00");
+    assert!(err.contains("Check VAT: "), "{err}");
+    let (out, _) = run(&["draft", "list", db, "--json"]);
+    let drafts: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = drafts[0]["id"].as_str().unwrap();
+    assert!(run(&["draft", "list", db]).0.contains("CHECK VAT"));
+    assert!(run(&["draft", "show", db, "--id", id])
+        .0
+        .contains("Check VAT:"));
+    let (out, _) = run(&["draft", "show", db, "--id", id, "--json"]);
+    let shown: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(shown["valid"], true);
+    assert_eq!(shown["vat_warnings"].as_array().unwrap().len(), 2);
+    let (out, err) = run(&["draft", "commit", db, "--id", id]);
+    assert!(
+        out.contains("MU-0003") && err.contains("Check VAT: "),
+        "{out}{err}"
+    );
+    add("draft", ":99.00");
+    let (out, err) = run(&["draft", "commit", db, "--all", "--yes"]);
+    assert!(
+        out.contains("MU-0004") && err.contains("Check VAT: Myynti (2026-01-15)"),
+        "{out}{err}"
+    );
+
+    // The ledger is intact, so the check succeeds.
+    let (out, _) = run(&["check", db]);
+    assert!(out.starts_with("OK"), "{out}");
+    assert!(
+        out.contains("1/2026. Tarkista tositteet: MU-0002, MU-0003, MU-0004."),
+        "{out}"
+    );
+    let (out, _) = run(&["check", db, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["warnings"][0]["check"], "vat_report");
+
+    // A rate of last year.
+    let (_, err) = run(&[
+        "voucher",
+        "add",
+        db,
+        "--date",
+        "2026-02-01",
+        "--desc",
+        "Ateria",
+        "--line",
+        "4000:D:100.00:OSTO14",
+        "--line",
+        "1763:D:14.00",
+        "--line",
+        "1910:C:114.00",
+    ]);
+    assert!(
+        err.contains("ALV-kanta 14 % ei ollut voimassa 1.2.2026"),
+        "{err}"
+    );
+    let csv = dir.path().join("t.csv");
+    std::fs::write(&csv, "Päivä;Summa;Saaja\n05.02.2026;-114,00;Ravintola\n").unwrap();
+    let import = [
+        "import-csv",
+        db,
+        "--input",
+        csv.to_str().unwrap(),
+        "--vat-rate",
+        "14",
+        "--debit-account",
+        "4000",
+    ];
+    let warning = "Check VAT: Rivi 2: ALV-kanta 14 %";
+    let (out, err) = run(&import);
+    assert!(
+        out.contains("DRY-RUN") && err.contains(warning),
+        "{out}{err}"
+    );
+    let (_, err) = run(&[&import[..], &["--commit"]].concat());
+    assert!(err.contains(warning), "{err}");
+    assert!(run(&["voucher", "list", db]).0.contains("MU-0006"));
+
+    let invoice = |delivery: &str| {
+        let (out, err) = run(&[
+            "invoice",
+            "create",
+            db,
+            "--buyer",
+            "Asiakas Oy",
+            "--date",
+            "2026-02-01",
+            "--delivery-date",
+            delivery,
+            "--line",
+            "Ateria|1|kpl|100.00|ALV14|3000",
+        ]);
+        let id = out
+            .split("[id=")
+            .nth(1)
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap()
+            .to_string();
+        let finalized = run(&["invoice", "finalize", db, "--id", &id, "--booking", "none"]);
+        assert!(finalized.0.contains("Finalized"), "{}", finalized.0);
+        assert_eq!(err.contains("Check VAT"), finalized.1.contains("Check VAT"));
+        err.contains("Check VAT")
+    };
+    assert!(!invoice("2025-12-20"));
+    assert!(invoice("2026-02-01"));
+}
+
+#[test]
+fn invoice_create_asks_for_the_vat_code_of_a_0_percent_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("zero.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| kirja_bin().args(args).output().unwrap();
+    #[rustfmt::skip]
+    let out = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(out.status.success());
+    let create = |line: &str| {
+        #[rustfmt::skip]
+        let out = run(&[
+            "invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01", "--line", line,
+        ]);
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = create("x|1|h|100|0");
+    assert!(
+        !ok && err.contains("Rivi 1: 0 %:n myynnille on valittava ALV-koodi")
+            && err.contains("EU-TAV0"),
+        "{err}"
+    );
+    assert!(create("x|1|h|100|EU-TAV0").0);
+
+    let out = run(&["org", "update", db, "--vat-registered", "false"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (ok, err) = create("x|1|h|100|0");
+    assert!(ok, "{err}");
+}

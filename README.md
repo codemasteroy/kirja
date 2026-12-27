@@ -42,7 +42,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
 
 ## Features
 
-- **Finnish charts of accounts and VAT codes:** Ready charts for companies and sole traders (*Liikekirjuri*), associations (*Yhdistys*), housing companies (*AsuntoOy*) and rental property (*Vuokraustoiminta*). VAT codes for the current Finnish rates, 25.5% (since 1 September 2024), 13.5% (since 1 January 2026) and 10%, plus 0%, tax-exempt, EU reverse charge and the earlier 24% and 14% rates for older entries. Live account balances, posting counts and drill-down into each account's postings and running balance (`F4`).
+- **Finnish charts of accounts and VAT codes:** Ready charts for companies and sole traders (*Liikekirjuri*), associations (*Yhdistys*), housing companies (*AsuntoOy*) and rental property (*Vuokraustoiminta*). VAT codes for the current Finnish rates, 25.5% (since 1 September 2024), 13.5% (since 1 January 2026) and 10%, plus 0%, tax-exempt, codes for every field of the VAT return (EU services and goods, services and imports from outside the EU, construction services and scrap metal with reverse charge), and the earlier 24% and 14% rates for older entries. Live account balances, posting counts and drill-down into each account's postings and running balance (`F4`).
 - **Several fiscal years in one file:** Open the next fiscal year (*tilikausi*) with balances and the result carried forward (*tilinavaus*). If the old year changes after that, kirja shows the difference and makes a draft voucher for it. Then lock the old year and finished VAT periods. Locks cannot be undone.
 - **One voucher series by default:** New ledgers number every voucher in one gapless `MU` series per fiscal year. Separate voucher series (*tositelajit* `MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`) are optional: `kirja init --multi-series`, `kirja org update --multi-series` / `--single-series MU`, or the billing dialog in the desktop app. Switching never renumbers existing vouchers.
 - **Bank statement and Tappio import:**
@@ -56,10 +56,10 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - *Pääkirja* (general ledger)
   - *Tuloslaskelma* (income statement)
   - *Tase* (balance sheet, checked that *Vastaavaa* equals *Vastattavaa*)
-  - *ALV-laskelma* (VAT summary for the OmaVero VAT return)
+  - *ALV-laskelma* (VAT summary with the amounts for the fields of the OmaVero VAT return)
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
 - **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices (exported only when the e-invoice address and operator of both parties have been saved), saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
-- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line and `Alt+B` to balance the difference.
+- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line, `Alt+B` to balance the difference and `Alt+V` to split VAT from a total.
 - **AI assistants without giving up control:** A local MCP server lets the assistant of your choice (Claude, OpenAI Codex, Gemini CLI, Cursor or a local model in LM Studio) read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
 
 ## Download and install
@@ -133,7 +133,7 @@ kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create
 # 5. Lock a VAT period (irreversible)
 kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
 
-# 6. Verify balances, voucher numbering, database triggers and receipt hashes
+# 6. Verify balances, voucher numbering, database triggers and receipt hashes, and compare the VAT report with the VAT accounts
 kirja check yritys.kirja
 
 # 7. Reports as offline PDF or CSV (paivakirja, paakirja, tuloslaskelma, tase, alv), and the audit package
@@ -276,6 +276,8 @@ System, light and dark themes, matched by the native window frame:
 | `Ctrl+Enter` / `⌘Enter` | Commit voucher |
 | `Alt+N` | Add posting line |
 | `Alt+B` | Balance the remaining debit/credit difference |
+| `Alt+V` | Move the VAT included in the line's amount to its own line |
+| `Alt+Shift+V` | Add a VAT line to a net amount |
 | `Ctrl+O` / `⌘O` | Open a `.kirja` file |
 
 ## How kirja protects your books
@@ -300,7 +302,7 @@ No. Everything runs on your computer and the ledger stays in one local file. Whe
 kirja imports Tappio `.tlk` files, keeps Finnish letters and exact cent amounts, and lets you review and edit every entry before booking. Its keyboard-first entry follows Tappio's style.
 
 **Which Finnish VAT rates does kirja support?**
-25.5% (general rate since 1 September 2024), 13.5% (since 1 January 2026, replacing 14%), 10% and 0%, plus EU reverse charge and tax-exempt sales. The earlier 24% and 14% rates remain for entries dated before those changes.
+25.5% (general rate since 1 September 2024), 13.5% (since 1 January 2026, replacing 14%), 10% and 0%, plus tax-exempt sales. Purchases from other EU countries, and services and imports from outside the EU, have codes for all three rates. Construction services and scrap metal with reverse charge have 25.5%. The earlier 24% and 14% rates remain for entries dated before those changes.
 
 **Does kirja file the VAT return or the financial statements for me?**
 No. kirja calculates the *ALV-laskelma* that you enter in OmaVero, and produces the income statement, balance sheet and audit package. It does not connect to the Tax Administration or the Finnish Patent and Registration Office, and it has no payroll.

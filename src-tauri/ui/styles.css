@@ -680,6 +680,7 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   background-color: transparent;
 }
 .entry-table tfoot td.num { padding-right: 11px; }
+.line-vat-note { display: block; padding: 0 6px 4px; color: var(--warn); font-size: 11px; }
 .entry-table tbody td.inv-l-gross { padding-right: 10px; }
 .entry-table .csv-tx-cell { padding: 4px 6px; }
 

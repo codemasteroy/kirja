@@ -11,11 +11,12 @@ pub use camt053::{
     CamtMappingRule, CamtReconciledDraft, CamtSkippedEntry, CamtStatement,
 };
 pub use csv_stmt::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str, mark_csv_duplicates,
-    parse_csv_amount, parse_csv_date, parse_csv_records, parse_csv_statement_bytes,
-    parse_csv_statement_str, parse_delimiter_spec, resolve_column_spec, CsvColumnMapping, CsvEntry,
-    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, CsvStatement,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str,
+    mark_csv_duplicates, parse_csv_amount, parse_csv_date, parse_csv_records,
+    parse_csv_statement_bytes, parse_csv_statement_str, parse_delimiter_spec, resolve_column_spec,
+    CsvColumnMapping, CsvEntry, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
+    CsvStatement,
 };
 pub use error::ImportError;
 pub use tlk::{
@@ -365,6 +366,29 @@ mod tests {
             },
         ];
 
+        // The invoice may have a code that is no longer in use: the one in use is taken.
+        let mut with_retired = vat_codes.clone();
+        with_retired.push(kirja_core::VatCode {
+            code: "MYYNTI255".into(),
+            is_active: false,
+            ..vat_codes[0].clone()
+        });
+        let csv = "Kirjauspäivä;Määrä EUROA;Saaja/Maksaja\n04.05.2026;125,50;Asiakas Oy\n";
+        let mapping = inspect_csv_bytes(csv.as_bytes(), None, true)
+            .unwrap()
+            .suggested_mapping;
+        let mut csv = parse_csv_statement_bytes(csv.as_bytes(), &mapping)
+            .unwrap()
+            .to_staging_events(&CsvImportDefaults::default());
+        csv[0].vat_rate = dec("25.5");
+        for code in ["MYYNTI255", "ALV255"] {
+            csv[0].vat_code = Some(code.into());
+            let draft = csv[0]
+                .to_voucher_draft("fy-1", "PA", &with_retired)
+                .unwrap();
+            assert_eq!(draft.lines[1].vat_code.as_deref(), Some("ALV255"));
+        }
+
         // Incoming 1255.00 @ 25.5% => Debit 1910 1255.00, Credit 3000 1000.00 (ALV255), Credit 2939 255.00
         let d0 = events[0]
             .to_voucher_draft("fy-1", "PA", &vat_codes)
@@ -397,6 +421,17 @@ mod tests {
         assert_eq!(d1.lines[1].amount, dec("51.00"));
         assert_eq!(d1.lines[2].account_code, "1910");
         assert_eq!(d1.lines[2].side, Side::Credit);
+        let checker = kirja_core::VatChecker::new([], vat_codes.clone());
+        for rate in ["25.5", "0"] {
+            for cents in 1..500 {
+                for mut event in events.clone() {
+                    event.vat_rate = dec(rate);
+                    event.gross_amount = kirja_core::from_cents(cents);
+                    let draft = event.to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+                    assert_eq!(checker.warnings(&draft, None, None), [], "{draft:?}");
+                }
+            }
+        }
         assert_eq!(d1.lines[2].amount, dec("251.00"));
     }
 
@@ -575,6 +610,7 @@ mod tests {
                 line_vat: dec("25.50"),
                 line_gross: dec("125.50"),
                 reverse_charge: false,
+                vat_reason: None,
             }],
         };
 
@@ -666,7 +702,7 @@ mod tests {
                 .to_voucher_drafts_with_invoices(
                     "fy-2026",
                     "PA",
-                    "1910",
+                    " 1910 ",
                     "2990",
                     &[],
                     std::slice::from_ref(inv),
@@ -727,6 +763,13 @@ mod tests {
         let draft = camt_match(&credited, "100.00").draft;
         assert_eq!(draft.lines[1].amount, dec("125.50"));
         assert_eq!(draft.lines[2].vat_amount, Some(dec("-5.18")));
+
+        // The sale is already on the bank account. The match is kept, so that the ledger refuses it.
+        let mut to_bank = open_inv.clone();
+        to_bank.receivable_account_code = "1910".into();
+        let item = camt_match(&to_bank, "125.50");
+        assert!(item.matched_invoice.is_some());
+        assert!(item.draft.lines.iter().all(|l| l.account_code == "1910"));
 
         // 6. An unbooked invoice fits only if it has one account, VAT rate and VAT code.
         let mut unbooked = open_inv.clone();
@@ -1099,5 +1142,89 @@ mod tests {
             parse_tlk_str(&flat),
             Err(ImportError::TlkStructure(_))
         ));
+    }
+
+    #[test]
+    fn a_payroll_payment_is_matched_when_the_bank_account_has_spaces() {
+        use kirja_core::{Account, AccountType, ReportGroup, Voucher, VoucherLine};
+        let dec = |s: &str| Decimal::from_str(s).unwrap();
+        let account = |code: &str, account_type, report_group| Account {
+            code: code.into(),
+            name: code.into(),
+            account_type,
+            parent_code: None,
+            is_heading: false,
+            default_vat_code: None,
+            report_group,
+            is_active: true,
+        };
+        let accounts = [
+            account(
+                "2960",
+                AccountType::Liability,
+                ReportGroup::ShortTermLiabilities,
+            ),
+            account("5000", AccountType::Expense, ReportGroup::PersonnelExpenses),
+        ];
+        let line = |line_no: u32, account_code: &str, side| VoucherLine {
+            id: format!("l{line_no}"),
+            line_no,
+            account_code: account_code.into(),
+            side,
+            amount: dec("2167.80"),
+            description: None,
+            vat_code: None,
+            vat_rate: None,
+            vat_amount: None,
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let payroll = Voucher {
+            id: "v1".into(),
+            fiscal_year_id: "fy".into(),
+            series_code: "MU".into(),
+            voucher_number: 1,
+            entry_date: day,
+            description: "Palkat".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            committed_at: day.and_hms_opt(12, 0, 0).unwrap().and_utc(),
+            lines: vec![line(1, "5000", Side::Debit), line(2, "2960", Side::Credit)],
+        };
+        let camt = parse_camt053(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt><Stmt><Ntry>
+    <Amt Ccy="EUR">2167.80</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+    <BookgDt><Dt>2026-01-15</Dt></BookgDt>
+  </Ntry></Stmt></BkToCstmrStmt>
+</Document>"#,
+        )
+        .unwrap();
+        let bank = " 1910 ";
+        let mut drafts = camt.to_voucher_drafts_with_invoices(
+            "fy",
+            "PA",
+            bank,
+            "2990",
+            &[],
+            &[],
+            &std::collections::HashMap::new(),
+            "2939",
+            Vec::new(),
+        );
+        let mut payables = kirja_core::PayrollPayables::new(&[payroll], &accounts);
+        assert_eq!(
+            match_camt_drafts_with_payroll(&mut drafts, bank, &mut payables),
+            1
+        );
+        let codes: Vec<_> = drafts[0]
+            .draft
+            .lines
+            .iter()
+            .map(|l| l.account_code.as_str())
+            .collect();
+        assert_eq!(codes, ["2960", "1910"]);
+
+        let plain = camt.to_voucher_drafts("fy", "PA", bank, "2990", &[]);
+        assert_eq!(plain[0].lines[1].account_code, "1910");
     }
 }

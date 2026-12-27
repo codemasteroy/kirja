@@ -629,7 +629,7 @@ fn late_interest_is_set_per_invoice_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } })
     };
@@ -667,7 +667,7 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );
@@ -715,7 +715,7 @@ fn nothing_is_changed_in_a_ledger_that_is_not_on_screen_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         })
     };
@@ -790,7 +790,7 @@ fn an_invoice_draft_changed_elsewhere_is_not_finalized_saved_or_deleted_over_ipc
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } })
     };
@@ -844,7 +844,7 @@ fn finvoice_export_says_what_is_missing_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );
@@ -999,9 +999,10 @@ fn a_csv_payment_that_needs_several_lines_is_left_to_invoicing_over_ipc() {
     let path = dir.path().join("ipc.kirja");
     let fy = h.create_ledger(&path);
     let line = |rate: &str| {
+        let code = (rate == "0").then_some("ALV0");
         json!({
             "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
-            "vat_code": null, "vat_rate": rate, "account_code": "3000"
+            "vat_code": code, "vat_rate": rate, "account_code": "3000"
         })
     };
     let issue = |lines: Value| {
@@ -1080,7 +1081,7 @@ fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
                 "reference_format": "fi", "receivable_account_code": "1701",
                 "lines": [{
                     "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                    "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                    "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
                 }]
             } }),
         )["invoice"]
@@ -1179,7 +1180,7 @@ fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             "reference_format": "fi", "receivable_account_code": "1701",
             "lines": [{
                 "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
-                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                "vat_code": "ALV0", "vat_rate": "0", "account_code": "3000"
             }]
         } }),
     );
@@ -1265,7 +1266,7 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     );
 
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
-    let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" });
+    let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31", "expectedVatPayable": "0.00" });
     let fy_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy });
     // Another ledger was opened after the user confirmed: nothing is locked.
     let other = json!("/muu/kopio.kirja");
@@ -1278,6 +1279,10 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
     }
     assert_eq!(suggest()["date"], "2026-01-31");
 
+    let mut outdated = vat_lock(&ledger);
+    outdated["expectedVatPayable"] = json!("-2.52");
+    let err = h.err("lock_vat_period", outdated);
+    assert!(err.contains("Kautta ei lukittu"), "{err}");
     h.ok("lock_vat_period", vat_lock(&ledger));
     assert_eq!(suggest()["date"], "2026-02-01");
     h.ok("lock_fiscal_year", fy_lock(&ledger));
@@ -1342,7 +1347,10 @@ fn unbalanced_and_out_of_period_vouchers_are_rejected_over_ipc() {
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     h.ok(
         "lock_vat_period",
-        json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" }),
+        json!({
+            "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01",
+            "endDate": "2026-01-31", "expectedVatPayable": "0.00"
+        }),
     );
     h.err(
         "commit_voucher",
@@ -1835,6 +1843,11 @@ fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
 }
 
 fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
+    let request = payroll_csv_request(h, dir, vat_rate, rules);
+    h.ok("preview_csv_statement", request)
+}
+
+fn payroll_csv_request(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
     let csv = dir.join("tiliote.csv");
     std::fs::write(
         &csv,
@@ -1847,14 +1860,21 @@ fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Valu
         "inspect_csv_statement",
         json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
     );
-    h.ok(
-        "preview_csv_statement",
-        json!({ "req": {
+    json!({ "req": {
             "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
             "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
-        }}),
-    )
+    }})
+}
+
+#[test]
+fn csv_preview_refuses_a_default_vat_rate_without_a_code() {
+    let h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    h.create_ledger(&dir.path().join("alv.kirja"));
+    let request = payroll_csv_request(&h, dir.path(), "25", json!([]));
+    let err = h.err("preview_csv_statement", request);
+    assert!(err.contains("Verokannalle 25 % ei ole ALV-koodia"), "{err}");
 }
 
 #[test]
@@ -2343,18 +2363,25 @@ fn csv_event_lines_can_be_edited_before_booking() {
     let vat_code = lines[0]["vat_code"].clone();
     assert!(vat_code.is_string());
 
-    // A rate without a VAT code stays on the line when only its description is edited.
-    let mut uncoded = events[2].clone();
-    uncoded["vat_rate"] = json!("8");
-    uncoded["vat_account"] = json!("1763");
-    let mut kept = lines_of(&uncoded);
-    assert!(kept[0]["vat_code"].is_null());
-    let original = kept[0].clone();
-    kept[0]["description"] = json!("Selite");
-    uncoded["lines"] = kept;
-    let edited = lines_of(&uncoded);
-    assert_eq!(edited[0]["vat_rate"], "8");
-    assert_eq!(edited[0]["vat_amount"], original["vat_amount"]);
+    // A rate without a VAT code is refused, also on an edited line, with the purchase codes.
+    let refused = "Rivi 4: Verokannalle 25 % ei ole ALV-koodia. Mahdolliset verokannat: \
+                   25,5 % (OSTO255), 13,5 % (OSTO135), 10 % (OSTO10), 0 %.";
+    let mut uncoded = event.clone();
+    uncoded["vat_rate"] = json!("25");
+    assert_eq!(
+        h.err("get_csv_event_lines", json!({ "event": uncoded })),
+        refused
+    );
+    let vouchers = voucher_count(&h);
+    assert_eq!(h.err("commit_csv_events", commit(&uncoded)), refused);
+    uncoded["lines"] = lines.clone();
+    uncoded["lines"][0]["vat_code"] = Value::Null;
+    uncoded["lines"][0]["vat_rate"] = json!("25");
+    assert_eq!(h.err("commit_csv_events", commit(&uncoded)), refused);
+    assert_eq!(voucher_count(&h), vouchers);
+    // With only a valid rate, the line gets its code.
+    uncoded["lines"][0]["vat_rate"] = json!("25.5");
+    assert_eq!(lines_of(&uncoded)[0]["vat_code"], vat_code);
 
     // Move part of the purchase to another account, without VAT.
     lines[0]["amount"] = json!("4,00");
@@ -2519,6 +2546,264 @@ fn bulk_approval_reports_a_draft_refused_after_others_were_booked() {
     let error = res["refused"][0]["error"].as_str().unwrap();
     assert!(error.contains("on jo peruttu"), "{error}");
     assert_eq!(voucher_count(&h), 3);
+}
+
+#[test]
+fn vat_warnings_are_given_before_booking_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let mut d = draft(&fy, "2026-02-01", "Ostos", "100.00");
+    d["lines"][0]["vat_code"] = json!("OSTO255");
+    d["lines"][0]["vat_rate"] = json!("25.5");
+    d["lines"][0]["vat_amount"] = json!("25.50");
+    let body = json!({ "ledgerPath": ledger, "draft": d, "draftId": null });
+    let expected = json!([
+        "Vähennettävä ALV on ALV-koodien mukaan 25,50 €, mutta ALV-tileille on kirjattu 0,00 €."
+    ]);
+    assert_eq!(h.ok("check_voucher_vat", body.clone()), expected);
+    let err = h.err(
+        "check_voucher_vat",
+        json!({ "ledgerPath": "/muu/kopio.kirja", "draft": d, "draftId": null }),
+    );
+    assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+
+    let mut input = d.clone();
+    input["source"] = json!("mcp");
+    input["notes"] = Value::Null;
+    h.ok(
+        "save_staged_voucher",
+        json!({ "ledgerPath": ledger, "draftId": null, "draftVersion": null, "input": input,
+                "receiptPaths": [] }),
+    );
+    let item = h.ok("get_ledger_snapshot", json!({}))["staged_vouchers"][0].clone();
+    assert_eq!(item["vat_warnings"], expected);
+    assert_eq!(item["validation_error"], Value::Null);
+
+    let mut body = body;
+    body["receiptPaths"] = json!([]);
+    h.ok("commit_voucher", body);
+    let report = h.ok("check_integrity", json!({}));
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+
+    let event = |lines: Value| {
+        json!({
+            "row_number": 3, "transaction_label": "Tilisiirto", "direction": "DBIT",
+            "entry_date": "2026-02-05", "gross_amount": "125,50", "vat_rate": "25,5",
+            "vat_code": null, "source_account": "1910", "target_account": "4000",
+            "vat_account": "1763", "description": "Ostos", "reference": null,
+            "matched_invoice_id": null, "lines": lines
+        })
+    };
+    let edited = json!([
+        { "account_code": "4000", "side": "debit", "amount": "125,50", "vat_code": "OSTO255" },
+        { "account_code": "1910", "side": "credit", "amount": "125,50" }
+    ]);
+    let events = json!({ "events": [event(Value::Null), event(edited)] });
+    assert_eq!(
+        h.ok("check_csv_events_vat", events),
+        json!(["Rivi 3: Vähennettävä ALV on ALV-koodien mukaan 32,00 €, mutta ALV-tileille on kirjattu 0,00 €."])
+    );
+    let mut old_rate = event(Value::Null);
+    old_rate["vat_rate"] = json!("24");
+    let warnings = h.ok("check_csv_events_vat", json!({ "events": [old_rate] }));
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("24 % ei ollut voimassa 5.2.2026"),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn the_voucher_form_gets_vat_codes_amounts_and_lines_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let line = |account: &str, side: &str, amount: &str, code: Value| {
+        json!({ "account_code": account, "side": side, "amount": amount, "vat_code": code,
+                "vat_amount": null })
+    };
+    let vat = |line: Value, use_default: bool, date: Value| {
+        let res = h.ok(
+            "entry_line_vat",
+            json!({ "ledgerPath": ledger, "line": line, "useDefaultCode": use_default,
+                    "entryDate": date }),
+        );
+        json!([res["vat_code"], res["vat_rate"], res["vat_amount"]])
+    };
+    let null = Value::Null;
+    let day = json!("2026-02-01");
+    // The default code of the account, with the rate of the date.
+    assert_eq!(
+        vat(
+            line("7800", "debit", "1 000,00", null.clone()),
+            true,
+            day.clone()
+        ),
+        json!(["OSTO135", "13.5", "135.00"])
+    );
+    assert_eq!(
+        vat(
+            line("7800", "debit", "", null.clone()),
+            true,
+            json!("2025-02-01")
+        ),
+        json!(["OSTO14", "14.0", null])
+    );
+    for account in ["1910", "7000H", "99999", "", "' OR 1=1"] {
+        assert_eq!(
+            vat(
+                line(account, "debit", "10", null.clone()),
+                true,
+                day.clone()
+            ),
+            json!([null, null, null]),
+            "{account}"
+        );
+    }
+    // The code the user chose, also while the amount is not finished.
+    assert_eq!(
+        vat(
+            line("4000", "credit", "100", json!("OSTO255")),
+            false,
+            null.clone()
+        ),
+        json!(["OSTO255", "25.5", "-25.50"])
+    );
+    assert_eq!(
+        vat(
+            line("4000", "debit", "1,2,", json!("OSTO255")),
+            false,
+            null.clone()
+        ),
+        json!(["OSTO255", "25.5", null])
+    );
+
+    let post = |line: &Value, others: Value, includes_vat: bool| {
+        json!({ "ledgerPath": ledger, "line": line, "otherLines": others,
+                "includesVat": includes_vat })
+    };
+    let gross = line("4000", "debit", "125,50", json!("OSTO255"));
+    let bank = line("1910", "credit", "125,50", null.clone());
+    let unfinished = line("", "credit", "", null.clone());
+    let res = h.ok(
+        "post_entry_line_vat",
+        post(&gross, json!([bank, unfinished]), true),
+    );
+    assert_eq!(
+        res,
+        json!({ "amount": "100.00", "vat_amount": "25.50",
+                "vat_lines": [{ "account_code": "1763", "side": "debit", "amount": "25.50" }] })
+    );
+    // Booked like that, there is nothing to warn about.
+    let mut d = draft(&fy, "2026-02-01", "Ostos", "125.50");
+    d["lines"][0]["amount"] = res["amount"].clone();
+    d["lines"][0]["vat_code"] = json!("OSTO255");
+    d["lines"][0]["vat_amount"] = res["vat_amount"].clone();
+    let mut vat_line = d["lines"][1].clone();
+    for key in ["account_code", "side", "amount"] {
+        vat_line[key] = res["vat_lines"][0][key].clone();
+    }
+    d["lines"].as_array_mut().unwrap().push(vat_line);
+    assert_eq!(
+        h.ok(
+            "check_voucher_vat",
+            json!({ "ledgerPath": ledger, "draft": d, "draftId": null })
+        ),
+        json!([])
+    );
+
+    let net = line("4000", "debit", "100", json!("OSTO255"));
+    let posted = line("1763", "debit", "25,50", null.clone());
+    for (line, others, expected) in [
+        (&net, json!([posted]), "on jo kirjattu"),
+        (&bank, json!([]), "ALV-koodia"),
+        (&unfinished, json!([]), "Kirjoita ensin riville summa"),
+    ] {
+        let err = h.err("post_entry_line_vat", post(line, others, false));
+        assert!(err.contains(expected), "{err}");
+    }
+    let mut other_ledger = post(&net, json!([]), false);
+    other_ledger["ledgerPath"] = json!("/muu/kopio.kirja");
+    let err = h.err("post_entry_line_vat", other_ledger);
+    assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+
+    // A VAT account that can't be used is refused before the line is added.
+    let mut account = h.ok("get_ledger_snapshot", json!({}))["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["code"] == "1763")
+        .unwrap()
+        .clone();
+    account["is_active"] = json!(false);
+    let store = kirja_storage::LedgerStore::open(ledger.as_str().unwrap()).unwrap();
+    store
+        .update_account(&serde_json::from_value(account).unwrap())
+        .unwrap();
+    let err = h.err("post_entry_line_vat", post(&net, json!([]), false));
+    assert!(err.contains("1763"), "{err}");
+    // Outside VAT nothing is suggested.
+    store
+        .connection()
+        .execute("UPDATE organization SET vat_registered = 0", [])
+        .unwrap();
+    assert_eq!(
+        vat(line("7800", "debit", "10", null.clone()), true, day),
+        json!([null, null, null])
+    );
+}
+
+#[test]
+fn the_vat_rate_of_an_invoice_is_checked_against_its_delivery_date_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |delivery: Value| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "delivery_date": delivery,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Ateria", "quantity": "1", "unit": "kpl",
+                    "unit_price_net": "100.00", "vat_code": "ALV14", "vat_rate": "14",
+                    "account_code": "3000"
+                }]
+            } }),
+        );
+    };
+    save(json!("2025-12-20"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["invoice_vat_warnings"], json!({}));
+    let late = snapshot["invoices"][0]["id"].clone();
+    save(json!("2026-02-01"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let warnings = snapshot["invoice_vat_warnings"].as_object().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(!warnings.contains_key(late.as_str().unwrap()));
+
+    // Editing the voucher draft of the late invoice in F2 still uses its delivery date.
+    let mut request = finalization(&h, &late);
+    request["bookingMode"] = json!("stage");
+    h.ok("finalize_invoice_cmd", request);
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let item = &snapshot["staged_vouchers"][0];
+    assert_eq!(item["vat_warnings"], json!([]));
+    let check = |id: Value| {
+        let body =
+            json!({ "ledgerPath": snapshot["file_path"], "draft": item["draft"], "draftId": id });
+        h.ok("check_voucher_vat", body).as_array().unwrap().len()
+    };
+    assert_eq!(check(item["draft"]["id"].clone()), 0);
+    assert_eq!(check(Value::Null), 1);
 }
 
 #[test]

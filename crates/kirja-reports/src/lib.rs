@@ -14,9 +14,10 @@ use kirja_storage::{FinalizedInvoice, LedgerStore, StorageError};
 
 pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
-    AlvLaskelmaReport, JournalLineRow, JournalVoucherRow, LedgerAccountSection, LedgerEntryRow,
-    PaakirjaReport, PaivakirjaReport, ReportHeader, ReportKind, StatementAccountLine,
-    StatementSection, TaseReport, TuloslaskelmaReport, VatSummaryRow,
+    lock_vat_period, AlvLaskelmaReport, JournalLineRow, JournalVoucherRow, LedgerAccountSection,
+    LedgerEntryRow, PaakirjaReport, PaivakirjaReport, ReportHeader, ReportKind,
+    StatementAccountLine, StatementSection, TaseReport, TuloslaskelmaReport, VatReturnField,
+    VatReturnRow, VatSummaryRow,
 };
 pub use error::ReportError;
 pub use export::{
@@ -322,6 +323,70 @@ mod tests {
             .unwrap();
 
         (store, fy_id)
+    }
+
+    #[test]
+    fn a_vat_period_is_locked_with_the_vat_that_is_in_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alv.kirja");
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: day("2026-01-01"),
+                fiscal_year_end: day("2026-12-31"),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let (start, end) = (day("2026-01-01"), day("2026-01-31"));
+
+        // Another program books a sale after the user was shown 0.00.
+        LedgerStore::open(&path)
+            .unwrap()
+            .commit_voucher(VoucherDraft {
+                fiscal_year_id: fy.clone(),
+                series_code: "MU".into(),
+                entry_date: day("2026-01-15"),
+                description: "Myynti".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: vec![
+                    VoucherLineDraft::debit("1910", dec("125.50")),
+                    VoucherLineDraft::credit("3000", dec("100.00")).with_vat(
+                        "ALV255",
+                        dec("25.5"),
+                        dec("25.50"),
+                    ),
+                    VoucherLineDraft::credit("2939", dec("25.50")),
+                ],
+            })
+            .unwrap();
+        let err = lock_vat_period(&store, &fy, start, end, Some(dec("0.00"))).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("ALV-kauden maksettava vero on nyt 25,50 €, ei 0,00 €"),
+            "{err}"
+        );
+        assert!(store.list_vat_periods(&fy).unwrap().is_empty());
+
+        // The amount is calculated under the write lock.
+        let refused = store.lock_vat_period_with(&fy, start, end, |s| {
+            assert!(!s.connection().is_autocommit());
+            Err::<_, ReportError>(ReportError::ArithmeticOverflow)
+        });
+        assert!(refused.is_err());
+        assert!(store.connection().is_autocommit());
+
+        let lock = lock_vat_period(&store, &fy, start, end, Some(dec("25.5"))).unwrap();
+        assert_eq!(lock.net_vat_payable, Some(dec("25.50")));
+        assert_eq!(store.list_vat_periods(&fy).unwrap(), [lock]);
+        assert!(lock_vat_period(&store, &fy, start, end, None).is_err());
     }
 
     #[test]
@@ -836,6 +901,401 @@ mod tests {
     }
 
     #[test]
+    fn alv_laskelma_has_the_fields_of_omavero() {
+        let (mut store, fy_id) = seeded_ledger();
+        let book = |store: &mut LedgerStore, lines: &[(&str, Side, &str, Option<&str>)]| {
+            let draft = VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                description: "Testi".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: lines
+                    .iter()
+                    .map(|&(account, side, amount, code)| VoucherLineDraft {
+                        side,
+                        vat_code: code.map(Into::into),
+                        ..VoucherLineDraft::debit(account, dec(amount))
+                    })
+                    .collect(),
+            };
+            assert_eq!(store.vat_warnings(&draft, None).unwrap(), []);
+            store.commit_voucher(draft).unwrap();
+        };
+        use Side::{Credit, Debit};
+        for (account, amount, vat, code) in [
+            ("4110", "100", "25.50", "EU-PALV255"),
+            ("4120", "200", "51.00", "EU-TAV255"),
+            ("4130", "400", "102.00", "ULKO-PALV255"),
+        ] {
+            book(
+                &mut store,
+                &[
+                    (account, Debit, amount, Some(code)),
+                    ("1910", Credit, amount, None),
+                    ("1763", Debit, vat, None),
+                    ("2939", Credit, vat, None),
+                ],
+            );
+        }
+        // An EU goods purchase is returned in part.
+        book(
+            &mut store,
+            &[
+                ("4120", Credit, "20", Some("EU-TAV255")),
+                ("1910", Debit, "20", None),
+                ("1763", Credit, "5.10", None),
+                ("2939", Debit, "5.10", None),
+            ],
+        );
+        for (account, amount, code) in [
+            ("3300", "1000", "EU-PALV0"),
+            ("3310", "2000", "EU-TAV0"),
+            ("3900", "7", "VEROTON"),
+        ] {
+            book(
+                &mut store,
+                &[
+                    ("1910", Debit, amount, None),
+                    (account, Credit, amount, Some(code)),
+                ],
+            );
+        }
+        let fields = |store: &LedgerStore| {
+            let alv = build_alv_laskelma(store, &fy_id, None, None).unwrap();
+            let rows: Vec<_> = alv
+                .vat_return
+                .iter()
+                .map(|r| (r.label.clone(), r.amount.normalize().to_string()))
+                .collect();
+            (alv, rows)
+        };
+        let expect = |rows: Vec<(String, String)>, expected: &[(&str, &str)]| {
+            let rows: Vec<_> = rows.iter().map(|(l, a)| (l.as_str(), a.as_str())).collect();
+            assert_eq!(rows, expected);
+        };
+        let (alv, rows) = fields(&store);
+        // The seeded sale has 255.00 and the purchase 51.00 of VAT.
+        expect(
+            rows,
+            &[
+                ("Vero kotimaan myynnistä 25,5 %", "357"),
+                ("Vero tavaraostoista muista EU-maista", "45.9"),
+                ("Vero palveluostoista muista EU-maista", "25.5"),
+                ("Verokauden vähennettävä vero", "224.4"),
+                (
+                    "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
+                    "204",
+                ),
+                ("Tavaroiden myynnit muihin EU-maihin", "2000"),
+                ("Palvelujen myynnit muihin EU-maihin", "1000"),
+                ("Tavaraostot muista EU-maista", "180"),
+                ("Palveluostot muista EU-maista", "100"),
+            ],
+        );
+        assert_eq!(alv.notes, Vec::<String>::new());
+        assert_eq!(alv.total_sales_vat, dec("357"));
+        assert_eq!(alv.total_reverse_charge_vat, dec("71.40"));
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+
+        // The rest of the return: other rates, imports, construction services and scrap metal.
+        let mut purchase = |account, amount, vat, code| {
+            let mut lines = vec![
+                (account, Debit, amount, Some(code)),
+                ("1910", Credit, amount, None),
+            ];
+            if vat != "0" {
+                lines.extend([("1763", Debit, vat, None), ("2939", Credit, vat, None)]);
+            }
+            book(&mut store, &lines);
+        };
+        purchase("4110", "100", "13.50", "EU-PALV135");
+        purchase("4110", "100", "10", "EU-PALV10");
+        purchase("4120", "100", "13.50", "EU-TAV135");
+        purchase("4120", "100", "10", "EU-TAV10");
+        purchase("4120", "30", "0", "EU-TAVOSTO0");
+        purchase("4130", "100", "13.50", "ULKO-PALV135");
+        purchase("4130", "100", "10", "ULKO-PALV10");
+        purchase("4170", "100", "25.50", "RAK255");
+        purchase("4180", "200", "51", "ROMU255");
+        // The goods cost 1000, but the customs decision gives 1150 as the base of the tax.
+        purchase("4140", "1000", "0", "VEROTON");
+        for (base, vat, code) in [
+            ("1150", "293.25", "TUONTI255"),
+            ("100", "13.50", "TUONTI135"),
+            ("100", "10", "TUONTI10"),
+            ("40", "0", "TUONTI0"),
+        ] {
+            let mut lines = vec![
+                ("4150", Debit, base, Some(code)),
+                ("4160", Credit, base, None),
+            ];
+            if vat != "0" {
+                lines.extend([("1763", Debit, vat, None), ("2939", Credit, vat, None)]);
+            }
+            book(&mut store, &lines);
+        }
+        for (account, amount, code) in [("3320", "700", "RAK0"), ("3330", "60", "ROMU0")] {
+            book(
+                &mut store,
+                &[
+                    ("1910", Debit, amount, None),
+                    (account, Credit, amount, Some(code)),
+                ],
+            );
+        }
+        let (alv, rows) = fields(&store);
+        expect(
+            rows,
+            &[
+                ("Vero kotimaan myynnistä 25,5 %", "357"),
+                ("Vero kotimaan myynnistä 13,5 %", "13.5"),
+                ("Vero kotimaan myynnistä 10 %", "10"),
+                ("Vero tavaraostoista muista EU-maista", "69.4"),
+                ("Vero palveluostoista muista EU-maista", "49"),
+                (
+                    "Vero tavaroiden maahantuonneista EU:n ulkopuolelta",
+                    "316.75",
+                ),
+                ("Vero rakentamispalvelun ja metalliromun ostoista", "76.5"),
+                ("Verokauden vähennettävä vero", "688.15"),
+                (
+                    "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
+                    "204",
+                ),
+                ("Tavaroiden myynnit muihin EU-maihin", "2000"),
+                ("Palvelujen myynnit muihin EU-maihin", "1000"),
+                ("Tavaraostot muista EU-maista", "410"),
+                ("Palveluostot muista EU-maista", "300"),
+                ("Tavaroiden maahantuonnit EU:n ulkopuolelta", "1390"),
+                ("Rakentamispalvelun ja metalliromun myynnit", "760"),
+                ("Rakentamispalvelun ja metalliromun ostot", "300"),
+            ],
+        );
+        assert_eq!(alv.notes, Vec::<String>::new());
+        // The base of an import is not a cost: the income statement has only the purchase price.
+        let result = build_tuloslaskelma(&store, &fy_id, None, None).unwrap();
+        let amount = |code: &str| {
+            result
+                .operating_sections
+                .iter()
+                .flat_map(|s| &s.lines)
+                .find(|l| l.account_code == code)
+                .unwrap()
+                .amount
+        };
+        assert_eq!(amount("4140"), dec("-1000"));
+        assert_eq!(amount("4150") + amount("4160"), dec("0"));
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+
+        // Only a tax-exempt import: the tax field stays empty, as vero.fi asks.
+        let july = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let mut exempt = VoucherDraft {
+            fiscal_year_id: fy_id.clone(),
+            series_code: "MU".into(),
+            entry_date: july,
+            description: "Veroton tuonti".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            lines: vec![
+                VoucherLineDraft::debit("4150", dec("40")),
+                VoucherLineDraft::credit("4160", dec("40")),
+            ],
+        };
+        exempt.lines[0].vat_code = Some("TUONTI0".into());
+        store.commit_voucher(exempt).unwrap();
+        let alone = build_alv_laskelma(&store, &fy_id, Some(july), None).unwrap();
+        assert!(alone
+            .vat_return
+            .iter()
+            .any(|r| r.field == VatReturnField::Imports));
+        assert!(alone
+            .vat_return
+            .iter()
+            .all(|r| r.field != VatReturnField::ImportsVat));
+
+        // Older vouchers: one code for all EU purchases, and `ALV0` for all zero-rated sales.
+        book(
+            &mut store,
+            &[
+                ("4000", Debit, "10", Some("EU-OSTO255")),
+                ("1910", Credit, "10", None),
+                ("1763", Debit, "2.55", None),
+                ("2939", Credit, "2.55", None),
+            ],
+        );
+        book(
+            &mut store,
+            &[
+                ("1910", Debit, "800", None),
+                ("3300", Credit, "300", Some("ALV0")),
+                ("3100", Credit, "500", Some("ALV0")),
+            ],
+        );
+        let (alv, rows) = fields(&store);
+        let by_field = |field| {
+            let row = alv.vat_return.iter().find(|r| r.field == field).unwrap();
+            row.amount
+        };
+        for (field, amount) in [
+            (VatReturnField::UnspecifiedEuPurchasesVat, "2.55"),
+            (VatReturnField::UnspecifiedEuPurchases, "10"),
+            (VatReturnField::ZeroRatedSales, "500"),
+            (VatReturnField::EuServiceSales, "1300"),
+            (VatReturnField::EuServicePurchases, "300"),
+            (VatReturnField::NetVat, "204"),
+        ] {
+            assert_eq!(by_field(field), dec(amount), "{field:?}");
+        }
+        assert_eq!(rows.len(), 19);
+        assert_eq!(alv.notes.len(), 2);
+        assert!(alv.notes[0].starts_with("Koodi EU-OSTO255 ei erottele"));
+        assert!(alv.notes[1].contains("ALV0"));
+
+        let text = render_alv_text(&alv);
+        for expected in rows.iter().map(|(label, _)| label).chain(&alv.notes) {
+            assert!(text.contains(expected.as_str()), "{expected}: {text}");
+        }
+        assert!(render_alv_pdf(&alv).unwrap().starts_with(b"%PDF-"));
+    }
+
+    /// An association or a business with exempt sales owes the tax of an EU service, but can't
+    /// deduct it.
+    #[test]
+    fn reverse_charge_tax_is_deducted_only_as_far_as_it_is_posted() {
+        use Side::{Credit, Debit};
+        let (mut store, fy_id) = seeded_ledger();
+        let book = |store: &mut LedgerStore, day: &str, corrects: Option<&str>, lines: &[_]| {
+            let mut draft = VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: day.parse().unwrap(),
+                description: "Koulutus".into(),
+                reference: None,
+                corrects_voucher_id: corrects.map(Into::into),
+                lines: Vec::new(),
+            };
+            for &(account, side, amount) in lines {
+                draft.lines.push(VoucherLineDraft {
+                    side,
+                    vat_code: (account == "4110" && amount == "100").then(|| "EU-PALV255".into()),
+                    ..VoucherLineDraft::debit(account, dec(amount))
+                });
+            }
+            store.commit_voucher(draft).unwrap().id
+        };
+        let report = |store: &LedgerStore, month: u32| {
+            let day = |m| NaiveDate::from_ymd_opt(2026, m, 1).unwrap();
+            let end = day(month + 1).pred_opt().unwrap();
+            let alv = build_alv_laskelma(store, &fy_id, Some(day(month)), Some(end)).unwrap();
+            let sums = [
+                alv.total_reverse_charge_vat,
+                alv.total_deductible_vat,
+                alv.net_vat_payable,
+            ];
+            (sums, alv.notes)
+        };
+        let not_deducted = book(
+            &mut store,
+            "2026-05-10",
+            None,
+            &[
+                ("4110", Debit, "100"),
+                ("4110", Debit, "25.50"),
+                ("1910", Credit, "100"),
+                ("2939", Credit, "25.50"),
+            ],
+        );
+        let (sums, notes) = report(&store, 5);
+        assert_eq!(sums, [dec("25.50"), dec("0"), dec("25.50")]);
+        assert!(notes[0].starts_with("Käännetyn verovelvollisuuden verosta 25,50 € ei ole"));
+        let alv = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+        assert_eq!(alv.net_vat_payable, dec("229.50"));
+        let field = |field| alv.vat_return.iter().find(|r| r.field == field).unwrap();
+        assert_eq!(field(VatReturnField::DeductibleVat).amount, dec("51"));
+        assert_eq!(field(VatReturnField::EuServicePurchases).amount, dec("100"));
+
+        // Only the VAT code: the whole tax is deducted, as before.
+        let only_code = book(
+            &mut store,
+            "2026-06-10",
+            None,
+            &[("4110", Debit, "100"), ("1910", Credit, "100")],
+        );
+        assert_eq!(report(&store, 6).0, [dec("25.50"), dec("25.50"), dec("0")]);
+
+        // Later corrections don't change the report or the saved amount of a locked period.
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for (start, end, payable) in [
+            ("2026-05-01", "2026-05-31", "25.50"),
+            ("2026-06-01", "2026-06-30", "0"),
+        ] {
+            let lock = lock_vat_period(&store, &fy_id, day(start), day(end), None).unwrap();
+            assert_eq!(lock.net_vat_payable, Some(dec(payable)));
+        }
+        let before = [report(&store, 5), report(&store, 6)];
+        assert_eq!(before[0].1.len(), 1);
+        book(
+            &mut store,
+            "2026-07-10",
+            Some(&not_deducted),
+            &[("1763", Debit, "10"), ("4110", Credit, "10")],
+        );
+        book(
+            &mut store,
+            "2026-08-10",
+            Some(&only_code),
+            &[("4110", Debit, "25.50"), ("2939", Credit, "25.50")],
+        );
+        assert_eq!([report(&store, 5), report(&store, 6)], before);
+        assert_eq!(report(&store, 7).0, [dec("0"), dec("10"), dec("-10")]);
+        assert_eq!(report(&store, 8).0, [dec("0"), dec("-25.50"), dec("25.50")]);
+        // Two more corrections, the one with the later date first. They count in the order they were
+        // booked, so the second one doesn't change the report of the first.
+        let correct = |store: &mut LedgerStore, day: &str, vat_side: Side| {
+            let cost_side = vat_side.opposite();
+            let lines = [("1763", vat_side, "15.50"), ("4110", cost_side, "15.50")];
+            book(store, day, Some(&not_deducted), &lines);
+        };
+        correct(&mut store, "2026-10-10", Debit);
+        assert_eq!(report(&store, 10).0[1], dec("15.50"));
+        correct(&mut store, "2026-09-10", Credit);
+        assert_eq!(report(&store, 10).0[1], dec("15.50"));
+        assert_eq!(report(&store, 9).0[1], dec("-15.50"));
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+        assert_eq!(store.list_vat_periods(&fy_id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_locked_period_tells_if_the_report_no_longer_gives_the_saved_amount() {
+        let (store, fy_id) = seeded_ledger();
+        let (start, end) = (
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+        );
+        // As if an earlier version had calculated it in another way.
+        store
+            .lock_vat_period_with::<kirja_storage::StorageError>(&fy_id, start, end, |_| {
+                Ok(Some(dec("1.00")))
+            })
+            .unwrap();
+        let notes = |end| {
+            build_alv_laskelma(&store, &fy_id, Some(start), Some(end))
+                .unwrap()
+                .notes
+        };
+        let note = &notes(end)[0];
+        assert!(note.contains("maksettava vero oli 1,00 €"), "{note}");
+        // Only the report of the same period can be compared.
+        assert!(notes(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()).is_empty());
+        assert_eq!(
+            store.list_vat_periods(&fy_id).unwrap()[0].net_vat_payable,
+            Some(dec("1.00"))
+        );
+    }
+
+    #[test]
     fn reverse_charge_and_buyer_country_on_pdf_and_finvoice() {
         use kirja_core::{
             InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, ReferenceFormat,
@@ -952,6 +1412,99 @@ mod tests {
         assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 2);
         assert!(xml.contains(">70,00</VatBaseAmount>"));
         assert!(xml.contains("<VatCode>Z</VatCode>"));
+
+        // Every reason has its text, once for each kind, and the lines tell which is which.
+        for (language, texts) in [
+            (
+                InvoiceLanguage::Fi,
+                [
+                    "Käännetty verovelvollisuus",
+                    "ALV 0 % yhteisömyynti",
+                    "Käännetty verovelvollisuus, AVL 8 c §",
+                    "Käännetty verovelvollisuus, AVL 8 d §",
+                ],
+            ),
+            (
+                InvoiceLanguage::En,
+                [
+                    "Reverse charge",
+                    "VAT 0 % Intra-Community supply",
+                    "Reverse charge, Finnish VAT Act section 8 c",
+                    "Reverse charge, Finnish VAT Act section 8 d",
+                ],
+            ),
+            (
+                InvoiceLanguage::Sv,
+                [
+                    "Omvänd betalningsskyldighet",
+                    "Moms 0 % gemenskapsintern försäljning",
+                    "Omvänd betalningsskyldighet, MomsL 8 c §",
+                    "Omvänd betalningsskyldighet, MomsL 8 d §",
+                ],
+            ),
+        ] {
+            let mut input = input.clone();
+            input.language = language;
+            input.lines = ["EU-PALV0", "EU-TAV0", "RAK0", "ROMU0", "ALV0"]
+                .map(|code| InvoiceLineInput {
+                    vat_code: Some(code.into()),
+                    ..line("3100", "10.00")
+                })
+                .into();
+            let all = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &all).unwrap();
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            for text in texts {
+                let in_pdf = text.replace('-', "\\-");
+                assert_eq!(src.matches(&format!("*{in_pdf}*")).count(), 1, "{text}");
+                assert_eq!(src.matches(&format!("[{in_pdf}]")).count(), 1, "{text}");
+                for tag in ["VatFreeText", "InvoiceFreeText"] {
+                    let element = format!("<{tag}>{text}</{tag}>");
+                    assert_eq!(xml.matches(&element).count(), 1, "{element}");
+                }
+            }
+            assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 5);
+            assert_eq!(xml.matches("<VatCode>AE</VatCode>").count(), 3);
+            assert_eq!(xml.matches("<VatCode>K</VatCode>").count(), 1);
+            assert!(generate_invoice_pdf(&store, &inv.id)
+                .unwrap()
+                .starts_with(b"%PDF-"));
+
+            // Only goods: the lines need no mark, and the user's own text is enough.
+            input.lines = vec![InvoiceLineInput {
+                vat_code: Some("EU-TAV0".into()),
+                ..line("3310", "10.00")
+            }];
+            let goods = texts[1];
+            let in_pdf = goods.replace('-', "\\-");
+            let own = goods.split_once("% ").unwrap().1.to_uppercase();
+            for (notes, automatic) in [
+                (None, 1),
+                (Some("Kiitos tilauksesta".to_string()), 1),
+                (Some(format!("{goods}.")), 0),
+                (Some(own.replace('-', " ")), 0),
+            ] {
+                input.notes = notes.clone();
+                let inv = store.update_invoice(&inv.id, &input).unwrap();
+                let src = build_invoice_typst_source(&org, &inv).unwrap();
+                assert_eq!(
+                    src.matches(&format!("*{in_pdf}*")).count(),
+                    automatic,
+                    "{notes:?}"
+                );
+                assert!(!src.contains(&format!("[{in_pdf}]")));
+                let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+                let element = format!("<InvoiceFreeText>{goods}</InvoiceFreeText>");
+                assert_eq!(xml.matches(&element).count(), automatic, "{notes:?}");
+                assert!(xml.contains(&format!("<VatFreeText>{goods}</VatFreeText>")));
+            }
+            // A text without the section of the law doesn't give the reason.
+            input.lines[0].vat_code = Some("RAK0".into());
+            input.notes = Some(texts[0].into());
+            let inv = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            assert!(src.contains(&format!("*{}*", texts[2])));
+        }
 
         // No other country becomes Finland. Linked, because the customer is in Germany.
         input.contact_id = Some(contact.id);

@@ -109,7 +109,7 @@
       "name": "get_voucher"
     },
     {
-      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary; vat_return has the amounts by OmaVero field, notes what to split by hand).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -152,7 +152,7 @@
       "name": "get_report"
     },
     {
-      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -191,7 +191,7 @@
       "name": "compute_vat"
     },
     {
-      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
+      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines, or a VAT rate was not in force on the date: correct the lines, or explain in the notes of the draft why they are right.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -275,7 +275,7 @@
       "name": "validate_voucher"
     },
     {
-      "description": "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status and attached staged receipts.",
+      "description": "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status, VAT warnings (`vat_warnings`) and attached staged receipts.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

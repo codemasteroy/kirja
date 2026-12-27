@@ -11,4 +11,3 @@ rust_decimal.workspace = true
 chrono.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-uuid.workspace = true

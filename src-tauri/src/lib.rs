@@ -10,28 +10,28 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
-    format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
-    AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
-    InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
+    format_reference_display, generate_invoice_reference, normalize_reference, parse_eur,
+    vat_of_line, Account, AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport,
+    Invoice, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
     PeriodStatus, PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
     ReferenceFormat, ReportGroup, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, Voucher, VoucherDraft,
+    StagedVoucherStatus, StatementRow, TemplateKind, VatCode, VatLine, Voucher, VoucherDraft,
     VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
-    CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping,
-    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions,
-    TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec,
+    parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement,
+    CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
+    TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder,
+    TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
-    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
-    ReportError, ReportKind,
+    finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
+    generate_invoice_pdf, generate_report_json, generate_report_pdf, generate_report_text,
+    generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary, ReportError, ReportKind,
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
@@ -272,6 +272,8 @@ pub struct StagedVoucherSnapshotItem {
     pub suggested_lines: Vec<SuggestedLine>,
     /// The invoices that approving the draft opens again or makes paid again.
     pub invoice_changes: Vec<ReversalInvoiceChange>,
+    /// What to tell the user about the VAT before the draft is approved.
+    pub vat_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,6 +343,8 @@ pub struct LedgerSnapshot {
     pub billing_issues: Vec<String>,
     /// What is wrong in the business IDs of saved customers, by customer id.
     pub contact_issues: BTreeMap<String, String>,
+    /// What to tell the user before an invoice draft is finalized, by invoice id.
+    pub invoice_vat_warnings: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -895,6 +899,7 @@ fn build_snapshot(
                 Ok(StagedVoucherSnapshotItem {
                     suggested_lines: suggester.suggest(&draft),
                     invoice_changes: store.invoices_changed_by_draft(&draft)?,
+                    vat_warnings: texts(store.staged_vat_warnings(&draft)?),
                     draft,
                     total_debit,
                     total_credit,
@@ -956,6 +961,13 @@ fn build_snapshot(
         .filter_map(|c| Some((c.id.clone(), c.business_id_issue()?.to_string())))
         .collect();
 
+    let invoice_vat_warnings = invoices
+        .iter()
+        .filter(|i| i.status == kirja_core::InvoiceStatus::Draft)
+        .map(|i| (i.id.clone(), texts(kirja_core::invoice_vat_warnings(i))))
+        .filter(|(_, warnings)| !warnings.is_empty())
+        .collect();
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
@@ -981,6 +993,7 @@ fn build_snapshot(
         opening_differences,
         billing_issues,
         contact_issues,
+        invoice_vat_warnings,
     })
 }
 
@@ -1319,6 +1332,152 @@ fn build_receipt_protocol_response(
         .expect("valid receipt HTTP response")
 }
 
+fn texts(warnings: Vec<impl ToString>) -> Vec<String> {
+    warnings.iter().map(ToString::to_string).collect()
+}
+
+/// What to ask the user about before `draft` is booked. Nothing is refused because of these.
+/// `draft_id` is the stored draft that is being edited.
+#[tauri::command]
+fn check_voucher_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    draft: VoucherDraft,
+    draft_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    let store = open_confirmed(&state, &ledger_path, "Tositetta ei kirjattu")?;
+    store
+        .vat_warnings(&draft, draft_id.as_deref())
+        .map(texts)
+        .map_err(|e| e.to_string())
+}
+
+/// A posting line of the voucher form, with the amounts as the user typed them.
+#[derive(Debug, Deserialize)]
+pub struct EntryLineInput {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+    pub vat_code: Option<String>,
+    pub vat_amount: Option<String>,
+}
+
+impl EntryLineInput {
+    /// The amount if it is complete. The user may still be typing it.
+    fn parsed_amount(&self) -> Option<Decimal> {
+        parse_eur(&self.amount).ok().filter(|a| *a > Decimal::ZERO)
+    }
+
+    /// `None` if the line has no usable amount.
+    fn vat_line(&self) -> Result<Option<VatLine<'_>>, String> {
+        let Some(amount) = self.parsed_amount() else {
+            return Ok(None);
+        };
+        Ok(Some(VatLine {
+            account_code: self.account_code.trim(),
+            side: self.side,
+            amount,
+            vat_code: self.vat_code.as_deref(),
+            vat_amount: self
+                .vat_amount
+                .as_deref()
+                .map(parse_eur)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+        }))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryLineVat {
+    pub vat_code: Option<String>,
+    pub vat_rate: Option<String>,
+    pub vat_amount: Option<String>,
+}
+
+/// The VAT of a line in the voucher form: its code, rate and amount. With `use_default_code` the
+/// code is the default of the account, as on `entry_date`.
+#[tauri::command]
+fn entry_line_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    line: EntryLineInput,
+    use_default_code: bool,
+    entry_date: Option<NaiveDate>,
+) -> Result<EntryLineVat, String> {
+    let store = open_confirmed(&state, &ledger_path, "ALV:a ei laskettu")?;
+    let code = if use_default_code {
+        let date = entry_date.unwrap_or_else(|| Local::now().date_naive());
+        store.suggested_vat_code(line.account_code.trim(), date)
+    } else {
+        store.list_vat_codes().map(|codes| {
+            codes
+                .into_iter()
+                .find(|v| Some(&v.code) == line.vat_code.as_ref())
+        })
+    }
+    .map_err(|e| e.to_string())?;
+    let vat_amount = code
+        .as_ref()
+        .zip(line.parsed_amount())
+        .map(|(code, amount)| format!("{:.2}", vat_of_line(code, line.side, amount)));
+    Ok(EntryLineVat {
+        vat_rate: code.as_ref().map(|v| v.rate.to_string()),
+        vat_amount,
+        vat_code: code.map(|v| v.code),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryVatLine {
+    pub account_code: String,
+    pub side: Side,
+    pub amount: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryVatPosting {
+    pub amount: String,
+    pub vat_amount: String,
+    pub vat_lines: Vec<EntryVatLine>,
+}
+
+/// The VAT account lines for `line` of the voucher form. If `includes_vat`, the VAT is taken out of
+/// its amount.
+#[tauri::command]
+fn post_entry_line_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    line: EntryLineInput,
+    other_lines: Vec<EntryLineInput>,
+    includes_vat: bool,
+) -> Result<EntryVatPosting, String> {
+    let store = open_confirmed(&state, &ledger_path, "ALV-riviä ei lisätty")?;
+    let vat_line = line
+        .vat_line()?
+        .ok_or("Kirjoita ensin riville summa, esim. 125,50.")?;
+    let mut others = Vec::with_capacity(other_lines.len());
+    for other in &other_lines {
+        others.extend(other.vat_line()?);
+    }
+    let posting = store
+        .post_vat(vat_line, &others, includes_vat)
+        .map_err(|e| e.to_string())?;
+    Ok(EntryVatPosting {
+        amount: format!("{:.2}", posting.net),
+        vat_amount: format!("{:.2}", posting.vat_amount),
+        vat_lines: posting
+            .vat_lines
+            .into_iter()
+            .map(|l| EntryVatLine {
+                account_code: l.account_code,
+                side: l.side,
+                amount: format!("{:.2}", l.amount),
+            })
+            .collect(),
+    })
+}
+
 #[tauri::command]
 fn commit_voucher(
     state: State<'_, AppState>,
@@ -1516,6 +1675,7 @@ fn delete_staged_voucher(
     let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei poistettu")?;
     store
         .delete_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
+        .map(|_| ())
         .map_err(|e| match e {
             StorageError::StagedVoucherChanged(_) => {
                 "Luonnosta on muutettu muualla, eikä sitä poistettu. Tarkista se ennen poistamista."
@@ -2383,6 +2543,8 @@ fn preview_csv_statement(
     let mut events = stmt.to_staging_events(&defaults);
     let mut possible_duplicate_count = 0;
     if let Ok((_path, store)) = open_active(&state) {
+        let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+        check_csv_vat_rates(&events, &vat_codes).map_err(|e| e.to_string())?;
         let duplicates = store
             .possible_duplicates(&csv_statement_rows(&events, &bank_account))
             .map_err(|e| e.to_string())?;
@@ -2508,6 +2670,24 @@ fn get_csv_event_lines(
     Ok(csv_event_draft(&event, "", "", &vat_codes)?.lines)
 }
 
+/// Like `check_voucher_vat`, for CSV events.
+#[tauri::command]
+fn check_csv_events_vat(
+    state: State<'_, AppState>,
+    events: Vec<CsvCommitEventInput>,
+) -> Result<Vec<String>, String> {
+    let (_path, store) = open_active(&state)?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    let mut rows = Vec::with_capacity(events.len());
+    for ev in events {
+        let draft = csv_event_draft(&ev, "", "", &vat_codes)?;
+        rows.push((ev.row_number, draft, ev.matched_invoice_id));
+    }
+    store
+        .statement_vat_warnings(rows)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn commit_csv_events(
     state: State<'_, AppState>,
@@ -2597,7 +2777,8 @@ fn lock_fiscal_year(
         .map_err(|e| e.to_string())
 }
 
-/// `ledger_path` is the ledger where the user confirmed the lock.
+/// `ledger_path` is the ledger where the user confirmed the lock, and `expected_vat_payable` the VAT
+/// to pay in the question.
 #[tauri::command]
 fn lock_vat_period(
     state: State<'_, AppState>,
@@ -2605,18 +2786,18 @@ fn lock_vat_period(
     fiscal_year_id: String,
     start_date: NaiveDate,
     end_date: NaiveDate,
+    expected_vat_payable: String,
 ) -> Result<PeriodLock, String> {
+    let expected = parse_eur(&expected_vat_payable).map_err(|e| e.to_string())?;
     let store = open_confirmed(&state, &ledger_path, "ALV-kautta ei lukittu")?;
-    let alv = build_alv_laskelma(&store, &fiscal_year_id, Some(start_date), Some(end_date))
-        .map_err(|e| e.to_string())?;
-    store
-        .lock_vat_period(
-            &fiscal_year_id,
-            start_date,
-            end_date,
-            Some(alv.net_vat_payable),
-        )
-        .map_err(|e| e.to_string())
+    kirja_reports::lock_vat_period(
+        &store,
+        &fiscal_year_id,
+        start_date,
+        end_date,
+        Some(expected),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -3697,6 +3878,10 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         get_ledger_snapshot,
         select_fiscal_year,
         start_new_fiscal_year,
+        check_voucher_vat,
+        entry_line_vat,
+        post_entry_line_vat,
+        check_csv_events_vat,
         commit_voucher,
         save_staged_voucher,
         commit_staged_voucher,

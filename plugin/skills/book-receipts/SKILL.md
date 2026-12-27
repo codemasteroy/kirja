@@ -54,7 +54,15 @@ The rate follows the date of delivery or completion (for advances, the date of p
 - Entertainment (*edustus*) and private use: VAT is not deductible.
 - Passenger cars and their running costs: deduction is restricted.
 - A receipt that shows no VAT, or a seller that is not VAT-registered: nothing to deduct.
-- Foreign sellers charging 0%: possibly reverse charge. The EU code is for EU purchases only. Flag purchases from outside the EU.
+- Foreign sellers charging 0%: possibly reverse charge. Choose the code by where the seller is established and what was bought, because OmaVero asks for them separately:
+  - Services from another EU country: `EU-PALV255`, `EU-PALV135` or `EU-PALV10`, by the Finnish rate of the service
+  - Goods from another EU country: `EU-TAV255`, `EU-TAV135` or `EU-TAV10`. If the goods are tax-exempt in Finland: `EU-TAVOSTO0`
+  - Services from outside the EU: `ULKO-PALV255`, `ULKO-PALV135` or `ULKO-PALV10`. Use these also for EU services whose place of supply is Finland by a special rule (such as services on real estate in Finland, except construction), and for goods bought in Finland from a foreign seller who is not registered for VAT here: OmaVero wants their tax in the same field
+  - Passenger transport in Finland and admission to events in Finland have no reverse charge (AVL 9 §), wherever the seller is from: the foreign seller must register and charge Finnish VAT. If the receipt has no Finnish VAT, don't use an `ULKO-PALV` or `EU-PALV` code: ask the user about the seller's VAT. Source: https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/48679/
+  - Goods from outside the EU: see *Imports* below
+  - `EU-OSTO255` is the old code for EU services and goods together. Use it only if the ledger has no newer codes (kirja 0.17 and earlier); then say in `notes` whether it was goods or services, and flag services from outside the EU, which it doesn't cover.
+  Source: https://www.vero.fi/yritykset-ja-yhteisot/verot-ja-maksut/arvonlisaverotus/ilmoitus-ja-maksuohjeet/
+- Finnish invoices without VAT that say *käännetty verovelvollisuus*: `RAK255` for construction services (AVL 8 c §), also from a foreign seller for real estate in Finland, and `ROMU255` for scrap metal (AVL 8 d §).
 - Foreign VAT: not deductible in a Finnish VAT return.
 - Foreign currency: book in EUR using the amount charged or a rate the user gives, and note the rate.
 
@@ -72,9 +80,18 @@ Domestic purchase, 125.50 gross at 25.5% (codes are examples from the default ch
 | 1763 VAT receivable | debit | 25.50 | |
 | 1910 bank | credit | 125.50 | |
 
-Reverse charge, 200.00: expense debit 200.00 with `EU-OSTO255`; VAT receivable debit 51.00; VAT payable credit 51.00; payment credit 200.00.
+Reverse charge, 200.00: expense debit 200.00 with the reverse charge code, such as `EU-PALV255`; VAT receivable debit 51.00; VAT payable credit 51.00; payment credit 200.00.
+
+Imports of goods from outside the EU: the tax base comes from the customs decision (*tullauspäätös*), not from the seller's invoice. It is the customs value plus duties, and transport and other import costs that are not already in the customs value, to the first destination in Finland. If a second destination in Finland or elsewhere in the EU and the costs to it are known at customs clearance, the costs up to it are included too (AVL 91 §). Book two vouchers:
+
+1. The seller's invoice, duties and freight as costs with no `TUONTI` code (4140 in the default chart).
+2. The VAT, dated by the customs date (*tullauspäivä*) of the decision. For a base of 1150.00 at 25.5%: 4150 debit 1150.00 with `TUONTI255`; 4160 credit 1150.00 without a code; VAT receivable debit 293.25; VAT payable credit 293.25.
+
+Use `TUONTI135` or `TUONTI10` for the other rates, one line per rate. For a tax-exempt import use `TUONTI0` and no VAT lines: only the base is reported. Without the customs decision, stage only the first voucher and say in `notes` that the VAT is missing. Source: https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/67624/
 
 Non-deductible VAT: the full gross goes to the expense account with no VAT code.
+
+Non-deductible reverse charge: the tax must still be reported, so keep the reverse charge code. Use the lines above, but debit the 51.00 to the expense account **without a VAT code** instead of VAT receivable. If half is deductible, debit 25.50 to each. The report deducts what is on VAT receivable, and `vat_warnings` says how much that is, so explain it in `notes`. kirja 0.17 and earlier deduct all of it in the report: tell the user.
 
 Credit note (*hyvityslasku*): swap all sides, and set a **negative** `vat_amount` on the line with the VAT code (`"-25.50"`). Always set it explicitly: kirja 0.4.5 and earlier fill in a positive value, and their VAT report then adds the VAT instead of subtracting it.
 
@@ -82,7 +99,7 @@ Several rates on one receipt: one net line per rate.
 
 ## 6. Validate and stage
 
-1. Call `validate_voucher` and fix what it rejects.
+1. Call `validate_voucher` and fix what it rejects. If it returns `vat_warnings`, correct the VAT code, VAT amount or VAT account line. If the voucher is right as it is, for example because only part of the VAT is deductible, say why in `notes`: the user sees the same warning before approving.
 2. Call `create_staged_voucher`. Leave out `series_code` when `organization.single_series_code` in the overview is set: such a ledger rejects every other series, even ones it lists. If it is null or missing, use `OS` if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
 3. Attach the original:
    - File in the allowed folder: pass its full path in `receipt_paths`.

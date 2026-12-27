@@ -13,7 +13,7 @@ use typst_pdf::PdfOptions;
 
 use crate::calc::{
     AlvLaskelmaReport, PaakirjaReport, PaivakirjaReport, ReportHeader, TaseReport,
-    TuloslaskelmaReport,
+    TuloslaskelmaReport, VatReturnField,
 };
 use crate::ReportError;
 
@@ -510,26 +510,22 @@ pub fn render_alv_pdf(r: &AlvLaskelmaReport) -> Result<Vec<u8>, ReportError> {
         );
     }
 
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Vero kotimaan myynnistä (suoritettava ALV)], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_sales_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Vero käännetyn verovelvollisuuden ostoista], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_reverse_charge_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Kohdekauden vähennettävä vero], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_deductible_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(228))[*MAKSETTAVA VERO (+) / PALAUTETTAVA VERO (-)*], table.cell(fill: luma(228))[*{}*],\n)",
-        esc(&format_fi_eur(r.net_vat_payable))
-    );
+    doc.push_str("  table.cell(colspan: 5, fill: luma(228))[*ALV-ilmoitus OmaVerossa*],\n");
+    for row in &r.vat_return {
+        let (label, amount) = (esc(&row.label), esc(&format_fi_eur(row.amount)));
+        let (fill, bold) = match row.field {
+            VatReturnField::NetVat => (228, "*"),
+            _ => (245, ""),
+        };
+        let _ = writeln!(
+            doc,
+            "  table.cell(colspan: 4, fill: luma({fill}))[{bold}{label}{bold}], table.cell(fill: luma({fill}))[{bold}{amount}{bold}],",
+        );
+    }
+    doc.push_str(")\n");
+    for note in &r.notes {
+        let _ = writeln!(doc, "\n*Huom!* {}", esc(note));
+    }
 
     compile_typst_to_pdf(doc)
 }
@@ -973,14 +969,61 @@ pub(crate) fn statutory_interest_text(language: kirja_core::InvoiceLanguage) -> 
     }
 }
 
-/// The text that the law requires on an invoice when the buyer is liable for the VAT.
-/// Source: vero.fi, VAT invoice requirements, 5.1.12.
-pub(crate) fn reverse_charge_text(language: kirja_core::InvoiceLanguage) -> &'static str {
-    match language {
-        kirja_core::InvoiceLanguage::Fi => "Käännetty verovelvollisuus",
-        kirja_core::InvoiceLanguage::En => "Reverse charge",
-        kirja_core::InvoiceLanguage::Sv => "Omvänd betalningsskyldighet",
+/// The text that the law requires on an invoice for a 0 % sale of this kind.
+///
+/// Source: vero.fi, VAT invoice requirements (48090), 5.1.12 and 5.1.19, and the guides on
+/// construction services (48625), 5.1, and scrap metal (48512), 4. The last two ask to state the
+/// reason for the reverse charge, such as the section of the VAT Act.
+pub(crate) fn vat_reason_text(
+    reason: kirja_core::VatReason,
+    language: kirja_core::InvoiceLanguage,
+) -> &'static str {
+    use kirja_core::InvoiceLanguage::{En, Fi, Sv};
+    use kirja_core::VatReason::{Construction, EuGoods, EuService, ScrapMetal};
+    match (reason, language) {
+        (EuService, Fi) => "Käännetty verovelvollisuus",
+        (EuService, En) => "Reverse charge",
+        (EuService, Sv) => "Omvänd betalningsskyldighet",
+        (EuGoods, Fi) => "ALV 0 % yhteisömyynti",
+        (EuGoods, En) => "VAT 0 % Intra-Community supply",
+        (EuGoods, Sv) => "Moms 0 % gemenskapsintern försäljning",
+        (Construction, Fi) => "Käännetty verovelvollisuus, AVL 8 c §",
+        (Construction, En) => "Reverse charge, Finnish VAT Act section 8 c",
+        (Construction, Sv) => "Omvänd betalningsskyldighet, MomsL 8 c §",
+        (ScrapMetal, Fi) => "Käännetty verovelvollisuus, AVL 8 d §",
+        (ScrapMetal, En) => "Reverse charge, Finnish VAT Act section 8 d",
+        (ScrapMetal, Sv) => "Omvänd betalningsskyldighet, MomsL 8 d §",
     }
+}
+
+/// The texts of [`vat_reason_text`] that the invoice needs, each once. A text that the user has
+/// already written in the notes or the footer is left out.
+pub(crate) fn missing_vat_reason_texts(
+    org: &kirja_core::Organization,
+    invoice: &kirja_core::Invoice,
+) -> Vec<&'static str> {
+    // Spaces, hyphens and capitals vary in what people write.
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '‑' | '–'))
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let written = [invoice.notes.as_deref(), org.invoice_footer.as_deref()]
+        .map(|text| plain(text.unwrap_or_default()));
+    let mut texts: Vec<&'static str> = Vec::new();
+    for reason in invoice.vat_reasons() {
+        let text = vat_reason_text(reason, invoice.language);
+        let needed = plain(text);
+        // "Yhteisömyynti" is enough without the rate, which the lines have.
+        let needed = needed
+            .split_once("0%")
+            .map_or(needed.as_str(), |(_, reason)| reason);
+        if !written.iter().any(|w| w.contains(needed)) {
+            texts.push(text);
+        }
+    }
+    texts
 }
 
 /// Convert integer hundredths of a millimeter (`0.01 mm`) into a millimeter string
@@ -1254,16 +1297,18 @@ pub fn build_invoice_typst_source(
         }
     };
     // When other sales are on the same invoice, the lines tell which ones it concerns.
-    let is_mixed = invoice.has_reverse_charge() && !invoice.lines.iter().all(|l| l.reverse_charge);
+    let is_mixed = invoice
+        .lines
+        .windows(2)
+        .any(|pair| pair[0].vat_reason != pair[1].vat_reason);
 
     for line in &invoice.lines {
-        let mark = if is_mixed && line.reverse_charge {
-            format!(
+        let mark = match line.vat_reason {
+            Some(reason) if is_mixed => format!(
                 " \\ #text(size: 7.5pt, fill: luma(80))[{}]",
-                reverse_charge_text(lang)
-            )
-        } else {
-            String::new()
+                esc(vat_reason_text(reason, lang))
+            ),
+            _ => String::new(),
         };
         let _ = writeln!(
             doc,
@@ -1281,8 +1326,8 @@ pub fn build_invoice_typst_source(
     doc.push_str(")\n#v(10pt)\n");
 
     let mut notes_parts: Vec<String> = Vec::new();
-    if invoice.has_reverse_charge() {
-        notes_parts.push(format!("*{}*", reverse_charge_text(lang)));
+    for text in missing_vat_reason_texts(org, invoice) {
+        notes_parts.push(format!("*{}*", esc(text)));
     }
     if let Some(ref n) = invoice.notes {
         notes_parts.push(format!("*{}* \\ {}", l.notes_heading, esc(n)));

@@ -735,8 +735,16 @@ fn a_vat_rate_with_too_many_decimals_is_refused_and_not_rounded() {
         ("0.0001", None),
         ("25.4999", None),
     ] {
-        let input = l.input("Asiakas Oy", vec![line("Työ", "1", "10000", rate)]);
+        // Only a draft of an earlier version can have a rate without a VAT code.
+        let input = l.input("Asiakas Oy", vec![line("Työ", "1", "10000", "25.5")]);
         let id = l.store.create_invoice(&input).unwrap().id;
+        l.store
+            .connection()
+            .execute(
+                "UPDATE invoice_lines SET vat_rate = ?1 WHERE invoice_id = ?2",
+                [rate, id.as_str()],
+            )
+            .unwrap();
         match written {
             Some(text) => {
                 let xml = l.export("vat-rate", &id);

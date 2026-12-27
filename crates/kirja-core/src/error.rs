@@ -3,6 +3,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::money::format_fi_eur;
+use crate::vat::format_vat_rate;
 
 /// Domain-level validation and accounting invariant errors.
 ///
@@ -45,6 +46,42 @@ pub enum DomainError {
 
     #[error("ALV-koodi '{0}' ei ole käytössä, joten sillä ei voi kirjata.")]
     InactiveVatCode(String),
+
+    #[error("Verokannalle {} % ei ole ALV-koodia. Mahdolliset verokannat: {valid}.", format_vat_rate(*.rate))]
+    NoVatCodeForRate { rate: Decimal, valid: String },
+
+    #[error("Verokannalla {} % on useita ALV-koodeja: {codes}. Valitse niistä yksi.", format_vat_rate(*.rate))]
+    AmbiguousVatRate { rate: Decimal, codes: String },
+
+    #[error("Koodilla {0} ei ole arvonlisäveroa, joten ALV-riviä ei tarvita.")]
+    NoVatToPost(String),
+
+    #[error("ALV-koodilla {0} ei ole ALV-tiliä. Lisää ALV-rivi itse.")]
+    VatCodeWithoutAccount(String),
+
+    #[error(
+        "Käännetyn verovelvollisuuden vähennykselle ei löydy ALV-tiliä. Lisää ALV-rivit itse."
+    )]
+    NoDeductionAccount,
+
+    #[error("ALV {} € ei sovi rivin summaan {} €. Tarkista ALV-määrä.", format_fi_eur(*.vat_amount), format_fi_eur(*.amount))]
+    VatNotBelowAmount {
+        vat_amount: Decimal,
+        amount: Decimal,
+    },
+
+    #[error("Tämä ALV on jo kirjattu ALV-tilille.")]
+    VatAlreadyPosted,
+
+    #[error("0 %:n myynnille on valittava ALV-koodi. Vaihtoehdot: {codes}.")]
+    ZeroRateWithoutVatCode { codes: String },
+
+    #[error("ALV-koodin {code} verokanta on {} %, ei {} %. Valitse ALV-koodi uudelleen.", format_vat_rate(*.code_rate), format_vat_rate(*.rate))]
+    VatRateNotOfCode {
+        code: String,
+        code_rate: Decimal,
+        rate: Decimal,
+    },
 
     #[error("Summa on liian suuri laskettavaksi.")]
     ArithmeticOverflow,

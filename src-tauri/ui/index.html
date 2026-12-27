@@ -193,12 +193,13 @@
             <table class="entry-table">
               <thead>
                 <tr>
-                  <th style="width: 28%">Tili</th>
-                  <th class="num money-lead" style="width: 14%">Debet €</th>
-                  <th class="num money money-end" style="width: 14%">Kredit €</th>
-                  <th style="width: 16%">ALV-koodi</th>
-                  <th style="width: 22%">Riviselite</th>
-                  <th style="width: 6%"></th>
+                  <th style="width: 18%">Tili</th>
+                  <th class="num money-lead" style="width: 13%">Debet €</th>
+                  <th class="num money money-end" style="width: 13%">Kredit €</th>
+                  <th style="width: 18%">ALV-koodi</th>
+                  <th class="num" style="width: 15%">ALV €</th>
+                  <th style="width: 18%">Riviselite</th>
+                  <th style="width: 5%"></th>
                 </tr>
               </thead>
               <tbody id="v-lines-body"></tbody>
@@ -207,7 +208,7 @@
                   <td>Yhteensä</td>
                   <td class="num money-lead" id="v-total-debit">0,00</td>
                   <td class="num money money-end" id="v-total-credit">0,00</td>
-                  <td colspan="3"></td>
+                  <td colspan="4"></td>
                 </tr>
               </tfoot>
             </table>
@@ -223,6 +224,8 @@
               <div class="btn-group">
                 <button type="button" class="btn btn-ghost" id="btn-add-line">+ Lisää rivi <span class="btn-key">Alt+N</span></button>
                 <button type="button" class="btn btn-ghost" id="btn-balance-line">Täsmäytä erotus <span class="btn-key">Alt+B</span></button>
+                <button type="button" class="btn btn-ghost" id="btn-split-vat" title="Rivin summa sisältää ALV:n: siirrä ALV omalle rivilleen">Erota ALV <span class="btn-key">Alt+V</span></button>
+                <button type="button" class="btn btn-ghost" id="btn-add-vat" title="Rivin summa on veroton: lisää ALV omalle rivilleen">Lisää ALV <span class="btn-key">Alt+Shift+V</span></button>
               </div>
               <div class="btn-group">
                 <button type="button" class="btn btn-secondary" id="btn-save-draft">Tallenna luonnoksena</button>
@@ -1432,6 +1435,7 @@
       <h2 id="fin-inv-title">Viimeistele lasku</h2>
       <p class="muted" id="fin-inv-desc">Viimeistelyn jälkeen laskun rivit ja summat lukitaan muuttumattomiksi (mahdolliset korjaukset tehdään hyvityslaskulla).</p>
       <p id="fin-inv-delivery-note" class="hidden" role="status" style="color: var(--warn);"></p>
+      <p id="fin-inv-rate-note" class="hidden" role="status" style="color: var(--warn);"></p>
       <p id="fin-inv-vat-note" class="hidden" role="status" style="color: var(--warn);"></p>
       <div class="modal-section">
         <div class="modal-section-title">Kirjanpitokirjaus</div>
@@ -1477,6 +1481,7 @@
           <span id="pay-inv-voucher-hint">Kirjaa samalla PA-maksutosite kirjanpitoon (Debet 1910 / Kredit 1701).</span>
         </label>
       </div>
+      <p id="pay-inv-error" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="pay-inv-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary">Kirjaa maksu</button>

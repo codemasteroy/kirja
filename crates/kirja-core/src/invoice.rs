@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, find_country, normalize_eur, round_eur, AccountType, DomainError,
-    Organization, VatCode, VoucherDraft, VoucherLineDraft,
+    compute_vat_from_net, find_country, normalize_eur, round_eur, vat_code_for_rate, AccountType,
+    DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -724,15 +724,17 @@ pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
     Ok(id)
 }
 
-/// Why an invoice with reverse charge lines can't be finalized.
+/// Why an invoice with a [`VatReason`] can't be finalized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReverseChargeIssue {
+pub enum BuyerVatIdIssue {
     NoVatId,
-    /// The number is not from another EU country. Services sold to Northern Ireland (`XI`) are
-    /// treated as sales outside the EU.
+    /// The number is not from another EU country. Northern Ireland (`XI`) counts as one for goods,
+    /// but services sold there are sales outside the EU.
     VatIdNotFromOtherEuCountry,
     /// The country of the buyer is missing or Finland.
     BuyerCountry,
+    /// A domestic sale needs the Finnish business ID or VAT number of the buyer.
+    NotFinnish,
 }
 
 /// Auto-detect the Finnish bank display name from a BIC/SWIFT code and/or Finnish IBAN.
@@ -1349,17 +1351,33 @@ pub struct InvoiceLine {
     pub line_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub line_gross: Decimal,
-    /// The buyer is liable for the VAT. Follows the account while the invoice is a draft, see
-    /// [`is_eu_service_sales_account`], and is stored when the invoice is finalized.
+    /// The buyer is liable for the VAT, see [`VatReason::is_reverse_charge`].
     #[serde(default)]
     pub reverse_charge: bool,
+    /// Follows the VAT code and account while the invoice is a draft, see
+    /// [`VatReason::of_zero_rated_sale`], and is stored when the invoice is finalized.
+    #[serde(default)]
+    pub vat_reason: Option<VatReason>,
+}
+
+impl InvoiceLine {
+    pub fn set_vat_reason(&mut self, reason: Option<VatReason>) {
+        self.vat_reason = reason;
+        self.reverse_charge = reason.is_some_and(VatReason::is_reverse_charge);
+    }
 }
 
 /// Whether 0 % sales on this account are services to businesses in other EU countries, for which
 /// the buyer is liable for the VAT. `ALV0` can't tell that, because exports, EU goods sales and
-/// exempt sales use it too, and the code 3300 can be another account in an imported chart.
+/// exempt sales use it too, and the account number 3300 can be another account in an imported chart.
 pub fn is_eu_service_sales_account(account_type: AccountType, name: &str) -> bool {
-    account_type == AccountType::Revenue && name.to_lowercase().contains("eu-palvelu")
+    let name = name.to_lowercase();
+    // Not inside another word, such as `museu-palvelut`.
+    let begins_a_word = |at: usize| !name[..at].ends_with(char::is_alphanumeric);
+    account_type == AccountType::Revenue
+        && name
+            .match_indices("eu-palvelu")
+            .any(|(at, _)| begins_a_word(at))
 }
 
 impl InvoiceLineInput {
@@ -1862,28 +1880,66 @@ impl Invoice {
         self.lines.iter().any(|l| l.reverse_charge)
     }
 
-    /// What reverse charge lines still need before the invoice can be finalized.
-    pub fn reverse_charge_issue(&self) -> Option<ReverseChargeIssue> {
-        if !self.has_reverse_charge() {
-            return None;
-        }
+    /// The reasons for 0 % VAT that the invoice must state, each once.
+    pub fn vat_reasons(&self) -> BTreeSet<VatReason> {
+        self.lines.iter().filter_map(|l| l.vat_reason).collect()
+    }
+
+    /// What the buyer's details still need before the invoice can be finalized, and the reason that
+    /// needs it.
+    pub fn buyer_vat_id_issue(&self) -> Option<(VatReason, BuyerVatIdIssue)> {
+        self.vat_reasons().into_iter().find_map(|reason| {
+            let issue = match reason {
+                VatReason::EuService | VatReason::EuGoods => self.eu_buyer_issue(reason)?,
+                VatReason::Construction | VatReason::ScrapMetal => {
+                    self.domestic_buyer_issue(reason)?
+                }
+            };
+            Some((reason, issue))
+        })
+    }
+
+    fn eu_buyer_issue(&self, reason: VatReason) -> Option<BuyerVatIdIssue> {
         let Some(vat_id) = self.buyer_vat_id.as_deref() else {
-            return Some(ReverseChargeIssue::NoVatId);
+            return Some(BuyerVatIdIssue::NoVatId);
         };
         let other_eu = normalize_vat_id(vat_id).is_ok_and(|id| {
             !id.starts_with("FI")
-                && !id.starts_with("XI")
+                && (reason == VatReason::EuGoods || !id.starts_with("XI"))
                 && EU_VAT_FORMATS.iter().any(|(p, _)| id.starts_with(p))
         });
         if !other_eu {
-            return Some(ReverseChargeIssue::VatIdNotFromOtherEuCountry);
+            return Some(BuyerVatIdIssue::VatIdNotFromOtherEuCountry);
         }
         match self.buyer_country.as_deref().map(str::trim) {
-            None | Some("") => Some(ReverseChargeIssue::BuyerCountry),
+            None | Some("") => Some(BuyerVatIdIssue::BuyerCountry),
             Some(c) if find_country(c).is_some_and(|c| c.code == "FI") => {
-                Some(ReverseChargeIssue::BuyerCountry)
+                Some(BuyerVatIdIssue::BuyerCountry)
             }
             Some(_) => None,
+        }
+    }
+
+    /// In domestic trade the business ID is the VAT number (vero.fi, guide 48625, 5.1). The buyer of
+    /// construction services can also be a foreign business that isn't registered in Finland
+    /// (same guide, 4), but the buyer of scrap metal always is (guide 48512, 4).
+    fn domestic_buyer_issue(&self, reason: VatReason) -> Option<BuyerVatIdIssue> {
+        let (country, vat_id) = (self.buyer_country.as_deref(), self.buyer_vat_id.as_deref());
+        let vat_id_fits = vat_id.is_some_and(|id| {
+            normalize_vat_id(id)
+                .is_ok_and(|id| reason == VatReason::Construction || id.starts_with("FI"))
+        });
+        let business_id_fits = buyer_has_finnish_business_id(country, vat_id)
+            && self
+                .buyer_business_id
+                .as_deref()
+                .is_some_and(|id| normalize_business_id(id).is_ok());
+        if vat_id_fits || business_id_fits {
+            None
+        } else if vat_id.is_some() {
+            Some(BuyerVatIdIssue::NotFinnish)
+        } else {
+            Some(BuyerVatIdIssue::NoVatId)
         }
     }
 
@@ -2105,6 +2161,19 @@ impl Invoice {
         }
     }
 
+    /// What happens to a finalized invoice or credit note when its voucher draft has been deleted.
+    pub fn unbooked_note(&self) -> String {
+        let number = self.invoice_number;
+        match self.kind {
+            InvoiceKind::Invoice => format!(
+                "invoice #{number} has no voucher now. Its sale is booked when the payment is recorded."
+            ),
+            InvoiceKind::CreditNote => format!(
+                "credit note #{number} has no voucher now. It is booked only if a payment of its invoice is still recorded. Otherwise book it by hand."
+            ),
+        }
+    }
+
     /// Returns `true` when this invoice already created an accrual sales voucher (committed or staged).
     pub fn is_accrual_booked(&self) -> bool {
         self.voucher_id.is_some() || self.staged_voucher_id.is_some()
@@ -2170,10 +2239,23 @@ impl Invoice {
         !loses_code && sales.all(|s| s == first)
     }
 
+    /// Refuse a payment to the account that the sale of a booked invoice was already booked to: the
+    /// money is there, so the payment has nothing to book.
+    pub fn check_payment_account(&self, bank_account: &str) -> Result<(), DomainError> {
+        if self.is_accrual_booked() && self.receivable_account_code == bank_account {
+            return Err(DomainError::InvalidInvoice(format!(
+                "Laskun #{} myynti on jo kirjattu tilille {bank_account}, joten maksua ei voi kirjata samalle tilille. Mitään ei kirjattu. Merkitse lasku maksetuksi ilman maksutositetta.",
+                self.invoice_number
+            )));
+        }
+        Ok(())
+    }
+
     /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
     /// `open_gross`, what is left of this invoice after its credit notes.
     ///
-    /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
+    /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present). `bank_account` must not
+    ///   be its `receivable_account_code`, see [`Self::check_payment_account`]:
     ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
     ///   for `open_gross`, settling the receivable with zero double-counting of revenue or VAT.
     ///   Credit notes that are not booked are booked here: their revenue and VAT are debited, and
@@ -2210,7 +2292,8 @@ impl Invoice {
             ));
         }
 
-        if self.is_accrual_booked() && self.receivable_account_code != bank {
+        self.check_payment_account(bank)?;
+        if self.is_accrual_booked() {
             let desc = format!(
                 "Maksusuoritus {} — {}",
                 self.display_title(),
@@ -2251,7 +2334,31 @@ impl Invoice {
         }
 
         // Cash-basis: recognize sales + VAT directly against the bank account on payment date
-        let mut cash_invoice = self.clone();
+        // An earlier version may have finalized an invoice with VAT but no VAT code. Its sales are
+        // reported from this voucher, unless a credit note has already been booked without the code.
+        let can_add_codes = !self.credit_notes.iter().any(|n| {
+            n.is_booked_credit()
+                && n.lines
+                    .iter()
+                    .any(|l| l.vat_code.is_none() && !l.line_vat.is_zero())
+        });
+        let with_codes = |inv: &Invoice| {
+            let mut inv = inv.clone();
+            if !can_add_codes {
+                return inv;
+            }
+            for line in inv.lines.iter_mut().filter(|l| l.vat_code.is_none()) {
+                let code = vat_code_for_rate(
+                    vat_codes.values(),
+                    VatDirection::Sales,
+                    line.vat_rate,
+                    paid_at,
+                );
+                line.vat_code = code.ok().flatten().map(|v| v.code.clone());
+            }
+            inv
+        };
+        let mut cash_invoice = with_codes(self);
         cash_invoice.fiscal_year_id = fiscal_year_id.to_string();
         cash_invoice.issue_date = paid_at;
         cash_invoice.receivable_account_code = bank.to_string();
@@ -2266,7 +2373,7 @@ impl Invoice {
             if note.total_gross <= Decimal::ZERO {
                 continue;
             }
-            draft.lines.extend(note.credit_lines(
+            draft.lines.extend(with_codes(note).credit_lines(
                 vat_codes,
                 default_vat_payable_account,
                 series_code,
@@ -2861,6 +2968,7 @@ mod tests {
                 line_vat: vat,
                 line_gross: gross,
                 reverse_charge: false,
+                vat_reason: None,
             }],
         };
 
@@ -2988,6 +3096,7 @@ mod tests {
                     line_vat: dec(vat),
                     line_gross: dec(gross),
                     reverse_charge: false,
+                    vat_reason: None,
                 }],
             }
         };
@@ -3340,6 +3449,7 @@ mod tests {
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
                     reverse_charge: false,
+                    vat_reason: None,
                 },
                 InvoiceLine {
                     id: "l2".into(),
@@ -3355,6 +3465,7 @@ mod tests {
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
                     reverse_charge: false,
+                    vat_reason: None,
                 },
             ],
         };

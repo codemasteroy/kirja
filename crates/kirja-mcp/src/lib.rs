@@ -25,17 +25,17 @@ use chrono::{Duration, Local, NaiveDate};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
-    format_rf_reference, normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType,
-    ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    InvoiceStatus, MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft,
-    MAX_RECEIPT_BYTES,
+    format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
+    split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
+    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence, PeriodStatus,
+    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
-    CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec,
+    CamtMappingRule, CsvImportDefaults,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -451,7 +451,7 @@ impl McpServer {
             ),
             tool_def(
                 "get_report",
-                "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+                "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary; vat_return has the amounts by OmaVero field, notes what to split by hand).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -468,7 +468,7 @@ impl McpServer {
             tool_def(
                 "check_integrity",
                 &format!(
-                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
                     REQUIRED_TRIGGERS.len()
                 ),
                 json!({
@@ -493,12 +493,12 @@ impl McpServer {
             ),
             tool_def(
                 "validate_voucher",
-                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
+                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines, or a VAT rate was not in force on the date: correct the lines, or explain in the notes of the draft why they are right.",
                 voucher_input_schema(false, false),
             ),
             tool_def(
                 "list_staged_vouchers",
-                "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status and attached staged receipts.",
+                "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status, VAT warnings (`vat_warnings`) and attached staged receipts.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -601,7 +601,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -622,7 +622,7 @@ impl McpServer {
                             "debit_account": { "type": "string", "description": "Default outgoing contra account: 2990" },
                             "vat_debit_account": { "type": "string", "description": "Default: 1763" },
                             "vat_credit_account": { "type": "string", "description": "Default: 2939" },
-                            "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"" },
+                            "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\". A rate without a VAT code in the ledger is refused." },
                             "rules": {
                                 "type": "array",
                                 "items": {
@@ -771,7 +771,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "create_invoice_draft",
-                    "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI.",
+                    "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI. `vat_warnings` tells if a VAT rate was not in force on the delivery date, or on the invoice date if there is none.",
                     invoice_input_schema(),
                 ),
                 tool_def(
@@ -880,7 +880,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "commit_voucher",
-                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed. Requires --allow-direct-commit.",
+                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed, and `vat_warnings` does not prevent it, so call validate_voucher first. Requires --allow-direct-commit.",
                     voucher_input_schema(true, allow_paths),
                 ),
                 tool_def(
@@ -1599,6 +1599,7 @@ impl McpServer {
         let store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
         let (debit, credit) = sum_draft_sides(&draft.lines);
+        let vat_warnings = texts(store.vat_warnings(&draft, None)?);
         match store.validate_voucher_draft(&draft) {
             Ok(()) => Ok(json!({
                 "valid": true,
@@ -1606,6 +1607,7 @@ impl McpServer {
                 "total_debit": format!("{:.2}", debit),
                 "total_credit": format!("{:.2}", credit),
                 "difference": format!("{:.2}", debit - credit),
+                "vat_warnings": vat_warnings,
                 "draft": draft,
             })),
             Err(e) => Ok(json!({
@@ -1614,6 +1616,7 @@ impl McpServer {
                 "total_debit": format!("{:.2}", debit),
                 "total_credit": format!("{:.2}", credit),
                 "difference": format!("{:.2}", debit - credit),
+                "vat_warnings": vat_warnings,
             })),
         }
     }
@@ -1767,11 +1770,15 @@ impl McpServer {
     fn tool_delete_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        store.delete_staged_voucher(id)?;
-        Ok(json!({
+        let invoice = store.delete_staged_voucher(id)?;
+        let mut result = json!({
             "deleted": true,
             "staged_voucher_id": id,
-        }))
+        });
+        if let Some(inv) = invoice {
+            result["warning"] = json!(inv.unbooked_note());
+        }
+        Ok(result)
     }
 
     fn tool_attach_staged_receipt(&self, args: &Value) -> Result<Value> {
@@ -1825,11 +1832,16 @@ impl McpServer {
     fn tool_commit_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        let (voucher, invoices) = store.commit_staged_voucher_with_changes(id, None)?;
+        let draft = store.get_staged_voucher(id)?;
+        let vat_warnings = texts(store.staged_vat_warnings(&draft)?);
+        // The warnings are about the draft that was read.
+        let (voucher, invoices) =
+            store.commit_staged_voucher_with_changes(id, Some(draft.updated_at))?;
         let receipts = store.list_voucher_receipts(&voucher.id)?;
         Ok(json!({
             "staged_voucher_id": id,
             "display_number": voucher.display_number(),
+            "vat_warnings": vat_warnings,
             "receipts": receipts,
             "voucher": voucher,
             "invoices_changed": invoices,
@@ -1841,10 +1853,12 @@ impl McpServer {
 
         let mut store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
+        let vat_warnings = texts(store.vat_warnings(&draft, None)?);
         let (voucher, attached) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
         Ok(json!({
             "display_number": voucher.display_number(),
+            "vat_warnings": vat_warnings,
             "receipts": attached,
             "voucher": voucher,
         }))
@@ -2210,6 +2224,7 @@ impl McpServer {
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
             "note": store.delivery_year_note(&inv)?,
+            "vat_warnings": texts(invoice_vat_warnings(&inv)),
             "invoice": inv,
         }))
     }
@@ -2279,6 +2294,7 @@ impl McpServer {
         let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
         Ok(json!({
             "note": note,
+            "vat_warnings": texts(invoice_vat_warnings(&draft)),
             "formatted_reference": fin.invoice.formatted_reference(),
             "pdf_byte_size": pdf_bytes.len(),
             "invoice": fin.invoice,
@@ -2402,6 +2418,7 @@ impl McpServer {
 
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
         let mut events = stmt.to_staging_events(&defaults);
+        check_csv_vat_rates(&events, &self.open_store()?.list_vat_codes()?)?;
         let duplicates = self
             .open_store()?
             .possible_duplicates(&csv_statement_rows(&events, &defaults.bank_account))?;
@@ -2419,7 +2436,18 @@ impl McpServer {
             .unwrap_or_default();
         let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
 
+        let store = self.open_store()?;
+        let vat_codes = store.list_vat_codes()?;
+        // A row that belongs to invoicing is not booked with these postings.
+        let bookable = events.iter().filter(|ev| ev.settle_in_invoicing.is_none());
+        let vat_warnings = store.statement_vat_warnings(bookable.filter_map(|ev| {
+            // The row may still miss something that the user adds.
+            let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
+            Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
+        }))?;
+
         Ok(json!({
+            "vat_warnings": vat_warnings,
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
@@ -2609,6 +2637,10 @@ fn enrich_staged_voucher(store: &LedgerStore, draft: StagedVoucher) -> Result<Va
             Err(e) => json!({ "valid": false, "error": e.to_string() }),
         },
     };
+    let vat_warnings = match draft.status {
+        StagedVoucherStatus::Committed => Vec::new(),
+        StagedVoucherStatus::Pending => texts(store.staged_vat_warnings(&draft)?),
+    };
     let total_debit = format!("{:.2}", draft.total_debit());
     let total_credit = format!("{:.2}", draft.total_credit());
     let is_balanced = draft.is_balanced();
@@ -2619,8 +2651,13 @@ fn enrich_staged_voucher(store: &LedgerStore, draft: StagedVoucher) -> Result<Va
         "total_credit": total_credit,
         "is_balanced": is_balanced,
         "validation": validation,
+        "vat_warnings": vat_warnings,
         "receipts": receipts,
     }))
+}
+
+fn texts(warnings: Vec<impl ToString>) -> Vec<String> {
+    warnings.iter().map(ToString::to_string).collect()
 }
 
 fn sum_draft_sides(lines: &[VoucherLineDraft]) -> (Decimal, Decimal) {
@@ -2788,7 +2825,7 @@ fn invoice_input_schema() -> Value {
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
             "buyer_business_id": { "type": "string" },
-            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES." },
+            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). Sales of services (VAT code EU-PALV0, or another 0 % code on an account named EU-palvelu..., 3300 in Liikekirjuri) and goods (EU-TAV0) to other EU countries can't be finalized without it. Construction services (RAK0) and scrap metal (ROMU0) with reverse charge need the buyer's Finnish business ID or VAT number. The invoice gets the required text on the reason for 0 % VAT automatically, so don't add it to notes. Only the format is checked, not VIES." },
             "buyer_address": { "type": "string" },
             "buyer_postal_code": { "type": "string" },
             "buyer_city": { "type": "string" },
@@ -2816,8 +2853,8 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused." },
-                        "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
+                        "vat_code": { "type": "string", "description": "Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, RAK0 for construction services and ROMU0 for scrap metal with reverse charge, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Required at 0 % if the seller is VAT registered: ask the user which one is right. Codes with direction purchase or reverse_charge are refused." },
+                        "vat_rate": { "type": "string", "description": "Optional VAT percentage, 0 if neither is given. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
                     "required": ["description", "unit_price_net"],
@@ -3942,6 +3979,23 @@ mod tests {
                 .contains("ALV-koodi EU-OSTO255 on ostoille"),
             "{refused}"
         );
+        // Without a code or rate the line has 0 %, and the seller has to say why.
+        let refused = call_tool(
+            &mut server,
+            22,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused
+                .to_string()
+                .contains("on valittava ALV-koodi. Vaihtoehdot: ALV0"),
+            "{refused}"
+        );
         // The invoice date, unless another one is given.
         assert_eq!(
             created["structuredContent"]["invoice"]["delivery_date"],
@@ -3957,7 +4011,7 @@ mod tests {
                 "issue_date": "2026-01-05",
                 "delivery_date": "2025-12-15",
                 "late_interest_pct": "10,5",
-                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "ALV0" }]
             }),
         );
         let earlier = &earlier["structuredContent"];
@@ -4418,5 +4472,132 @@ mod tests {
         );
         assert_eq!(res["isError"], true, "{res}");
         assert!(res.to_string().contains("too many receipts"));
+    }
+
+    #[test]
+    fn mcp_returns_vat_warnings_and_still_books() {
+        let (_dir, path) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: path,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let voucher = |vat: &str| {
+            json!({
+                "entry_date": "2026-03-10",
+                "description": "Myynti",
+                "lines": [
+                    { "account_code": "1910", "side": "debit", "amount": "125.50" },
+                    { "account_code": "3000", "side": "credit", "amount": "100.00",
+                      "vat_code": "ALV255", "vat_amount": vat },
+                    { "account_code": "2939", "side": "credit", "amount": "25.50" }
+                ]
+            })
+        };
+        let mut call = |name: &str, args: Value| {
+            let r = call_tool(&mut server, 1, name, args);
+            assert_ne!(r["isError"], true, "{name}: {r}");
+            r["structuredContent"].clone()
+        };
+        let count = |r: &Value| r["vat_warnings"].as_array().unwrap().len();
+
+        assert_eq!(count(&call("validate_voucher", voucher("25.50"))), 0);
+        let checked = call("validate_voucher", voucher("99.00"));
+        assert_eq!(checked["valid"], true);
+        assert_eq!(count(&checked), 2);
+        let mut unbalanced = voucher("99.00");
+        unbalanced["lines"][0]["amount"] = json!("1.00");
+        let checked = call("validate_voucher", unbalanced);
+        assert_eq!(checked["valid"], false);
+        assert_eq!(count(&checked), 2);
+
+        let staged = call("create_staged_voucher", voucher("99.00"));
+        assert_eq!(count(&staged), 2);
+        let id = staged["staged_voucher"]["id"].clone();
+        let mut fixed = voucher("25.50");
+        fixed["staged_voucher_id"] = id.clone();
+        assert_eq!(count(&call("update_staged_voucher", fixed)), 0);
+        let mut wrong = voucher("99.00");
+        wrong["staged_voucher_id"] = id.clone();
+        call("update_staged_voucher", wrong);
+        let id = json!({ "staged_voucher_id": id });
+        assert_eq!(count(&call("get_staged_voucher", id.clone())), 2);
+        assert_eq!(count(&call("commit_staged_voucher", id.clone())), 2);
+        assert_eq!(count(&call("get_staged_voucher", id)), 0);
+        assert_eq!(count(&call("commit_voucher", voucher("99.00"))), 2);
+
+        let report = call("check_integrity", json!({}));
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mcp_warns_about_a_vat_rate_that_was_not_in_force() {
+        let (_dir, path) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: path,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let mut call = |name: &str, args: Value| {
+            let r = call_tool(&mut server, 1, name, args);
+            assert_ne!(r["isError"], true, "{name}: {r}");
+            r["structuredContent"].clone()
+        };
+        let checked = call(
+            "validate_voucher",
+            json!({
+                "entry_date": "2026-03-10",
+                "description": "Ravintola",
+                "lines": [
+                    { "account_code": "1910", "side": "credit", "amount": "114.00" },
+                    { "account_code": "4000", "side": "debit", "amount": "100.00", "vat_code": "OSTO14" },
+                    { "account_code": "1763", "side": "debit", "amount": "14.00" }
+                ]
+            }),
+        );
+        let warning = checked["vat_warnings"][0].as_str().unwrap();
+        assert!(
+            warning.contains("14 % ei ollut voimassa 10.3.2026"),
+            "{warning}"
+        );
+
+        for (delivery, count) in [("2025-12-20", 0), ("2026-03-01", 1)] {
+            let created = call(
+                "create_invoice_draft",
+                json!({
+                    "buyer_name": "Asiakas Oy", "issue_date": "2026-03-10", "delivery_date": delivery,
+                    "lines": [{ "description": "Ateria", "quantity": "1", "unit_price_net": "100.00",
+                                "vat_rate": "14" }]
+                }),
+            );
+            assert_eq!(created["vat_warnings"].as_array().unwrap().len(), count);
+            let done = call(
+                "finalize_invoice",
+                json!({ "invoice_id": created["invoice"]["id"], "booking_mode": "none" }),
+            );
+            assert_eq!(done["vat_warnings"], created["vat_warnings"]);
+            assert_eq!(done["invoice"]["status"], "issued");
+        }
+
+        // Deleting the voucher draft of an invoice tells what it means.
+        let created = call(
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Asiakas Oy", "issue_date": "2026-03-10",
+                "lines": [{ "description": "Työ", "quantity": "1", "unit_price_net": "100.00",
+                            "vat_rate": "25.5" }]
+            }),
+        );
+        let done = call(
+            "finalize_invoice",
+            json!({ "invoice_id": created["invoice"]["id"], "booking_mode": "stage" }),
+        );
+        let id = &done["staged_voucher"]["id"];
+        let deleted = call("delete_staged_voucher", json!({ "staged_voucher_id": id }));
+        let warning = deleted["warning"].as_str().unwrap();
+        assert!(warning.contains("has no voucher now"), "{warning}");
     }
 }
