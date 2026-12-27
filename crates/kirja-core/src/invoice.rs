@@ -2212,7 +2212,7 @@ impl Invoice {
             credits_invoice_id: Some(self.id.clone()),
             contact_id: self.contact_id.clone(),
             buyer_name: shorten(&self.buyer_name, MAX_CONTACT_TEXT_CHARS),
-            buyer_business_id: self.buyer_business_id.clone(),
+            buyer_business_id: text(&self.buyer_business_id),
             buyer_vat_id: self.buyer_vat_id.clone(),
             buyer_address: text(&self.buyer_address),
             buyer_postal_code: text(&self.buyer_postal_code),
