@@ -4987,16 +4987,20 @@ impl LedgerStore {
         pdf_bytes: Option<&[u8]>,
     ) -> Result<FinalizedInvoice, StorageError> {
         let draft = self.get_invoice(id)?;
-        self.finalize_invoice_as_seen(&draft, booking_mode, pdf_bytes)
+        self.finalize_invoice_as_seen(&draft, booking_mode, false, pdf_bytes)
     }
 
     /// Like [`Self::finalize_invoice`], but refused if the draft is no longer exactly `seen`, the
     /// one that the user was shown or `pdf_bytes` was made from. `updated_at` alone does not tell
     /// that: another credit note of the same invoice can change the VAT of a draft credit note.
+    ///
+    /// `by_delivery_date` dates the sales voucher by the delivery date instead of the invoice date. It
+    /// is refused unless [`Self::delivery_booking_year`] gives a fiscal year.
     pub fn finalize_invoice_as_seen(
         &mut self,
         seen: &Invoice,
         booking_mode: InvoiceBookingMode,
+        by_delivery_date: bool,
         pdf_bytes: Option<&[u8]>,
     ) -> Result<FinalizedInvoice, StorageError> {
         let id = seen.id.as_str();
@@ -5012,6 +5016,18 @@ impl LedgerStore {
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
+        let delivery_booking = if by_delivery_date {
+            let year = match booking_mode {
+                InvoiceBookingMode::None => None,
+                _ => self.delivery_booking_year(&inv)?,
+            };
+            match (year, inv.delivery_date) {
+                (Some(year), Some(date)) => Some((year.id, date)),
+                _ => return Err(StorageError::DeliveryDateNotForVoucher(inv.invoice_number)),
+            }
+        } else {
+            None
+        };
         settle_late_interest(&mut inv)?;
         let org = self.organization()?;
         check_printed_details(&self.conn, &org, &inv)?;
@@ -5076,7 +5092,12 @@ impl LedgerStore {
                         }
                     }
                 };
-                let draft = inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
+                let mut draft =
+                    inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
+                if let Some((year, date)) = delivery_booking {
+                    draft.fiscal_year_id = year;
+                    draft.entry_date = date;
+                }
                 if booking_mode == InvoiceBookingMode::CommitVoucher {
                     let validated = self.validate_voucher_draft_internal(&draft)?;
                     Some(validated)
@@ -5549,6 +5570,38 @@ impl LedgerStore {
             "the delivery date {date} is not in the invoice's fiscal year {}. The sales voucher is dated {}, the invoice date. Check which fiscal year and VAT period the sale belongs to.",
             fy.name, inv.issue_date
         )))
+    }
+
+    /// The fiscal year where the sales voucher of an invoice draft can be booked by its delivery date: one
+    /// that ended before the invoice date, if the year and its VAT period on that day are open.
+    ///
+    /// During a fiscal year VAT may follow the invoice date, but sales that are not invoiced when the
+    /// year ends belong to that year (section 136 of the VAT Act). This does not apply to goods sold to
+    /// other EU countries, whose month is set by section 138 a, or to cash-basis VAT (section 137),
+    /// where the sale is booked only when it is paid.
+    pub fn delivery_booking_year(&self, inv: &Invoice) -> Result<Option<FiscalYear>, StorageError> {
+        let Some(date) = inv.delivery_date else {
+            return Ok(None);
+        };
+        let is_eu_goods = |l: &InvoiceLine| l.vat_reason == Some(VatReason::EuGoods);
+        if inv.status != InvoiceStatus::Draft
+            || inv.kind == InvoiceKind::CreditNote
+            || inv.lines.iter().any(is_eu_goods)
+        {
+            return Ok(None);
+        }
+        let year = self.list_fiscal_years()?.into_iter().find(|fy| {
+            fy.status == PeriodStatus::Open
+                && (fy.start_date..=fy.end_date).contains(&date)
+                && fy.end_date < inv.issue_date
+        });
+        let Some(year) = year else {
+            return Ok(None);
+        };
+        let is_vat_locked = self.list_vat_periods(&year.id)?.iter().any(|p| {
+            p.status == PeriodStatus::Locked && (p.start_date..=p.end_date).contains(&date)
+        });
+        Ok((!is_vat_locked).then_some(year))
     }
 
     /// The id of the fiscal year that `date` is in, preferably an open one, or else `fallback`.

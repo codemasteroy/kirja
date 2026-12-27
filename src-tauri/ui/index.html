@@ -1449,6 +1449,13 @@
           <input type="radio" name="fin-booking" value="none" />
           <span><strong>Vain lasku (ei kirjausta nyt)</strong> — maksuperusteinen kirjanpito</span>
         </label>
+        <div id="fin-inv-by-delivery-row" class="hidden" style="margin-top: 12px;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="fin-inv-by-delivery" aria-describedby="fin-inv-by-delivery-help" />
+            <span id="fin-inv-by-delivery-label"></span>
+          </label>
+          <p class="muted" id="fin-inv-by-delivery-help" style="margin: 4px 0 0 21px; font-size: 12.5px;">Tilikauden päättyessä laskuttamatta ollut myynti ja sen ALV kuuluvat päättyneelle tilikaudelle. Ei koske maksuperusteista ALV:tä.</p>
+        </div>
       </div>
       <p id="fin-inv-error" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="form-footer">

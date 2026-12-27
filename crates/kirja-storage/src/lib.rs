@@ -5185,7 +5185,7 @@ mod tests {
         let old = Some(seen.updated_at);
         changed(
             store
-                .finalize_invoice_as_seen(&seen, mode, None)
+                .finalize_invoice_as_seen(&seen, mode, false, None)
                 .map(|_| ()),
         );
         changed(
@@ -5195,7 +5195,9 @@ mod tests {
         );
         changed(store.delete_invoice_if_unchanged(&seen.id, old));
         assert_eq!(store.get_invoice(&seen.id).unwrap(), now);
-        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+        store
+            .finalize_invoice_as_seen(&now, mode, false, None)
+            .unwrap();
 
         // Finalizing one credit note changes the VAT of the other, but not its `updated_at`.
         let inv = issue(&mut store, &sales_input(&fy, vec![line("0.33", "25.5")]));
@@ -5217,10 +5219,12 @@ mod tests {
         assert_ne!(now.total_vat, seen.total_vat);
         changed(
             store
-                .finalize_invoice_as_seen(&seen, mode, None)
+                .finalize_invoice_as_seen(&seen, mode, false, None)
                 .map(|_| ()),
         );
-        store.finalize_invoice_as_seen(&now, mode, None).unwrap();
+        store
+            .finalize_invoice_as_seen(&now, mode, false, None)
+            .unwrap();
     }
 
     #[test]
@@ -7227,6 +7231,111 @@ mod tests {
             .unwrap();
         assert_eq!(note.delivery_date, input.delivery_date);
         assert_eq!(store.delivery_year_note(&note).unwrap(), None);
+    }
+
+    #[test]
+    fn a_sale_of_the_ended_year_can_be_booked_by_its_delivery_date() {
+        let staged = InvoiceBookingMode::StageVoucher;
+        let commit = InvoiceBookingMode::CommitVoucher;
+        let (mut store, fy) = test_ledger();
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        let mut input = sales_input(&next, vec![line("100.00", "25.5")]);
+        input.issue_date = date("2027-01-10");
+        input.due_date = date("2027-01-24");
+        let mut draft = |store: &mut LedgerStore, delivery: Option<&str>| {
+            input.delivery_date = delivery.map(date);
+            store.create_invoice(&input).unwrap()
+        };
+        let year = |store: &LedgerStore, inv: &Invoice| {
+            let year = store.delivery_booking_year(inv).unwrap();
+            year.map(|y| y.id)
+        };
+        for (delivery, expected) in [
+            (None, None),
+            (Some("2027-01-02"), None),
+            (Some("2028-01-02"), None),
+            (Some("2025-12-31"), None),
+            (Some("2026-12-20"), Some(&fy)),
+        ] {
+            let inv = draft(&mut store, delivery);
+            assert_eq!(year(&store, &inv).as_ref(), expected, "{delivery:?}");
+            if expected.is_none() {
+                assert!(matches!(
+                    store.finalize_invoice_as_seen(&inv, commit, true, None),
+                    Err(StorageError::DeliveryDateNotForVoucher(_))
+                ));
+            }
+        }
+
+        for mode in [commit, staged] {
+            let inv = draft(&mut store, Some("2026-12-20"));
+            let done = store
+                .finalize_invoice_as_seen(&inv, mode, true, None)
+                .unwrap();
+            // Only the voucher moves. The invoice keeps its date and fiscal year.
+            assert_eq!(done.invoice.fiscal_year_id, next);
+            assert_eq!(done.invoice.issue_date, inv.issue_date);
+            let voucher = match done.staged_voucher {
+                Some(d) => store.commit_staged_voucher(&d.id).unwrap(),
+                None => done.voucher.unwrap(),
+            };
+            assert_eq!(voucher.fiscal_year_id, fy);
+            assert_eq!(voucher.entry_date, date("2026-12-20"));
+            pay(&mut store, &inv.id, "2027-01-20");
+            let note = store
+                .create_credit_note_draft(&inv.id, date("2027-02-01"), None)
+                .unwrap();
+            assert_eq!(year(&store, &note), None);
+        }
+        // The invoice date stays the default, and without a voucher there is nothing to date.
+        let inv = draft(&mut store, Some("2026-12-20"));
+        assert!(matches!(
+            store.finalize_invoice_as_seen(&inv, InvoiceBookingMode::None, true, None),
+            Err(StorageError::DeliveryDateNotForVoucher(_))
+        ));
+        let voucher = book(&mut store, &inv.id).unwrap().voucher.unwrap();
+        assert_eq!(voucher.entry_date, date("2027-01-10"));
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // A locked VAT period, and then a locked year, end the offer for the days in them.
+        let november = draft(&mut store, Some("2026-11-30"));
+        let december = draft(&mut store, Some("2026-12-01"));
+        store
+            .lock_vat_period(&fy, date("2026-11-01"), date("2026-11-30"))
+            .unwrap();
+        assert_eq!(year(&store, &november), None);
+        assert_eq!(year(&store, &december).as_ref(), Some(&fy));
+        store.lock_fiscal_year(&fy).unwrap();
+        assert_eq!(year(&store, &december), None);
+        for mode in [commit, staged] {
+            assert!(matches!(
+                store.finalize_invoice_as_seen(&december, mode, true, None),
+                Err(StorageError::DeliveryDateNotForVoucher(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn eu_goods_are_not_booked_by_the_delivery_date() {
+        let (mut store, _) = test_ledger();
+        let next = store
+            .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
+            .unwrap()
+            .id;
+        for (code, offered) in [("EU-TAV0", false), ("EU-PALV0", true)] {
+            let mut goods = line("100.00", "0");
+            goods.vat_code = Some(code.into());
+            let mut input = sales_input(&next, vec![goods]);
+            input.issue_date = date("2027-01-10");
+            input.due_date = date("2027-01-24");
+            input.delivery_date = Some(date("2026-12-20"));
+            let inv = store.create_invoice(&input).unwrap();
+            let year = store.delivery_booking_year(&inv).unwrap();
+            assert_eq!(year.is_some(), offered, "{code}");
+        }
     }
 
     #[test]

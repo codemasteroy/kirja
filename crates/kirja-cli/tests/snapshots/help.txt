@@ -822,6 +822,7 @@ Arguments:
 Options:
       --id <ID>            
       --booking <BOOKING>  Bookkeeping mode: stage (default), commit, or none (PDF only) [default: stage]
+      --by-delivery-date   Date the sales voucher by the delivery date instead of the invoice date. Only if the delivery is in an earlier fiscal year and that year and its VAT period are open. Not for cash-basis VAT
   -o, --output <OUTPUT>    Optional path to write the rendered offline Typst PDF
   -y, --yes                Finalize without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help               Print help

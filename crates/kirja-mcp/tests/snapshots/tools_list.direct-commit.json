@@ -1270,6 +1270,10 @@
             ],
             "type": "string"
           },
+          "by_delivery_date": {
+            "description": "Date the sales voucher by the delivery date instead of the invoice date (default: false). Only when get_invoice returns can_book_by_delivery_date: true, and only if the user chooses it. Not for cash-basis VAT.",
+            "type": "boolean"
+          },
           "invoice_id": {
             "type": "string"
           }

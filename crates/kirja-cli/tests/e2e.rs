@@ -937,6 +937,14 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
     let late_shown = show(late_id.split(']').next().unwrap());
     assert!(late_shown.contains("Delivery:   2025-12-15"));
     assert!(late_shown.contains("Late int.:  10.5 %"));
+    // The ledger has no open year for the delivery date.
+    let refused = kirja_bin()
+        .args(["invoice", "finalize", db.to_str().unwrap(), "--id"])
+        .args([late_id.split(']').next().unwrap(), "--by-delivery-date"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("ei voi päivätä toimituspäivälle"));
 
     // 4. Finalize invoice -> commit MY voucher + export offline PDF with barcode
     let pdf_path = dir.path().join("lasku-1001.pdf");

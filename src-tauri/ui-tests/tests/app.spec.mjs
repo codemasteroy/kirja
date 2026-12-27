@@ -1630,7 +1630,7 @@ test("an invoice draft changed elsewhere must be looked at again before finalizi
   await expect(page.locator("#fin-inv-error")).toContainText("on muuttunut");
   let calls = await app.calls("finalize_invoice_cmd");
   expect(calls.map((c) => c.args)).toEqual([
-    { ledgerPath: snapshot.file_path, invoice: seen, bookingMode: expect.any(String) },
+    { ledgerPath: snapshot.file_path, invoice: seen, bookingMode: expect.any(String), byDeliveryDate: false },
   ]);
 
   await page.locator("#fin-inv-cancel").click();
@@ -1763,6 +1763,66 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
     else await expect(note).toBeHidden();
     await page.locator("#fin-inv-cancel").click();
   }
+});
+
+test("the sales voucher can be dated by the delivery date in the ended year", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fy) => {
+    const base = {
+      buyer_name: "Asiakas Oy", fiscal_year_id: fy.id, issue_date: fy.start_date, due_date: fy.end_date,
+      payment_terms_days: 14, reference_number: "20022", total_gross: "10.00", status: "draft", kind: "invoice",
+      delivery_date: "2019-12-15", lines: [{ description: "Työ", quantity: "1", unit_price_net: "10.00", account_code: "3000" }],
+    };
+    const s = window.__kirjaTest.snapshot;
+    s.fiscal_years.push({ ...fy, id: "fy-old", name: "2019", start_date: "2019-01-01", end_date: "2019-12-31", status: "open" });
+    s.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002 },
+      { ...base, id: "inv-1", invoice_number: 1001 },
+    ];
+    s.invoice_delivery_years = { "inv-1": "fy-old" };
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy);
+  await page.keyboard.press("F9");
+  const open = (n) =>
+    page.locator("#inv-list-body tr", { hasText: `${n}` }).locator(".inv-act-finalize").click();
+  const row = page.locator("#fin-inv-by-delivery-row");
+  const choice = page.locator("#fin-inv-by-delivery");
+  const booking = (value) => page.locator(`input[name="fin-booking"][value="${value}"]`);
+
+  // The backend tells which invoices have the offer.
+  await open(1002);
+  await expect(row).toBeHidden();
+  await page.locator("#fin-inv-cancel").click();
+
+  await open(1001);
+  await expect(row).toContainText("Päivää myyntitosite toimituspäivälle 15.12.2019 (Tilikausi 2019)");
+  await expect(page.locator("#fin-inv-delivery-note")).toContainText("ellet valitse toimituspäivää");
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  // Without a voucher, as in cash-basis bookkeeping, there is nothing to date.
+  await booking("none").check();
+  await expect(row).toBeHidden();
+  await booking("commit").check();
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  await page.locator("#fin-inv-cancel").click();
+
+  // The choice is made again for each invoice.
+  await open(1001);
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#finalize-invoice-dialog")).toBeHidden();
+  await open(1002);
+  await page.locator("#fin-inv-submit").click();
+  await expect.poll(async () => (await app.calls("finalize_invoice_cmd")).length).toBe(2);
+  const sent = (await app.calls("finalize_invoice_cmd")).map((c) => c.args);
+  expect(sent.map((a) => [a.invoice.id, a.bookingMode, a.byDeliveryDate])).toEqual([
+    ["inv-1", "commit", true],
+    ["inv-2", "commit", false],
+  ]);
 });
 
 test("a blank field of an invoice is not replaced by a default", async ({ app }) => {
