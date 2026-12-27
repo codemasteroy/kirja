@@ -1172,8 +1172,8 @@ function applySnapshot(data, opts = {}) {
     const pickFirst = (candidates, fallback) =>
       candidates.find((c) => postableCodes.has(c)) || fallback;
     $("csv-bank-acct").value = pickFirst(["1910", "1901"], $("csv-bank-acct").value || "1910");
-    $("csv-credit-acct").value = pickFirst(["3000", "3500", "2990"], "2990");
-    $("csv-debit-acct").value = pickFirst(["4000", "7000", "2990"], "2990");
+    $("csv-credit-acct").value = UNCLASSIFIED_ACCOUNT;
+    $("csv-debit-acct").value = UNCLASSIFIED_ACCOUNT;
     $("csv-vat-debit-acct").value = pickFirst(["1763"], "1763");
     $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
   }
@@ -5012,6 +5012,9 @@ function skippedDuplicatesNote(res) {
 // =========================================================================
 
 let csvInspection = null;
+// Selvittelytili: bank transactions that nobody has classified are booked here
+const UNCLASSIFIED_ACCOUNT = "2990";
+
 // What the statement under review is booked with, besides its rows
 let reviewedStatement = null;
 
@@ -5113,6 +5116,16 @@ function clearCsvRowBlocked(tr) {
   updateCsvStagingSummary();
 }
 
+function updateCsvStagingBadge() {
+  const rows = csvEventRows();
+  const unclassified = rows.filter((tr) => {
+    const contra = tr.dataset.direction === "CRDT" ? ".csv-ev-source" : ".csv-ev-target";
+    return tr.querySelector(contra).value.trim() === UNCLASSIFIED_ACCOUNT;
+  }).length;
+  const note = unclassified ? ` · ${unclassified} tilillä ${UNCLASSIFIED_ACCOUNT}` : "";
+  $("csv-staging-summary").textContent = `${rows.length} tapahtumaa valmiina${note}`;
+}
+
 function updateCsvStagingSummary() {
   const rows = csvEventRows();
   const count = rows.length;
@@ -5122,7 +5135,7 @@ function updateCsvStagingSummary() {
   $("csv-blocked-notice").classList.toggle("hidden", !blocked);
   $("csv-duplicate-notice").textContent = `${duplicates} tapahtumaa on ehkä jo kirjattu. Ne on merkitty taulukkoon, ja voit jättää ne pois, kun kirjaat.`;
   $("csv-duplicate-notice").classList.toggle("hidden", !duplicates);
-  $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
+  updateCsvStagingBadge();
   $("btn-csv-commit").textContent = `Kirjaa tapahtumat kirjanpitoon (${count} kpl)`;
   $("btn-csv-commit").disabled = count === 0;
 }
@@ -5242,6 +5255,7 @@ function updateCsvLinesState(tr) {
     tr.querySelector(".csv-ev-vat-acct").value = "";
   }
   if (tr.editorRow) tr.editorRow.querySelector(".csv-lines-reset").classList.toggle("hidden", !custom);
+  updateCsvStagingBadge();
 }
 
 function markCsvLinesCustom(tr) {
@@ -5473,7 +5487,9 @@ function appendCsvEventRow(ev) {
   });
   // Registered last, so that the VAT account and a dropped match are already updated
   for (const sel of CSV_QUICK_FIELDS) {
+    tr.querySelector(sel).addEventListener("input", updateCsvStagingBadge);
     tr.querySelector(sel).addEventListener("change", () => {
+      updateCsvStagingBadge();
       if (tr.editorRow || tr.linesPending) openCsvLineEditor(tr);
     });
   }
@@ -5625,8 +5641,8 @@ $("btn-csv-preview").addEventListener("click", async () => {
 
   try {
     const bankAccount = requireInput($("csv-bank-acct"), "Pankkitili");
-    const creditAccount = requireInput($("csv-credit-acct"), "Kredit (tulotili)");
-    const debitAccount = requireInput($("csv-debit-acct"), "Debet (menotili)");
+    const creditAccount = requireInput($("csv-credit-acct"), "Vastatili, saapuvat");
+    const debitAccount = requireInput($("csv-debit-acct"), "Vastatili, lähtevät");
     const defaultVat = $("csv-default-vat").value.trim() || "0";
     // The VAT accounts are used only with a default VAT rate.
     const vatAccount = (id, label) =>

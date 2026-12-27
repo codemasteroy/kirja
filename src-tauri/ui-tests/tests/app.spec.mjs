@@ -2967,8 +2967,8 @@ test.describe("payroll payments in a CSV statement", () => {
     };
     await page.locator("#btn-browse-csv").click();
     await refused("#csv-bank-acct", "#btn-csv-preview", "Pankkitili puuttuu.");
-    await refused("#csv-credit-acct", "#btn-csv-preview", "Kredit (tulotili) puuttuu.");
-    await refused("#csv-debit-acct", "#btn-csv-preview", "Debet (menotili) puuttuu.");
+    await refused("#csv-credit-acct", "#btn-csv-preview", "Vastatili, saapuvat puuttuu.");
+    await refused("#csv-debit-acct", "#btn-csv-preview", "Vastatili, lähtevät puuttuu.");
     await page.locator("#csv-default-vat").fill("25,5");
     await refused("#csv-vat-debit-acct", "#btn-csv-preview", "ALV-saamiset (osto) puuttuu.");
     await refused("#csv-vat-credit-acct", "#btn-csv-preview", "ALV-velka (myynti) puuttuu.");
@@ -3022,6 +3022,22 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(page.locator("#csv-staging-section")).toBeHidden();
     // The result is a message, not raw data.
     await expect(page.locator("#view-import")).not.toContainText("vouchers_committed");
+  });
+
+  test("unclassified rows go to 2990 and are counted", async ({ app }) => {
+    const { page } = app;
+    await previewCamt(app);
+    await page.locator('[data-import-tab="csv"]').click();
+    await expect(page.locator("#csv-credit-acct")).toHaveValue("2990");
+    await expect(page.locator("#csv-debit-acct")).toHaveValue("2990");
+    await page.locator('[data-import-tab="camt"]').click();
+    const badge = page.locator("#csv-staging-summary");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina");
+    const target = page.locator(".csv-ev-target").nth(1);
+    await target.fill("2990");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina · 1 tilillä 2990");
+    await target.fill("4000");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina");
   });
 
   test.describe("with rows that can't be booked", () => {
