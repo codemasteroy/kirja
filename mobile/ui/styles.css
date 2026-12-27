@@ -69,6 +69,8 @@ html, body {
 
 body {
   margin: 0;
+  /* Not in the scrolling part, or its content would show behind the status bar. */
+  padding-top: env(safe-area-inset-top);
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -84,8 +86,7 @@ main {
   width: 100%;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 20px)
-    28px calc(env(safe-area-inset-left) + 20px);
+  padding: 20px calc(env(safe-area-inset-right) + 20px) 28px calc(env(safe-area-inset-left) + 20px);
 }
 
 main > section {
