@@ -60,7 +60,7 @@ impl VoucherDraft {
 
         if ctx.fiscal_year.status != PeriodStatus::Open {
             return Err(DomainError::ClosedFiscalYear {
-                fiscal_year_id: ctx.fiscal_year.id.clone(),
+                name: ctx.fiscal_year.name.clone(),
             });
         }
 

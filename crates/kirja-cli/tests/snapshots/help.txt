@@ -104,7 +104,7 @@ Options:
       --input <INPUT>
           Source CAMT.053 XML file path
       --fy <FY>
-          Target fiscal year ID (defaults to first open fiscal year)
+          Fiscal year ID (defaults to the fiscal year of each transaction)
       --bank-account <BANK_ACCOUNT>
           Bank account code in the chart of accounts [default: 1910]
       --default-contra <DEFAULT_CONTRA>
@@ -158,7 +158,7 @@ Options:
       --ref-col <REF_COL>
           Reference number column (header name or 0-based index, e.g. Viite)
       --fy <FY>
-          Target fiscal year ID (defaults to latest open fiscal year)
+          Fiscal year ID (defaults to the fiscal year of each transaction)
       --series <SERIES>
           Voucher series code (default: the ledger's single series, else PA)
       --bank-account <BANK_ACCOUNT>
@@ -214,7 +214,7 @@ Options:
       --series <SERIES>     Voucher series (default: the ledger's single series, else MU)
       --desc <DESC>         
       --ref <REFERENCE>     
-      --fy <FY>             
+      --fy <FY>             Fiscal year ID (defaults to the fiscal year of --date)
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to store & attach
   -y, --yes                 Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
@@ -229,7 +229,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --id <ID>          
+      --id <ID>          Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
       --date <DATE>      
       --series <SERIES>  Series for the correcting voucher (default: the ledger's single series, else KO)
       --desc <DESC>      
@@ -244,7 +244,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
   -h, --help     Print help
 
 ===== kirja voucher pdf --help =====
@@ -256,7 +256,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --id <ID>          
+      --id <ID>          Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
   -o, --output <OUTPUT>  
   -h, --help             Print help
 
@@ -292,7 +292,7 @@ Options:
       --ref <REFERENCE>     
       --notes <NOTES>       
       --source <SOURCE>     [default: cli]
-      --fy <FY>             
+      --fy <FY>             Fiscal year ID (defaults to the fiscal year of --date)
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to attach to the staging draft
   -h, --help                Print help
@@ -347,7 +347,7 @@ Arguments:
 Options:
       --id <ID>  
       --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID for --all. Required when several fiscal years are open
   -y, --yes      Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help     Print help
 
@@ -479,7 +479,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --voucher <VOUCHER>  
+      --voucher <VOUCHER>  Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
       --input <INPUT>      
   -h, --help               Print help
 
@@ -492,7 +492,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --voucher <VOUCHER>  
+      --voucher <VOUCHER>  Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
   -h, --help               Print help
 
 ===== kirja receipt export --help =====
@@ -761,7 +761,7 @@ Arguments:
 
 Options:
       --fy <FY>
-          
+          Fiscal year ID (defaults to the fiscal year of the issue date)
       --contact <CONTACT>
           Optional saved contact ID (populates buyer details automatically)
       --buyer <BUYER>
@@ -978,7 +978,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>  
+      --fy <FY>  Fiscal year ID. Required when several fiscal years are open
   -h, --help     Print help
 
 ===== kirja lock-vat --help =====
@@ -990,7 +990,7 @@ Arguments:
   <FILE>  
 
 Options:
-      --fy <FY>        
+      --fy <FY>        Fiscal year ID (defaults to the fiscal year of --start)
       --start <START>  
       --end <END>      
   -h, --help           Print help
@@ -1019,7 +1019,7 @@ Options:
       --type <REPORT_TYPE>  Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
       --format <FORMAT>     Output format: text, json, or offline embedded Typst pdf [default: text] [possible values: text, json, pdf, csv]
   -o, --output <OUTPUT>     Output file path (required for pdf, optional for text/json)
-      --fy <FY>             Fiscal year ID (defaults to first fiscal year)
+      --fy <FY>             Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
       --start <START>       Inclusive period start date (YYYY-MM-DD)
       --end <END>           Inclusive period end date (YYYY-MM-DD)
   -h, --help                Print help
@@ -1034,6 +1034,6 @@ Arguments:
 
 Options:
   -o, --output <OUTPUT>  Output ZIP archive path
-      --fy <FY>          Fiscal year ID (defaults to latest open fiscal year)
+      --fy <FY>          Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
   -h, --help             Print help
 

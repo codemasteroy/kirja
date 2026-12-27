@@ -15,8 +15,32 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    canonical_reference_keys, validate_finnish_reference, validate_rf_reference, Side, VoucherDraft,
+    canonical_reference_keys, validate_finnish_reference, validate_rf_reference,
+    PayrollPaymentMatch, Side, VoucherDraft,
 };
+
+/// The invoice that a bank statement entry pays, as it was when the postings were made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceToPay {
+    pub id: String,
+    /// [`crate::Invoice::payment_basis`]. Nothing is written if it is another one now.
+    pub basis: String,
+    /// The payment has the reference of the invoice but another amount, so the invoice stays open.
+    /// `basis` is not used.
+    pub is_partial: bool,
+}
+
+/// A voucher made from one bank statement entry, and what the payment settles.
+#[derive(Debug, Clone)]
+pub struct StatementVoucher {
+    pub draft: VoucherDraft,
+    /// Open sales invoice to mark as paid, or to pay partially.
+    pub invoice: Option<InvoiceToPay>,
+    /// Open payroll liabilities that `draft` debits.
+    pub payroll: Option<PayrollPaymentMatch>,
+    /// The bank transaction to look for among the committed vouchers.
+    pub bank_row: Option<StatementRow>,
+}
 
 /// A bank transaction of a statement that is about to be booked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +68,7 @@ impl StatementRow {
         is_incoming: bool,
         text: &str,
     ) -> Option<Self> {
+        let bank_account = bank_account.trim();
         let net = |account: &str| {
             draft
                 .lines

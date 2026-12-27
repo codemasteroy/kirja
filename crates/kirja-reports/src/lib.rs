@@ -90,6 +90,19 @@ pub fn finalize_seen_invoice_with_pdf(
     Ok((finalized, pdf_bytes))
 }
 
+/// The balance sheet on `end_date`. It doesn't use `start_date`, but a wrong one is still refused.
+fn tase_of_period(
+    store: &LedgerStore,
+    fiscal_year_id: &str,
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+) -> Result<TaseReport, ReportError> {
+    store
+        .get_fiscal_year(fiscal_year_id)?
+        .report_period(start_date, end_date)?;
+    build_tase(store, fiscal_year_id, end_date)
+}
+
 /// Generate PDF bytes offline for any of the 5 statutory Finnish reports.
 pub fn generate_report_pdf(
     store: &LedgerStore,
@@ -112,7 +125,7 @@ pub fn generate_report_pdf(
             render_tuloslaskelma_pdf(&r)
         }
         ReportKind::Tase => {
-            let r = build_tase(store, fiscal_year_id, end_date)?;
+            let r = tase_of_period(store, fiscal_year_id, start_date, end_date)?;
             render_tase_pdf(&r)
         }
         ReportKind::AlvLaskelma => {
@@ -149,9 +162,10 @@ pub fn generate_report_text(
             start_date,
             end_date,
         )?)),
-        ReportKind::Tase => Ok(render_tase_text(&build_tase(
+        ReportKind::Tase => Ok(render_tase_text(&tase_of_period(
             store,
             fiscal_year_id,
+            start_date,
             end_date,
         )?)),
         ReportKind::AlvLaskelma => Ok(render_alv_text(&build_alv_laskelma(
@@ -187,7 +201,9 @@ pub fn generate_report_json(
             start_date,
             end_date,
         )?),
-        ReportKind::Tase => serde_json::to_value(build_tase(store, fiscal_year_id, end_date)?),
+        ReportKind::Tase => {
+            serde_json::to_value(tase_of_period(store, fiscal_year_id, start_date, end_date)?)
+        }
         ReportKind::AlvLaskelma => serde_json::to_value(build_alv_laskelma(
             store,
             fiscal_year_id,
@@ -323,6 +339,77 @@ mod tests {
             .unwrap();
 
         (store, fy_id)
+    }
+
+    #[test]
+    fn reports_refuse_a_period_that_is_backwards_or_outside_the_fiscal_year() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Esimerkki Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: day("2026-01-01"),
+            fiscal_year_end: day("2026-12-31"),
+        })
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let results = |start: Option<&str>, end: Option<&str>| {
+            let (start, end) = (start.map(day), end.map(day));
+            let mut all = vec![generate_vouchers_csv(&store, &fy, start, end).map(|_| ())];
+            for kind in [
+                ReportKind::Paivakirja,
+                ReportKind::Paakirja,
+                ReportKind::Tuloslaskelma,
+                ReportKind::Tase,
+                ReportKind::AlvLaskelma,
+            ] {
+                all.push(generate_report_text(&store, &fy, kind, start, end).map(|_| ()));
+                all.push(generate_report_json(&store, &fy, kind, start, end).map(|_| ()));
+                all.push(generate_report_pdf(&store, &fy, kind, start, end).map(|_| ()));
+            }
+            all
+        };
+        for (start, end, reason) in [
+            (
+                Some("2026-12-31"),
+                Some("2026-01-01"),
+                "Alkupäivä 31.12.2026 on loppupäivän 1.1.2026 jälkeen.",
+            ),
+            (
+                Some("2020-01-01"),
+                Some("2020-12-31"),
+                "Päivä 1.1.2020 ei ole tilikaudella",
+            ),
+            (
+                Some("2027-01-01"),
+                None,
+                "Päivä 1.1.2027 ei ole tilikaudella",
+            ),
+            (
+                None,
+                Some("2020-12-31"),
+                "Päivä 31.12.2020 ei ole tilikaudella",
+            ),
+            (
+                Some("2026-12-01"),
+                Some("2027-01-31"),
+                "Päivä 31.1.2027 ei ole tilikaudella",
+            ),
+        ] {
+            for result in results(start, end) {
+                let err = result.unwrap_err().to_string();
+                assert!(err.starts_with(reason), "{start:?} {end:?}: {err}");
+            }
+        }
+        for (start, end) in [
+            (None, None),
+            (Some("2026-01-01"), Some("2026-12-31")),
+            (Some("2026-05-05"), Some("2026-05-05")),
+        ] {
+            assert!(results(start, end).iter().all(Result::is_ok));
+        }
     }
 
     #[test]

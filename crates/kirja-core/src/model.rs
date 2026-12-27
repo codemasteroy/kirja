@@ -490,6 +490,35 @@ impl FiscalYear {
         }
         Ok(())
     }
+
+    /// The first and last day of a report on this year. A date left out is that of the year. Refused
+    /// if the period is not within the year or ends before it starts, because the report would be
+    /// empty and look like there was nothing to report.
+    pub fn report_period(
+        &self,
+        start_date: Option<NaiveDate>,
+        end_date: Option<NaiveDate>,
+    ) -> Result<(NaiveDate, NaiveDate), DomainError> {
+        let year = self.start_date..=self.end_date;
+        for entry_date in start_date.into_iter().chain(end_date) {
+            if !year.contains(&entry_date) {
+                return Err(DomainError::DateOutsideFiscalYear {
+                    entry_date,
+                    start_date: self.start_date,
+                    end_date: self.end_date,
+                });
+            }
+        }
+        let start_date = start_date.unwrap_or(self.start_date);
+        let end_date = end_date.unwrap_or(self.end_date);
+        if start_date > end_date {
+            return Err(DomainError::InvalidDateRange {
+                start_date,
+                end_date,
+            });
+        }
+        Ok((start_date, end_date))
+    }
 }
 
 /// Period lock for a VAT reporting period (*ALV-verokausi*).

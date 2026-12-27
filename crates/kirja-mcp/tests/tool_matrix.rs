@@ -459,4 +459,128 @@ fn statement_previews_mark_what_may_already_be_booked() {
     let camt = &res["structuredContent"];
     assert_eq!(camt["possible_duplicate_count"], 1, "{}", text(&res));
     assert!(camt["reconciled_entries"][0]["possible_duplicate"].is_object());
+    assert_eq!(camt["blocked_count"], 0);
+    assert!(camt["reconciled_entries"][0]["blocked"].is_null());
+
+    // An account that is not in the ledger
+    let res = call(
+        &mut server,
+        "preview_camt053",
+        json!({ "xml_path": path("a.xml"), "default_contra": "9999" }),
+    );
+    let camt = &res["structuredContent"];
+    assert_eq!(camt["blocked_count"], 1, "{}", text(&res));
+    let reason = camt["reconciled_entries"][0]["blocked"].as_str().unwrap();
+    assert!(reason.contains("9999"), "{reason}");
+    assert!(camt["reconciled_entries"][0]["draft"].is_null());
+    assert_eq!(camt["suggested_drafts"], json!([]));
+    assert_eq!(camt["suggested_draft_count"], 0);
+    let res = call(
+        &mut server,
+        "preview_csv_statement",
+        json!({ "csv_path": path("a.csv"), "debit_account": "9999" }),
+    );
+    let csv = &res["structuredContent"];
+    assert_eq!(csv["events"][0]["blocked"], reason, "{}", text(&res));
+
+    // An entry belongs to the fiscal year of its date, also when a later one is open.
+    let day = |year, month, day| chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    LedgerStore::open(&fx.ledger)
+        .unwrap()
+        .create_fiscal_year("Tilikausi 2027", day(2027, 1, 1), day(2027, 12, 31))
+        .unwrap();
+    for (tool, args) in [
+        ("preview_camt053", json!({ "xml_path": path("a.xml") })),
+        (
+            "preview_csv_statement",
+            json!({ "csv_path": path("a.csv") }),
+        ),
+    ] {
+        let res = call(&mut server, tool, args);
+        assert_eq!(
+            res["structuredContent"]["blocked_count"],
+            0,
+            "{}",
+            text(&res)
+        );
+    }
+}
+
+#[test]
+fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
+    let fx = Fixture::new();
+    let seed = seed(&fx);
+    let calls = calls(&fx, &seed);
+    let mut server = fx.server(Mode::DirectCommit);
+    for (tool, keys) in [
+        ("record_invoice_payment", &["bank_account"][..]),
+        ("create_invoice_draft", &["receivable_account_code"]),
+        ("preview_camt053", &["bank_account", "default_contra"]),
+        (
+            "preview_csv_statement",
+            &[
+                "bank_account",
+                "credit_account",
+                "debit_account",
+                "vat_debit_account",
+                "vat_credit_account",
+            ],
+        ),
+    ] {
+        let (_, args) = calls.iter().find(|(name, _)| *name == tool).unwrap();
+        for key in keys {
+            let mut args = args.clone();
+            args[*key] = json!(" ");
+            let res = call(&mut server, tool, args);
+            assert_eq!(res["isError"], true, "{tool} {key}");
+            let expected = format!("'{key}' is empty");
+            assert!(text(&res).contains(&expected), "{}", text(&res));
+        }
+    }
+    let (_, args) = calls
+        .iter()
+        .find(|(name, _)| *name == "create_invoice_draft")
+        .unwrap();
+    let mut args = args.clone();
+    args["lines"][0]["account_code"] = json!("");
+    let res = call(&mut server, "create_invoice_draft", args);
+    assert!(
+        text(&res).contains("'account_code' is empty"),
+        "{}",
+        text(&res)
+    );
+}
+
+#[test]
+fn an_impossible_period_is_refused_and_not_answered_with_nothing() {
+    let fx = Fixture::new();
+    seed(&fx);
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let pdf = fx.allowed.join("raportti.pdf").display().to_string();
+    let mut list = |tool: &str, start: &str, end: &str| {
+        let mut args = json!({ "start_date": start, "end_date": end });
+        if tool != "list_vouchers" {
+            args["report_type"] = json!("paivakirja");
+        }
+        if tool == "export_report_pdf" {
+            args["output_path"] = json!(pdf);
+        }
+        call(&mut server, tool, args)
+    };
+    for tool in ["list_vouchers", "get_report", "export_report_pdf"] {
+        for (start, end, reason) in [
+            ("2026-12-31", "2026-01-01", "Alkupäivä 31.12.2026 on"),
+            ("2025-01-01", "2025-12-31", "Päivä 1.1.2025 ei ole"),
+            ("2026-12-01", "2027-01-31", "Päivä 31.1.2027 ei ole"),
+        ] {
+            let res = list(tool, start, end);
+            assert_eq!(res["isError"], true, "{tool}");
+            assert!(text(&res).contains(reason), "{tool}: {}", text(&res));
+        }
+    }
+    let res = list("list_vouchers", "2026-02-01", "2026-02-01");
+    assert_eq!(
+        ok(&res, "list_vouchers")["vouchers"][0]["voucher"]["entry_date"],
+        "2026-02-01"
+    );
 }

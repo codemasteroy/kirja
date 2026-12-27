@@ -1,10 +1,11 @@
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, SecondsFormat};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
@@ -19,10 +20,10 @@ use kirja_core::{
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
-    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
-    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
-    resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
-    TlkSortOrder,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
+    CamtMappingRule, CsvColumnMapping, CsvImportDefaults, CsvStagingEvent, TlkImportOptions,
+    TlkReviewStatus, TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -32,11 +33,34 @@ use kirja_reports::{
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
-    InvoiceToPay, LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
     RetainedEarningsAccount, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
     StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
+
+// Everything that is printed goes through `terminal_safe`: a ledger or a statement from someone else
+// can have control characters in any text. These replace the macros of the standard library.
+macro_rules! print {
+    ($($arg:tt)*) => { std::print!("{}", terminal_safe(&format!($($arg)*))) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { std::println!("{}", terminal_safe(&format!($($arg)*))) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { std::eprintln!("{}", terminal_safe(&format!($($arg)*))) };
+}
+
+/// Print a report. A file or another program gets it unchanged, as with `--output`.
+fn print_report(report: &str) -> Result<()> {
+    let mut stdout = std::io::stdout();
+    if stdout.is_terminal() {
+        print!("{report}");
+    } else {
+        stdout.write_all(report.as_bytes())?;
+    }
+    Ok(stdout.flush()?)
+}
 
 /// Maximum size accepted when reading local import files (TLK, CAMT.053, CSV) in the CLI (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -169,7 +193,7 @@ enum Commands {
         /// Source CAMT.053 XML file path
         #[arg(long)]
         input: PathBuf,
-        /// Target fiscal year ID (defaults to first open fiscal year)
+        /// Fiscal year ID (defaults to the fiscal year of each transaction)
         #[arg(long)]
         fy: Option<String>,
         /// Bank account code in the chart of accounts
@@ -312,6 +336,7 @@ enum Commands {
     /// Irreversibly lock a fiscal year (tilikausi)
     LockPeriod {
         file: PathBuf,
+        /// Fiscal year ID. Required when several fiscal years are open
         #[arg(long)]
         fy: Option<String>,
     },
@@ -319,6 +344,7 @@ enum Commands {
     /// Irreversibly lock a VAT reporting period (ALV-verokausi)
     LockVat {
         file: PathBuf,
+        /// Fiscal year ID (defaults to the fiscal year of --start)
         #[arg(long)]
         fy: Option<String>,
         #[arg(long)]
@@ -347,7 +373,7 @@ enum Commands {
         /// Output file path (required for pdf, optional for text/json)
         #[arg(long, short)]
         output: Option<PathBuf>,
-        /// Fiscal year ID (defaults to first fiscal year)
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
         /// Inclusive period start date (YYYY-MM-DD)
@@ -364,7 +390,7 @@ enum Commands {
         /// Output ZIP archive path
         #[arg(long, short)]
         output: PathBuf,
-        /// Fiscal year ID (defaults to latest open fiscal year)
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
     },
@@ -413,7 +439,7 @@ struct ImportCsvArgs {
     /// Reference number column (header name or 0-based index, e.g. Viite)
     #[arg(long)]
     ref_col: Option<String>,
-    /// Target fiscal year ID (defaults to latest open fiscal year)
+    /// Fiscal year ID (defaults to the fiscal year of each transaction)
     #[arg(long)]
     fy: Option<String>,
     /// Voucher series code (default: the ledger's single series, else PA)
@@ -496,6 +522,7 @@ enum VoucherCommands {
         desc: String,
         #[arg(long = "ref")]
         reference: Option<String>,
+        /// Fiscal year ID (defaults to the fiscal year of --date)
         #[arg(long)]
         fy: Option<String>,
         /// Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
@@ -513,6 +540,7 @@ enum VoucherCommands {
     /// Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
     Reverse {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         id: String,
         #[arg(long)]
@@ -527,6 +555,7 @@ enum VoucherCommands {
     /// List committed vouchers
     List {
         file: PathBuf,
+        /// Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
         #[arg(long)]
         fy: Option<String>,
     },
@@ -534,6 +563,7 @@ enum VoucherCommands {
     /// Export a single committed voucher (*tosite*) as an offline Typst PDF
     Pdf {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         id: String,
         #[arg(long, short)]
@@ -559,6 +589,7 @@ enum DraftCommands {
         notes: Option<String>,
         #[arg(long, default_value = "cli")]
         source: String,
+        /// Fiscal year ID (defaults to the fiscal year of --date)
         #[arg(long)]
         fy: Option<String>,
         /// Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
@@ -608,6 +639,7 @@ enum DraftCommands {
         /// Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
         #[arg(long, conflicts_with = "id")]
         all: bool,
+        /// Fiscal year ID for --all. Required when several fiscal years are open
         #[arg(long)]
         fy: Option<String>,
         /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
@@ -704,6 +736,7 @@ enum ReceiptCommands {
     /// Store a receipt (PDF/JPEG/PNG) in the SHA-256 vault and attach it to a voucher
     Attach {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         voucher: String,
         #[arg(long)]
@@ -712,6 +745,7 @@ enum ReceiptCommands {
     /// List receipts attached to a voucher
     List {
         file: PathBuf,
+        /// Voucher ID, its start as `voucher list` shows it, or the voucher number, e.g. MU-0004
         #[arg(long)]
         voucher: String,
     },
@@ -884,6 +918,7 @@ enum ContactCommands {
 #[derive(Debug, Args)]
 struct InvoiceCreateArgs {
     file: PathBuf,
+    /// Fiscal year ID (defaults to the fiscal year of the issue date)
     #[arg(long)]
     fy: Option<String>,
     /// Optional saved contact ID (populates buyer details automatically)
@@ -1067,9 +1102,14 @@ enum InvoiceCommands {
     },
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    run_cli(cli)
+fn main() -> ExitCode {
+    match run_cli(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn import_tappio_year(
@@ -1411,7 +1451,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             })?;
             let stmt = parse_camt053(&xml)?;
             let mut store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy = known_fy(&store, fy.as_deref())?;
             let series = match series {
                 Some(s) => s,
                 None => store.default_series("PA")?,
@@ -1430,51 +1470,19 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })
                 .collect::<Result<_>>()?;
 
-            let open_invoices = store.list_open_invoices(None)?;
-            let vat_map: std::collections::HashMap<_, _> = store
-                .list_vat_codes()?
-                .into_iter()
-                .map(|v| (v.code.clone(), v))
-                .collect();
-            let default_vat_acc = store
-                .default_vat_payable_account()
-                .unwrap_or_else(|_| "2939".to_string());
-            let found = store.possible_duplicates(&stmt.statement_rows(&bank_account))?;
-            let found_count = found.len();
-            let mut reconciled = stmt.to_voucher_drafts_with_invoices(
-                &fy_id,
-                &series,
-                &bank_account,
-                &default_contra,
-                &parsed_rules,
-                &open_invoices,
-                &vat_map,
-                &default_vat_acc,
-                found.clone(),
-            );
-            let payroll_match_count = match_camt_drafts_with_payroll(
-                &mut reconciled,
-                &bank_account,
-                &mut store.payroll_payables()?,
-            );
-            let exact_match_count = reconciled
-                .iter()
-                .filter(|r| {
-                    r.matched_invoice
-                        .as_ref()
-                        .is_some_and(|m| m.confidence == MatchConfidence::Exact)
-                })
-                .count();
+            let mut events = stmt.to_staging_events(&bank_account, &default_contra, &parsed_rules);
+            let matches = match_statement(&store, &mut events, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, fy, &series, &bank_account)?;
 
             println!(
-                "CAMT.053 Statement {:?} | IBAN: {:?} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
-                stmt.statement_id,
-                stmt.account_iban,
+                "CAMT.053 Statement {} | IBAN: {} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
+                printable(stmt.statement_id.as_deref().unwrap_or("-")),
+                printable(stmt.account_iban.as_deref().unwrap_or("-")),
                 stmt.entries.len(),
-                reconciled.len(),
-                exact_match_count,
-                payroll_match_count,
-                found_count
+                events.len(),
+                matches.invoices,
+                matches.payroll,
+                matches.duplicates.len()
             );
 
             for skipped in stmt.skipped_entries() {
@@ -1491,48 +1499,29 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
 
             if commit {
-                let dates: Vec<NaiveDate> = reconciled.iter().map(|r| r.draft.entry_date).collect();
-                let invoice_numbers: Vec<Option<i64>> = reconciled
-                    .iter()
-                    .map(|r| {
-                        r.matched_invoice
-                            .as_ref()
-                            .filter(|m| m.confidence == MatchConfidence::Exact)
-                            .map(|m| m.invoice_number)
-                    })
-                    .collect();
-                let items = reconciled
-                    .into_iter()
-                    .map(|item| StatementVoucher {
-                        draft: item.draft,
-                        invoice: item
-                            .matched_invoice
-                            .filter(|m| m.confidence == MatchConfidence::Exact)
-                            .map(|m| InvoiceToPay {
-                                id: m.invoice_id,
-                                basis: m.payment_basis,
-                            }),
-                        payroll: item.matched_payroll,
-                        bank_row: item.statement_row,
-                    })
-                    .collect();
+                let entry = |ev: &CsvStagingEvent| {
+                    format!("statement entry {} ({})", ev.row_number, ev.entry_date)
+                };
                 commit_statement(
                     &mut store,
-                    items,
-                    &invoice_numbers,
-                    duplicates.choice(found),
-                    |i| format!("statement entry {} ({})", i + 1, dates[i]),
+                    vouchers,
+                    &events,
+                    duplicates.choice(matches.duplicates),
+                    entry,
                 )?;
             } else {
-                for item in &reconciled {
-                    let d = &item.draft;
-                    let sum: rust_decimal::Decimal = d
-                        .lines
-                        .iter()
-                        .filter(|l| l.side == Side::Debit)
-                        .map(|l| l.amount)
-                        .sum();
-                    let match_tag = match item.matched_invoice.as_ref() {
+                for (ev, voucher) in events.iter().zip(&vouchers) {
+                    let sum = format_fi_eur(ev.gross_amount);
+                    let blocked_tag = blocked_tag(ev);
+                    let Some(StatementVoucher { draft: d, .. }) = voucher else {
+                        println!(
+                            "  [DRY-RUN] {} | {} | {sum} €{blocked_tag}",
+                            ev.entry_date,
+                            printable(&ev.description)
+                        );
+                        continue;
+                    };
+                    let match_tag = match ev.invoice_match.as_ref() {
                         Some(m) if m.confidence == MatchConfidence::Exact => {
                             format!(" [MATCH Lasku #{} ({})]", m.invoice_number, m.buyer_name)
                         }
@@ -1541,18 +1530,17 @@ fn run_cli(cli: Cli) -> Result<()> {
                             m.invoice_number,
                             format_fi_eur(m.amount_difference)
                         ),
-                        None => item
+                        None => ev
                             .matched_payroll
                             .as_ref()
                             .map(|m| format!(" [{}]", m.note()))
                             .unwrap_or_default(),
                     };
-                    let duplicate_tag = duplicate_tag(item.possible_duplicate.as_ref());
+                    let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}{duplicate_tag}",
+                        "  [DRY-RUN] {} | {} | {sum} € | D:{} / C:{}{}{duplicate_tag}{blocked_tag}",
                         d.entry_date,
-                        d.description,
-                        format_fi_eur(sum),
+                        printable(&d.description),
                         d.lines
                             .first()
                             .map(|l| l.account_code.as_str())
@@ -1565,10 +1553,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         match_tag
                     );
                 }
-                println!(
-                    "Re-run with --commit to write these vouchers to '{}'.",
-                    file.display()
-                );
+                print_next_step(&events, &file);
             }
         }
 
@@ -1628,7 +1613,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .unwrap_or("");
                     println!("  [{i}] {h:<28} (sample: {sample})");
                 }
-                println!("Suggested mapping: {:?}", info.suggested_mapping);
+                println!(
+                    "Suggested mapping: {}",
+                    csv_mapping_flags(&info.suggested_mapping)
+                );
                 return Ok(());
             }
 
@@ -1696,26 +1684,15 @@ fn run_cli(cli: Cli) -> Result<()> {
             let mut events = stmt.to_staging_events(&defaults);
 
             let mut store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy = known_fy(&store, fy.as_deref())?;
             let series = match series {
                 Some(s) => s,
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
             check_csv_vat_rates(&events, &vat_codes)?;
-            let mut bank_rows = csv_statement_rows(&events, &bank_account);
-            let found = store.possible_duplicates(&bank_rows)?;
-            let found_count = found.len();
-            mark_csv_duplicates(&mut events, found.clone());
-            let open_invoices = store.list_open_invoices(None)?;
-            let matched_count = annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
-            let payroll_count =
-                annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
-
-            let mut drafts = Vec::with_capacity(events.len());
-            for ev in &events {
-                drafts.push(ev.to_voucher_draft(&fy_id, &series, &vat_codes)?);
-            }
+            let matches = match_statement(&store, &mut events, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, fy, &series, &bank_account)?;
 
             println!(
                 "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
@@ -1728,10 +1705,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 },
                 stmt.entries.len(),
                 stmt.skipped_rows.len(),
-                drafts.len(),
-                matched_count,
-                payroll_count,
-                found_count
+                vouchers.len(),
+                matches.invoices,
+                matches.payroll,
+                matches.duplicates.len()
             );
 
             for sk in &stmt.skipped_rows {
@@ -1741,106 +1718,47 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
             }
 
-            // Rows whose own postings would be wrong are never booked.
-            let to_invoicing: Vec<String> = events
-                .iter()
-                .filter(|ev| ev.settle_in_invoicing.is_some())
-                .map(|ev| {
-                    format!(
-                        "CSV row {} ({} €): {} Komentorivillä: kirja invoice pay.",
-                        ev.row_number,
-                        format_fi_eur(ev.gross_amount),
-                        ev.match_note.as_deref().unwrap_or_default()
-                    )
-                })
-                .collect();
-
             let vat_warnings = store.statement_vat_warnings(
-                events
-                    .iter()
-                    .zip(&drafts)
-                    .filter(|(ev, _)| ev.settle_in_invoicing.is_none())
-                    .map(|(ev, d)| (ev.row_number, d.clone(), ev.matched_invoice_id.clone())),
+                events.iter().zip(&vouchers).filter_map(|(ev, v)| {
+                    let draft = v.as_ref()?.draft.clone();
+                    Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
+                }),
             )?;
             if commit {
+                let choice = duplicates.choice(matches.duplicates);
+                let entry = |ev: &CsvStagingEvent| format!("CSV row {}", ev.row_number);
+                // Before the question about VAT
+                check_not_blocked(&vouchers, &events, choice.action, entry)?;
                 confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
-                let mut found = found;
-                let mut place = 0;
-                let places: Vec<Option<usize>> = events
-                    .iter()
-                    .map(|ev| {
-                        let is_booked = ev.settle_in_invoicing.is_none();
-                        place += usize::from(is_booked);
-                        is_booked.then(|| place - 1)
-                    })
-                    .collect();
-                found.retain_mut(|d| match places[d.index] {
-                    Some(place) => {
-                        d.index = place;
-                        true
-                    }
-                    None => false,
-                });
-                let mut booked = places.iter().map(Option::is_some).cycle();
-                events.retain(|_| booked.next() == Some(true));
-                drafts.retain(|_| booked.next() == Some(true));
-                bank_rows.retain(|_| booked.next() == Some(true));
-
-                let rows: Vec<usize> = events.iter().map(|ev| ev.row_number).collect();
-                let invoice_numbers: Vec<Option<i64>> = events
-                    .iter()
-                    .map(|ev| {
-                        ev.matched_invoice_id
-                            .as_ref()
-                            .and(ev.matched_invoice_number)
-                    })
-                    .collect();
-                let items = events
-                    .into_iter()
-                    .zip(drafts)
-                    .zip(bank_rows)
-                    .map(|((ev, draft), bank_row)| StatementVoucher {
-                        bank_row: Some(bank_row),
-                        draft,
-                        invoice: ev
-                            .matched_invoice_id
-                            .zip(ev.matched_invoice_basis)
-                            .map(|(id, basis)| InvoiceToPay { id, basis }),
-                        payroll: ev.matched_payroll,
-                    })
-                    .collect();
-                commit_statement(
-                    &mut store,
-                    items,
-                    &invoice_numbers,
-                    duplicates.choice(found),
-                    |i| format!("CSV row {}", rows[i]),
-                )?;
-                for row in &to_invoicing {
-                    println!("  NOT BOOKED {row}");
-                }
+                commit_statement(&mut store, vouchers, &events, choice, entry)?;
             } else {
-                for (ev, d) in events.iter().zip(drafts.iter()) {
-                    let sum: rust_decimal::Decimal = d
-                        .lines
-                        .iter()
-                        .filter(|l| l.side == Side::Debit)
-                        .map(|l| l.amount)
-                        .sum();
+                for (ev, voucher) in events.iter().zip(&vouchers) {
                     let match_tag = ev
                         .match_note
                         .as_deref()
                         .map(|n| format!(" [{n}]"))
                         .unwrap_or_default();
                     let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
-                    if ev.settle_in_invoicing.is_some() {
+                    let blocked_tag = blocked_tag(ev);
+                    let start = format!(
+                        "  [DRY-RUN] {} | {} | {} €",
+                        ev.entry_date,
+                        printable(&ev.description),
+                        format_fi_eur(ev.gross_amount)
+                    );
+                    if ev.needs_invoice_lines {
+                        let lines = voucher.as_ref().map_or(&[][..], |v| &v.draft.lines);
+                        println!(
+                            "{start} | {} vientiä{match_tag}{duplicate_tag}{blocked_tag}",
+                            lines.len()
+                        );
+                        for l in lines {
+                            println!("      {}", describe_line(l));
+                        }
                         continue;
                     }
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}",
-                        ev.entry_date,
-                        ev.description,
-                        format_fi_eur(sum),
+                        "{start} | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}{blocked_tag}",
                         ev.vat_rate,
                         ev.source_account,
                         ev.target_account,
@@ -1851,14 +1769,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                         match_tag
                     );
                 }
-                for row in &to_invoicing {
-                    println!("  [DRY-RUN] NOT BOOKED {row}");
-                }
                 print_vat_warnings(&vat_warnings);
-                println!(
-                    "Re-run with --commit to write these vouchers to '{}'.",
-                    file.display()
-                );
+                print_next_step(&events, &file);
             }
         }
 
@@ -1875,7 +1787,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, known_fy(&store, fy.as_deref())?)?;
                 let vat_codes: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -1945,6 +1857,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                let id = store.find_voucher_id(&id)?;
                 let (rev, invoices) =
                     store.reverse_voucher_with_changes(&id, date, series.as_deref(), desc)?;
                 println!(
@@ -1981,6 +1894,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             VoucherCommands::Pdf { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
+                let id = store.find_voucher_id(&id)?;
                 let pdf = generate_voucher_pdf(&store, &id)?;
                 write_export_file(&file, &output, &pdf, false)?;
                 println!(
@@ -2134,6 +2048,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 input,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                let voucher = store.find_voucher_id(&voucher)?;
                 let meta = attach_receipt_file(&mut store, &voucher, &input)?;
                 println!(
                     "Attached receipt '{}' (id={}, sha256={}, {} bytes) to voucher {}",
@@ -2142,6 +2057,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             }
             ReceiptCommands::List { file, voucher } => {
                 let store = LedgerStore::open(&file)?;
+                let voucher = store.find_voucher_id(&voucher)?;
                 for r in store.list_voucher_receipts(&voucher)? {
                     println!(
                         "{} | {} ({}, {} bytes) | sha256:{}",
@@ -2174,6 +2090,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             no_carry_forward,
         } => {
             let mut store = LedgerStore::open(&file)?;
+            known_fy(&store, from_fy.as_deref())?;
             let carry_from = if no_carry_forward {
                 None
             } else if from_fy.is_some() {
@@ -2189,11 +2106,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     end_date: end,
                     carry_forward_from_fy_id: carry_from,
                     retained_earnings_account: match retained_earnings {
-                        Some(code) if !code.trim().is_empty() => RetainedEarningsAccount::Chosen {
+                        Some(code) => RetainedEarningsAccount::Chosen {
                             code,
                             seen_name: None,
                         },
-                        _ => RetainedEarningsAccount::Automatic,
+                        None => RetainedEarningsAccount::Automatic,
                     },
                 })
                 .map_err(|e| match e {
@@ -2232,11 +2149,16 @@ fn run_cli(cli: Cli) -> Result<()> {
 
         Commands::LockPeriod { file, fy } => {
             let store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
             let locked = store.lock_fiscal_year(&fy_id)?;
             println!(
-                "Locked fiscal year '{}' ({}) at {:?}",
-                locked.name, locked.id, locked.locked_at
+                "Locked fiscal year '{}' ({}) at {}",
+                locked.name,
+                locked.id,
+                locked
+                    .locked_at
+                    .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+                    .unwrap_or_default()
             );
         }
 
@@ -2247,7 +2169,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             end,
         } => {
             let store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy_id = store.fiscal_year_for_entry(start, known_fy(&store, fy.as_deref())?)?;
             let lock = lock_vat_period(&store, &fy_id, start, end, None)?;
             println!(
                 "Locked VAT period {}..={} (id={}), net VAT payable: {} €",
@@ -2338,7 +2260,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             out_path.display()
                         );
                     } else {
-                        print!("{txt}");
+                        print_report(&txt)?;
                     }
                 }
                 ReportFormat::Json => {
@@ -2359,7 +2281,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         write_export_file(&file, &out_path, csv.as_bytes(), false)?;
                         println!("Wrote {} CSV to '{}'", kind.fi_title(), out_path.display());
                     } else {
-                        print!("{csv}");
+                        print_report(&csv)?;
                     }
                 }
             }
@@ -2396,7 +2318,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 receipts,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, known_fy(&store, fy.as_deref())?)?;
                 let vat_map: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -2510,7 +2432,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } else {
                     Some(StagedVoucherStatus::Pending)
                 };
-                let drafts = store.list_staged_vouchers(fy.as_deref(), status)?;
+                let drafts =
+                    store.list_staged_vouchers(known_fy(&store, fy.as_deref())?, status)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&drafts)?);
                 } else if drafts.is_empty() {
@@ -2637,8 +2560,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                known_fy(&store, fy.as_deref())?;
                 if all {
-                    let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                    let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
                     let drafts = store
                         .list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))?;
                     let mut vat_warnings = Vec::new();
@@ -2979,7 +2903,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     })?),
                     None => None,
                 };
-                let invoices = store.list_invoices(fy.as_deref(), st)?;
+                let invoices = store.list_invoices(known_fy(&store, fy.as_deref())?, st)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&invoices)?);
                 } else if invoices.is_empty() {
@@ -3123,7 +3047,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     lines,
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
+                let fy_id =
+                    store.fiscal_year_for_entry(issue_date, known_fy(&store, fy.as_deref())?)?;
                 let org = store.organization()?;
                 let loaded_contact = match contact.as_deref() {
                     Some(cid) => Some(store.get_contact(cid)?),
@@ -3140,7 +3066,6 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if !(0..=365).contains(&payment_terms_days) {
                     bail!("Maksuehdon on oltava 0–365 päivää.");
                 }
-                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
                 let due_date = match due {
                     Some(d) => d,
                     None => Duration::try_days(payment_terms_days)
@@ -3355,7 +3280,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } => {
                 let store = LedgerStore::open(&file)?;
                 let date = as_of.unwrap_or_else(|| Local::now().date_naive());
-                let summary = store.receivables_summary(fy.as_deref(), date)?;
+                let summary = store.receivables_summary(known_fy(&store, fy.as_deref())?, date)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
                 } else {
@@ -3477,6 +3402,48 @@ fn run_cli(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// `text` with the characters escaped that could change what the terminal shows: control characters
+/// other than line breaks and tabs, and those that turn the direction of text. The escapes are also
+/// valid in JSON.
+fn terminal_safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let is_unsafe = (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        if is_unsafe {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Text from a bank statement, on one line so that it can't look like a line of kirja's own.
+fn printable(text: &str) -> String {
+    text.replace(['\r', '\n', '\t'], " ")
+}
+
+/// The column options of `import-csv` that choose the same columns as `mapping`.
+fn csv_mapping_flags(mapping: &CsvColumnMapping) -> String {
+    let columns = [
+        ("--date-col", Some(mapping.date_column)),
+        ("--amount-col", mapping.amount_column),
+        ("--debit-col", mapping.debit_column),
+        ("--credit-col", mapping.credit_column),
+        ("--direction-col", mapping.direction_column),
+        ("--counterparty-col", mapping.counterparty_column),
+        ("--desc-col", mapping.description_column),
+        ("--type-col", mapping.transaction_type_column),
+        ("--ref-col", mapping.reference_column),
+    ];
+    let flags: Vec<String> = columns
+        .iter()
+        .filter_map(|(flag, column)| Some(format!("{flag} {}", (*column)?)))
+        .collect();
+    flags.join(" ")
+}
+
 /// Marks a transaction of a dry run that may already be booked.
 fn duplicate_tag(duplicate: Option<&PossibleDuplicate>) -> String {
     duplicate
@@ -3506,20 +3473,154 @@ fn print_invoice_changes(changes: &[ReversalInvoiceChange]) {
     }
 }
 
-/// Book the vouchers of a bank statement, all or none. `entry` names one by its index.
+/// What the transactions of a bank statement were matched with.
+struct StatementMatches {
+    duplicates: Vec<PossibleDuplicate>,
+    invoices: usize,
+    payroll: usize,
+}
+
+/// Mark the events that may already be booked, and match the others with open invoices and payroll.
+fn match_statement(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    bank_account: &str,
+) -> Result<StatementMatches> {
+    if bank_account.trim().is_empty() {
+        return Err(StorageError::BankAccountMissing.into());
+    }
+    let duplicates = store.possible_duplicates(&csv_statement_rows(events, bank_account))?;
+    mark_csv_duplicates(events, duplicates.clone());
+    let invoices = annotate_csv_events_with_open_invoices(
+        events,
+        &store.list_open_invoices(None)?,
+        &store.list_vat_codes()?,
+        &store
+            .default_vat_payable_account()
+            .unwrap_or_else(|_| "2939".to_string()),
+    );
+    let payroll = annotate_csv_events_with_payroll(events, &mut store.payroll_payables()?);
+    Ok(StatementMatches {
+        duplicates,
+        invoices,
+        payroll,
+    })
+}
+
+/// The vouchers of `events`, in the same order, each in the fiscal year of its own date if none is
+/// `chosen`. The events that can't be booked are marked.
+fn statement_vouchers(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    chosen: Option<&str>,
+    series: &str,
+    bank_account: &str,
+) -> Result<Vec<Option<StatementVoucher>>> {
+    let vat_codes = store.list_vat_codes()?;
+    let items: Vec<_> = events
+        .iter()
+        .map(|ev| {
+            let fy_id = match chosen {
+                Some(id) => id.to_string(),
+                None => store.fiscal_year_for_entry(ev.entry_date, None)?,
+            };
+            Ok(ev.to_statement_voucher(&fy_id, series, &vat_codes, bank_account))
+        })
+        .collect::<Result<_>>()?;
+    for (ev, issue) in events.iter_mut().zip(store.statement_issues(&items)?) {
+        ev.blocked = issue;
+    }
+    Ok(items.into_iter().map(Result::ok).collect())
+}
+
+/// Marks a transaction of a dry run that can't be booked.
+fn blocked_tag(ev: &CsvStagingEvent) -> String {
+    ev.blocked
+        .as_ref()
+        .map(|reason| format!(" [CANNOT BE BOOKED: {reason}]"))
+        .unwrap_or_default()
+}
+
+fn print_next_step(events: &[CsvStagingEvent], file: &Path) {
+    let is_new = |ev: &&CsvStagingEvent| ev.possible_duplicate.is_none();
+    let blocked = events
+        .iter()
+        .filter(is_new)
+        .filter(|ev| ev.blocked.is_some());
+    match blocked.count() {
+        0 => println!(
+            "Re-run with --commit to write these vouchers to '{}'.",
+            file.display()
+        ),
+        n => println!(
+            "{n} transaction(s) cannot be booked. --commit writes all or nothing, so fix them first."
+        ),
+    }
+}
+
+fn describe_line(line: &VoucherLineDraft) -> String {
+    let side = match line.side {
+        Side::Debit => "D",
+        Side::Credit => "C",
+    };
+    let vat_code = line
+        .vat_code
+        .as_deref()
+        .map(|code| format!(" ({code})"))
+        .unwrap_or_default();
+    format!(
+        "{side}:{} {} €{vat_code}",
+        line.account_code,
+        format_fi_eur(line.amount)
+    )
+}
+
+/// Refuse the statement if some of `events` can't be booked, and list them.
+fn check_not_blocked(
+    items: &[Option<StatementVoucher>],
+    events: &[CsvStagingEvent],
+    action: DuplicateAction,
+    entry: impl Fn(&CsvStagingEvent) -> String,
+) -> Result<()> {
+    // One that may already be booked can still be left out, unless there is no voucher to compare.
+    let blocked: Vec<String> = events
+        .iter()
+        .zip(items)
+        .filter(|(ev, item)| {
+            let may_be_left_out = ev.possible_duplicate.is_some()
+                && action != DuplicateAction::Book
+                && item.is_some();
+            !may_be_left_out
+        })
+        .filter_map(|(ev, _)| Some(format!("  {}: {}", entry(ev), ev.blocked.as_ref()?)))
+        .collect();
+    if !blocked.is_empty() {
+        bail!(
+            "{} transaction(s) cannot be booked. Nothing was committed:\n{}",
+            blocked.len(),
+            blocked.join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// Book the vouchers of a bank statement, all or none. `items` are those of `events`, and `entry`
+/// names one of them.
 fn commit_statement(
     store: &mut LedgerStore,
-    items: Vec<StatementVoucher>,
-    invoice_numbers: &[Option<i64>],
+    items: Vec<Option<StatementVoucher>>,
+    events: &[CsvStagingEvent],
     choice: DuplicateChoice,
-    entry: impl Fn(usize) -> String,
+    entry: impl Fn(&CsvStagingEvent) -> String,
 ) -> Result<()> {
+    check_not_blocked(&items, events, choice.action, &entry)?;
+    let items = items.into_iter().flatten().collect();
     let outcome = store
         .commit_statement_vouchers(items, &choice)
         .map_err(|e| match e {
             StorageError::BatchVoucherValidation { index, source, .. } => anyhow!(
                 "{} is not bookable; nothing was committed: {source}",
-                entry(index - 1)
+                entry(&events[index - 1])
             ),
             e => e.into(),
         })?;
@@ -3546,11 +3647,15 @@ fn commit_statement(
         );
     }
     let skipped_ids: std::collections::HashSet<usize> = skipped.iter().map(|d| d.index).collect();
-    let booked_invoices = invoice_numbers
+    let booked_invoices = events
         .iter()
         .enumerate()
         .filter(|(i, _)| !skipped_ids.contains(i))
-        .map(|(_, n)| n);
+        .map(|(_, ev)| {
+            ev.matched_invoice_id
+                .as_ref()
+                .and(ev.matched_invoice_number)
+        });
     for (v, invoice) in vouchers.iter().zip(booked_invoices) {
         let tag = invoice
             .map(|n| format!(" [RECONCILED Lasku #{n}]"))
@@ -3658,8 +3763,32 @@ fn warn_if_carried_forward(store: &LedgerStore, booked: &[Voucher]) {
     }
 }
 
-fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+/// The fiscal year ID that the user gave, if any. An unknown one is refused with a list of the years,
+/// because a filter by it would only show an empty list.
+fn known_fy<'a>(store: &LedgerStore, explicit: Option<&'a str>) -> Result<Option<&'a str>> {
     if let Some(id) = explicit {
+        let years = store.list_fiscal_years()?;
+        if !years.iter().any(|f| f.id == id) {
+            bail!(
+                "unknown fiscal year '{id}'. The ledger has these, with the ID first:\n{}",
+                fy_lines(&years)
+            );
+        }
+    }
+    Ok(explicit)
+}
+
+/// One line for each fiscal year, with the ID that `--fy` takes.
+fn fy_lines(years: &[FiscalYear]) -> String {
+    let lines: Vec<String> = years
+        .iter()
+        .map(|f| format!("  {}  {} ({}..={})", f.id, f.name, f.start_date, f.end_date))
+        .collect();
+    lines.join("\n")
+}
+
+fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+    if let Some(id) = known_fy(store, explicit)? {
         return Ok(id.to_string());
     }
     let fys = store.list_fiscal_years()?;
@@ -3670,6 +3799,22 @@ fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> 
         .or_else(|| fys.last())
         .map(|f| f.id.clone())
         .ok_or_else(|| anyhow!("ledger contains no fiscal years"))
+}
+
+/// The fiscal year for a command that can't be undone and has no date to choose the year from. It is
+/// never guessed when several years are open.
+fn resolve_fy_id_for_good(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+    if explicit.is_none() {
+        let mut open = store.list_fiscal_years()?;
+        open.retain(|f| f.status == PeriodStatus::Open);
+        if open.len() > 1 {
+            bail!(
+                "several fiscal years are open and this can't be undone, so choose one with --fy <ID>. Nothing was changed:\n{}",
+                fy_lines(&open)
+            );
+        }
+    }
+    resolve_fy_id(store, explicit)
 }
 
 fn parse_line_spec(
@@ -4095,7 +4240,8 @@ mod tests {
                 bank_row: Some(row.clone()),
             };
             let choice = flags.choice(found.clone());
-            let err = commit_statement(&mut store, vec![item], &[None], choice, |i| i.to_string());
+            let err =
+                commit_statement(&mut store, vec![Some(item)], &[], choice, |_| String::new());
             let err = err.unwrap_err().to_string();
             assert!(err.contains("Run the command again"), "{err}");
         }

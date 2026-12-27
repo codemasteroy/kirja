@@ -32,6 +32,13 @@ let editingInvoiceId = null;
 let editingInvoiceVersion = null;
 let editingContactId = null;
 let editingInvoiceKind = "invoice";
+// Change when the invoice editor or the customer form gets another one, like `entryFormId`.
+let invoiceEditorId = 0;
+let contactFormId = 0;
+let accountDialogId = 0;
+// The one that is being saved. The form stays open meanwhile, and must not be saved twice.
+let savingInvoiceEditorId = null;
+let savingContactFormId = null;
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
 // The draft as it is in the dialog: another version of it must not be finalized.
@@ -729,6 +736,17 @@ function optionalDateInputIso(el, label = "päivämäärä") {
   return iso;
 }
 
+// A missing account, price or quantity is never replaced by a default: the user did not choose it,
+// and a committed voucher or a finalized invoice can't be changed.
+function requireInput(el, label) {
+  const value = el.value.trim();
+  if (!value) {
+    el.focus();
+    throw new Error(`${label} puuttuu.`);
+  }
+  return value;
+}
+
 function requireDateInputIso(el, label = "päivämäärä") {
   const iso = optionalDateInputIso(el, label);
   if (!iso) {
@@ -1068,12 +1086,22 @@ function applyChangedSnapshot(ledgerPath, data, opts) {
   return true;
 }
 
+/// Reads `ledgerPath` again after a change made in it. Another ledger can be opened from the OS while
+/// it is read, and the backend then gives that one.
+async function showChangedLedger(ledgerPath) {
+  const data = await invoke("get_ledger_snapshot");
+  if (data.file_path === ledgerPath) applyChangedSnapshot(ledgerPath, data, { preserveEntryForm: true });
+}
+
 function applySnapshot(data, opts = {}) {
-  const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
+  // A draft that is open for editing is never emptied: saving it would then lose its lines.
+  const preserveEntryForm = Boolean(opts.preserveEntryForm) || (!ledgerChanged && Boolean(editingDraftId));
   const fyChanged = !snapshot || snapshot.active_fiscal_year_id !== data.active_fiscal_year_id;
   snapshot = data;
   snapshotDigest = opts.digest || JSON.stringify(data);
+  // It could be taken for a report of the new year or ledger.
+  if (ledgerChanged || fyChanged) clearReportPreview();
   if (ledgerChanged) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
@@ -1161,8 +1189,8 @@ function applySnapshot(data, opts = {}) {
     const pickFirst = (candidates, fallback) =>
       candidates.find((c) => postableCodes.has(c)) || fallback;
     $("csv-bank-acct").value = pickFirst(["1910", "1901"], $("csv-bank-acct").value || "1910");
-    $("csv-credit-acct").value = pickFirst(["3000", "3500", "2990"], "2990");
-    $("csv-debit-acct").value = pickFirst(["4000", "7000", "2990"], "2990");
+    $("csv-credit-acct").value = UNCLASSIFIED_ACCOUNT;
+    $("csv-debit-acct").value = UNCLASSIFIED_ACCOUNT;
     $("csv-vat-debit-acct").value = pickFirst(["1763"], "1763");
     $("csv-vat-credit-acct").value = pickFirst(["2939"], "2939");
   }
@@ -1710,18 +1738,22 @@ async function confirmVatWarnings(warnings, confirmLabel = "Kirjaa silti") {
   });
 }
 
-let submittingVoucher = false;
+let submittingEntryForm = false;
 
-async function submitVoucher(e) {
-  if (e) e.preventDefault();
-  // The questions below leave the form open, and it must not be booked twice.
-  if (submittingVoucher) return;
-  submittingVoucher = true;
+/// The form stays open while it is saved or booked, and must not be used twice.
+async function submitEntryForm(submit) {
+  if (submittingEntryForm) return;
+  submittingEntryForm = true;
   try {
-    await bookEntryForm();
+    await submit();
   } finally {
-    submittingVoucher = false;
+    submittingEntryForm = false;
   }
+}
+
+function submitVoucher(e) {
+  if (e) e.preventDefault();
+  return submitEntryForm(bookEntryForm);
 }
 
 async function bookEntryForm() {
@@ -2359,7 +2391,7 @@ function renderJournal() {
         if (!picked) return;
         const meta = await invoke("attach_receipt_file", { ledgerPath, voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty.`);
-        applySnapshot(await invoke("get_ledger_snapshot"));
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
       }
@@ -2513,7 +2545,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
   if (!sameLedger()) return;
   try {
     const fresh = await invoke("get_ledger_snapshot");
-    if (sameLedger() && fresh.file_path === reversal.ledgerPath) applySnapshot(fresh);
+    if (sameLedger() && fresh.file_path === reversal.ledgerPath) applySnapshot(fresh, { preserveEntryForm: true });
   } catch (err) {
     if (sameLedger()) showToast(`${booked} Näkymää ei voitu päivittää: ${err}`, true);
   }
@@ -2735,7 +2767,7 @@ function renderDrafts() {
         showToast(
           `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.${invoiceChangesNote(committed.invoice_changes)}`
         );
-        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
         // Someone else may have changed the draft: show it as it is now.
@@ -2763,7 +2795,7 @@ function renderDrafts() {
         });
         updateEditedDraftVersion(d.id, meta.draft_version);
         showToast(`Kuitti '${meta.filename}' liitetty luonnokseen.`);
-        applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
+        await showChangedLedger(ledgerPath);
       } catch (err) {
         showToast(String(err), true);
       }
@@ -2892,7 +2924,7 @@ $("v-date").addEventListener("change", () => {
     if (!tr.vatCodeChosen && !tr.vatAmountGiven) refreshLineVat(tr);
   }
 });
-$("btn-save-draft").addEventListener("click", saveCurrentAsDraft);
+$("btn-save-draft").addEventListener("click", () => submitEntryForm(saveCurrentAsDraft));
 $("btn-cancel-draft-edit").addEventListener("click", cancelDraftEdit);
 $("btn-refresh-drafts").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
@@ -3293,6 +3325,7 @@ function syncAccountHeadingState() {
 
 function openAccountDialog(existing = null) {
   if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  accountDialogId += 1;
   editingAccountCode = existing ? existing.code : null;
 
   $("acc-dialog-title").textContent = existing
@@ -3372,8 +3405,10 @@ $("account-form").addEventListener("submit", async (e) => {
       is_active: $("acc-active").checked,
     };
     const ledgerPath = snapshot.file_path;
+    const dialog = accountDialogId;
     const snap = await invoke(isEdit ? "update_account" : "create_account", { ledgerPath, req });
-    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+    // Another account may have been opened meanwhile.
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true }) && dialog === accountDialogId) {
       $("account-dialog").close();
       if (!req.is_heading) selectAccount(req.code);
     }
@@ -3457,15 +3492,19 @@ async function openLedgerDialog() {
 }
 
 // Input that belongs to the open ledger and is lost when another one is opened
-function hasUnsavedInput(ignoredDialogId = "") {
-  const entryInputs = document.querySelectorAll(
-    "#v-desc, #v-ref, #v-lines-body input"
-  );
-  const invoiceEditor = $("invoice-editor-card");
+function hasEntryInput() {
+  const inputs = document.querySelectorAll("#v-desc, #v-ref, #v-lines-body input");
   return (
     Boolean(editingDraftId) ||
     pendingReceiptPaths.length > 0 ||
-    [...entryInputs].some((el) => el.value.trim()) ||
+    [...inputs].some((el) => el.value.trim())
+  );
+}
+
+function hasUnsavedInput(ignoredDialogId = "") {
+  const invoiceEditor = $("invoice-editor-card");
+  return (
+    hasEntryInput() ||
     Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
     $("csv-events-tbody").children.length > 0 ||
     Boolean(tlkReviewState) ||
@@ -3483,7 +3522,6 @@ function resetLedgerInput() {
   closeInvoiceEditor();
   $("csv-events-tbody").innerHTML = "";
   $("csv-staging-section").classList.add("hidden");
-  $("camt-duplicates").classList.add("hidden");
   tlkReviewState = null;
   $("tlk-review-section").classList.add("hidden");
   $("v-desc").value = "";
@@ -3830,9 +3868,20 @@ if ($("kbd-open-ledger") && /Mac|iPhone|iPad/i.test(navigator.platform || naviga
   $("kbd-open-ledger").textContent = "⌘O";
 }
 
+const REPORT_PREVIEW_HINT = $("report-preview").textContent;
+let reportPreviewRequest = 0;
+
+function clearReportPreview() {
+  // An answer that is still on its way is for the old view.
+  reportPreviewRequest += 1;
+  $("report-preview").textContent = REPORT_PREVIEW_HINT;
+}
+
 $("btn-preview-report").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  // The answer, or the error, of an older request can come after that of a newer one.
+  const request = ++reportPreviewRequest;
   try {
     const res = await invoke("preview_report", {
       fiscalYearId: fy.id,
@@ -3840,8 +3889,12 @@ $("btn-preview-report").addEventListener("click", async () => {
       startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
       endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
     });
+    if (request !== reportPreviewRequest) return;
     $("report-preview").textContent = res.text;
   } catch (err) {
+    if (request !== reportPreviewRequest) return;
+    // The old report could be taken for the new one.
+    $("report-preview").textContent = REPORT_PREVIEW_HINT;
     showToast(String(err), true);
   }
 });
@@ -4425,11 +4478,11 @@ function createLineEditor(cell, opts) {
   });
   // Same shortcuts as in Tositesyöttö (F2), which would otherwise change its lines
   cell.addEventListener("keydown", (ev) => {
-    const key = ev.key.toLowerCase();
-    if (!ev.altKey || (key !== "n" && key !== "b")) return;
+    const isAdd = isAltLetter(ev, "n");
+    if (!isAdd && !isAltLetter(ev, "b")) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (key === "n") add();
+    if (isAdd) add();
     else balance();
   });
   render();
@@ -4773,7 +4826,6 @@ async function loadTlkPreview() {
       evaluateTlkReviewItem(it, tlkReviewState);
     }
 
-    $("import-output").classList.add("hidden");
     $("tlk-import-report").classList.add("hidden");
     $("tlk-review-search").value = "";
     $("tlk-review-section").classList.remove("hidden");
@@ -4906,10 +4958,10 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     }
     tlkReviewState = null;
     $("tlk-review-section").classList.add("hidden");
-    $("import-output").classList.add("hidden");
     renderTlkImportReport(res);
     const snap = await invoke("get_ledger_snapshot");
-    applySnapshot(snap);
+    // The import can also open another ledger, and then the entry form starts over.
+    applySnapshot(snap, { preserveEntryForm: snap.file_path === snapshot?.file_path && hasEntryInput() });
     const parts = [`${res.vouchers_committed} kirjattu`];
     if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
     if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
@@ -4960,29 +5012,20 @@ function askAboutDuplicates(duplicates, total) {
   });
 }
 
-let statementBooking = false;
-
 // Books a bank statement with `commit`, which gets the user's choice about transactions that may
 // already be booked. The backend books nothing before it has the choice, and asks again if there
-// are new ones since. `marked` has the ones the preview showed, or is null without a preview: if
-// one of them no longer looks booked, a new preview is needed. `commit` also gets the response the
-// choice is about. Returns null if nothing was booked.
+// are new ones since. `marked` has the ones the preview showed: if one of them no longer looks
+// booked, a new preview is needed. Returns null if nothing was booked.
 async function bookStatement(marked, total, commit) {
-  if (statementBooking) return null;
-  statementBooking = true;
   const ledgerPath = snapshot.file_path;
-  try {
-    let res = await commit(marked && { ledger_path: ledgerPath, action: "ask", seen: marked });
-    while (res.possible_duplicates.length) {
-      const seen = res.possible_duplicates;
-      const action = await askAboutDuplicates(seen, total(res));
-      if (!action) return null;
-      res = await commit({ ledger_path: ledgerPath, action, seen }, res);
-    }
-    return res;
-  } finally {
-    statementBooking = false;
+  let res = await commit({ ledger_path: ledgerPath, action: "ask", seen: marked });
+  while (res.possible_duplicates.length) {
+    const seen = res.possible_duplicates;
+    const action = await askAboutDuplicates(seen, total);
+    if (!action) return null;
+    res = await commit({ ledger_path: ledgerPath, action, seen });
   }
+  return res;
 }
 
 function skippedDuplicatesNote(res) {
@@ -4991,80 +5034,16 @@ function skippedDuplicatesNote(res) {
     : "";
 }
 
-// The last CAMT preview: what was asked for and the postings it showed
-let camtPreview = null;
-
-async function runCamtImport(commit) {
-  const fy = activeFiscalYear();
-  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
-  const xmlPath = $("imp-camt-path").value.trim();
-  if (!xmlPath) return showToast("Syötä CAMT.053 XML -polku.", true);
-  try {
-    const bankAccount = $("imp-camt-bank").value.trim() || "1910";
-    const defaultContra = $("imp-camt-contra").value.trim() || "2990";
-    const key = JSON.stringify([snapshot.file_path, xmlPath, fy.id, bankAccount, defaultContra]);
-    // Refuse to book anything else than what was previewed
-    if (commit && camtPreview && camtPreview.key !== key) {
-      return showToast("Tiedosto tai tilit ovat muuttuneet esikatselun jälkeen. Esikatsele tiliote uudelleen.", true);
-    }
-    const expectedPlan = commit && camtPreview ? camtPreview.plan : null;
-    // Without a preview, a choice about duplicates holds for the postings it was asked about.
-    const run = (duplicateChoice, asked) =>
-      invoke("import_camt_file", {
-        xmlPath,
-        fiscalYearId: fy.id,
-        bankAccount,
-        defaultContra,
-        rules: [],
-        commit,
-        expectedPlan: expectedPlan ?? asked?.plan_sha256 ?? null,
-        duplicateChoice,
-      });
-    const res = commit
-      ? await bookStatement(camtPreview && camtPreview.duplicates, (r) => r.statement.entries.length - r.skipped_entries.length, run)
-      : await run(null);
-    if (!res) return;
-    const duplicates = $("camt-duplicates");
-    duplicates.classList.toggle("hidden", !res.possible_duplicates.length);
-    duplicates.innerHTML = `<strong>${res.possible_duplicates.length} tapahtumaa on ehkä jo kirjattu.</strong> Voit jättää ne pois, kun kirjaat tiliotteen.${duplicatesListHtml(res.possible_duplicates)}`;
-    camtPreview = commit ? null : { key, plan: res.plan_sha256, duplicates: res.possible_duplicates };
-    $("import-output").classList.remove("hidden");
-    $("import-output").textContent = JSON.stringify(res, null, 2);
-    if (commit) {
-      applySnapshot(await invoke("get_ledger_snapshot"));
-      const recNote = res.invoices_reconciled > 0
-        ? ` (${res.invoices_reconciled} laskua täsmäytetty maksetuksi)`
-        : "";
-      const payrollNote = res.payroll_matches.length > 0
-        ? ` (${res.payroll_matches.length} maksua täsmäytetty palkkatositteisiin)`
-        : "";
-      const skipped = Array.isArray(res.skipped_entries) ? res.skipped_entries.length : 0;
-      const skipNote = skipped > 0
-        ? ` ${skipped} tapahtumaa ohitettiin (esim. muu valuutta kuin EUR) — katso tuontiraportti.`
-        : "";
-      showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${recNote}${payrollNote}${skippedDuplicatesNote(res)}.${skipNote}`, skipped > 0);
-    } else {
-      const matched = [];
-      if (res.invoices_matched > 0) matched.push(`${res.invoices_matched} avointa laskua täsmää viitenumerolla`);
-      if (res.payroll_matches.length > 0) matched.push(`${res.payroll_matches.length} maksua täsmää palkkatositteisiin`);
-      if (res.possible_duplicates.length) matched.push(`${res.possible_duplicates.length} tapahtumaa on ehkä jo kirjattu`);
-      if (matched.length) showToast(`Esikatselu valmis — ${matched.join(", ")}.`);
-    }
-  } catch (err) {
-    showToast(String(err), true);
-  }
-}
-
-$("btn-camt-preview").addEventListener("click", () => runCamtImport(false));
-$("btn-camt-commit").addEventListener("click", () => runCamtImport(true));
-
 // =========================================================================
 // Configurable CSV Bank Statement Importer (Tappio-inspired review table)
 // =========================================================================
 
 let csvInspection = null;
-// The bank account of the statement under review
-let csvPreviewBankAccount = null;
+// Selvittelytili: bank transactions that nobody has classified are booked here
+const UNCLASSIFIED_ACCOUNT = "2990";
+
+// What the statement under review is booked with, besides its rows
+let reviewedStatement = null;
 
 function populateCsvColumnSelect(selectId, headers, sampleRow, selectedIndex, required = false) {
   const sel = $(selectId);
@@ -5140,13 +5119,51 @@ function csvMarkFields(tr) {
   return JSON.stringify([".csv-ev-ref", bank].map((sel) => tr.querySelector(sel).value.trim()));
 }
 
+function csvRowIsMarkedDuplicate(tr) {
+  return Boolean(tr.querySelector(".csv-duplicate-pill:not(.hidden)"));
+}
+
+// The reason why the ledger refuses the row, shown below it until the row is changed. Booking
+// checks every row again.
+function showCsvRowBlocked(tr, reason) {
+  const row = document.createElement("tr");
+  row.id = `csv-blocked-${tr.dataset.rowNumber}`;
+  row.className = "csv-blocked-row";
+  row.innerHTML = `<td colspan="${tr.children.length}">Ei voi kirjata: ${escapeHtml(reason)}</td>`;
+  tr.blockedRow = row;
+  tr.after(row);
+  tr.querySelector(".csv-ev-remove").setAttribute("aria-describedby", row.id);
+}
+
+function clearCsvRowBlocked(tr) {
+  if (!tr.blockedRow) return;
+  tr.blockedRow.remove();
+  tr.blockedRow = null;
+  tr.querySelector(".csv-ev-remove").removeAttribute("aria-describedby");
+  updateCsvStagingSummary();
+}
+
+function updateCsvStagingBadge() {
+  const rows = csvEventRows();
+  const unclassified = rows.filter((tr) => {
+    const contra = tr.dataset.direction === "CRDT" ? ".csv-ev-source" : ".csv-ev-target";
+    // Edited lines can have several accounts, see updateCsvLinesState
+    return tr.querySelector(contra).value.split("+").some((code) => code.trim() === UNCLASSIFIED_ACCOUNT);
+  }).length;
+  const note = unclassified ? ` · ${unclassified} tilillä ${UNCLASSIFIED_ACCOUNT}` : "";
+  $("csv-staging-summary").textContent = `${rows.length} tapahtumaa valmiina${note}`;
+}
+
 function updateCsvStagingSummary() {
   const rows = csvEventRows();
   const count = rows.length;
-  const duplicates = rows.filter((tr) => tr.querySelector(".csv-duplicate-pill:not(.hidden)")).length;
+  const duplicates = rows.filter(csvRowIsMarkedDuplicate).length;
+  const blocked = rows.filter((tr) => tr.blockedRow).length;
+  $("csv-blocked-notice").textContent = `${blocked} tapahtumaa ei voi kirjata. Syy on tapahtuman alla. Muuta tai poista rivi, tai korjaa syy ja esikatsele tiliote uudelleen.`;
+  $("csv-blocked-notice").classList.toggle("hidden", !blocked);
   $("csv-duplicate-notice").textContent = `${duplicates} tapahtumaa on ehkä jo kirjattu. Ne on merkitty taulukkoon, ja voit jättää ne pois, kun kirjaat.`;
   $("csv-duplicate-notice").classList.toggle("hidden", !duplicates);
-  $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
+  updateCsvStagingBadge();
   $("btn-csv-commit").textContent = `Kirjaa tapahtumat kirjanpitoon (${count} kpl)`;
   $("btn-csv-commit").disabled = count === 0;
 }
@@ -5188,20 +5205,22 @@ async function inspectCsvStatement() {
   }
 }
 
-// The postings a row got from the preview are wrong if its payment must be recorded in invoicing.
-// Another account, amount or lines are the user's own choice.
-const CSV_CHOICE_FIELDS = [".csv-ev-source", ".csv-ev-amount"];
+// Whether the row still pays the invoice of the preview: with another amount it doesn't
+function csvRowPaysInvoice(tr) {
+  return Boolean(tr.matchedInvoice) && !csvFieldIsChanged(tr, ".csv-ev-amount");
+}
 
-function csvRowBelongsToInvoicing(tr) {
-  return (
-    tr.settleInInvoicing != null &&
-    !tr.customLines &&
-    CSV_CHOICE_FIELDS.every((sel) => tr.querySelector(sel).value.trim() === tr.querySelector(sel).defaultValue)
-  );
+// The same amount written in another way, such as 225,5 and 225,50, is not a change.
+function csvFieldIsChanged(tr, sel) {
+  const { value, defaultValue } = tr.querySelector(sel);
+  if (sel !== ".csv-ev-amount") return value !== defaultValue;
+  return String(parseEurToCentsExact(value)) !== String(parseEurToCentsExact(defaultValue));
 }
 
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
+  const invoice = csvRowPaysInvoice(tr) ? tr.matchedInvoice : null;
+  const vat = tr.querySelector(".csv-ev-vat");
   return {
     row_number: parseInt(tr.dataset.rowNumber, 10),
     transaction_label: tr.dataset.txLabel || "",
@@ -5211,8 +5230,9 @@ function csvEventPayload(tr) {
       `rivin ${tr.dataset.rowNumber} päivämäärä`
     ),
     gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
-    vat_rate: tr.querySelector(".csv-ev-vat").value.trim() || "0",
-    vat_code: null,
+    vat_rate: vat.value.trim() || "0",
+    // The code of the matched invoice holds until the rate is changed
+    vat_code: vat.value === vat.defaultValue ? tr.vatCode : null,
     source_account: tr.querySelector(".csv-ev-source").value.trim(),
     target_account:
       tr.matchedPayroll && !custom
@@ -5222,9 +5242,10 @@ function csvEventPayload(tr) {
     description: tr.querySelector(".csv-ev-desc").value.trim(),
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
     statement_text: tr.statementText,
-    matched_invoice_id: tr.dataset.matchedInvoiceId || null,
-    matched_invoice_basis: tr.matchedInvoiceBasis,
-    settle_in_invoicing: csvRowBelongsToInvoicing(tr) ? tr.settleInInvoicing : null,
+    matched_invoice_id: invoice ? invoice.id : null,
+    matched_invoice_basis: invoice ? invoice.basis : null,
+    partial_invoice_id: tr.partialInvoiceId || (invoice ? null : tr.receivableInvoiceId),
+    matched_invoice_lines: custom ? null : tr.invoiceLines || null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
     lines: custom ? filledLines(tr.lines) : null,
@@ -5267,11 +5288,13 @@ function updateCsvLinesState(tr) {
     tr.querySelector(".csv-ev-vat-acct").value = "";
   }
   if (tr.editorRow) tr.editorRow.querySelector(".csv-lines-reset").classList.toggle("hidden", !custom);
+  updateCsvStagingBadge();
 }
 
 function markCsvLinesCustom(tr) {
   if (tr.customLines) return;
   tr.customLines = true;
+  clearCsvRowBlocked(tr);
   tr.quickValues = CSV_QUICK_FIELDS.map((sel) => tr.querySelector(sel).value);
   for (const sel of CSV_QUICK_FIELDS) tr.querySelector(sel).disabled = true;
 }
@@ -5353,9 +5376,13 @@ function appendCsvEventRow(ev) {
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
-  tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
-  tr.matchedInvoiceBasis = ev.matched_invoice_basis || null;
-  tr.settleInInvoicing = ev.settle_in_invoicing ?? null;
+  tr.matchedInvoice = ev.matched_invoice_id ? { id: ev.matched_invoice_id, basis: ev.matched_invoice_basis || null } : null;
+  tr.invoiceLines = ev.matched_invoice_lines || null;
+  tr.partialInvoiceId = ev.partial_invoice_id || null;
+  // With another amount it is a partial payment of the receivable, see csvEventPayload
+  const isReceivable = (ev.matched_invoice_basis || "").startsWith("booked:");
+  tr.receivableInvoiceId = isReceivable ? ev.matched_invoice_id : null;
+  tr.vatCode = ev.vat_code || null;
   tr.statementText = ev.statement_text || null;
 
   const isIncoming = ev.direction === "CRDT";
@@ -5364,14 +5391,12 @@ function appendCsvEventRow(ev) {
     : '<span class="dir-pill dbit">− Lähtevä</span>';
   let invMatchPill = "";
   if (ev.matched_invoice_id && ev.matched_invoice_number) {
-    invMatchPill = `<span class="inv-badge inv-badge-paid" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.matched_invoice_number))}</span>`;
+    invMatchPill = `<span class="inv-badge inv-badge-paid csv-invoice-pill" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.matched_invoice_number))}</span>`;
   } else if (ev.match_note && ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Viite #${escapeHtml(String(ev.matched_invoice_number))} (erotus)</span>`;
   }
   if (ev.matched_payroll) {
     invMatchPill = `<span class="inv-badge inv-badge-paid csv-payroll-pill" title="${escapeHtml(ev.match_note || "")}">Palkka ${escapeHtml(ev.matched_payroll.voucher_number)}</span>`;
-  } else if (ev.settle_in_invoicing != null) {
-    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.settle_in_invoicing))}: kirjaa Laskutuksessa</span>`;
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
@@ -5382,8 +5407,13 @@ function appendCsvEventRow(ev) {
   const targetText = ev.matched_payroll
     ? ev.matched_payroll.lines.map((l) => l.account_code).join(" + ")
     : ev.target_account;
+  // The payment of an invoice can credit several accounts and VAT codes, shown under Muokkaa
+  // Without the lines the row can't be booked, and the reason is shown under it.
+  const sourceText = ev.needs_invoice_lines && ev.matched_invoice_lines
+    ? [...new Set(ev.matched_invoice_lines.filter((l) => l.side === "credit").map((l) => l.account_code))].join(" + ")
+    : ev.source_account;
   const amountFi = String(ev.gross_amount).replace(".", ",");
-  const vatFi = String(ev.vat_rate).replace(".", ",");
+  const vatFi = ev.needs_invoice_lines ? "" : String(ev.vat_rate).replace(".", ",");
 
   tr.innerHTML = `
     <td>
@@ -5397,7 +5427,7 @@ function appendCsvEventRow(ev) {
     <td><input type="text" class="csv-ev-date fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
     <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
     <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
-    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(ev.source_account)}" /></td>
+    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(sourceText)}" /></td>
     <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
     <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
     <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
@@ -5415,8 +5445,8 @@ function appendCsvEventRow(ev) {
       vatAcctInput.value = "";
     } else if (!vatAcctInput.value.trim()) {
       vatAcctInput.value = isIncoming
-        ? $("csv-vat-credit-acct").value.trim() || "2939"
-        : $("csv-vat-debit-acct").value.trim() || "1763";
+        ? $("csv-vat-credit-acct").value.trim()
+        : $("csv-vat-debit-acct").value.trim();
     }
   });
 
@@ -5439,6 +5469,40 @@ function appendCsvEventRow(ev) {
     for (const el of [targetInput, tr.querySelector(".csv-ev-amount"), vatInput, tr.querySelector(".csv-ev-date")]) {
       el.addEventListener("input", dropMatch);
       el.addEventListener("change", dropMatch);
+    }
+  }
+
+  if (tr.matchedInvoice) {
+    const sourceInput = tr.querySelector(".csv-ev-source");
+    const pill = tr.querySelector(".csv-invoice-pill");
+    // The lines of the invoice hold only for the fields they were made for. While they are changed,
+    // the row is booked with its own fields.
+    const { matchedInvoice, invoiceLines } = tr;
+    let sourceIsReset = false;
+    const onEdit = ({ target }) => {
+      if (target === sourceInput) sourceIsReset = false;
+      if (!tr.customLines) {
+        const isChanged = CSV_QUICK_FIELDS.some(
+          (sel) => csvFieldIsChanged(tr, sel) && !(sel === ".csv-ev-source" && sourceIsReset)
+        );
+        tr.invoiceLines = isChanged ? null : invoiceLines;
+        if (ev.needs_invoice_lines) {
+          // One account and VAT rate are not the payment of this invoice
+          tr.matchedInvoice = isChanged ? null : matchedInvoice;
+          if (isChanged && sourceInput.value === sourceText) {
+            sourceInput.value = ev.source_account;
+            sourceIsReset = true;
+          } else if (!isChanged) {
+            sourceInput.value = sourceText;
+            sourceIsReset = false;
+          }
+        }
+      }
+      pill.classList.toggle("hidden", !csvRowPaysInvoice(tr));
+    };
+    for (const sel of CSV_QUICK_FIELDS) {
+      tr.querySelector(sel).addEventListener("input", onEdit);
+      tr.querySelector(sel).addEventListener("change", onEdit);
     }
   }
 
@@ -5472,19 +5536,35 @@ function appendCsvEventRow(ev) {
   });
   // Registered last, so that the VAT account and a dropped match are already updated
   for (const sel of CSV_QUICK_FIELDS) {
+    tr.querySelector(sel).addEventListener("input", updateCsvStagingBadge);
     tr.querySelector(sel).addEventListener("change", () => {
+      updateCsvStagingBadge();
       if (tr.editorRow || tr.linesPending) openCsvLineEditor(tr);
     });
   }
 
   tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
+    const rows = csvEventRows();
+    const next = rows[rows.indexOf(tr) + 1] || rows[rows.indexOf(tr) - 1];
     if (tr.editorRow) tr.editorRow.remove();
+    if (tr.blockedRow) tr.blockedRow.remove();
     tr.remove();
+    if (next) next.querySelector(".csv-ev-remove").focus();
     updateCsvStagingSummary();
   });
 
   $("csv-events-tbody").appendChild(tr);
   enhanceFiDateInput(tr.querySelector(".csv-ev-date"));
+  if (ev.blocked) {
+    showCsvRowBlocked(tr, ev.blocked);
+    for (const sel of [".csv-ev-date", ...CSV_QUICK_FIELDS]) {
+      const field = tr.querySelector(sel);
+      const shown = field.value;
+      const onEdit = () => field.value !== shown && clearCsvRowBlocked(tr);
+      field.addEventListener("input", onEdit);
+      field.addEventListener("change", onEdit);
+    }
+  }
 }
 
 $("btn-browse-csv").addEventListener("click", async () => {
@@ -5525,12 +5605,76 @@ $("csv-col-credit").addEventListener("change", () => {
   if ($("csv-col-credit").value !== "") $("csv-col-amount").value = "";
 });
 
+// A slow answer to an earlier preview must not replace the rows of a newer one.
+let statementPreviewId = 0;
+
+// Shows the transactions of a previewed statement for review, in the card of its file
+function showStatementReview(res, pathInputId, statement, ledgerPath) {
+  // Another ledger was opened from the OS meanwhile. The rows were matched with the old one.
+  if (snapshot.file_path !== ledgerPath) {
+    return showToast("Kirjanpito vaihtui. Lue tiliote uudelleen.", true);
+  }
+  const tbody = $("csv-events-tbody");
+  tbody.innerHTML = "";
+  reviewedStatement = statement;
+  for (const ev of res.events) {
+    appendCsvEventRow(ev);
+  }
+
+  const notice = $("csv-skipped-notice");
+  if (res.skipped_rows && res.skipped_rows.length > 0) {
+    const details = res.skipped_rows
+      .slice(0, 5)
+      .map((s) => `rivi ${s.row_number}: ${s.reason}`)
+      .join(" · ");
+    notice.textContent = `Ohitettiin ${res.skipped_rows.length} riviä (${details}${res.skipped_rows.length > 5 ? " …" : ""}).`;
+    notice.classList.remove("hidden");
+  } else {
+    notice.classList.add("hidden");
+  }
+
+  updateCsvStagingSummary();
+  const matched = [];
+  if (res.matched_invoice_count > 0) matched.push(`${res.matched_invoice_count} avointa laskua`);
+  if (res.matched_payroll_count > 0) matched.push(`${res.matched_payroll_count} palkkoihin liittyvää maksua`);
+  if (matched.length) showToast(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
+  $("csv-staging-step").classList.toggle("hidden", Boolean(statement.camt));
+  $(pathInputId).closest(".card").append($("csv-staging-section"));
+  $("csv-staging-section").classList.remove("hidden");
+  $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+$("btn-camt-preview").addEventListener("click", async () => {
+  if (!activeFiscalYear()) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const xmlPath = $("imp-camt-path").value.trim();
+  if (!xmlPath) return showToast("Valitse CAMT.053 XML -tiedosto ensin.", true);
+  let previewId;
+  try {
+    const request = {
+      xml_path: xmlPath,
+      bank_account: requireInput($("imp-camt-bank"), "Pankkitili"),
+      default_contra: requireInput($("imp-camt-contra"), "Vastatili"),
+      rules: [],
+    };
+    previewId = ++statementPreviewId;
+    const ledgerPath = snapshot.file_path;
+    const res = await invoke("preview_camt_statement", { req: request });
+    // The backend books the rows only if the file and its matches are still those of this preview.
+    const camt = { request, plan_sha256: res.plan_sha256 };
+    if (previewId !== statementPreviewId) return;
+    showStatementReview(res, "imp-camt-path", { bank_account: request.bank_account, camt }, ledgerPath);
+  } catch (err) {
+    if (previewId !== undefined && previewId !== statementPreviewId) return;
+    showToast(err instanceof Error ? err.message : String(err), true);
+  }
+});
+
 $("btn-csv-preview").addEventListener("click", async () => {
+  if (!activeFiscalYear()) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
   const csvPath = $("imp-csv-path").value.trim();
   if (!csvPath || !csvInspection) {
     return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
   }
-  const bankAccount = $("csv-bank-acct").value.trim() || "1910";
   const amountCol = parseOptionalIndex("csv-col-amount");
   const debitCol = parseOptionalIndex("csv-col-debit");
   const creditCol = parseOptionalIndex("csv-col-credit");
@@ -5553,49 +5697,37 @@ $("btn-csv-preview").addEventListener("click", async () => {
     delimiter: delimVal === "tab" ? "\t" : delimVal || csvInspection.delimiter,
   };
 
+  let previewId;
   try {
+    const bankAccount = requireInput($("csv-bank-acct"), "Pankkitili");
+    const creditAccount = requireInput($("csv-credit-acct"), "Vastatili, saapuvat");
+    const debitAccount = requireInput($("csv-debit-acct"), "Vastatili, lähtevät");
+    const defaultVat = $("csv-default-vat").value.trim() || "0";
+    // The VAT accounts are used only with a default VAT rate.
+    const vatAccount = (id, label) =>
+      /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireInput($(id), label);
+    previewId = ++statementPreviewId;
+    const ledgerPath = snapshot.file_path;
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
+        series_code: $("csv-series").value || null,
         mapping,
         bank_account: bankAccount,
-        credit_account: $("csv-credit-acct").value.trim() || "2990",
-        debit_account: $("csv-debit-acct").value.trim() || "2990",
-        vat_debit_account: $("csv-vat-debit-acct").value.trim() || "1763",
-        vat_credit_account: $("csv-vat-credit-acct").value.trim() || "2939",
-        default_vat_rate: $("csv-default-vat").value.trim() || "0",
+        credit_account: creditAccount,
+        debit_account: debitAccount,
+        vat_debit_account: vatAccount("csv-vat-debit-acct", "ALV-saamiset (osto)"),
+        vat_credit_account: vatAccount("csv-vat-credit-acct", "ALV-velka (myynti)"),
+        default_vat_rate: defaultVat,
         rules: [],
       },
     });
 
-    const tbody = $("csv-events-tbody");
-    tbody.innerHTML = "";
-    csvPreviewBankAccount = bankAccount;
-    for (const ev of res.events) {
-      appendCsvEventRow(ev);
-    }
-
-    const notice = $("csv-skipped-notice");
-    if (res.skipped_rows && res.skipped_rows.length > 0) {
-      const details = res.skipped_rows
-        .slice(0, 5)
-        .map((s) => `rivi ${s.row_number}: ${s.reason}`)
-        .join(" · ");
-      notice.textContent = `Ohitettiin ${res.skipped_rows.length} riviä (${details}${res.skipped_rows.length > 5 ? " …" : ""}).`;
-      notice.classList.remove("hidden");
-    } else {
-      notice.classList.add("hidden");
-    }
-
-    updateCsvStagingSummary();
-    const matched = [];
-    if (res.matched_invoice_count > 0) matched.push(`${res.matched_invoice_count} avointa laskua`);
-    if (res.matched_payroll_count > 0) matched.push(`${res.matched_payroll_count} palkkoihin liittyvää maksua`);
-    if (matched.length) showToast(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
-    $("csv-staging-section").classList.remove("hidden");
-    $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (previewId !== statementPreviewId) return;
+    showStatementReview(res, "imp-csv-path", { bank_account: bankAccount }, ledgerPath);
   } catch (err) {
-    showToast(String(err), true);
+    if (previewId !== undefined && previewId !== statementPreviewId) return;
+    showToast(err instanceof Error ? err.message : String(err), true);
   }
 });
 
@@ -5605,9 +5737,21 @@ $("btn-csv-reset").addEventListener("click", () => {
   $("csv-skipped-notice").classList.add("hidden");
 });
 
+let statementBooking = false;
+
 $("btn-csv-commit").addEventListener("click", async () => {
-  const fy = activeFiscalYear();
-  if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  // The table stays open while it is booked, and must not be booked twice.
+  if (statementBooking) return;
+  statementBooking = true;
+  try {
+    await bookReviewedStatement();
+  } finally {
+    statementBooking = false;
+  }
+});
+
+async function bookReviewedStatement() {
+  if (!activeFiscalYear()) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
 
   const rows = csvEventRows();
   if (!rows.length) return showToast("Ei kirjattavia tapahtumia.", true);
@@ -5619,16 +5763,15 @@ $("btn-csv-commit").addEventListener("click", async () => {
     return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
   }
 
-  const toInvoicing = rows.find(csvRowBelongsToInvoicing);
-  if (toInvoicing) {
-    toInvoicing.scrollIntoView({ block: "center" });
-    toInvoicing.querySelector(".csv-ev-remove").focus();
-    return showToast(
-      `Rivi ${toInvoicing.dataset.rowNumber} maksaa laskun #${toInvoicing.settleInInvoicing}, eikä sen tiliöinti mahdu yhdelle riville. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.`,
-      true
-    );
+  // One that may already be booked can still be left out in the question about those.
+  const blocked = rows.find((tr) => tr.blockedRow && !csvRowIsMarkedDuplicate(tr));
+  if (blocked) {
+    blocked.scrollIntoView({ block: "center" });
+    blocked.querySelector(".csv-ev-remove").focus({ preventScroll: true });
+    return showToast(`Rivi ${blocked.dataset.rowNumber}: ${blocked.blockedRow.textContent}`, true);
   }
 
+  // Everything is read before the questions, so that what is booked is what was submitted.
   let events;
   try {
     events = rows.map(csvEventPayload);
@@ -5638,11 +5781,13 @@ $("btn-csv-commit").addEventListener("click", async () => {
 
   try {
     const req = {
-      fiscal_year_id: fy.id,
-      series_code: $("csv-series").value || "PA",
+      series_code: reviewedStatement.camt ? null : $("csv-series").value || "PA",
       events,
-      bank_account: csvPreviewBankAccount,
+      ...reviewedStatement,
     };
+    const marked = csvMarkedDuplicates(rows);
+    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
+    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     // Another ledger can be opened from the OS while the question is open, also a copy of this one.
     const ledgerPath = snapshot.file_path;
     if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
@@ -5653,19 +5798,18 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (shown.length !== rows.length || rows.some((tr, i) => tr !== shown[i])) {
       return showToast("Tiliotteen rivit vaihtuivat. Mitään ei kirjattu. Tarkista rivit ja yritä uudelleen.", true);
     }
-    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
-    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
-      csvMarkedDuplicates(rows),
-      () => events.length,
+      marked,
+      events.length,
       (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: { ...choice, left_out: leftOut } } }),
     );
     if (!res) return;
-    $("csv-events-tbody").innerHTML = "";
-    $("csv-staging-section").classList.add("hidden");
-    $("import-output").classList.remove("hidden");
-    $("import-output").textContent = JSON.stringify(res, null, 2);
-    applySnapshot(await invoke("get_ledger_snapshot"));
+    // Another statement may have been read meanwhile. A removed row is not connected either.
+    if (!csvEventRows().length || rows.some((tr) => tr.isConnected)) {
+      $("csv-events-tbody").innerHTML = "";
+      $("csv-staging-section").classList.add("hidden");
+    }
+    await showChangedLedger(ledgerPath);
     const range =
       res.first_voucher && res.last_voucher && res.first_voucher !== res.last_voucher
         ? ` (${res.first_voucher} – ${res.last_voucher})`
@@ -5675,23 +5819,25 @@ $("btn-csv-commit").addEventListener("click", async () => {
     const recNote = res.invoices_reconciled > 0
       ? ` · ${res.invoices_reconciled} laskua täsmäytetty maksetuksi`
       : "";
-    showToast(`Kirjattiin ${res.vouchers_committed} CSV-tapahtumaa${range}${recNote}${skippedDuplicatesNote(res)}.`);
+    showToast(`Kirjattiin ${res.vouchers_committed} tiliotetapahtumaa${range}${recNote}${skippedDuplicatesNote(res)}.`);
   } catch (err) {
     showToast(String(err), true);
   }
-});
+}
 
 $("btn-run-check").addEventListener("click", async () => {
   try {
     const rep = await invoke("check_integrity");
+    const list = (found) =>
+      `<ul style="margin: 6px 0 0 18px; padding: 0;">${found
+        .map((i) => `<li>${escapeHtml(i.message)}</li>`)
+        .join("")}</ul>`;
     $("audit-result").innerHTML = rep.ok
       ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta ja ${Number(rep.receipts_checked)} kuittia tarkistettu, ei poikkeamia.`
-      : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
+      : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong>${list(rep.issues)}<p>Tiedosto on voinut vioittua, tai sitä on muutettu muulla ohjelmalla. Palauta se varmuuskopiosta.</p>`;
     const warnings = rep.warnings || [];
     if (warnings.length) {
-      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
-        .map((w) => `<li>${escapeHtml(w.message)}</li>`)
-        .join("")}</ul></div>`;
+      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong>${list(warnings)}</div>`;
     }
   } catch (err) {
     showToast(String(err), true);
@@ -5906,6 +6052,19 @@ const VIEW_SHORTCUTS = {
   F9: "invoices",
 };
 
+// Whether the event is for the key of `letter`. The letter that is typed decides, because layouts
+// such as Dvorak have it in another place. If no letter from a to z is typed, the place of the key
+// decides: on a Mac, Option+N is a dead key and Option+B types another character.
+function isLetterKey(e, letter) {
+  const typed = e.key.toLowerCase();
+  return /^[a-z]$/.test(typed) ? typed === letter : e.code === `Key${letter.toUpperCase()}`;
+}
+
+// Not with Ctrl: AltGr, which types characters, is Ctrl+Alt on Windows.
+function isAltLetter(e, letter) {
+  return e.altKey && !e.ctrlKey && !e.metaKey && isLetterKey(e, letter);
+}
+
 window.addEventListener("keydown", (e) => {
   // An open dialog is about something else than the view behind it, so shortcuts must not switch
   // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
@@ -5919,19 +6078,18 @@ window.addEventListener("keydown", (e) => {
       e.preventDefault();
       submitVoucher();
     }
-  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "n") {
+  } else if (!dialogOpen && isAltLetter(e, "n")) {
     e.preventDefault();
     addEntryLine();
-  } else if (!dialogOpen && e.altKey && e.key.toLowerCase() === "b") {
+  } else if (!dialogOpen && isAltLetter(e, "b")) {
     e.preventDefault();
     balanceRemainingLine();
-  } else if (!dialogOpen && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
-    // By the key's place: on a Mac, Option+V types another character.
+  } else if (!dialogOpen && isAltLetter(e, "v")) {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
       postEntryVat(!e.shiftKey);
     }
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
+  } else if ((e.ctrlKey || e.metaKey) && isLetterKey(e, "o") && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
   } else if (e.key === "Escape" && closeInvoiceMenu(true)) {
@@ -6119,19 +6277,22 @@ function addInvoiceLineRow(prefill = {}) {
 }
 
 function collectInvoiceLinesFromDom() {
-  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr"));
+  // A line without a description is not saved.
+  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr")).filter((tr) =>
+    tr.querySelector(".inv-l-desc").value.trim()
+  );
   return rows.map((tr) => {
     const vatSel = tr.querySelector(".inv-l-vat");
     const opt = vatSel && vatSel.selectedOptions[0];
     const vatRate = opt ? (opt.dataset.rate || "0") : "0";
     return {
       description: tr.querySelector(".inv-l-desc").value.trim(),
-      quantity: tr.querySelector(".inv-l-qty").value.trim() || "1",
+      quantity: requireInput(tr.querySelector(".inv-l-qty"), "Laskurivin määrä"),
       unit: tr.querySelector(".inv-l-unit").value.trim() || "kpl",
-      unit_price_net: tr.querySelector(".inv-l-price").value.trim() || "0",
+      unit_price_net: requireInput(tr.querySelector(".inv-l-price"), "Laskurivin hinta"),
       vat_code: vatSel && vatSel.value ? vatSel.value : null,
       vat_rate: vatRate,
-      account_code: tr.querySelector(".inv-l-acc").value.trim() || ((snapshot && snapshot.default_sales_account) || "3000"),
+      account_code: requireInput(tr.querySelector(".inv-l-acc"), "Laskurivin tili"),
     };
   });
 }
@@ -6291,6 +6452,7 @@ function openInvoiceEditor(existingInvoice = null) {
     showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
     return;
   }
+  invoiceEditorId += 1;
   populateInvoiceContactDropdown();
   const card = $("invoice-editor-card");
   card.classList.remove("hidden");
@@ -6390,6 +6552,7 @@ function openInvoiceEditor(existingInvoice = null) {
 }
 
 function closeInvoiceEditor() {
+  invoiceEditorId += 1;
   editingInvoiceId = null;
   editingInvoiceVersion = null;
   editingInvoiceKind = "invoice";
@@ -6860,6 +7023,7 @@ function openBillingDialog() {
 }
 
 function resetContactForm() {
+  contactFormId += 1;
   editingContactId = null;
   $("contact-add-form")?.reset();
   setCountry($("ct-country"), "FI");
@@ -6870,6 +7034,7 @@ function resetContactForm() {
 }
 
 function startEditingContact(c) {
+  contactFormId += 1;
   editingContactId = c.id;
   $("ct-name").value = c.name || "";
   $("ct-bid").value = c.business_id || "";
@@ -6985,15 +7150,21 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
     $("pay-inv-date").focus();
     return;
   }
-  const bankAcc = $("pay-inv-bank").value.trim() || "1910";
   const createVoucher = $("pay-inv-create-voucher").checked;
+  let bankAccount;
+  try {
+    bankAccount = createVoucher ? requireInput($("pay-inv-bank"), "Pankkitili") : null;
+  } catch (err) {
+    showError(err.message);
+    return;
+  }
   const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("record_invoice_payment_cmd", {
       ledgerPath,
       invoiceId,
       paidAt: paidIso,
-      bankAccount: bankAcc,
+      bankAccount,
       createVoucher,
       expectedOpen: pendingPayOpenGross,
     });
@@ -7085,19 +7256,23 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     showToast("Tarkista päivämäärät (muoto pp.kk.vvvv).", true);
     return;
   }
-  let deliveryIso;
+  let deliveryIso, receivableAccount, lines;
   try {
     deliveryIso = optionalDateInputIso($("inv-delivery-date"), "toimituspäivä");
+    receivableAccount = requireInput($("inv-receivable-acc"), "Saamistili");
+    lines = collectInvoiceLinesFromDom();
   } catch (err) {
     showToast(err.message, true);
     return;
   }
-  const lines = collectInvoiceLinesFromDom().filter((l) => l.description);
   if (!lines.length) {
     showToast("Lisää vähintään yksi laskurivi.", true);
     return;
   }
   const ledgerPath = snapshot.file_path;
+  const editor = invoiceEditorId;
+  if (savingInvoiceEditorId === editor) return;
+  savingInvoiceEditorId = editor;
   try {
     const res = await invoke("save_invoice_draft", {
       ledgerPath,
@@ -7128,17 +7303,22 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         your_reference: $("inv-your-ref").value.trim() || null,
         reference_format: $("inv-ref-format").value || "finnish",
         reference_number: $("inv-custom-ref").value.trim() || null,
-        receivable_account_code: $("inv-receivable-acc").value.trim() || "1701",
+        receivable_account_code: receivableAccount,
         notes: $("inv-notes").value.trim() || null,
         lines,
       },
     });
-    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) closeInvoiceEditor();
+    // Another invoice may have been opened meanwhile.
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true }) && editor === invoiceEditorId) {
+      closeInvoiceEditor();
+    }
     showToast(`Laskuluonnos #${res.invoice.invoice_number} tallennettu (viite ${formatRefDisplayJs(res.invoice.reference_number)}).`);
   } catch (err) {
     showToast(String(err), true);
     // If someone else has changed the draft, *Muokkaa* must open it as it is now.
     refreshSnapshotIfChanged();
+  } finally {
+    if (savingInvoiceEditorId === editor) savingInvoiceEditorId = null;
   }
 });
 
@@ -7187,6 +7367,9 @@ $("billing-form")?.addEventListener("submit", async (e) => {
 
 $("contact-add-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const form = contactFormId;
+  if (savingContactFormId === form) return;
+  savingContactFormId = form;
   try {
     const termsVal = $("ct-terms").value.trim();
     const isEdit = Boolean(editingContactId);
@@ -7210,10 +7393,16 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         einvoice_operator: $("ct-einvoice-op")?.value.trim() || null,
       },
     });
-    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) resetContactForm();
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      // Another customer may have been opened meanwhile.
+      if (form === contactFormId) resetContactForm();
+      else renderContactsModalList();
+    }
     showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    if (savingContactFormId === form) savingContactFormId = null;
   }
 });
 

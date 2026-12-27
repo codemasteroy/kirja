@@ -179,9 +179,10 @@ function installFakeTauri({ snapshot, opts }) {
     open_download_page: () => null,
     inspect_csv_statement: () => clone(opts.csvInspection),
     preview_csv_statement: () => clone(opts.csvPreview),
-    // Without VAT: the payroll split, or one debit and one credit line.
+    // Without VAT: the lines of the invoice, the payroll split, or one debit and one credit line.
     get_csv_event_lines: async ({ event }) => {
       if (state.beforeCsvLines) await state.beforeCsvLines(event);
+      if (event.matched_invoice_lines) return clone(event.matched_invoice_lines);
       const amount = event.gross_amount.replace(",", ".");
       if (!/^\d+(\.\d+)?$/.test(amount)) throw `Rivi ${event.row_number}: virheellinen summa`;
       const line = (account_code, side, lineAmount) => ({
@@ -194,22 +195,7 @@ function installFakeTauri({ snapshot, opts }) {
       if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
-    import_camt_file: ({ commit, duplicateChoice, expectedPlan }) => {
-      if (commit && duplicateChoice && expectedPlan !== "plan-1") throw "fake backend: no plan";
-      const entries = [{}, {}];
-      const { found, asks, skipped } = duplicateAnswer(duplicateChoice);
-      return {
-      statement: { entries },
-      possible_duplicates: !commit || asks ? found : [],
-      duplicates_skipped: skipped,
-      vouchers_committed: !commit || asks ? 0 : entries.length - skipped,
-      invoices_matched: 0,
-      invoices_reconciled: 0,
-      payroll_matches: [],
-      skipped_entries: [],
-      plan_sha256: "plan-1",
-      };
-    },
+    preview_camt_statement: () => ({ ...clone(opts.csvPreview), plan_sha256: "plan-1" }),
     commit_csv_events: ({ req }) => {
       const choice = req.duplicate_choice;
       if (choice && choice.action !== "ask" && state.failDuplicateChoice) throw state.failDuplicateChoice;
@@ -254,9 +240,10 @@ function installFakeTauri({ snapshot, opts }) {
       return state.confirm === "pending" ? new Promise(() => {}) : state.confirm;
     },
     // `state.vatPayable` is the VAT to pay of every period.
-    preview_report: () => ({
+    // `state.onPreviewReport` gives the text of the report or throws.
+    preview_report: async (args) => ({
       kind: "alv-laskelma",
-      text: "",
+      text: state.onPreviewReport ? await state.onPreviewReport(args) : "",
       json: { net_vat_payable: state.vatPayable ?? "204.00" },
     }),
     lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate, expectedVatPayable }) => {
@@ -347,7 +334,10 @@ function installFakeTauri({ snapshot, opts }) {
       return null;
     },
     check_integrity: () => ({
-      ok: true, issues: [], warnings: clone(state.integrityWarnings ?? []), triggers_verified: 0,
+      ok: !state.integrityIssues?.length,
+      issues: clone(state.integrityIssues ?? []),
+      warnings: clone(state.integrityWarnings ?? []),
+      triggers_verified: 0,
     }),
     // Like the backend, but simplified: the rates of the date are not checked.
     entry_line_vat: async ({ line, useDefaultCode, entryDate }) => {

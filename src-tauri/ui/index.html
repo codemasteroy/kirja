@@ -541,12 +541,12 @@
                   <input type="text" id="csv-bank-acct" list="account-datalist" value="1910" />
                 </label>
                 <label>
-                  Kredit (tulotili)
-                  <input type="text" id="csv-credit-acct" list="account-datalist" value="3000" />
+                  Vastatili, saapuvat
+                  <input type="text" id="csv-credit-acct" list="account-datalist" value="2990" />
                 </label>
                 <label>
-                  Debet (menotili)
-                  <input type="text" id="csv-debit-acct" list="account-datalist" value="4000" />
+                  Vastatili, lähtevät
+                  <input type="text" id="csv-debit-acct" list="account-datalist" value="2990" />
                 </label>
                 <label>
                   ALV-saamiset (osto)
@@ -583,12 +583,13 @@
             <!-- Step 3: Tappio-style editable event review table -->
             <div id="csv-staging-section" class="csv-subsection hidden">
               <div class="csv-card-head">
-                <h3>3. Tarkista ja muokkaa tapahtumat ennen kirjausta</h3>
+                <h3><span id="csv-staging-step">3. </span>Tarkista ja muokkaa tapahtumat ennen kirjausta</h3>
                 <div class="btn-group">
                   <span id="csv-staging-summary" class="badge-light"></span>
                 </div>
               </div>
               <div id="csv-skipped-notice" class="csv-warning hidden"></div>
+              <div id="csv-blocked-notice" class="csv-warning hidden" role="status"></div>
               <div id="csv-duplicate-notice" class="csv-warning hidden" role="status"></div>
               <div class="table-scroll">
                 <table class="entry-table csv-events-table">
@@ -633,18 +634,16 @@
               <div class="form-row">
                 <label>
                   Pankkitili
-                  <input type="text" id="imp-camt-bank" value="1910" />
+                  <input type="text" id="imp-camt-bank" list="account-datalist" value="1910" />
                 </label>
                 <label>
                   Vastatili (oletus)
-                  <input type="text" id="imp-camt-contra" value="2990" />
+                  <input type="text" id="imp-camt-contra" list="account-datalist" value="2990" />
                 </label>
               </div>
               <div class="btn-group">
-                <button type="button" class="btn btn-secondary" id="btn-camt-preview">Esikatsele</button>
-                <button type="button" class="btn btn-primary" id="btn-camt-commit">Kirjaa tiliote</button>
+                <button type="button" class="btn btn-primary" id="btn-camt-preview">Esikatsele tapahtumat</button>
               </div>
-              <div id="camt-duplicates" class="csv-warning duplicate-notice hidden" role="status"></div>
             </div>
           </div>
 
@@ -740,7 +739,6 @@
 
             <div id="tlk-import-report" class="card hidden" style="margin-top: 16px;"></div>
           </div>
-          <pre id="import-output" class="report-pre hidden"></pre>
         </section>
 
         <!-- VIEW 6: Integrity Check & Period Locking -->
@@ -1472,7 +1470,7 @@
         </label>
         <label>
           Pankkitili
-          <input type="text" id="pay-inv-bank" list="account-datalist" value="1910" required />
+          <input type="text" id="pay-inv-bank" list="account-datalist" value="1910" />
         </label>
       </div>
       <div class="modal-section">

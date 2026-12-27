@@ -1,5 +1,13 @@
 import { test, expect } from "./harness.mjs";
 
+// Sends a key as another keyboard or system would, which `keyboard.press` can't do. Returns whether
+// the app used it.
+const pressKey = (page, init) =>
+  page.evaluate(
+    (i) => !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...i })),
+    init
+  );
+
 test.describe("opening a ledger", () => {
   test("shows the organization and the journal from the backend snapshot", async ({ app }) => {
     const { page, snapshot } = app;
@@ -1065,6 +1073,28 @@ test.describe("VAT warnings", () => {
     await expect(page.locator("#audit-result")).toContainText("Eheystarkistus OK");
     await expect(page.locator("#audit-result li")).toHaveText(warning);
   });
+
+  test("the check in F7 lists the problems of a damaged ledger as text", async ({ app }) => {
+    const { page } = app;
+    const issues = [
+      "Tosite MU-0001 ei täsmää: debet on 10,00 € ja kredit 9,99 €.",
+      "Kuitti '<img src=x>.pdf' (r-1) on muuttunut tallentamisen jälkeen.",
+    ];
+    await page.evaluate(([issues, warning]) => {
+      window.__kirjaTest.integrityIssues = issues.map((message) => ({
+        check: "double_entry_zero_sum", message,
+      }));
+      window.__kirjaTest.integrityWarnings = [{ check: "vat_report", message: warning }];
+    }, [issues, warning]);
+    await page.keyboard.press("F7");
+    await page.locator("#btn-run-check").click();
+    const result = page.locator("#audit-result");
+    await expect(result).toContainText("Virheitä havaittu (2)");
+    await expect(result).toContainText("Palauta se varmuuskopiosta.");
+    await expect(result.locator("li")).toHaveText([...issues, warning]);
+    await expect(result).not.toContainText("double_entry_zero_sum");
+    await expect(result.locator("img, pre")).toHaveCount(0);
+  });
 });
 
 test.describe("correcting voucher", () => {
@@ -1703,6 +1733,7 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
   await expect(delivery).toHaveValue(await issue.inputValue());
   await page.locator("#inv-buyer-name").fill("Asiakas Oy");
   await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
   await setDate(issue, "05.01.2026");
   await expect(delivery).toHaveValue("05.01.2026");
   await setDate(delivery, "15.12.2025");
@@ -1732,6 +1763,36 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
     else await expect(note).toBeHidden();
     await page.locator("#fin-inv-cancel").click();
   }
+});
+
+test("a blank field of an invoice is not replaced by a default", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F9");
+  await page.locator("#btn-new-invoice").click();
+  await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+  await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
+  for (const [field, message] of [
+    [".inv-l-qty", "Laskurivin määrä puuttuu."],
+    [".inv-l-price", "Laskurivin hinta puuttuu."],
+    ["#inv-receivable-acc", "Saamistili puuttuu."],
+    [".inv-l-acc", "Laskurivin tili puuttuu."],
+  ]) {
+    const account = await page.locator(field).inputValue();
+    await page.locator(field).fill(" ");
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect(page.locator("#toast")).toHaveText(message);
+    await expect(page.locator(field)).toBeFocused();
+    await page.locator(field).fill(account);
+  }
+  expect(await app.calls("save_invoice_draft")).toHaveLength(0);
+  // The unit is the exception: it changes no amount
+  await page.locator(".inv-l-unit").fill("");
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(1);
+  const [{ args }] = await app.calls("save_invoice_draft");
+  expect(args.req.lines[0]).toMatchObject({ quantity: "1", unit: "kpl", unit_price_net: "10,00" });
 });
 
 test("the buyer's country and VAT number are kept on customers and invoices", async ({ app }) => {
@@ -1777,6 +1838,7 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
   await country.selectOption("NO");
   await vatId.fill("NO123456789MVA");
   await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
   expect(await saved(1)).toMatchObject({ buyer_country: "NO", buyer_vat_id: "NO123456789MVA" });
 
   // A missing country is shown as missing and doesn't become Finland.
@@ -1813,6 +1875,69 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
   await page.locator("#ct-submit-btn").click();
   await expect.poll(async () => (await app.calls("save_contact")).length).toBe(1);
   expect((await app.calls("save_contact"))[0].args.input).toMatchObject({ country: "SE", vat_id: "SE556677889901" });
+});
+
+test("an invoice or customer opened during a save stays open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    const contact = (id, name) => ({ id, name, country: "FI" });
+    t.snapshot.contacts = [contact("c-1", "Eka Oy"), contact("c-2", "Toka Oy")];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd !== "save_invoice_draft" && cmd !== "save_contact") return invoke(cmd, args);
+      await new Promise((done) => (window.__answer = done));
+      window.__answer = null;
+      const saved = structuredClone(t.snapshot);
+      const invoice = { invoice_number: 1001, reference_number: "10016" };
+      return cmd === "save_contact" ? saved : { snapshot: saved, invoice };
+    };
+    return refreshSnapshotIfChanged({ force: true });
+  });
+  const answer = async () => {
+    await page.waitForFunction(() => window.__answer);
+    await page.evaluate(() => window.__answer());
+  };
+  await page.keyboard.press("F9");
+  const editor = page.locator("#invoice-editor-card");
+  const buyer = page.locator("#inv-buyer-name");
+  const saveInvoice = async (name) => {
+    await page.locator("#btn-new-invoice").click();
+    await buyer.fill(name);
+    const line = page.locator("#inv-lines-body tr").first();
+    await line.locator(".inv-l-desc").fill("Työ");
+    await line.locator(".inv-l-qty").fill("1");
+    await line.locator(".inv-l-price").fill("10");
+    await editor.locator("button[type=submit]").click();
+    await page.waitForFunction(() => window.__answer);
+  };
+  await saveInvoice("Eka Oy");
+  await page.locator("#btn-new-invoice").click();
+  await buyer.fill("Toka Oy");
+  await answer();
+  await expect(page.locator("#toast")).toContainText("Laskuluonnos #1001 tallennettu");
+  await expect(editor).toBeVisible();
+  await expect(buyer).toHaveValue("Toka Oy");
+  // Without another one it closes as usual.
+  await saveInvoice("Kolmas Oy");
+  await answer();
+  await expect(editor).toBeHidden();
+
+  await page.locator("#btn-open-contacts").click();
+  const rows = page.locator("#contacts-list-body tr");
+  const name = page.locator("#ct-name");
+  await rows.nth(0).locator(".ct-edit-btn").click();
+  await page.locator("#ct-submit-btn").click();
+  await rows.nth(1).locator(".ct-edit-btn").click();
+  await name.fill("Toka Oy Ab");
+  await answer();
+  await expect(page.locator("#toast")).toHaveText("Asiakkaan tiedot päivitetty.");
+  await expect(name).toHaveValue("Toka Oy Ab");
+  await expect(page.locator("#ct-form-title")).toContainText("Toka Oy");
+  await page.locator("#ct-submit-btn").click();
+  await answer();
+  await expect(name).toHaveValue("");
 });
 
 test("invoice lines offer only VAT codes for sales and show a wrong one on a draft", async ({ app }) => {
@@ -1948,6 +2073,7 @@ test("late interest is set per invoice and may be empty", async ({ app }) => {
     await page.locator("#btn-new-invoice").click();
     await page.locator("#inv-buyer-name").fill("Asiakas Oy");
     await page.locator(".inv-l-desc").fill("Työ");
+    await page.locator(".inv-l-price").fill("10,00");
   };
 
   // Billing details don't suggest a rate.
@@ -2253,6 +2379,23 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   await expect(page.locator("#pay-inv-error")).toHaveText("Tarkista maksupäivä (pp.kk.vvvv).");
   await expect(page.locator("#pay-inv-date")).toBeFocused();
   expect((await app.calls("record_invoice_payment_cmd")).length).toBe(sent);
+  await page.locator("#pay-inv-date").fill(validDate);
+
+  // So is a missing bank account, which would otherwise be 1910 without a word.
+  for (const blank of ["", " "]) {
+    await page.locator("#pay-inv-bank").fill(blank);
+    await page.locator("#pay-invoice-form button[type=submit]").click();
+    await expect(page.locator("#pay-inv-error")).toHaveText("Pankkitili puuttuu.");
+    await expect(page.locator("#pay-inv-bank")).toBeFocused();
+  }
+  expect((await app.calls("record_invoice_payment_cmd")).length).toBe(sent);
+  // Without a voucher no account is needed.
+  await page.locator("#pay-inv-create-voucher").uncheck();
+  await page.evaluate(() => (window.__kirjaTest.failPayment = "Ilman tositetta."));
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect(page.locator("#pay-inv-error")).toHaveText("Ilman tositetta.");
+  const { args: unbooked } = (await app.calls("record_invoice_payment_cmd")).at(-1);
+  expect([unbooked.createVoucher, unbooked.bankAccount]).toEqual([false, null]);
   await page.evaluate(() => (window.__kirjaTest.failPayment = "Toinen syy."));
   await page.locator("#pay-inv-date").fill(validDate);
   await page.locator("#pay-invoice-form button[type=submit]").click();
@@ -2607,6 +2750,14 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(line(3).locator(".led-acc")).toBeFocused();
     await page.keyboard.press("Alt+b");
     await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
+    // Also as a Mac sends them
+    await line(3).locator(".led-debit").fill("");
+    await pressKey(page, { key: "Dead", code: "KeyN", altKey: true });
+    await expect(line(4).locator(".led-acc")).toBeFocused();
+    await line(4).locator(".led-del").click();
+    await line(3).locator(".led-acc").focus();
+    await pressKey(page, { key: "›", code: "KeyB", altKey: true });
+    await expect(line(3).locator(".led-debit")).toHaveValue("10,00");
     await expect(page.locator("#v-lines-body tr")).toHaveCount(2);
     await line(3).locator(".led-acc").fill("1910");
     await expect(editor.locator(".balance-pill")).toHaveText("Debet ja kredit täsmäävät");
@@ -2772,8 +2923,8 @@ test.describe("payroll payments in a CSV statement", () => {
     });
 
     for (const [button, action, toast] of [
-      ["#duplicates-skip", "skip", "Kirjattiin 1 CSV-tapahtumaa · 1 ohitettiin"],
-      ["#duplicates-book", "book", "Kirjattiin 2 CSV-tapahtumaa."],
+      ["#duplicates-skip", "skip", "Kirjattiin 1 tiliotetapahtumaa · 1 ohitettiin"],
+      ["#duplicates-book", "book", "Kirjattiin 2 tiliotetapahtumaa."],
     ]) {
       test(`are booked only after the choice '${action}'`, async ({ app }) => {
         const { page, snapshot } = app;
@@ -2823,9 +2974,10 @@ test.describe("payroll payments in a CSV statement", () => {
       expect((await app.calls("commit_csv_events")).every((c) => c.args.req.duplicate_choice.action === "ask")).toBe(true);
     });
 
-    test("are not booked when another ledger is opened during the VAT question", async ({ app }) => {
+    for (const [format, read] of [["CSV", preview], ["CAMT", (app) => previewCamt(app)]]) {
+    test(`are not booked when another ledger is opened during the VAT question (${format})`, async ({ app }) => {
       const { page } = app;
-      await preview(app);
+      await read(app);
       await page.evaluate(() => {
         const t = window.__kirjaTest;
         t.vatWarnings = ["ALV eroaa."];
@@ -2840,10 +2992,117 @@ test.describe("payroll payments in a CSV statement", () => {
       await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
       expect(await app.calls("commit_csv_events")).toHaveLength(0);
     });
+    }
 
-    test("are not booked when the rows are replaced during the VAT question", async ({ app }) => {
+    test("are booked once and as submitted if the table changes during the VAT question", async ({ app }) => {
       const { page } = app;
       await preview(app);
+      await page.evaluate(() => {
+        const t = window.__kirjaTest;
+        t.vatWarnings = ["ALV eroaa."];
+        t.confirm = true;
+        t.beforeConfirm = () => new Promise((done) => (window.__answer = done));
+        document.getElementById("btn-csv-commit").click();
+        document.getElementById("btn-csv-commit").click();
+      });
+      await page.waitForFunction(() => window.__answer);
+      await page.locator(".csv-ev-amount").first().fill("1,00");
+      await page.evaluate(() => window.__answer());
+      await expect(dialog(page)).toBeVisible();
+      expect(await app.calls("check_csv_events_vat")).toHaveLength(1);
+      const [checked] = await app.calls("check_csv_events_vat");
+      const [booked] = await app.calls("commit_csv_events");
+      expect(booked.args.req.events).toEqual(checked.args.events);
+      expect(booked.args.req.events).toHaveLength(2);
+      // The mark was about the row when it was submitted.
+      expect(booked.args.req.duplicate_choice).toMatchObject({ seen: [duplicate], left_out: [duplicate.index] });
+    });
+
+    test("leave a statement that is read during the booking in the table", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate((lines) => {
+        const [item] = window.__kirjaTest.snapshot.staged_vouchers;
+        loadDraftIntoEntryForm({ ...item, draft: { ...item.draft, description: "Kesken", lines } });
+        switchView("import");
+        const invoke = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = async (cmd, args) => {
+          const res = await invoke(cmd, args);
+          if (cmd === "commit_csv_events" && res.vouchers_committed) await new Promise((done) => (window.__finish = done));
+          return res;
+        };
+        document.querySelector(".csv-event-row").dataset.old = "1";
+      }, [{ account_code: "6700", side: "debit", amount: "7.00" }, { account_code: "1910", side: "credit", amount: "7.00" }]);
+      await page.locator("#btn-csv-commit").click();
+      await page.locator("#duplicates-book").click();
+      await page.waitForFunction(() => window.__finish);
+      await page.locator("#btn-csv-preview").click();
+      await expect(page.locator(".csv-event-row[data-old]")).toHaveCount(0);
+      await page.locator(".csv-ev-desc").first().fill("Uusi");
+      await page.evaluate(() => window.__finish());
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 2 tiliotetapahtumaa");
+      await expect(page.locator(".csv-event-row")).toHaveCount(2);
+      await expect(page.locator(".csv-ev-desc").first()).toHaveValue("Uusi");
+      await expect(page.locator("#csv-staging-section")).toBeVisible();
+      // Neither is a draft that is open in F2 emptied.
+      const accounts = page.locator("#v-lines-body .line-account");
+      expect(await accounts.evaluateAll((els) => els.map((el) => el.value))).toEqual(["6700", "1910"]);
+    });
+
+    test("leave another ledger alone that is opened while the booked one is read", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        let booked = false;
+        window.__TAURI__.core.invoke = async (cmd, args) => {
+          const res = await invoke(cmd, args);
+          if (cmd === "commit_csv_events" && res.vouchers_committed) booked = true;
+          if (cmd === "get_ledger_snapshot" && booked) {
+            applySnapshot({ ...structuredClone(res), file_path: "/demo/toinen.kirja" });
+          }
+          return res;
+        };
+      });
+      await page.locator("#btn-csv-commit").click();
+      await page.locator("#duplicates-book").click();
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 2 tiliotetapahtumaa");
+      expect(await page.evaluate(() => snapshot.file_path)).toBe("/demo/toinen.kirja");
+    });
+
+    test("are those of the newest preview when an earlier one is slow", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => {
+        const invoke = window.__TAURI__.core.invoke;
+        const waiting = (window.__waiting = []);
+        window.__TAURI__.core.invoke = async (cmd, args) => {
+          const res = await invoke(cmd, args);
+          if (cmd !== "preview_csv_statement") return res;
+          const nth = waiting.length + 1;
+          res.events[0].description = `Esikatselu ${nth}`;
+          return new Promise((resolve, reject) => waiting.push({ resolve: () => resolve(res), reject }));
+        };
+        for (let i = 0; i < 3; i++) document.getElementById("btn-csv-preview").click();
+      });
+      await page.waitForFunction(() => window.__waiting.length === 3);
+      await page.evaluate(() => window.__waiting[2].resolve());
+      const first = page.locator(".csv-ev-desc").first();
+      await expect(first).toHaveValue("Esikatselu 3");
+      await page.evaluate(async () => {
+        document.getElementById("toast").textContent = "";
+        window.__waiting[0].resolve();
+        window.__waiting[1].reject("Vanha virhe");
+        await new Promise((done) => setTimeout(done, 50));
+      });
+      await expect(first).toHaveValue("Esikatselu 3");
+      await expect(page.locator("#toast")).not.toContainText("Vanha virhe");
+    });
+
+    for (const [format, read] of [["CSV", preview], ["CAMT", (app) => previewCamt(app)]]) {
+    test(`are not booked when the rows are replaced during the VAT question (${format})`, async ({ app }) => {
+      const { page } = app;
+      await read(app);
       await page.evaluate(() => {
         const t = window.__kirjaTest;
         t.vatWarnings = ["ALV eroaa."];
@@ -2855,6 +3114,7 @@ test.describe("payroll payments in a CSV statement", () => {
       expect(await app.calls("commit_csv_events")).toHaveLength(0);
       await expect(page.locator(".csv-event-row")).toHaveCount(1);
     });
+    }
 
     test("are not booked when the backend refuses the choice", async ({ app }) => {
       const { page } = app;
@@ -2873,60 +3133,167 @@ test.describe("payroll payments in a CSV statement", () => {
       await expect(app.page.locator(".csv-duplicate-pill")).toHaveCSS("white-space", "normal");
     });
 
-    test("a CAMT choice without a preview holds for the statement it was asked about", async ({ app }) => {
+    test("are marked and asked about in a CAMT statement too", async ({ app }) => {
       const { page } = app;
-      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
-      await page.keyboard.press("F6");
-      await page.locator('[data-import-tab="camt"]').click();
-      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-      await page.locator("#btn-camt-commit").click();
+      await previewCamt(app);
+      await expect(page.locator(".csv-duplicate-pill")).toHaveText("Ehkä jo kirjattu: MU-0004 (12.2.2026)");
+      await page.locator("#btn-csv-commit").click();
       await page.locator("#duplicates-skip").click();
-      await expect(page.locator("#toast")).toContainText("1 ohitettiin");
-      const plans = (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
-      expect(plans).toEqual([null, "plan-1"]);
-    });
-
-    test("are listed in the CAMT preview and asked about", async ({ app }) => {
-      const { page } = app;
-      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
-      await page.keyboard.press("F6");
-      await page.locator('[data-import-tab="camt"]').click();
-      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-      await page.locator("#btn-camt-preview").click();
-      await expect(page.locator("#camt-duplicates")).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
-      expect(await app.calls("import_camt_file")).toHaveLength(1);
-      await page.locator("#btn-camt-commit").click();
-      await page.locator("#duplicates-skip").click();
-      await expect(page.locator("#toast")).toContainText("1 ohitettiin, koska ne on ehkä jo kirjattu");
-      const choices = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice?.action ?? null);
-      expect(choices).toEqual([null, "ask", "skip"]);
-      const [, first] = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice);
-      expect(first).toEqual({ ledger_path: app.snapshot.file_path, action: "ask", seen: [duplicate] });
-      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
-      await expect(page.locator("#camt-duplicates")).toBeHidden();
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa · 1 ohitettiin");
+      const reqs = (await app.calls("commit_csv_events")).map((c) => c.args.req);
+      expect(reqs.map((r) => r.duplicate_choice.action)).toEqual(["ask", "skip"]);
+      expect(reqs.map((r) => r.camt.plan_sha256)).toEqual(["plan-1", "plan-1"]);
     });
   });
 
-  test("a CAMT statement is booked only as previewed", async ({ app }) => {
+  test("a statement is not read without its accounts", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
     await page.keyboard.press("F6");
+    const refused = async (field, button, message) => {
+      const input = page.locator(field);
+      const account = await input.inputValue();
+      await input.fill(" ");
+      await page.locator(button).click();
+      await expect(page.locator("#toast")).toHaveText(message);
+      await expect(input).toBeFocused();
+      await input.fill(account);
+    };
+    await page.locator("#btn-browse-csv").click();
+    await refused("#csv-bank-acct", "#btn-csv-preview", "Pankkitili puuttuu.");
+    await refused("#csv-credit-acct", "#btn-csv-preview", "Vastatili, saapuvat puuttuu.");
+    await refused("#csv-debit-acct", "#btn-csv-preview", "Vastatili, lähtevät puuttuu.");
+    await page.locator("#csv-default-vat").fill("25,5");
+    await refused("#csv-vat-debit-acct", "#btn-csv-preview", "ALV-saamiset (osto) puuttuu.");
+    await refused("#csv-vat-credit-acct", "#btn-csv-preview", "ALV-velka (myynti) puuttuu.");
+    expect(await app.calls("preview_csv_statement")).toHaveLength(0);
+    // Without a default VAT rate the VAT accounts are not used
+    await page.locator("#csv-default-vat").fill("0,0");
+    await page.locator("#csv-vat-debit-acct").fill("");
+    await page.locator("#btn-csv-preview").click();
+    await expect.poll(async () => (await app.calls("preview_csv_statement")).length).toBe(1);
+
     await page.locator('[data-import-tab="camt"]').click();
     await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-    const plans = async () => (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
+    await refused("#imp-camt-bank", "#btn-camt-preview", "Pankkitili puuttuu.");
+    await refused("#imp-camt-contra", "#btn-camt-preview", "Vastatili puuttuu.");
+    expect(await app.calls("preview_camt_statement")).toHaveLength(0);
+  });
+
+  const previewCamt = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator('[data-import-tab="camt"]').click();
+    await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
     await page.locator("#btn-camt-preview").click();
-    await expect.poll(plans).toEqual([null]);
-    await expect(page.locator("#import-output")).toContainText("plan-1");
-    // Another account would give other postings than the ones on the screen
-    const contra = page.locator("#imp-camt-contra");
-    const account = await contra.inputValue();
-    await contra.fill("4000");
-    await page.locator("#btn-camt-commit").click();
-    await expect(page.getByText("Esikatsele tiliote uudelleen")).toBeVisible();
-    expect(await plans()).toEqual([null]);
-    await contra.fill(account);
-    await page.locator("#btn-camt-commit").click();
-    await expect.poll(plans).toEqual([null, "plan-1"]);
+    await expect(page.locator(".csv-event-row")).toHaveCount(2);
+  };
+
+  test("a CAMT statement is reviewed in the same table and booked as previewed", async ({ app }) => {
+    const { page } = app;
+    await previewCamt(app);
+    await expect(page.locator("#csv-staging-step")).toBeHidden();
+    // Fields changed after the preview belong to the next one.
+    await page.locator("#imp-camt-contra").fill("4000");
+    const row = page.locator(".csv-event-row").nth(1);
+    await row.locator(".csv-ev-target").fill("4000");
+    await row.locator(".csv-ev-desc").fill("Tarvikkeita");
+    // Removing a row with the keyboard keeps the focus in the table.
+    await page.locator(".csv-ev-remove").first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".csv-event-row")).toHaveCount(1);
+    await expect(page.locator(".csv-ev-remove")).toBeFocused();
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.camt).toEqual({
+      request: { xml_path: "/demo/a.xml", bank_account: "1910", default_contra: "2990", rules: [] },
+      plan_sha256: "plan-1",
+    });
+    expect(args.req.series_code).toBeNull();
+    expect(args.req.bank_account).toBe("1910");
+    expect(args.req.events.map((e) => [e.target_account, e.description])).toEqual([["4000", "Tarvikkeita"]]);
+    await expect(page.locator("#csv-staging-section")).toBeHidden();
+    // The result is a message, not raw data.
+    await expect(page.locator("#view-import")).not.toContainText("vouchers_committed");
+  });
+
+  test("unclassified rows go to 2990 and are counted", async ({ app }) => {
+    const { page } = app;
+    await previewCamt(app);
+    await page.locator('[data-import-tab="csv"]').click();
+    await expect(page.locator("#csv-credit-acct")).toHaveValue("2990");
+    await expect(page.locator("#csv-debit-acct")).toHaveValue("2990");
+    await page.locator('[data-import-tab="camt"]').click();
+    const badge = page.locator("#csv-staging-summary");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina");
+    const target = page.locator(".csv-ev-target").nth(1);
+    await target.fill("2990");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina · 1 tilillä 2990");
+    await target.fill("4000");
+    await expect(badge).toHaveText("2 tapahtumaa valmiina");
+  });
+
+  test.describe("with rows that can't be booked", () => {
+    const mark = {
+      index: 0, date: "2026-02-12", amount: "-438.20", text: "Vero",
+      voucher_id: "v-9", voucher: "MU-0004 (12.2.2026)", voucher_description: "Verot",
+    };
+    test.use({
+      backend: {
+        csvPreview: {
+          events: [
+            { ...event(1, null), match_note: null, blocked: "Kausi on lukittu <b>x</b>", partial_invoice_id: "inv-9" },
+            { ...event(2, null), match_note: null, blocked: "Tiliä 9999 ei ole", possible_duplicate: { ...mark, index: 1 } },
+          ],
+          skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0, possible_duplicate_count: 1,
+        },
+      },
+    });
+
+    test("the reason is shown until the row is changed or removed", async ({ app }) => {
+      const { page } = app;
+      await previewCamt(app);
+      const reasons = page.locator(".csv-blocked-row");
+      await expect(reasons).toHaveText(["Ei voi kirjata: Kausi on lukittu <b>x</b>", "Ei voi kirjata: Tiliä 9999 ei ole"]);
+      await expect(page.locator("#csv-blocked-notice")).toContainText("2 tapahtumaa ei voi kirjata");
+      const remove = page.locator(".csv-ev-remove").first();
+      await expect(remove).toHaveAccessibleDescription(/Kausi on lukittu/);
+      await page.locator("#btn-csv-commit").click();
+      await expect(page.locator("#toast")).toContainText("Rivi 1: Ei voi kirjata: Kausi on lukittu <b>x</b>");
+      await expect(remove).toBeFocused();
+      expect(await app.calls("commit_csv_events")).toHaveLength(0);
+      // The description has nothing to do with it, but the date has.
+      await page.locator(".csv-ev-desc").first().fill("Muu");
+      await expect(reasons).toHaveCount(2);
+      await page.locator(".csv-ev-date").first().fill("13.2.2026");
+      await expect(reasons).toHaveCount(1);
+      await expect(page.locator("#csv-blocked-notice")).toContainText("1 tapahtumaa ei voi kirjata");
+      // The other one may already be booked, so it can be left out in that question.
+      await page.locator("#btn-csv-commit").click();
+      await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+      const [{ args }] = await app.calls("commit_csv_events");
+      expect(args.req.events.map((e) => e.partial_invoice_id)).toEqual(["inv-9", null]);
+    });
+
+    test("a row that can't be booked is removed with its reason", async ({ app }) => {
+      const { page } = app;
+      await previewCamt(app);
+      await page.locator(".csv-ev-remove").first().click();
+      await expect(page.locator(".csv-blocked-row")).toHaveCount(1);
+      await page.locator(".csv-ev-remove").first().click();
+      await expect(page.locator("#csv-events-tbody > tr")).toHaveCount(0);
+      await expect(page.locator("#csv-blocked-notice")).toBeHidden();
+    });
+  });
+
+  test("the review table fits a window that is 1280 px wide", async ({ app }) => {
+    const { page } = app;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await previewCamt(app);
+    const scroll = page.locator("#csv-staging-section .table-scroll");
+    const [content, visible] = await scroll.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(content).toBeLessThanOrEqual(visible);
   });
 
   test("a one-cent difference is found in very large amounts", async ({ app }) => {
@@ -3243,7 +3610,18 @@ test("approving a draft tells what really happened to the invoice", async ({ app
   await expect(page.locator("#toast")).toContainText("Lasku #1002 on taas maksettu.");
 });
 
-test.describe("a CSV payment that must be recorded in invoicing", () => {
+test.describe("invoice payments in a CSV statement", () => {
+  const line = (account_code, side, amount, vat_code = null) => ({
+    account_code, side, amount, vat_code, description: null,
+    vat_rate: vat_code === "ALV255" ? "25.5" : vat_code && "0", vat_amount: vat_code === "ALV255" ? "25.50" : vat_code && "0.00",
+  });
+  const mixed = [
+    line("1910", "debit", "225.50"),
+    line("3000", "credit", "100.00", "ALV255"),
+    line("3010", "credit", "100.00", "ALV0"),
+    line("2939", "credit", "25.50"),
+  ];
+  const single = [line("1910", "debit", "125.50"), line("3000", "credit", "100.00", "ALV255"), line("2939", "credit", "25.50")];
   const event = (over) => ({
     row_number: 1,
     transaction_label: "Asiakas Oy",
@@ -3270,16 +3648,18 @@ test.describe("a CSV payment that must be recorded in invoicing", () => {
       },
       csvPreview: {
         events: [
-          event({ settle_in_invoicing: 1001, match_note: "Maksaa laskun #1001 <b>x</b>" }),
           event({
-            row_number: 2,
-            matched_invoice_id: "inv-2",
-            matched_invoice_number: 1002,
-            matched_invoice_basis: "booked:1701",
+            matched_invoice_id: "inv-1", matched_invoice_number: 1001, matched_invoice_basis: "unbooked:1701",
+            match_note: "Lasku <b>x</b>", needs_invoice_lines: true, matched_invoice_lines: mixed,
+          }),
+          event({
+            row_number: 2, gross_amount: "125.50", vat_rate: "25.5", vat_code: "ALV255B", source_account: "3000", vat_account: "2939",
+            matched_invoice_id: "inv-2", matched_invoice_number: 1002, matched_invoice_basis: "unbooked:1701",
+            matched_invoice_lines: single,
           }),
         ],
         skipped_rows: [],
-        matched_invoice_count: 1,
+        matched_invoice_count: 2,
         matched_payroll_count: 0,
       },
     },
@@ -3290,36 +3670,167 @@ test.describe("a CSV payment that must be recorded in invoicing", () => {
     await page.keyboard.press("F6");
     await page.locator("#btn-browse-csv").click();
     await page.locator("#btn-csv-preview").click();
-    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
-    await expect(row).toContainText("Lasku #1001: kirjaa Laskutuksessa");
-    await page.locator("#btn-csv-commit").click();
-    await expect(page.locator("#toast")).toContainText("Rivi 1 maksaa laskun #1001");
-    await expect(row.locator(".csv-ev-remove")).toBeFocused();
-    return row;
+    const rows = page.locator("#csv-events-tbody > .csv-event-row");
+    await expect(rows).toHaveCount(2);
+    return rows;
   };
-
-  test("stops the booking until its row is removed", async ({ app }) => {
-    const row = await preview(app);
-    expect(await app.calls("commit_csv_events")).toHaveLength(0);
-    await row.locator(".csv-ev-remove").click();
+  const book = async (app) => {
     await app.page.locator("#btn-csv-commit").click();
     await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
     const [{ args }] = await app.calls("commit_csv_events");
-    expect(args.req.events.map((e) => [e.row_number, e.matched_invoice_id, e.matched_invoice_basis])).toEqual([
-      [2, "inv-2", "booked:1701"],
+    return args.req.events;
+  };
+
+  for (const format of ["csv", "camt"]) {
+    test(`a ${format} statement read from one ledger is not shown in another`, async ({ app }) => {
+      const { page, snapshot } = app;
+      await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+      await page.keyboard.press("F6");
+      await page.locator("#btn-browse-csv").click();
+      await page.locator(`[data-import-tab="${format}"]`).click();
+      await page.evaluate((command) => {
+        document.getElementById("imp-camt-path").value = "/demo/a.xml";
+        const core = window.__TAURI__.core;
+        const real = core.invoke;
+        core.invoke = async (name, args) => {
+          const res = await real(name, args);
+          if (name === command) snapshot = { ...snapshot, file_path: "/muu/kopio.kirja" };
+          return res;
+        };
+      }, `preview_${format}_statement`);
+      await page.locator(`#btn-${format}-preview`).click();
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      await expect(page.locator(".csv-event-row")).toHaveCount(0);
+    });
+  }
+
+  test("are shown and booked with the lines of the invoice", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    await expect(rows.first().locator(".csv-invoice-pill")).toHaveText("Lasku #1001");
+    await expect(rows.first().locator(".csv-ev-source")).toHaveValue("3000 + 3010 + 2939");
+    await expect(rows.first().locator(".csv-ev-vat")).toHaveValue("");
+    await rows.first().locator(".csv-ev-lines").click();
+    await expect(page.locator(".csv-editor-row tr[data-lidx]")).toHaveCount(4);
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.matched_invoice_basis, e.vat_code])).toEqual([
+      ["inv-1", "unbooked:1701", null],
+      ["inv-2", "unbooked:1701", "ALV255B"],
+    ]);
+    expect(events.map((e) => e.matched_invoice_lines)).toEqual([mixed, single]);
+  });
+
+  test("keep the match when the same amount is written in another way", async ({ app }) => {
+    const rows = await preview(app);
+    const first = rows.first();
+    await first.locator(".csv-ev-amount").fill("225,5");
+    await expect(first.locator(".csv-invoice-pill")).toBeVisible();
+    await expect(first.locator(".csv-ev-source")).toHaveValue("3000 + 3010 + 2939");
+    const [sent] = await book(app);
+    expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(["inv-1", mixed]);
+  });
+
+  test("come back when the original amount is typed again", async ({ app }) => {
+    const rows = await preview(app);
+    const first = rows.first();
+    const [amount, source] = [first.locator(".csv-ev-amount"), first.locator(".csv-ev-source")];
+    await amount.fill("22");
+    await expect(source).toHaveValue("2990");
+    await amount.fill("225.50");
+    await expect(first.locator(".csv-invoice-pill")).toBeVisible();
+    await expect(source).toHaveValue("3000 + 3010 + 2939");
+    // An account that the user chose stays.
+    const second = rows.nth(1);
+    await second.locator(".csv-ev-source").fill("3100");
+    await second.locator(".csv-ev-amount").fill("1");
+    await second.locator(".csv-ev-amount").fill("125,50");
+    await expect(second.locator(".csv-ev-source")).toHaveValue("3100");
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.matched_invoice_lines])).toEqual([
+      ["inv-1", mixed],
+      ["inv-2", null],
     ]);
   });
 
-  test("is booked when the user chooses another account", async ({ app }) => {
-    const row = await preview(app);
-    await row.locator(".csv-ev-source").fill("3000");
-    await app.page.locator("#btn-csv-commit").click();
-    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
-    const [{ args }] = await app.calls("commit_csv_events");
-    expect(args.req.events.map((e) => [e.source_account, e.settle_in_invoicing])).toEqual([
-      ["3000", null],
-      ["2990", null],
+  test("are partial payments of a booked invoice after the amount changes", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name === "preview_csv_statement") res.events[1].matched_invoice_basis = "booked:1701";
+        return res;
+      };
+    });
+    const rows = await preview(app);
+    for (const i of [0, 1]) await rows.nth(i).locator(".csv-ev-amount").fill("50,00");
+    const events = await book(app);
+    expect(events.map((e) => [e.matched_invoice_id, e.partial_invoice_id])).toEqual([
+      [null, null],
+      [null, "inv-2"],
     ]);
+  });
+
+  test("are shown also when the invoice has no lines for the bank account", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name === "preview_csv_statement") res.events[0].matched_invoice_lines = null;
+        return res;
+      };
+    });
+    const rows = await preview(app);
+    const first = rows.first();
+    await expect(first.locator(".csv-invoice-pill")).toHaveText("Lasku #1001");
+    await expect(first.locator(".csv-ev-source")).toHaveValue("2990");
+    // Fields of its own can't pay an invoice that needs several lines.
+    await first.locator(".csv-ev-target").fill("1920");
+    await expect(first.locator(".csv-invoice-pill")).toBeHidden();
+    const [sent] = await book(app);
+    expect([sent.matched_invoice_id, sent.target_account]).toEqual([null, "1920"]);
+  });
+
+  test("count edited lines on 2990 among several accounts", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    await rows.first().locator(".csv-ev-lines").click();
+    await page.locator(".csv-editor-row tr[data-lidx]").nth(1).locator("input").first().fill("2990");
+    await expect(rows.first().locator(".csv-ev-source")).toHaveValue("2990 + 3010 + 2939");
+    await expect(page.locator("#csv-staging-summary")).toHaveText("2 tapahtumaa valmiina · 1 tilillä 2990");
+  });
+
+  test("are booked with the user's own account, amount or lines", async ({ app }) => {
+    const { page } = app;
+    const rows = await preview(app);
+    const [first, second] = [rows.first(), rows.nth(1)];
+    // One account can't pay an invoice with several, so the row no longer pays it.
+    await first.locator(".csv-ev-amount").fill("200,00");
+    await expect(first.locator(".csv-invoice-pill")).toBeHidden();
+    await expect(first.locator(".csv-ev-source")).toHaveValue("2990");
+    // Another amount is not the payment of this invoice either, but the original one is.
+    await second.locator(".csv-ev-amount").fill("100,00");
+    await expect(second.locator(".csv-invoice-pill")).toBeHidden();
+    await second.locator(".csv-ev-amount").fill("125,5");
+    await expect(second.locator(".csv-invoice-pill")).toBeVisible();
+    await second.locator(".csv-ev-source").fill("3100");
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const events = (await app.calls("commit_csv_events"))[0].args.req.events;
+    expect(events.map((e) => [e.matched_invoice_id, e.source_account, e.vat_code, e.matched_invoice_lines])).toEqual([
+      [null, "2990", null, null],
+      ["inv-2", "3100", "ALV255B", null],
+    ]);
+  });
+
+  test("get the VAT code from the rate after the user changes it", async ({ app }) => {
+    const rows = await preview(app);
+    await rows.nth(1).locator(".csv-ev-vat").fill("14");
+    const events = await book(app);
+    expect([events[1].vat_rate, events[1].vat_code]).toEqual(["14", null]);
   });
 });
 
@@ -3335,6 +3846,296 @@ test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ 
   await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(1);
   const [call] = await app.calls("save_staged_voucher");
   expect(call.args.input.corrects_voucher_id).toBe("v-opening");
+});
+
+test("letter shortcuts work on a Mac and with other keyboard layouts", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F2");
+  const rows = page.locator("#v-lines-body tr");
+  await expect(rows).toHaveCount(2);
+
+  // Alt+N: Option+N on a Mac is a dead key, Dvorak has N on the key of L, Cyrillic has no N
+  let count = 2;
+  for (const [key, code] of [["Dead", "KeyN"], ["n", "KeyN"], ["n", "KeyL"], ["т", "KeyN"]]) {
+    expect(await pressKey(page, { key, code, altKey: true })).toBe(true);
+    await expect(rows).toHaveCount(++count);
+  }
+
+  // Alt+B: Option+B on a Mac types ›, Dvorak has B on the key of N
+  await rows.nth(0).locator(".line-debit").fill("10,00");
+  for (const [key, code] of [["›", "KeyB"], ["b", "KeyB"], ["b", "KeyN"]]) {
+    await rows.nth(1).locator(".line-credit").fill("");
+    await rows.nth(1).locator(".line-credit").focus();
+    expect(await pressKey(page, { key, code, altKey: true })).toBe(true);
+    await expect(page.locator("#v-lines-body .line-credit").filter({ visible: true }).nth(1)).toHaveValue("10,00");
+  }
+  await expect(rows).toHaveCount(count);
+
+  // Typed characters and other letters are left alone
+  for (const init of [
+    { key: "}", code: "KeyN", altKey: true, ctrlKey: true },
+    { key: "{", code: "KeyB", altKey: true, ctrlKey: true },
+    { key: "n", code: "KeyN" },
+    { key: "x", code: "KeyB", altKey: true },
+    { key: "k", code: "KeyV", altKey: true },
+    { key: "r", code: "KeyO", ctrlKey: true },
+  ]) {
+    expect(await pressKey(page, init), JSON.stringify(init)).toBe(false);
+  }
+  await expect(rows).toHaveCount(count);
+
+  expect(await pressKey(page, { key: "√", code: "KeyV", altKey: true })).toBe(true);
+  expect(await pressKey(page, { key: "щ", code: "KeyO", ctrlKey: true })).toBe(true);
+});
+
+test("only the report that was asked for last is on the screen", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F5");
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.answers = [];
+    t.onPreviewReport = () => new Promise((resolve, reject) => t.answers.push({ resolve, reject }));
+  });
+  const preview = page.locator("#report-preview");
+  const hint = await preview.textContent();
+  let asked = 0;
+  const ask = async () => {
+    await page.locator("#btn-preview-report").click();
+    asked += 1;
+    await expect.poll(() => page.evaluate(() => window.__kirjaTest.answers.length)).toBe(asked);
+  };
+  // Also waits until the app has handled the answer
+  const answer = (n, how, text) =>
+    page.evaluate(async ([n, how, text]) => {
+      window.__kirjaTest.answers[n][how](text);
+      await new Promise((r) => setTimeout(r, 50));
+    }, [n, how, text]);
+
+  await ask();
+  await answer(0, "resolve", "Ensimmäinen");
+  await expect(preview).toHaveText("Ensimmäinen");
+  await ask();
+  await answer(1, "reject", "Päivä ei ole tilikaudella");
+  await expect(page.locator("#toast")).toHaveText("Päivä ei ole tilikaudella");
+  await expect(preview).toHaveText(hint);
+
+  // Late answers of older requests
+  await ask();
+  await ask();
+  await ask();
+  await answer(4, "resolve", "Uusin");
+  await answer(2, "resolve", "Vanha");
+  await answer(3, "reject", "Vanha virhe");
+  await expect(preview).toHaveText("Uusin");
+  await expect(page.locator("#toast")).not.toHaveText("Vanha virhe");
+
+  // A date that is refused before anything is sent
+  await page.locator("#rep-start").fill("32.1.2026");
+  await page.locator("#btn-preview-report").click();
+  await expect(page.locator("#toast")).toContainText("Virheellinen alkupäivämäärä");
+  await expect(preview).toHaveText(hint);
+});
+
+test("pressing save twice makes one invoice and one customer", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.saves = [];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd !== "save_invoice_draft" && cmd !== "save_contact") return invoke(cmd, args);
+      t.saves.push(cmd);
+      await new Promise((done) => setTimeout(done, 50));
+      if (t.failSave) throw "Levy on täynnä.";
+      const saved = structuredClone(t.snapshot);
+      const invoice = { invoice_number: 1001, reference_number: "10016" };
+      return cmd === "save_contact" ? saved : { snapshot: saved, invoice };
+    };
+  });
+  const saves = () => page.evaluate(() => window.__kirjaTest.saves.splice(0));
+  const submitTwice = (id) =>
+    page.evaluate((id) => {
+      document.getElementById(id).requestSubmit();
+      document.getElementById(id).requestSubmit();
+    }, id);
+  const toast = page.locator("#toast");
+  await page.keyboard.press("F9");
+  await page.locator("#btn-new-invoice").click();
+  await page.locator("#inv-buyer-name").fill("Eka Oy");
+  const line = page.locator("#inv-lines-body tr").first();
+  await line.locator(".inv-l-desc").fill("Työ");
+  await line.locator(".inv-l-qty").fill("1");
+  await line.locator(".inv-l-price").fill("10");
+  // After an error it can be saved again.
+  await page.evaluate(() => (window.__kirjaTest.failSave = true));
+  await submitTwice("invoice-editor-card");
+  await expect(toast).toContainText("Levy on täynnä.");
+  expect(await saves()).toEqual(["save_invoice_draft"]);
+  await page.evaluate(() => (window.__kirjaTest.failSave = false));
+  await submitTwice("invoice-editor-card");
+  await expect(page.locator("#invoice-editor-card")).toBeHidden();
+  expect(await saves()).toEqual(["save_invoice_draft"]);
+
+  await page.locator("#btn-open-contacts").click();
+  await page.locator("#ct-name").fill("Uusi Oy");
+  await submitTwice("contact-add-form");
+  await expect(toast).toHaveText("Asiakas tallennettu.");
+  expect(await saves()).toEqual(["save_contact"]);
+});
+
+test("an account opened during a save stays open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd !== "update_account") return invoke(cmd, args);
+      await new Promise((done) => (window.__answer = done));
+      return structuredClone(window.__kirjaTest.snapshot);
+    };
+    const account = (code) => snapshot.accounts.find((a) => a.code === code);
+    openAccountDialog(account("1910"));
+    document.getElementById("account-form").requestSubmit();
+    document.getElementById("account-dialog").close();
+    openAccountDialog(account("1701"));
+  });
+  const dialog = page.locator("#account-dialog");
+  await page.locator("#acc-name").fill("Uusi nimi");
+  await page.waitForFunction(() => window.__answer);
+  await page.evaluate(() => window.__answer());
+  await expect(page.locator("#toast")).toContainText("Tili 1910");
+  await expect(dialog).toBeVisible();
+  await expect(page.locator("#acc-name")).toHaveValue("Uusi nimi");
+  // Without another one it closes as usual.
+  await page.evaluate(() => {
+    window.__answer = null;
+    document.getElementById("account-form").requestSubmit();
+  });
+  await page.waitForFunction(() => window.__answer);
+  await page.evaluate(() => window.__answer());
+  await expect(dialog).toBeHidden();
+});
+
+test.describe("a voucher in F2 keeps its lines", () => {
+  test.use({ backend: { tlkPlan, confirm: true } });
+
+  test("when something else is booked or imported", async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    const lines = () => page.evaluate(() => entryRowsState());
+    const reverse = async () => {
+      await page.keyboard.press("F3");
+      await page.locator(".btn-reverse").first().click();
+      const dialog = page.locator("#reverse-voucher-dialog");
+      await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator("#toast")).toContainText("luotu");
+    };
+    const importTappio = async () => {
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      await page.locator("#btn-tlk-review-commit").click();
+      await expect(page.locator("#toast")).toContainText("Tappio-tuonti valmis");
+    };
+
+    // A new voucher
+    await page.keyboard.press("F2");
+    await page.locator("#v-lines-body .line-account").first().fill("1910");
+    await page.locator("#v-lines-body .line-debit").first().fill("10,00");
+    let before = await lines();
+    await reverse();
+    expect(await lines()).toBe(before);
+    await importTappio();
+    expect(await lines()).toBe(before);
+
+    // A draft, also when the whole view is refreshed
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").first().click();
+    before = await lines();
+    await importTappio();
+    expect(await lines()).toBe(before);
+    await page.evaluate(() => applySnapshot(structuredClone(window.__kirjaTest.snapshot)));
+    expect(await lines()).toBe(before);
+    await expect(page.locator("#editing-draft-banner")).not.toHaveClass(/hidden/);
+  });
+});
+
+test("the report leaves the screen when the fiscal year or the ledger changes", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F5");
+  const preview = page.locator("#report-preview");
+  const hint = await preview.textContent();
+  await page.evaluate(() => (window.__kirjaTest.onPreviewReport = async () => "Vanha raportti"));
+  const show = async () => {
+    await page.locator("#btn-preview-report").click();
+    await expect(preview).toHaveText("Vanha raportti");
+  };
+  const refresh = (change) =>
+    page.evaluate((change) => {
+      const t = window.__kirjaTest;
+      t.snapshot = { ...structuredClone(t.snapshot), ...change };
+      applySnapshot(t.snapshot);
+    }, change);
+  await show();
+  await refresh({});
+  await expect(preview).toHaveText("Vanha raportti");
+  await refresh({ active_fiscal_year_id: "fy-muu" });
+  await expect(preview).toHaveText(hint);
+  await refresh({ active_fiscal_year_id: snapshot.active_fiscal_year_id });
+  await show();
+  await refresh({ file_path: "/muu/kopio.kirja" });
+  await expect(preview).toHaveText(hint);
+
+  // A report that was asked for before the change
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.onPreviewReport = () => new Promise((resolve) => (t.answer = resolve));
+  });
+  await page.locator("#btn-preview-report").click();
+  await page.waitForFunction(() => window.__kirjaTest.answer);
+  await refresh({ file_path: "/muu/toinen.kirja" });
+  await page.evaluate(async () => {
+    window.__kirjaTest.answer("Vanha raportti");
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  await expect(preview).toHaveText(hint);
+});
+
+test("pressing save twice makes one draft", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F2");
+  await page.locator("#v-desc").fill("Kahvit");
+  const rows = page.locator("#v-lines-body tr");
+  await rows.nth(0).locator(".line-account").fill("1910");
+  await rows.nth(0).locator(".line-debit").fill("10,00");
+  await rows.nth(1).locator(".line-account").fill("1701");
+  await rows.nth(1).locator(".line-credit").fill("10,00");
+  await page.evaluate(() => {
+    const save = document.getElementById("btn-save-draft");
+    save.click();
+    save.click();
+    // Neither is it booked while it is being saved.
+    document.getElementById("voucher-form").requestSubmit();
+  });
+  await expect(page.locator("#toast")).toContainText("Tositeluonnos tallennettu");
+  expect(await app.calls("save_staged_voucher")).toHaveLength(1);
+  expect(await app.calls("commit_voucher")).toHaveLength(0);
+  // The next voucher can be saved as usual.
+  await expect(page.locator("#v-desc")).toBeFocused();
+  await page.locator("#v-desc").fill("Pullat");
+  await rows.nth(0).locator(".line-account").fill("1910");
+  await rows.nth(0).locator(".line-debit").fill("5,00");
+  await rows.nth(1).locator(".line-account").fill("1701");
+  await rows.nth(1).locator(".line-credit").fill("5,00");
+  await page.locator("#btn-save-draft").click();
+  await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(2);
 });
 
 test.describe("VAT in voucher entry", () => {

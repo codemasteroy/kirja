@@ -406,7 +406,100 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
 }
 
 #[test]
-fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
+fn statement_rows_go_to_the_fiscal_year_of_their_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+    let years = || {
+        let store = kirja_storage::LedgerStore::open(&db).unwrap();
+        let mut years = store.list_fiscal_years().unwrap();
+        years.sort_by_key(|y| y.start_date);
+        let count = |id: &str| store.list_vouchers(id, None, None).unwrap().len();
+        years
+            .into_iter()
+            .map(|y| (count(&y.id), y.id))
+            .collect::<Vec<_>>()
+    };
+    assert_ok(&run(&[
+        "new-period",
+        f,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]));
+    let csv = dir.path().join("tili.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n30.12.2026;-5,00;Kahvila\n02.01.2027;-6,00;Kauppa\n",
+    )
+    .unwrap();
+    let import = |extra: &[&str]| {
+        let args = [
+            "import-csv",
+            f,
+            "--input",
+            csv.to_str().unwrap(),
+            "--commit",
+        ];
+        run(&[&args, extra].concat())
+    };
+    // A chosen year is the only one.
+    let last = &years()[1].1;
+    assert_clean_failure(&import(&["--fy", last]), &["CSV row 2: "]);
+    assert_ok(&import(&[]));
+    let counts: Vec<usize> = years().iter().map(|y| y.0).collect();
+    assert_eq!(counts, [1, 1]);
+}
+
+#[test]
+fn a_dry_run_marks_the_transactions_that_commit_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+    let csv = dir.path().join("tili.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n10.02.2026;-5,00;Kahvila\n31.12.2025;-6,00;Kauppa\n30.12.2025;-7,00;Kioski\n",
+    )
+    .unwrap();
+    let csv = ["import-csv", f, "--input", csv.to_str().unwrap()];
+    let xml = dir.path().join("tili.xml");
+    let entry = |date: &str| {
+        format!(
+            r#"<Ntry><Amt Ccy="EUR">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>{date}</Dt></BookgDt></Ntry>"#
+        )
+    };
+    std::fs::write(
+        &xml,
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>{}{}{}</Stmt></BkToCstmrStmt></Document>"#,
+            entry("2026-02-11"),
+            entry("2025-12-31"),
+            entry("2025-12-30"),
+        ),
+    )
+    .unwrap();
+    let camt = ["import-camt", f, "--input", xml.to_str().unwrap()];
+    for (args, second, third) in [
+        (csv, "CSV row 3: ", "CSV row 4: "),
+        (camt, "entry 2 (2025-12-31): ", "entry 3 (2025-12-30): "),
+    ] {
+        let preview = run(&args);
+        assert_ok(&preview);
+        let text = stdout(&preview);
+        assert_eq!(text.matches("[CANNOT BE BOOKED: ").count(), 2, "{text}");
+        assert!(text.contains("2 transaction(s) cannot be booked"), "{text}");
+        let refused = run(&[&args[..], &["--commit"]].concat());
+        assert_clean_failure(&refused, &[second, third, "Nothing was committed"]);
+        assert_eq!(voucher_count(&db), 0);
+    }
+}
+
+#[test]
+fn csv_import_books_a_payment_that_needs_several_lines() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_ledger(dir.path());
     let f = db.to_str().unwrap();
@@ -469,23 +562,16 @@ fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
     };
     let preview = import(&[]);
     assert_ok(&preview);
-    assert!(stdout(&preview).contains("[DRY-RUN] NOT BOOKED CSV row"));
+    let text = stdout(&preview);
+    assert!(text.contains("4 vientiä"), "{text}");
+    assert!(text.contains("C:3000 100,00 € (ALV0)"), "{text}");
     let done = import(&["--commit"]);
     assert_ok(&done);
-    assert!(
-        stdout(&done).contains("NOT BOOKED CSV row"),
-        "{}",
-        stdout(&done)
-    );
-    assert_eq!(voucher_count(&db), 1);
-    // The place of a possible duplicate is right although an earlier row is left out.
+    let text = stdout(&done);
+    assert!(text.contains("225,50 € [RECONCILED"), "{text}");
+    assert_eq!(voucher_count(&db), 2);
     let again = import(&["--commit", "--skip-duplicates"]);
     assert_ok(&again);
-    assert_eq!(voucher_count(&db), 1);
-
-    let paid = run(&["invoice", "pay", f, "--id", &id, "--date", "2026-02-10"]);
-    assert_ok(&paid);
-    assert!(stdout(&paid).contains("(225,50 €)"), "{}", stdout(&paid));
     assert_eq!(voucher_count(&db), 2);
 }
 

@@ -27,15 +27,15 @@ use kirja_core::{
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
     split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
-    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence, PeriodStatus,
-    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
+    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus, ReceiptMimeType,
+    ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
-    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
-    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053,
+    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
+    CsvImportDefaults, CsvStagingEvent, ImportError,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -468,7 +468,7 @@ impl McpServer {
             tool_def(
                 "check_integrity",
                 &format!(
-                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
+                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
                     REQUIRED_TRIGGERS.len()
                 ),
                 json!({
@@ -601,7 +601,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -642,7 +642,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_camt053",
-                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -1441,8 +1441,11 @@ impl McpServer {
         let store = self.open_store()?;
         let fys = store.list_fiscal_years()?;
         let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
-        let start_date = parse_opt_date(args, "start_date")?;
-        let end_date = parse_opt_date(args, "end_date")?;
+        // As in reports: an empty list for an impossible period looks like there are no vouchers.
+        let (start_date, end_date) = store.get_fiscal_year(&fy_id)?.report_period(
+            parse_opt_date(args, "start_date")?,
+            parse_opt_date(args, "end_date")?,
+        )?;
         let series_code = args
             .get("series_code")
             .and_then(Value::as_str)
@@ -1461,7 +1464,7 @@ impl McpServer {
 
         let receipts_map = store.list_fiscal_year_receipts(&fy_id)?;
         let all: Vec<_> = store
-            .list_vouchers(&fy_id, start_date, end_date)?
+            .list_vouchers(&fy_id, Some(start_date), Some(end_date))?
             .into_iter()
             .filter(|v| series_code.as_ref().is_none_or(|s| v.series_code == *s))
             .filter(|v| {
@@ -1661,13 +1664,13 @@ impl McpServer {
 
     fn tool_create_staged_voucher(&self, args: &Value) -> Result<Value> {
         let mut store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let entry_date = parse_required_date(args, "entry_date")?;
+        let fy_id =
+            store.fiscal_year_for_entry(entry_date, opt_str(args, "fiscal_year_id").as_deref())?;
         let series_code = match args.get("series_code").and_then(Value::as_str) {
             Some(s) => s.trim().to_ascii_uppercase(),
             None => store.default_series("MU")?,
         };
-        let entry_date = parse_required_date(args, "entry_date")?;
         let description = required_str(args, "description")?.to_string();
         let reference = opt_str(args, "reference");
         let corrects_voucher_id = opt_str(args, "corrects_voucher_id");
@@ -1699,12 +1702,16 @@ impl McpServer {
         let existing = store.get_staged_voucher(id)?;
         let version = existing.updated_at;
 
-        let fiscal_year_id = opt_str(args, "fiscal_year_id").unwrap_or(existing.fiscal_year_id);
-        let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
-        let entry_date = match parse_opt_date(args, "entry_date")? {
-            Some(d) => d,
-            None => existing.entry_date,
+        let new_date = parse_opt_date(args, "entry_date")?;
+        let entry_date = new_date.unwrap_or(existing.entry_date);
+        let fiscal_year_id = match opt_str(args, "fiscal_year_id") {
+            Some(id) => store.fiscal_year_for_entry(entry_date, Some(&id))?,
+            None if new_date.is_some() => {
+                store.fiscal_year_on(entry_date, &existing.fiscal_year_id)?
+            }
+            None => existing.fiscal_year_id,
         };
+        let series_code = opt_str(args, "series_code").unwrap_or(existing.series_code);
         let description = opt_str(args, "description").unwrap_or(existing.description);
         let reference = if args.get("reference").is_some() {
             opt_str(args, "reference")
@@ -2065,8 +2072,10 @@ impl McpServer {
 
     fn tool_create_invoice_draft(&self, args: &Value) -> Result<Value> {
         let mut store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+        let issue_date =
+            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
+        let fy_id =
+            store.fiscal_year_for_entry(issue_date, opt_str(args, "fiscal_year_id").as_deref())?;
         let org = store.organization()?;
         let contact = match opt_str(args, "contact_id") {
             Some(cid) => Some(store.get_contact(&cid)?),
@@ -2083,8 +2092,6 @@ impl McpServer {
         if !(0..=365).contains(&payment_terms_days) {
             bail!("payment_terms_days must be between 0 and 365 (got {payment_terms_days})");
         }
-        let issue_date =
-            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
         let due_date = match parse_opt_date(args, "due_date")? {
             Some(d) => d,
             None => Duration::try_days(payment_terms_days)
@@ -2105,7 +2112,7 @@ impl McpServer {
                 .ok_or_else(|| anyhow!("invalid language '{raw}'; use fi, en, or sv"))?,
             None => InvoiceLanguage::Fi,
         };
-        let receivable_account_code = match opt_str(args, "receivable_account_code") {
+        let receivable_account_code = match opt_account(args, "receivable_account_code")? {
             Some(code) => code,
             None => store.default_receivable_account()?,
         };
@@ -2166,13 +2173,8 @@ impl McpServer {
                     None => Decimal::ZERO,
                 },
             };
-            let account_code = item
-                .get("account_code")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&default_sales_acc)
-                .to_string();
+            let account_code =
+                opt_account(item, "account_code")?.unwrap_or_else(|| default_sales_acc.clone());
             lines.push(InvoiceLineInput {
                 description: desc,
                 quantity,
@@ -2315,7 +2317,7 @@ impl McpServer {
     fn tool_record_invoice_payment(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "invoice_id")?;
         let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Local::now().date_naive());
-        let bank_account = opt_str(args, "bank_account");
+        let bank_account = opt_account(args, "bank_account")?;
         let create_voucher = args
             .get("create_voucher")
             .and_then(Value::as_bool)
@@ -2406,11 +2408,12 @@ impl McpServer {
         let rules = parse_rules_from_args(args)?;
 
         let defaults = CsvImportDefaults {
-            bank_account: opt_str(args, "bank_account").unwrap_or_else(|| "1910".into()),
-            credit_account: opt_str(args, "credit_account").unwrap_or_else(|| "2990".into()),
-            debit_account: opt_str(args, "debit_account").unwrap_or_else(|| "2990".into()),
-            vat_debit_account: opt_str(args, "vat_debit_account").unwrap_or_else(|| "1763".into()),
-            vat_credit_account: opt_str(args, "vat_credit_account")
+            bank_account: opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into()),
+            credit_account: opt_account(args, "credit_account")?.unwrap_or_else(|| "2990".into()),
+            debit_account: opt_account(args, "debit_account")?.unwrap_or_else(|| "2990".into()),
+            vat_debit_account: opt_account(args, "vat_debit_account")?
+                .unwrap_or_else(|| "1763".into()),
+            vat_credit_account: opt_account(args, "vat_credit_account")?
                 .unwrap_or_else(|| "2939".into()),
             default_vat_rate: vat_rate,
             rules,
@@ -2419,28 +2422,19 @@ impl McpServer {
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
         let mut events = stmt.to_staging_events(&defaults);
         check_csv_vat_rates(&events, &self.open_store()?.list_vat_codes()?)?;
-        let duplicates = self
-            .open_store()?
-            .possible_duplicates(&csv_statement_rows(&events, &defaults.bank_account))?;
-        let possible_duplicate_count = duplicates.len();
-        mark_csv_duplicates(&mut events, duplicates);
-        let open_invoices = self
-            .open_store()
-            .and_then(|s| Ok(s.list_open_invoices(None)?))
-            .unwrap_or_default();
-        let matched_invoice_count =
-            annotate_csv_events_with_open_invoices(&mut events, &open_invoices);
-        let mut payables = self
-            .open_store()
-            .and_then(|s| Ok(s.payroll_payables()?))
-            .unwrap_or_default();
-        let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
-
         let store = self.open_store()?;
+        let matches = match_statement(&store, &mut events, &defaults.bank_account)?;
         let vat_codes = store.list_vat_codes()?;
-        // A row that belongs to invoicing is not booked with these postings.
-        let bookable = events.iter().filter(|ev| ev.settle_in_invoicing.is_none());
-        let vat_warnings = store.statement_vat_warnings(bookable.filter_map(|ev| {
+        let series = store.default_series("PA")?;
+        let items: Vec<_> = events
+            .iter()
+            .map(|ev| {
+                let fy_id = store.fiscal_year_for_entry(ev.entry_date, None)?;
+                Ok(ev.to_statement_voucher(&fy_id, &series, &vat_codes, &defaults.bank_account))
+            })
+            .collect::<Result<_>>()?;
+        let blocked_count = mark_blocked(&store, &mut events, &items)?;
+        let vat_warnings = store.statement_vat_warnings(events.iter().filter_map(|ev| {
             // The row may still miss something that the user adds.
             let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
             Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
@@ -2451,9 +2445,10 @@ impl McpServer {
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
-            "matched_invoice_count": matched_invoice_count,
-            "matched_payroll_count": matched_payroll_count,
-            "possible_duplicate_count": possible_duplicate_count,
+            "matched_invoice_count": matches.invoices,
+            "matched_payroll_count": matches.payroll,
+            "possible_duplicate_count": matches.duplicates,
+            "blocked_count": blocked_count,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2466,63 +2461,105 @@ impl McpServer {
             .with_context(|| format!("CAMT.053 XML '{}' is not valid UTF-8", canon.display()))?;
         let stmt = parse_camt053(&xml)?;
         let store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, None)?;
-        let bank_account = opt_str(args, "bank_account").unwrap_or_else(|| "1910".into());
-        let default_contra = opt_str(args, "default_contra").unwrap_or_else(|| "2990".into());
+        let bank_account = opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into());
+        let default_contra = opt_account(args, "default_contra")?.unwrap_or_else(|| "2990".into());
         let series_code = match opt_str(args, "series_code") {
             Some(s) => s,
             None => store.default_series("PA")?,
         };
         let rules = parse_rules_from_args(args)?;
-        let open_invoices = store.list_open_invoices(None)?;
-        let vat_map: std::collections::HashMap<_, _> = store
-            .list_vat_codes()?
-            .into_iter()
-            .map(|v| (v.code.clone(), v))
-            .collect();
-        let default_vat_acc = store
-            .default_vat_payable_account()
-            .unwrap_or_else(|_| "2939".to_string());
-        let duplicates = store.possible_duplicates(&stmt.statement_rows(&bank_account))?;
-        let possible_duplicate_count = duplicates.len();
-        let mut reconciled = stmt.to_voucher_drafts_with_invoices(
-            &fy_id,
-            &series_code,
-            &bank_account,
-            &default_contra,
-            &rules,
-            &open_invoices,
-            &vat_map,
-            &default_vat_acc,
-            duplicates,
-        );
-        let matched_payroll_count = match_camt_drafts_with_payroll(
-            &mut reconciled,
-            &bank_account,
-            &mut store.payroll_payables()?,
-        );
-        let matched_invoice_count = reconciled
+        let mut events = stmt.to_staging_events(&bank_account, &default_contra, &rules);
+        let matches = match_statement(&store, &mut events, &bank_account)?;
+        let vat_codes = store.list_vat_codes()?;
+        let items: Vec<_> = events
             .iter()
-            .filter(|r| {
-                r.matched_invoice
-                    .as_ref()
-                    .is_some_and(|m| m.confidence == MatchConfidence::Exact)
+            .map(|ev| {
+                let fy_id = store.fiscal_year_for_entry(ev.entry_date, None)?;
+                Ok(ev.to_statement_voucher(&fy_id, &series_code, &vat_codes, &bank_account))
             })
-            .count();
-        let drafts: Vec<_> = reconciled.iter().map(|r| &r.draft).collect();
+            .collect::<Result<_>>()?;
+        let blocked_count = mark_blocked(&store, &mut events, &items)?;
+        let bookable_draft = |ev: &CsvStagingEvent, item: &'_ Result<StatementVoucher, _>| {
+            item.as_ref()
+                .ok()
+                .filter(|_| ev.blocked.is_none())
+                .map(|i| i.draft.clone())
+        };
+        let reconciled: Vec<Value> = events
+            .iter()
+            .zip(&items)
+            .map(|(ev, item)| {
+                json!({
+                    "draft": bookable_draft(ev, item),
+                    "matched_invoice": ev.invoice_match,
+                    "matched_payroll": ev.matched_payroll,
+                    "possible_duplicate": ev.possible_duplicate,
+                    "blocked": ev.blocked,
+                })
+            })
+            .collect();
+        let drafts: Vec<_> = events
+            .iter()
+            .zip(&items)
+            .filter_map(|(ev, item)| bookable_draft(ev, item))
+            .collect();
 
         Ok(json!({
             "skipped_entries": stmt.skipped_entries(),
             "statement": stmt,
             "suggested_draft_count": drafts.len(),
-            "matched_invoice_count": matched_invoice_count,
-            "matched_payroll_count": matched_payroll_count,
-            "possible_duplicate_count": possible_duplicate_count,
+            "matched_invoice_count": matches.invoices,
+            "matched_payroll_count": matches.payroll,
+            "possible_duplicate_count": matches.duplicates,
+            "blocked_count": blocked_count,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
         }))
     }
+}
+
+/// How many transactions of a bank statement were matched, and how many may already be booked.
+struct StatementMatches {
+    invoices: usize,
+    payroll: usize,
+    duplicates: usize,
+}
+
+/// Mark the events that may already be booked, and match the others with open invoices and payroll.
+fn match_statement(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    bank_account: &str,
+) -> Result<StatementMatches> {
+    let found = store.possible_duplicates(&csv_statement_rows(events, bank_account))?;
+    let duplicates = found.len();
+    mark_csv_duplicates(events, found);
+    let invoices = annotate_csv_events_with_open_invoices(
+        events,
+        &store.list_open_invoices(None)?,
+        &store.list_vat_codes()?,
+        &store
+            .default_vat_payable_account()
+            .unwrap_or_else(|_| "2939".to_string()),
+    );
+    let payroll = annotate_csv_events_with_payroll(events, &mut store.payroll_payables()?);
+    Ok(StatementMatches {
+        invoices,
+        payroll,
+        duplicates,
+    })
+}
+
+/// Mark the events that the ledger would refuse, and count them. `items` are their vouchers.
+fn mark_blocked(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    items: &[Result<StatementVoucher, ImportError>],
+) -> Result<usize> {
+    for (ev, issue) in events.iter_mut().zip(store.statement_issues(items)?) {
+        ev.blocked = issue;
+    }
+    Ok(events.iter().filter(|ev| ev.blocked.is_some()).count())
 }
 
 #[derive(Debug, Deserialize)]
@@ -2605,13 +2642,16 @@ fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<Vouche
 }
 
 fn parse_voucher_draft_from_args(store: &LedgerStore, args: &Value) -> Result<VoucherDraft> {
-    let fys = store.list_fiscal_years()?;
-    let fy_id = resolve_default_fy(&fys, args.get("fiscal_year_id").and_then(Value::as_str))?;
+    let entry_date = parse_required_date(args, "entry_date")?;
+    let fy_id = match opt_str(args, "fiscal_year_id") {
+        // Validating the voucher tells if the date is not in the chosen year.
+        Some(id) => resolve_default_fy(&store.list_fiscal_years()?, Some(&id))?,
+        None => store.fiscal_year_for_entry(entry_date, None)?,
+    };
     let series_code = match args.get("series_code").and_then(Value::as_str) {
         Some(s) => s.trim().to_ascii_uppercase(),
         None => store.default_series("MU")?,
     };
-    let entry_date = parse_required_date(args, "entry_date")?;
     let description = required_str(args, "description")?.to_string();
     let reference = opt_str(args, "reference");
     let corrects_voucher_id = opt_str(args, "corrects_voucher_id");
@@ -2727,6 +2767,15 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// An optional account code. A blank one is refused instead of using the default, which could be an
+/// account that the user did not mean.
+fn opt_account(args: &Value, key: &str) -> Result<Option<String>> {
+    match args.get(key).and_then(Value::as_str).map(str::trim) {
+        Some("") => Err(anyhow!("'{key}' is empty; leave it out to use the default")),
+        code => Ok(code.map(str::to_string)),
+    }
+}
+
 fn parse_required_date(args: &Value, key: &str) -> Result<NaiveDate> {
     let s = required_str(args, key)?;
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
@@ -2820,7 +2869,7 @@ fn invoice_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "fiscal_year_id": { "type": "string" },
+            "fiscal_year_id": { "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of issue_date). Refused if the date is not in it." },
             "invoice_number": { "type": "integer", "description": "Optional explicit sequential invoice number." },
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
@@ -3045,7 +3094,7 @@ fn voucher_input_schema(include_receipts: bool, allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert(
         "fiscal_year_id".into(),
-        json!({ "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." }),
+        json!({ "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it." }),
     );
     props.insert(
         "series_code".into(),
@@ -3104,7 +3153,7 @@ fn staged_voucher_create_schema(allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert(
         "fiscal_year_id".into(),
-        json!({ "type": "string", "description": "Fiscal year ID (defaults to latest open fiscal year)." }),
+        json!({ "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it." }),
     );
     props.insert(
         "series_code".into(),
@@ -3165,7 +3214,10 @@ fn staged_voucher_create_schema(allow_paths: bool) -> Value {
 fn staged_voucher_update_schema(allow_paths: bool) -> Value {
     let mut props = serde_json::Map::new();
     props.insert("staged_voucher_id".into(), json!({ "type": "string" }));
-    props.insert("fiscal_year_id".into(), json!({ "type": "string" }));
+    props.insert(
+        "fiscal_year_id".into(),
+        json!({ "type": "string", "description": "Fiscal year ID (a new entry_date selects its fiscal year). Refused if the date is not in it." }),
+    );
     props.insert("series_code".into(), json!({ "type": "string" }));
     props.insert("entry_date".into(), json!({ "type": "string" }));
     props.insert("description".into(), json!({ "type": "string" }));
@@ -3272,6 +3324,107 @@ mod tests {
             }))
             .expect("expected response");
         resp["result"].clone()
+    }
+
+    #[test]
+    fn a_new_draft_goes_to_the_fiscal_year_of_its_date() {
+        let (_dir, db) = create_test_ledger();
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let store = LedgerStore::open(&db).unwrap();
+        let first = store.list_fiscal_years().unwrap()[0].id.clone();
+        let second = store
+            .create_fiscal_year("Tilikausi 2027", day(2027, 1, 1), day(2027, 12, 31))
+            .unwrap()
+            .id;
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: db,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let voucher = |date: &str, year: Option<&str>| {
+            json!({
+                "entry_date": date,
+                "fiscal_year_id": year,
+                "description": "Kahvi",
+                "lines": [
+                    { "account_code": "4000", "side": "debit", "amount": "10.00" },
+                    { "account_code": "1910", "side": "credit", "amount": "10.00" }
+                ]
+            })
+        };
+        let invoice = |date: &str, year: Option<&str>| {
+            json!({
+                "issue_date": date,
+                "fiscal_year_id": year,
+                "buyer_name": "Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "ALV255" }]
+            })
+        };
+        for (date, year, other) in [
+            ("2026-12-30", &first, &second),
+            ("2027-01-02", &second, &first),
+        ] {
+            for (tool, key, args) in [
+                ("commit_voucher", "voucher", voucher(date, None)),
+                (
+                    "create_staged_voucher",
+                    "staged_voucher",
+                    voucher(date, None),
+                ),
+                ("create_invoice_draft", "invoice", invoice(date, None)),
+            ] {
+                let res = call_tool(&mut server, 1, tool, args);
+                assert_eq!(res["isError"], false, "{res}");
+                assert_eq!(
+                    res["structuredContent"][key]["fiscal_year_id"], **year,
+                    "{tool}"
+                );
+            }
+            for (tool, args) in [
+                ("commit_voucher", voucher(date, Some(other))),
+                ("create_staged_voucher", voucher(date, Some(other))),
+                ("create_invoice_draft", invoice(date, Some(other))),
+            ] {
+                let res = call_tool(&mut server, 1, tool, args);
+                assert_eq!(res["isError"], true, "{tool}: {res}");
+            }
+            let res = call_tool(
+                &mut server,
+                1,
+                "validate_voucher",
+                voucher(date, Some(other)),
+            );
+            assert_eq!(res["structuredContent"]["valid"], false, "{res}");
+        }
+
+        // A draft moves with its date, but not when only something else changes.
+        let created = call_tool(
+            &mut server,
+            1,
+            "create_staged_voucher",
+            voucher("2026-12-30", None),
+        );
+        let id = &created["structuredContent"]["staged_voucher"]["id"];
+        for (change, year) in [
+            (
+                json!({ "staged_voucher_id": id, "description": "Tee" }),
+                &first,
+            ),
+            (
+                json!({ "staged_voucher_id": id, "entry_date": "2027-01-02" }),
+                &second,
+            ),
+        ] {
+            let res = call_tool(&mut server, 1, "update_staged_voucher", change);
+            assert_eq!(
+                res["structuredContent"]["staged_voucher"]["fiscal_year_id"], **year,
+                "{res}"
+            );
+        }
+        let change = json!({ "staged_voucher_id": id, "fiscal_year_id": first });
+        let res = call_tool(&mut server, 1, "update_staged_voucher", change);
+        assert_eq!(res["isError"], true, "{res}");
     }
 
     #[test]
@@ -4391,7 +4544,7 @@ mod tests {
             draft_args(Some("PA")),
         );
         assert_eq!(rejected["isError"], true);
-        assert!(rejected.to_string().contains("single voucher series"));
+        assert!(rejected.to_string().contains("vain tositesarja"));
         let defaulted = call_tool(&mut server, 41, "create_staged_voucher", draft_args(None));
         assert_eq!(defaulted["isError"], false, "{defaulted}");
         assert_eq!(

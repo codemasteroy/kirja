@@ -1498,7 +1498,7 @@ fn cli_new_ledgers_use_single_series_and_reject_other_series() {
     };
     let rejected = add(Some("PA"));
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("single voucher series 'MU'"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("vain tositesarja 'MU'"));
     let ok = add(None);
     assert!(
         ok.status.success(),
@@ -1568,7 +1568,7 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
         out.contains("Imported") && out.contains("Työkaluja"),
         "{out}"
     );
-    assert!(err.contains("not a kirja receipt package"), "{err}");
+    assert!(err.contains("ei ole kirjan kuittipaketti"), "{err}");
 
     let (ok, out, _) = run(&["draft", "import-capture", db, good]);
     assert!(ok && out.contains("already imported"), "{out}");
@@ -2252,7 +2252,15 @@ fn cli_reopens_an_invoice_when_its_payment_is_reversed() {
     );
     assert!(ok(&["invoice", "list", f, "--status", "issued"]).contains("Asiakas Oy"));
     assert!(ok(&["invoice", "receivables", f]).contains("Asiakas Oy"));
-    let other_year = ok(&["invoice", "receivables", f, "--fy", "fy-other"]);
+    let other = kirja_storage::LedgerStore::open(&db)
+        .unwrap()
+        .create_fiscal_year(
+            "2027",
+            "2027-01-01".parse().unwrap(),
+            "2027-12-31".parse().unwrap(),
+        )
+        .unwrap();
+    let other_year = ok(&["invoice", "receivables", f, "--fy", &other.id]);
     assert!(
         other_year.contains("Not included: 1 open invoices of other fiscal years"),
         "{other_year}"
@@ -2714,4 +2722,497 @@ fn invoice_create_asks_for_the_vat_code_of_a_0_percent_line() {
     );
     let (ok, err) = create("x|1|h|100|0");
     assert!(ok, "{err}");
+}
+
+/// Runs `kirja` on one ledger with the fiscal years 2026 and 2027, both open.
+struct TwoYears {
+    _dir: tempfile::TempDir,
+    db: String,
+}
+
+impl TwoYears {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("two.kirja").to_str().unwrap().to_string();
+        let ledger = Self { _dir: dir, db };
+        #[rustfmt::skip]
+        ledger.ok(&["init"], &[
+            "--org", "Esimerkki Oy", "--fy-name", "Vuosi 2026", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31",
+        ]);
+        #[rustfmt::skip]
+        ledger.ok(&["new-period"], &[
+            "--name", "Vuosi 2027", "--start", "2027-01-01", "--end", "2027-12-31",
+        ]);
+        ledger
+    }
+
+    /// The outcome and everything that was printed.
+    fn run(&self, command: &[&str], args: &[&str]) -> (bool, String) {
+        let args = [command, &[self.db.as_str()], args].concat();
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    }
+
+    fn ok(&self, command: &[&str], args: &[&str]) -> String {
+        let (success, text) = self.run(command, args);
+        assert!(success, "{command:?} {args:?}: {text}");
+        text
+    }
+
+    fn store(&self) -> kirja_storage::LedgerStore {
+        kirja_storage::LedgerStore::open(&self.db).unwrap()
+    }
+
+    /// 2026 and 2027.
+    fn years(&self) -> [kirja_core::FiscalYear; 2] {
+        self.store()
+            .list_fiscal_years()
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    /// `voucher add` or `draft add`.
+    fn add(&self, command: &str, args: &[&str]) -> (bool, String) {
+        #[rustfmt::skip]
+        let lines = ["--desc", "Kahvi", "--line", "4000:D:10.00", "--line", "1910:C:10.00"];
+        self.run(&[command, "add"], &[args, &lines].concat())
+    }
+}
+
+fn is_open(fy: &kirja_core::FiscalYear) -> bool {
+    fy.status == kirja_core::PeriodStatus::Open
+}
+
+#[test]
+fn permanent_commands_ask_which_of_several_open_fiscal_years_is_meant() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years();
+    for date in ["2026-12-30", "2027-01-02"] {
+        let year = if date < "2027" { &first.id } else { &second.id };
+        let (ok, text) = ledger.add("draft", &["--date", date, "--fy", year]);
+        assert!(ok, "{text}");
+    }
+    for (command, args) in [
+        (&["lock-period"][..], &[][..]),
+        (&["draft", "commit"][..], &["--all"][..]),
+    ] {
+        let (ok, text) = ledger.run(command, args);
+        assert!(!ok && text.contains("--fy <ID>"), "{text}");
+        for fy in [&first, &second] {
+            assert!(text.contains(&fy.id) && text.contains(&fy.name), "{text}");
+        }
+    }
+    assert!(ledger.years().iter().all(is_open));
+    let text = ledger.ok(&["draft", "commit"], &["--all", "--fy", &first.id]);
+    assert!(
+        text.contains("2026-12-30") && !text.contains("2027"),
+        "{text}"
+    );
+
+    ledger.ok(&["lock-period"], &["--fy", &first.id]);
+    assert_eq!(ledger.years().map(|fy| is_open(&fy)), [false, true]);
+    // Only one open year is left, so it is the one that is meant.
+    ledger.ok(&["draft", "commit"], &["--all"]);
+    ledger.ok(&["lock-period"], &[]);
+    assert_eq!(ledger.years().map(|fy| is_open(&fy)), [false, false]);
+}
+
+#[test]
+fn commands_choose_the_fiscal_year_from_the_date() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years().map(|fy| fy.id);
+    let invoice = |args: &[&str]| {
+        let line = ["--buyer", "Bee", "--line", "x|1|h|100|ALV255"];
+        ledger.run(&["invoice", "create"], &[args, &line].concat())
+    };
+    for (date, year, other) in [
+        ("2026-12-30", &first, &second),
+        ("2027-01-02", &second, &first),
+    ] {
+        for chosen in [&[][..], &["--fy", year][..]] {
+            let args = [&["--date", date][..], chosen].concat();
+            for (ok, text) in [
+                ledger.add("voucher", &args),
+                ledger.add("draft", &args),
+                invoice(&args),
+            ] {
+                assert!(ok && !text.contains("NEEDS REVIEW"), "{text}");
+            }
+        }
+        // The chosen year is never replaced by another one.
+        let args = ["--date", date, "--fy", other];
+        for (ok, text) in [
+            ledger.add("voucher", &args),
+            ledger.add("draft", &args),
+            invoice(&args),
+            ledger.run(
+                &["lock-vat"],
+                &["--start", date, "--end", date, "--fy", other],
+            ),
+        ] {
+            assert!(!ok && text.contains("ei ole tilikaudella"), "{text}");
+        }
+    }
+    // A date in no fiscal year: a voucher is refused, and a draft waits for the year.
+    let args = ["--date", "2028-01-02"];
+    assert!(!ledger.add("voucher", &args).0);
+    let (ok, text) = ledger.add("draft", &args);
+    assert!(ok && text.contains("NEEDS REVIEW"), "{text}");
+
+    let january = ["--start", "2026-01-01", "--end", "2026-01-31"];
+    ledger.ok(&["lock-vat"], &january);
+    let store = ledger.store();
+    for (year, vouchers, drafts, vat_locks) in [(&first, 2, 2, 1), (&second, 2, 3, 0)] {
+        assert_eq!(
+            store.list_vouchers(year, None, None).unwrap().len(),
+            vouchers
+        );
+        assert_eq!(
+            store.list_staged_vouchers(Some(year), None).unwrap().len(),
+            drafts
+        );
+        assert_eq!(store.list_invoices(Some(year), None).unwrap().len(), 2);
+        assert_eq!(store.list_vat_periods(year).unwrap().len(), vat_locks);
+    }
+}
+
+#[test]
+fn commands_find_a_voucher_by_its_number_or_the_listed_id() {
+    let ledger = TwoYears::new();
+    // MU-0001 in both years, MU-0002 only in 2026.
+    for date in ["2026-02-01", "2027-02-01", "2026-03-01"] {
+        assert!(ledger.add("voucher", &["--date", date]).0);
+    }
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let vouchers = ledger.store().list_vouchers(&first, None, None).unwrap();
+    let [january, march] = vouchers.as_slice() else {
+        panic!("{vouchers:?}");
+    };
+
+    let list = ledger.ok(&["voucher", "list"], &["--fy", &first]);
+    let listed: Vec<&str> = list
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().nth(2).unwrap())
+        .collect();
+    let pdf = std::path::Path::new(&ledger.db).with_extension("pdf");
+    let pdf = pdf.to_str().unwrap();
+    for (given, voucher) in [
+        (listed[0], january),
+        (january.id.as_str(), january),
+        (listed[1], march),
+        ("MU-0002", march),
+        ("mu-2", march),
+    ] {
+        let text = ledger.ok(&["voucher", "pdf"], &["--id", given, "--output", pdf]);
+        assert!(text.contains(&voucher.id), "{given}: {text}");
+    }
+
+    for command in ["pdf", "reverse"] {
+        let rest = match command {
+            "pdf" => ["--output", pdf],
+            _ => ["--date", "2027-03-01"],
+        };
+        let (ok, text) = ledger.run(
+            &["voucher", command],
+            &[&["--id", "MU-0001"], &rest[..]].concat(),
+        );
+        assert!(!ok && text.contains(&january.id), "{text}");
+        assert!(
+            text.contains("Vuosi 2026") && text.contains("Vuosi 2027"),
+            "{text}"
+        );
+        for unknown in [
+            "MU-0009",
+            "MU",
+            "v-",
+            &january.id[..9],
+            "",
+            "%",
+            "v-________",
+        ] {
+            let (ok, text) = ledger.run(
+                &["voucher", command],
+                &[&["--id", unknown], &rest[..]].concat(),
+            );
+            assert!(!ok && text.contains("ei löydy"), "{unknown}: {text}");
+        }
+    }
+
+    let receipt = std::path::Path::new(&ledger.db).with_file_name("kuitti.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let input = ["--voucher", "MU-0002", "--input", receipt.to_str().unwrap()];
+    ledger.ok(&["receipt", "attach"], &input);
+    let text = ledger.ok(&["receipt", "list"], &["--voucher", listed[1]]);
+    assert!(text.contains("kuitti.pdf"), "{text}");
+    let text = ledger.ok(
+        &["voucher", "reverse"],
+        &["--id", "MU-0002", "--date", "2026-03-01"],
+    );
+    assert!(text.contains(&format!("reversing {}", march.id)), "{text}");
+}
+
+#[test]
+fn a_piped_report_is_the_same_as_its_file() {
+    let ledger = TwoYears::new();
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let file = std::path::Path::new(&ledger.db).with_extension("out");
+    for format in ["text", "csv"] {
+        let args = [
+            "report",
+            &ledger.db,
+            "--type",
+            "paivakirja",
+            "--format",
+            format,
+            "--fy",
+            &first,
+        ];
+        let piped = kirja_bin().args(args).output().unwrap();
+        let output = ["--output", file.to_str().unwrap()];
+        let written = kirja_bin().args(args).args(output).output().unwrap();
+        assert!(piped.status.success() && written.status.success());
+        assert!(!piped.stdout.is_empty());
+        assert!(piped.stdout == std::fs::read(&file).unwrap(), "{format}");
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
+fn report_with_an_impossible_period_fails_and_writes_nothing() {
+    let ledger = TwoYears::new();
+    let [first, _] = ledger.years().map(|fy| fy.id);
+    let file = std::path::Path::new(&ledger.db).with_extension("txt");
+    for format in ["text", "json", "csv", "pdf"] {
+        #[rustfmt::skip]
+        let (ok, text) = ledger.run(&["report"], &[
+            "--type", "paivakirja", "--format", format, "--output", file.to_str().unwrap(),
+            "--fy", &first, "--start", "2026-12-31", "--end", "2026-01-01",
+        ]);
+        assert!(
+            !ok && text.contains("on loppupäivän 1.1.2026 jälkeen"),
+            "{text}"
+        );
+        assert!(!file.exists());
+    }
+}
+
+#[test]
+fn output_has_plain_values() {
+    let ledger = TwoYears::new();
+    let [first, second] = ledger.years().map(|fy| fy.id);
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let write = |name: &str, content: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+
+    let csv = write(
+        "t.csv",
+        "Kirjauspäivä;Saaja/Maksaja;Määrä\n05.02.2026;Kahvila;-5,00\n",
+    );
+    let text = ledger.ok(&["import-csv"], &["--input", &csv, "--inspect"]);
+    let mapping = "--date-col 0 --amount-col 2 --counterparty-col 1";
+    assert!(
+        text.contains(&format!("Suggested mapping: {mapping}\n")),
+        "{text}"
+    );
+    // The import takes the options as they are.
+    let options: Vec<&str> = mapping.split(' ').collect();
+    let text = ledger.ok(
+        &["import-csv"],
+        &[&["--input", &csv, "--fy", &first][..], &options].concat(),
+    );
+    assert!(text.contains("2026-02-05"), "{text}");
+
+    // Also when a header is a number that could be the place of another column.
+    let csv = write("n.csv", "1;Kirjauspäivä;Määrä;0\n77;06.02.2026;-6,00;88\n");
+    let text = ledger.ok(&["import-csv"], &["--input", &csv, "--inspect"]);
+    let mapping = "--date-col 1 --amount-col 2";
+    assert!(
+        text.contains(&format!("Suggested mapping: {mapping}\n")),
+        "{text}"
+    );
+    let options: Vec<&str> = mapping.split(' ').collect();
+    let text = ledger.ok(
+        &["import-csv"],
+        &[&["--input", &csv, "--fy", &first][..], &options].concat(),
+    );
+    assert!(text.contains("2026-02-06"), "{text}");
+
+    let statement = |ids: &str| {
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt>{ids}</Stmt></BkToCstmrStmt></Document>"#
+        )
+    };
+    let ids = "<Id>S1</Id><Acct><Id><IBAN>FI2112345600000785</IBAN></Id></Acct>";
+    for (ids, start) in [
+        (ids, "CAMT.053 Statement S1 | IBAN: FI2112345600000785 | 0 "),
+        ("<Id>S1</Id>", "CAMT.053 Statement S1 | IBAN: - | 0 "),
+        // Not as such to the terminal
+        (
+            "<Id>S'1\u{1b}[2J</Id>",
+            "CAMT.053 Statement S'1\\u001b[2J | IBAN: - | 0 ",
+        ),
+    ] {
+        let xml = write("t.xml", &statement(ids));
+        let text = ledger.ok(&["import-camt"], &["--input", &xml]);
+        assert!(text.starts_with(start), "{text}");
+    }
+
+    let text = ledger.ok(&["lock-period"], &["--fy", &first]);
+    let time = text.trim_end().rsplit(" at ").next().unwrap();
+    assert!(time.len() == 20 && time.ends_with('Z'), "{text}");
+
+    // The help of `report` says that the latest open year is the default.
+    let text = ledger.ok(&["report"], &["--type", "paivakirja"]);
+    assert!(text.contains("Vuosi 2027"), "{text}");
+    ledger.ok(&["lock-period"], &["--fy", &second]);
+    let text = ledger.ok(&["report"], &["--type", "paivakirja"]);
+    assert!(text.contains("Vuosi 2027"), "{text}");
+}
+
+#[test]
+fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
+    let ledger = TwoYears::new();
+    #[rustfmt::skip]
+    let invoice = ["--buyer", "Asiakas Oy", "--date", "2026-04-01", "--due", "2026-04-15",
+        "--line", "Palvelu|1|kpl|100.00|ALV255|3000"];
+    let (ok, text) = ledger.run(
+        &["invoice", "create"],
+        &[&invoice[..], &["--receivable", " "]].concat(),
+    );
+    assert!(!ok, "{text}");
+    let text = ledger.ok(&["invoice", "create"], &invoice);
+    let id = text
+        .split("[id=")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap();
+    ledger.ok(
+        &["invoice", "finalize"],
+        &["--id", id, "--booking", "commit"],
+    );
+    let pay = ["--id", id, "--date", "2026-04-10", "--bank-account"];
+    let (ok, text) = ledger.run(&["invoice", "pay"], &[&pay[..], &[" "]].concat());
+    assert!(!ok && text.contains("Pankkitili puuttuu"), "{text}");
+    ledger.ok(&["invoice", "pay"], &[&pay[..], &["1910"]].concat());
+
+    // A result to carry over, for which the account is needed
+    let (ok, text) = ledger.add("voucher", &["--date", "2027-01-02"]);
+    assert!(ok, "{text}");
+    #[rustfmt::skip]
+    let (ok, text) = ledger.run(&["new-period"], &[
+        "--name", "Vuosi 2028", "--start", "2028-01-01", "--end", "2028-12-31", "--retained-earnings", " ",
+    ]);
+    assert!(!ok, "{text}");
+    assert_eq!(ledger.store().list_fiscal_years().unwrap().len(), 2);
+}
+
+#[test]
+fn texts_from_a_statement_cannot_control_the_terminal() {
+    let ledger = TwoYears::new();
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let path = dir.join("t.csv");
+    let evil = "Kahvila\u{1b}[2J\u{9b}2J\u{202e}";
+    std::fs::write(
+        &path,
+        format!("Kirjauspäivä;Saaja;Määrä\n05.02.2026;{evil};-5,00\n"),
+    )
+    .unwrap();
+    let input = ["--input", path.to_str().unwrap()];
+    let is_safe = |text: &str| !text.contains(['\u{1b}', '\u{9b}', '\u{202e}']);
+    for extra in [&[][..], &["--inspect"], &["--commit"]] {
+        let text = ledger.ok(&["import-csv"], &[&input[..], extra].concat());
+        assert!(is_safe(&text), "{extra:?}: {text:?}");
+    }
+    let text = ledger.ok(&["import-csv"], &input);
+    assert!(text.contains("Kahvila\\u001b[2J"), "{text}");
+    let (_, text) = ledger.run(&["voucher", "list"], &["--fy", evil]);
+    assert!(text.contains("unknown fiscal year") && is_safe(&text));
+    for (command, input) in [("import-csv", input[1]), ("import-camt", "t.xml")] {
+        let xml = dir.join("t.xml");
+        std::fs::write(&xml, r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>S1</Id></Stmt></BkToCstmrStmt></Document>"#).unwrap();
+        let input = dir.join(input);
+        let args = ["--input", input.to_str().unwrap(), "--bank-account", " "];
+        let (ok, text) = ledger.run(&[command], &args);
+        assert!(!ok && text.contains("Pankkitili puuttuu"), "{text}");
+    }
+}
+
+#[test]
+fn an_unknown_fiscal_year_is_refused_with_a_list_of_the_years() {
+    let ledger = TwoYears::new();
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let write = |name: &str, content: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let csv = write(
+        "t.csv",
+        "Kirjauspäivä;Saaja;Määrä\n05.02.2026;Kahvila;-5,00\n",
+    );
+    let xml = write(
+        "t.xml",
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>S1</Id></Stmt></BkToCstmrStmt></Document>"#,
+    );
+    let zip = dir.join("audit.zip").to_str().unwrap().to_string();
+    let lines = [
+        "--desc",
+        "Kahvi",
+        "--line",
+        "4000:D:10.00",
+        "--line",
+        "1910:C:10.00",
+    ];
+    let entry = [&["--date", "2026-02-01"][..], &lines].concat();
+    #[rustfmt::skip]
+    let commands: [(&[&str], Vec<&str>); 16] = [
+        (&["voucher", "list"], vec![]),
+        (&["voucher", "add"], entry.clone()),
+        (&["draft", "list"], vec![]),
+        (&["draft", "add"], entry),
+        (&["draft", "commit"], vec!["--all"]),
+        (&["draft", "commit"], vec!["--id", "sv-1"]),
+        (&["invoice", "list"], vec![]),
+        (&["invoice", "receivables"], vec![]),
+        (&["invoice", "create"], vec!["--buyer", "Asiakas Oy", "--date", "2026-04-01", "--line", "Työ|1|kpl|100.00|ALV255|3000"]),
+        (&["import-csv"], vec!["--input", &csv]),
+        (&["import-camt"], vec!["--input", &xml]),
+        (&["lock-period"], vec![]),
+        (&["lock-vat"], vec!["--start", "2026-01-01", "--end", "2026-01-31"]),
+        (&["report"], vec!["--type", "tase"]),
+        (&["export-audit"], vec!["--output", &zip]),
+        (&["new-period"], vec!["--name", "2028", "--start", "2028-01-01", "--end", "2028-12-31"]),
+    ];
+    for (command, mut args) in commands {
+        args.extend([
+            if command == ["new-period"] {
+                "--from-fy"
+            } else {
+                "--fy"
+            },
+            "typo",
+        ]);
+        let (ok, text) = ledger.run(command, &args);
+        assert!(
+            !ok && text.contains("unknown fiscal year 'typo'"),
+            "{command:?}: {text}"
+        );
+        for fy in ledger.years() {
+            assert!(
+                text.contains(&fy.id) && text.contains(&fy.name),
+                "{command:?}: {text}"
+            );
+        }
+    }
 }

@@ -14,13 +14,13 @@ use kirja_core::{
     vat_code_on_date, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
     ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
     Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
-    PayrollPayables, PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt,
-    ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    InvoiceLine, InvoicePayment, InvoiceStatus, InvoiceToPay, Organization,
+    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate,
+    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
     StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementRow, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
-    VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
-    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    StatementRow, StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode,
+    VatDirection, VatLine, VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine,
+    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -252,8 +252,8 @@ impl ProvisionalLedger {
             .conn
             .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("delete") {
-            return Err(StorageError::CorruptedData(format!(
-                "could not finish writing the new ledger (journal mode '{mode}')"
+            return Err(StorageError::LedgerNotCreated(format!(
+                "Tiedoston kirjoittaminen jäi kesken (journal mode '{mode}')."
             )));
         }
         store.conn.close().map_err(|(_, e)| e)?;
@@ -272,8 +272,8 @@ impl ProvisionalLedger {
             std::io::ErrorKind::AlreadyExists => {
                 StorageError::AlreadyExists(self.target.display().to_string())
             }
-            _ => StorageError::CorruptedData(format!(
-                "failed to create '{}': {e}",
+            _ => StorageError::LedgerNotCreated(format!(
+                "Tiedostoa '{}' ei voitu tallentaa: {e}",
                 self.target.display()
             )),
         })
@@ -377,8 +377,8 @@ impl LedgerStore {
     pub(crate) fn open_created(path: &Path, fiscal_year_id: &str) -> Result<Self, StorageError> {
         Self::open_checked(path, |conn| {
             if first_fiscal_year_id(conn)? != fiscal_year_id {
-                return Err(StorageError::CorruptedData(format!(
-                    "'{}' was replaced by another ledger while it was being created",
+                return Err(StorageError::LedgerNotCreated(format!(
+                    "Tiedostoon '{}' tallennettiin samaan aikaan toinen kirjanpito.",
                     path.display()
                 )));
             }
@@ -422,10 +422,7 @@ impl LedgerStore {
         check: impl FnOnce(&Connection) -> Result<(), StorageError>,
     ) -> Result<Self, StorageError> {
         if !path.exists() {
-            return Err(StorageError::NotFound(format!(
-                "ledger file not found: {}",
-                path.display()
-            )));
+            return Err(StorageError::LedgerFileNotFound(path.display().to_string()));
         }
         // Without the create flag, so that a file removed since the check is not replaced.
         let conn = Connection::open_with_flags(
@@ -440,9 +437,7 @@ impl LedgerStore {
             |r| r.get(0),
         )?;
         if !has_org {
-            return Err(StorageError::CorruptedData(
-                "file is not a valid .kirja database".into(),
-            ));
+            return Err(StorageError::NotALedger);
         }
         reject_unexpected_schema_objects(&conn)?;
         refuse_newer_schema(&conn)?;
@@ -474,10 +469,7 @@ impl LedgerStore {
     pub fn open_for_check(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if !path.exists() {
-            return Err(StorageError::NotFound(format!(
-                "ledger file not found: {}",
-                path.display()
-            )));
+            return Err(StorageError::LedgerFileNotFound(path.display().to_string()));
         }
         let conn = Connection::open_with_flags(
             path,
@@ -490,9 +482,7 @@ impl LedgerStore {
             |r| r.get(0),
         )?;
         if !has_org {
-            return Err(StorageError::CorruptedData(
-                "file is not a valid .kirja database".into(),
-            ));
+            return Err(StorageError::NotALedger);
         }
         Ok(Self { conn })
     }
@@ -1498,7 +1488,7 @@ impl LedgerStore {
             Some((id, name, s, e, status_s, locked_s)) => {
                 parse_fiscal_year(id, name, &s, &e, &status_s, locked_s.as_deref())
             }
-            None => Err(StorageError::NotFound(format!("fiscal year '{id}'"))),
+            None => Err(StorageError::NotFound(format!("Tilikautta '{id}'"))),
         }
     }
 
@@ -1511,7 +1501,7 @@ impl LedgerStore {
         )?;
         if updated == 0 {
             return Err(StorageError::NotFound(format!(
-                "fiscal year '{fiscal_year_id}'"
+                "Tilikautta '{fiscal_year_id}'"
             )));
         }
         self.get_fiscal_year(fiscal_year_id)
@@ -1681,22 +1671,8 @@ impl LedgerStore {
         start_date: NaiveDate,
         end_date: NaiveDate,
     ) -> Result<(), StorageError> {
-        if start_date > end_date {
-            return Err(DomainError::InvalidDateRange {
-                start_date,
-                end_date,
-            }
-            .into());
-        }
-        let fy = self.get_fiscal_year(fiscal_year_id)?;
-        if start_date < fy.start_date || end_date > fy.end_date {
-            return Err(DomainError::DateOutsideFiscalYear {
-                entry_date: start_date,
-                start_date: fy.start_date,
-                end_date: fy.end_date,
-            }
-            .into());
-        }
+        self.get_fiscal_year(fiscal_year_id)?
+            .report_period(Some(start_date), Some(end_date))?;
         let existing = self.list_vat_periods(fiscal_year_id)?;
         for p in &existing {
             if p.status == PeriodStatus::Locked
@@ -1704,8 +1680,8 @@ impl LedgerStore {
                 && end_date >= p.start_date
             {
                 return Err(StorageError::OverlappingVatPeriod {
-                    start: p.start_date.to_string(),
-                    end: p.end_date.to_string(),
+                    start: p.start_date,
+                    end: p.end_date,
                 });
             }
         }
@@ -1914,10 +1890,31 @@ impl LedgerStore {
     /// They are looked for inside the transaction, so another program can't change them in between.
     pub fn commit_statement_vouchers(
         &mut self,
-        mut items: Vec<StatementVoucher>,
+        items: Vec<StatementVoucher>,
         choice: &DuplicateChoice,
     ) -> Result<StatementOutcome, StorageError> {
+        self.commit_statement_vouchers_if_unchanged(items, choice, None)
+    }
+
+    /// A number that is another one after another connection has written to the ledger.
+    pub fn data_version(&self) -> Result<i64, StorageError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    /// Like [`Self::commit_statement_vouchers`], but refused if the ledger is no longer at
+    /// `seen_version`, the [`Self::data_version`] that the items were checked with.
+    pub fn commit_statement_vouchers_if_unchanged(
+        &mut self,
+        mut items: Vec<StatementVoucher>,
+        choice: &DuplicateChoice,
+        seen_version: Option<i64>,
+    ) -> Result<StatementOutcome, StorageError> {
         let tx = begin_immediate(&self.conn)?;
+        if seen_version.is_some_and(|seen| self.data_version().ok() != Some(seen)) {
+            return Err(StorageError::LedgerChangedMeanwhile);
+        }
         let mut row_items = Vec::with_capacity(items.len());
         let mut rows = Vec::with_capacity(items.len());
         for (i, row) in items.iter().enumerate() {
@@ -1986,13 +1983,14 @@ impl LedgerStore {
         })?;
         for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
-            if let Some((invoice, paid)) = invoice {
+            if let Some((invoice, _)) = invoice.as_ref().filter(|(i, _)| i.is_partial) {
+                let lines: Vec<_> = voucher.lines.iter().map(PostedLine::from).collect();
+                check_partial_payment(&tx, &load_invoice(&tx, &invoice.id)?, &lines)?;
+            } else if let Some((invoice, paid)) = invoice {
                 let before = load_invoice(&tx, &invoice.id)?;
                 let date = voucher.entry_date;
                 settle_invoice_in_tx(&tx, &invoice.id, date, Some(&voucher), paid)?;
-                if before.payment_basis() != invoice.basis {
-                    return Err(StorageError::InvoicePostingsChanged(before.invoice_number));
-                }
+                check_payment_basis(&before, &invoice)?;
             }
             committed.push(voucher);
         }
@@ -2070,64 +2068,65 @@ impl LedgerStore {
         &self,
         drafts: Vec<VoucherDraft>,
     ) -> Result<Vec<VoucherDraft>, StorageError> {
-        let accounts_map: HashMap<String, Account> = self
-            .list_accounts()?
-            .into_iter()
-            .map(|a| (a.code.clone(), a))
-            .collect();
-        let vat_map: HashMap<String, VatCode> = self
-            .list_vat_codes()?
-            .into_iter()
-            .map(|v| (v.code.clone(), v))
-            .collect();
-        let single_series = self.single_series_code()?;
-        let series_set: std::collections::HashSet<String> = self
-            .list_voucher_series()?
-            .into_iter()
-            .map(|s| s.code)
-            .collect();
-
-        let mut fy_cache: HashMap<String, (FiscalYear, Vec<PeriodLock>)> = HashMap::new();
+        let mut validator = DraftValidator::new(self)?;
         let mut validated = Vec::with_capacity(drafts.len());
-
         for (idx, draft) in drafts.into_iter().enumerate() {
             let label = match &draft.reference {
                 Some(r) if !r.trim().is_empty() => format!("{r}, {}", draft.entry_date),
                 _ => format!("{} '{}'", draft.entry_date, draft.description),
             };
-            let wrap = |err: StorageError| StorageError::BatchVoucherValidation {
-                index: idx + 1,
-                label: label.clone(),
-                source: Box::new(err),
-            };
-
-            if !fy_cache.contains_key(&draft.fiscal_year_id) {
-                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(wrap)?;
-                let vat_periods = self.list_vat_periods(&draft.fiscal_year_id).map_err(wrap)?;
-                fy_cache.insert(draft.fiscal_year_id.clone(), (fy, vat_periods));
-            }
-            let (fy, vat_periods) = &fy_cache[&draft.fiscal_year_id];
-            let ctx = ValidationContext {
-                fiscal_year: fy,
-                accounts: &accounts_map,
-                vat_codes: &vat_map,
-                vat_periods,
-            };
-            let v = draft
-                .validate(&ctx)
-                .map_err(|e| wrap(StorageError::Domain(e)))?
-                .into_draft();
-            if let Some(code) = &single_series {
-                ensure_series_allowed(&v.series_code, code).map_err(wrap)?;
-            }
-
-            if !series_set.contains(&v.series_code) {
-                return Err(wrap(StorageError::UnknownSeries(v.series_code)));
-            }
-            check_correction(&self.conn, &v).map_err(wrap)?;
-            validated.push(v);
+            let draft =
+                validator
+                    .validate(draft)
+                    .map_err(|err| StorageError::BatchVoucherValidation {
+                        index: idx + 1,
+                        label,
+                        source: Box::new(err),
+                    })?;
+            validated.push(draft);
         }
         Ok(validated)
+    }
+
+    /// Why each of `items` can't be booked, or `None` if it can, for the preview of a bank
+    /// statement. These are the checks that [`Self::commit_statement_vouchers`] makes, and it makes
+    /// them again. An item that is already an error keeps that as its reason. Payroll matches are
+    /// not checked, because a preview has just made them.
+    pub fn statement_issues<E: std::fmt::Display>(
+        &self,
+        items: &[Result<StatementVoucher, E>],
+    ) -> Result<Vec<Option<String>>, StorageError> {
+        let mut validator = DraftValidator::new(self)?;
+        items
+            .iter()
+            .map(|item| {
+                let item = match item {
+                    Ok(item) => item,
+                    Err(e) => return Ok(Some(e.to_string())),
+                };
+                let checked = validator
+                    .validate(item.draft.clone())
+                    .and_then(|draft| match &item.invoice {
+                        Some(invoice) => {
+                            let paid = item.bank_row.as_ref().map(|r| r.amount);
+                            let inv = load_invoice(&self.conn, &invoice.id)?;
+                            let lines: Vec<_> = draft.lines.iter().map(PostedLine::from).collect();
+                            if invoice.is_partial {
+                                return check_partial_payment(&self.conn, &inv, &lines);
+                            }
+                            check_invoice_payment(&self.conn, &inv, Some(lines), paid)?;
+                            check_payment_basis(&inv, invoice)
+                        }
+                        None => Ok(()),
+                    });
+                match checked {
+                    Ok(()) => Ok(None),
+                    // The ledger can't be read, which says nothing about the item.
+                    Err(e @ (StorageError::Sqlite(_) | StorageError::CorruptedData(_))) => Err(e),
+                    Err(e) => Ok(Some(e.to_string())),
+                }
+            })
+            .collect()
     }
 
     /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
@@ -2300,6 +2299,45 @@ impl LedgerStore {
             .collect()
     }
 
+    /// The full ID of the voucher that a user names by its ID, by the start of the ID as
+    /// `kirja voucher list` shows it, or by its number such as `MU-0004`. Numbers start again every
+    /// fiscal year, so one that fits several vouchers is refused, and so is any other doubt.
+    pub fn find_voucher_id(&self, given: &str) -> Result<String, StorageError> {
+        let given = given.trim();
+        // "v-" and the first 8 characters of the UUID: shorter ones are more likely a mistake.
+        let prefix = Some(given).filter(|s| s.len() >= 10);
+        let number = given
+            .rsplit_once('-')
+            .and_then(|(series, number)| Some((series, number.parse::<u32>().ok()?)));
+        let mut stmt = self.conn.prepare(
+            "SELECT v.id, v.series_code, v.voucher_number, v.entry_date, v.description, f.name
+             FROM vouchers v JOIN fiscal_years f ON f.id = v.fiscal_year_id
+             WHERE v.id = ?1 OR substr(v.id, 1, length(?2)) = ?2
+                OR (v.series_code = ?3 COLLATE NOCASE AND v.voucher_number = ?4)
+             ORDER BY v.entry_date, v.id LIMIT 10",
+        )?;
+        let (series, number) = number.unzip();
+        let found = stmt
+            .query_map(params![given, prefix, series, number], |r| {
+                let id: String = r.get(0)?;
+                let (series, number): (String, i64) = (r.get(1)?, r.get(2)?);
+                let (date, description, year): (String, String, String) =
+                    (r.get(3)?, r.get(4)?, r.get(5)?);
+                let text = format!("  {id}  {series}-{number:04} {date} {description} ({year})");
+                Ok((id, text))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        match found.as_slice() {
+            [] => Err(StorageError::NotFound(format!("Tositetta '{given}'"))),
+            [(id, _)] => Ok(id.clone()),
+            _ if found.iter().any(|(id, _)| id == given) => Ok(given.to_string()),
+            _ => Err(StorageError::AmbiguousVoucher {
+                given: given.to_string(),
+                matches: found.into_iter().map(|(_, text)| text).collect(),
+            }),
+        }
+    }
+
     /// Fetch a single committed voucher with all lines.
     pub fn get_voucher(&self, voucher_id: &str) -> Result<Voucher, StorageError> {
         let row = self
@@ -2336,7 +2374,7 @@ impl LedgerStore {
             committed_at_s,
         )) = row
         else {
-            return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
+            return Err(StorageError::NotFound(format!("Tositetta '{voucher_id}'")));
         };
 
         let lines = self.load_voucher_lines(&id)?;
@@ -2624,7 +2662,7 @@ impl LedgerStore {
         let Some((id, filename, mime_type, sha256_hex, byte_size, actual_len, uploaded_s)) =
             meta_row
         else {
-            return Err(StorageError::NotFound(format!("receipt '{receipt_id}'")));
+            return Err(StorageError::NotFound(format!("Kuittia '{receipt_id}'")));
         };
 
         if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
@@ -2642,7 +2680,7 @@ impl LedgerStore {
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
             return Err(StorageError::ReceiptHashMismatch {
-                receipt_id: id,
+                filename,
                 expected: sha256_hex,
                 actual: computed,
             });
@@ -2893,6 +2931,16 @@ impl LedgerStore {
         let tx = begin_immediate(&self.conn)?;
         self.check_draft_version(id, seen_version)?;
         let invoice = check_draft_can_be_deleted(&tx, id)?;
+        if let Some(inv) = &invoice {
+            // Without this it would look like one that was finalized without a voucher.
+            tx.execute(
+                "UPDATE invoices SET voucher_draft_deleted_at = ?1,
+                        voucher_draft_deleted_after =
+                            (SELECT id FROM vouchers ORDER BY rowid DESC LIMIT 1)
+                 WHERE id = ?2",
+                [&next_invoice_event_time(&tx)?, &inv.id],
+            )?;
+        }
         tx.execute(
             "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
             [id],
@@ -2947,7 +2995,7 @@ impl LedgerStore {
             updated_at_s,
         )) = row
         else {
-            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
+            return Err(StorageError::NotFound(format!("Luonnosta '{id}'")));
         };
 
         let status = StagedVoucherStatus::parse(&status_s).ok_or_else(|| {
@@ -3270,7 +3318,7 @@ impl LedgerStore {
         )) = meta_row
         else {
             return Err(StorageError::NotFound(format!(
-                "staged receipt '{staged_receipt_id}'"
+                "Luonnoksen kuittia '{staged_receipt_id}'"
             )));
         };
 
@@ -3289,7 +3337,7 @@ impl LedgerStore {
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
             return Err(StorageError::ReceiptHashMismatch {
-                receipt_id: id,
+                filename,
                 expected: sha256_hex,
                 actual: computed,
             });
@@ -3324,7 +3372,7 @@ impl LedgerStore {
             )
             .optional()?
             .ok_or_else(|| {
-                StorageError::NotFound(format!("staged receipt '{staged_receipt_id}'"))
+                StorageError::NotFound(format!("Luonnoksen kuittia '{staged_receipt_id}'"))
             })?;
         let version = change_draft_version(&tx, &draft_id)?;
         tx.execute(
@@ -3523,13 +3571,21 @@ impl LedgerStore {
     ) -> Result<IntegrityCheckReport, StorageError> {
         let mut messages: Vec<String> = unexpected
             .into_iter()
-            .map(|(name, kind)| format!("unexpected SQLite {kind} '{name}' present in database"))
+            .map(|(name, kind)| {
+                format!(
+                    "Tiedostossa on ylimääräinen {} '{name}'.",
+                    schema_object_fi(&kind)
+                )
+            })
             .collect();
         if let Err(e) = reject_untrusted_triggers(&self.conn) {
-            messages.push(e.to_string());
+            messages.push(match e {
+                StorageError::CorruptedData(reason) => reason,
+                e => e.to_string(),
+            });
         }
         messages
-            .push("the rest of the ledger was not checked, because it is not safe to read".into());
+            .push("Muuta kirjanpitoa ei tarkistettu, koska sitä ei ole turvallista lukea.".into());
         Ok(IntegrityCheckReport {
             ok: false,
             vouchers_checked: 0,
@@ -3562,7 +3618,7 @@ impl LedgerStore {
         if sqlite_ok != "ok" {
             issues.push(IntegrityIssue {
                 check: "sqlite_integrity".into(),
-                message: format!("PRAGMA integrity_check returned: {sqlite_ok}"),
+                message: format!("Tiedoston rakenne on vioittunut. SQLiten ilmoitus: {sqlite_ok}"),
             });
         }
 
@@ -3574,7 +3630,7 @@ impl LedgerStore {
             issues.push(IntegrityIssue {
                 check: "application_id".into(),
                 message: format!(
-                    "unexpected SQLite application_id 0x{app_id:08X} (expected 0x{KIRJA_APPLICATION_ID:08X})"
+                    "Tiedostoa ei ole merkitty kirjan tiedostoksi. Tunnus on 0x{app_id:08X}, vaikka sen pitäisi olla 0x{KIRJA_APPLICATION_ID:08X}."
                 ),
             });
         }
@@ -3587,13 +3643,15 @@ impl LedgerStore {
                     let table: String = r.get(0)?;
                     let rowid: i64 = r.get(1)?;
                     let parent: String = r.get(2)?;
-                    Ok(format!("{table}[rowid={rowid}] -> {parent}"))
+                    Ok(format!(
+                        "Taulun '{table}' rivi {rowid} viittaa taulun '{parent}' riviin, jota ei ole."
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             for v in fk_violations {
                 issues.push(IntegrityIssue {
                     check: "foreign_keys".into(),
-                    message: format!("foreign key violation: {v}"),
+                    message: v,
                 });
             }
         }
@@ -3618,7 +3676,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "immutability_triggers".into(),
                             message: format!(
-                                "SQLite trigger '{req_name}' definition has been modified from the canonical Kirjanpitolaki rule"
+                                "Kirjausten muuttamisen estävää suojausta '{req_name}' on muutettu."
                             ),
                         });
                     }
@@ -3626,7 +3684,9 @@ impl LedgerStore {
                 None => {
                     issues.push(IntegrityIssue {
                         check: "immutability_triggers".into(),
-                        message: format!("missing required SQLite trigger '{req_name}'"),
+                        message: format!(
+                            "Kirjausten muuttamisen estävä suojaus '{req_name}' puuttuu."
+                        ),
                     });
                 }
             }
@@ -3647,7 +3707,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "invoice_triggers".into(),
                                 message: format!(
-                                    "SQLite trigger '{req_name}' definition has been modified from the canonical invoice immutability rule"
+                                    "Laskujen muuttamisen estävää suojausta '{req_name}' on muutettu."
                                 ),
                             });
                         }
@@ -3655,7 +3715,9 @@ impl LedgerStore {
                     None => {
                         issues.push(IntegrityIssue {
                             check: "invoice_triggers".into(),
-                            message: format!("missing required SQLite trigger '{req_name}'"),
+                            message: format!(
+                                "Laskujen muuttamisen estävä suojaus '{req_name}' puuttuu."
+                            ),
                         });
                     }
                 }
@@ -3669,7 +3731,9 @@ impl LedgerStore {
         {
             issues.push(IntegrityIssue {
                 check: "draft_triggers".into(),
-                message: format!("SQLite trigger '{guard}' is missing or has been modified"),
+                message: format!(
+                    "Tositeluonnosten suojaus '{guard}' puuttuu tai sitä on muutettu."
+                ),
             });
         }
         let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
@@ -3681,7 +3745,7 @@ impl LedgerStore {
             issues.push(IntegrityIssue {
                 check: "invoice_triggers".into(),
                 message: format!(
-                    "SQLite trigger '{inv_v11_guard}' is missing or has been modified"
+                    "Laskujen muuttamisen estävä suojaus '{inv_v11_guard}' puuttuu tai sitä on muutettu."
                 ),
             });
         }
@@ -3698,7 +3762,7 @@ impl LedgerStore {
             {
                 issues.push(IntegrityIssue {
                     check: "invoice_triggers".into(),
-                    message: format!("SQLite trigger '{name}' is missing or has been modified"),
+                    message: format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
                 });
             }
         }
@@ -3724,7 +3788,7 @@ impl LedgerStore {
         for name in unexpected_triggers {
             issues.push(IntegrityIssue {
                 check: "unexpected_schema_objects".into(),
-                message: format!("unexpected SQLite trigger '{name}' present in database"),
+                message: format!("Tiedostossa on ylimääräinen herätin '{name}'."),
             });
         }
 
@@ -3748,8 +3812,10 @@ impl LedgerStore {
                 issues.push(IntegrityIssue {
                     check: "fiscal_year_dates".into(),
                     message: format!(
-                        "fiscal year '{}' starts {} after it ends {}",
-                        fy.name, fy.start_date, fy.end_date
+                        "Tilikausi '{}' alkaa {} eli vasta päättymisensä {} jälkeen.",
+                        fy.name,
+                        format_fi_date(fy.start_date),
+                        format_fi_date(fy.end_date)
                     ),
                 });
                 continue;
@@ -3758,13 +3824,13 @@ impl LedgerStore {
                 issues.push(IntegrityIssue {
                     check: "fiscal_year_overlap".into(),
                     message: format!(
-                        "fiscal year '{}' ({}..={}) overlaps fiscal year '{}' ({}..={})",
+                        "Tilikausi '{}' ({}–{}) on osittain samaan aikaan kuin tilikausi '{}' ({}–{}).",
                         fy.name,
-                        fy.start_date,
-                        fy.end_date,
+                        format_fi_date(fy.start_date),
+                        format_fi_date(fy.end_date),
                         prev.name,
-                        prev.start_date,
-                        prev.end_date
+                        format_fi_date(prev.start_date),
+                        format_fi_date(prev.end_date)
                     ),
                 });
             }
@@ -3790,7 +3856,7 @@ impl LedgerStore {
                     issues.push(IntegrityIssue {
                         check: "voucher_lines".into(),
                         message: format!(
-                            "voucher {} has 1 line (must be 0 lines or at least 2 lines)",
+                            "Tositteella {} on vain yksi rivi, vaikka rivejä pitää olla vähintään kaksi.",
                             v.display_number()
                         ),
                     });
@@ -3802,7 +3868,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "voucher_line_numbering".into(),
                             message: format!(
-                                "voucher {} expected line_no {expected_line_no}, found {}",
+                                "Tositteen {} rivinumerot eivät ole järjestyksessä: rivin {expected_line_no} numero on {}.",
                                 v.display_number(),
                                 line.line_no
                             ),
@@ -3812,10 +3878,10 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "line_positive".into(),
                             message: format!(
-                                "voucher {} line {} has non-positive amount {}",
+                                "Tositteen {} rivin {} summa on {} €, vaikka sen pitää olla suurempi kuin nolla.",
                                 v.display_number(),
                                 line.line_no,
-                                line.amount
+                                exact_fi(line.amount)
                             ),
                         });
                     }
@@ -3823,10 +3889,10 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "line_precision".into(),
                             message: format!(
-                                "voucher {} line {} amount {} exceeds 2 EUR decimal places",
+                                "Tositteen {} rivin {} summa {} € ei ole tasan sentteinä.",
                                 v.display_number(),
                                 line.line_no,
-                                line.amount
+                                exact_fi(line.amount)
                             ),
                         });
                     }
@@ -3835,7 +3901,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "line_account".into(),
                                 message: format!(
-                                    "voucher {} line {} posts to structural heading account '{}'",
+                                    "Tositteen {} rivi {} on kirjattu otsikkotilille '{}'.",
                                     v.display_number(),
                                     line.line_no,
                                     line.account_code
@@ -3846,7 +3912,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "line_account".into(),
                                 message: format!(
-                                    "voucher {} line {} references unknown account '{}'",
+                                    "Tositteen {} rivi {} on kirjattu tilille '{}', jota ei ole tilikartassa.",
                                     v.display_number(),
                                     line.line_no,
                                     line.account_code
@@ -3863,8 +3929,10 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "double_entry_zero_sum".into(),
                                 message: format!(
-                                    "voucher {} is unbalanced: debit={debit}, credit={credit}",
-                                    v.display_number()
+                                    "Tosite {} ei täsmää: debet on {} € ja kredit {} €.",
+                                    v.display_number(),
+                                    exact_fi(debit),
+                                    exact_fi(credit)
                                 ),
                             });
                         }
@@ -3873,7 +3941,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "double_entry_zero_sum".into(),
                             message: format!(
-                                "voucher {} arithmetic overflow while summing debit/credit lines",
+                                "Tositteen {} summat ovat liian suuria laskettaviksi.",
                                 v.display_number()
                             ),
                         });
@@ -3885,11 +3953,11 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "fiscal_year_bounds".into(),
                             message: format!(
-                                "voucher {} date {} outside fiscal year {}..={}",
+                                "Tositteen {} päivä {} ei ole tilikaudella {}–{}.",
                                 v.display_number(),
-                                v.entry_date,
-                                target_fy.start_date,
-                                target_fy.end_date
+                                format_fi_date(v.entry_date),
+                                format_fi_date(target_fy.start_date),
+                                format_fi_date(target_fy.end_date)
                             ),
                         });
                     }
@@ -3905,7 +3973,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "gapless_numbering".into(),
                             message: format!(
-                                "fiscal year '{}' series '{series}': expected voucher number {expected}, found {actual}",
+                                "Tilikauden '{}' sarjan {series} tositenumerot eivät ole aukottomia: numeron {expected} paikalla on {actual}.",
                                 fy.name
                             ),
                         });
@@ -3919,7 +3987,7 @@ impl LedgerStore {
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
         self.sort_by_booking_order(&mut all_vouchers)?;
-        let warnings = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
+        let mut warnings: Vec<_> = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
             .report_differences(&all_vouchers)
             .iter()
             .map(|d| IntegrityIssue {
@@ -3928,6 +3996,18 @@ impl LedgerStore {
             })
             .collect();
         drop(all_vouchers);
+
+        // 4c. Sales that are missing because their voucher draft was deleted.
+        match deleted_draft_notices(&self.conn) {
+            Ok(notices) => warnings.extend(notices.into_iter().map(|message| IntegrityIssue {
+                check: "invoice_draft_deleted".into(),
+                message,
+            })),
+            Err(e) => issues.push(IntegrityIssue {
+                check: "invoice_draft_deleted".into(),
+                message: format!("Laskuja, joiden tositeluonnos on poistettu, ei voitu lukea. {e}"),
+            }),
+        }
 
         // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
@@ -3948,8 +4028,9 @@ impl LedgerStore {
             if has_shadow_rowid {
                 issues.push(IntegrityIssue {
                     check: "receipt_schema".into(),
-                    message: "receipts table defines an explicit column shadowing SQLite's rowid"
-                        .into(),
+                    message:
+                        "Kuittien taulussa on ylimääräinen sarake, joten kuitteja ei tarkistettu."
+                            .into(),
                 });
             } else {
                 let mut stmt = self.conn.prepare(
@@ -3976,16 +4057,14 @@ impl LedgerStore {
                     if !seen_receipt_ids.insert(id.clone()) {
                         issues.push(IntegrityIssue {
                             check: "receipt_duplicate_id".into(),
-                            message: format!(
-                                "duplicate receipt id '{id}' encountered while verifying receipts"
-                            ),
+                            message: format!("Usealla kuitilla on sama tunnus '{id}'."),
                         });
                     }
                     if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
                         issues.push(IntegrityIssue {
                             check: "receipt_size".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) exceeds maximum allowed size ({actual_len} bytes > {MAX_RECEIPT_BYTES} bytes)"
+                                "Kuitti '{filename}' ({id}) on liian suuri: {actual_len} tavua, kun suurin sallittu koko on {MAX_RECEIPT_BYTES}."
                             ),
                         });
                         continue;
@@ -3999,7 +4078,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_schema".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) rowid lookup returned {} rows (expected 1)",
+                                "Kuitin '{filename}' ({id}) sisältöä ei voitu lukea: rivejä löytyi {}, vaikka niitä pitäisi olla yksi.",
                                 matches.len()
                             ),
                         });
@@ -4010,7 +4089,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_size".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) size mismatch: recorded {recorded_size}, actual {}",
+                                "Kuitin '{filename}' ({id}) koko on muuttunut: {} tavua, vaikka tallennettu koko on {recorded_size}.",
                                 content.len()
                             ),
                         });
@@ -4020,7 +4099,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_sha256".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) SHA-256 mismatch: expected {recorded_hash}, actual {computed}"
+                                "Kuitti '{filename}' ({id}) on muuttunut tallentamisen jälkeen. SHA-256-tarkiste on {computed}, vaikka sen pitäisi olla {recorded_hash}."
                             ),
                         });
                     }
@@ -4089,7 +4168,7 @@ impl LedgerStore {
             .conn
             .query_row(&sql, [id], map_contact_row)
             .optional()?
-            .ok_or_else(|| StorageError::NotFound(format!("contact '{id}'")))?;
+            .ok_or_else(|| StorageError::NotFound(format!("Asiakasta '{id}'")))?;
         row
     }
 
@@ -4211,7 +4290,7 @@ impl LedgerStore {
             .conn
             .execute("DELETE FROM contacts WHERE id = ?1", [id])?;
         if changed == 0 {
-            return Err(StorageError::NotFound(format!("contact '{id}'")));
+            return Err(StorageError::NotFound(format!("Asiakasta '{id}'")));
         }
         Ok(())
     }
@@ -4246,7 +4325,7 @@ impl LedgerStore {
             .into_iter()
             .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Asset)
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active asset account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("omaisuustiliä"))
     }
 
     /// Pick a sensible default sales revenue account (`3000` -> `3010` -> first active revenue account).
@@ -4264,7 +4343,7 @@ impl LedgerStore {
             .into_iter()
             .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Revenue)
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active revenue account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("tuottotiliä"))
     }
 
     /// Pick a sensible default VAT payable liability account (`2939` -> first matching liability account).
@@ -4278,6 +4357,11 @@ impl LedgerStore {
                 return Ok(preferred.to_string());
             }
         }
+        // Sales VAT must not go to an account such as `Ostoalv`.
+        let is_for_purchases = |name: &str| {
+            let name = name.to_lowercase();
+            name.contains("osto") && !name.contains("myyn")
+        };
         accounts
             .into_iter()
             .find(|a| {
@@ -4285,9 +4369,10 @@ impl LedgerStore {
                     && !a.is_heading
                     && a.account_type == AccountType::Liability
                     && kirja_core::is_vat_account_name(&a.name)
+                    && !is_for_purchases(&a.name)
             })
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active VAT payable account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("ALV-velkatiliä"))
     }
 
     /// List invoices optionally filtered by fiscal year and/or status (newest invoice number first).
@@ -5214,7 +5299,7 @@ impl LedgerStore {
                     && a.report_group == ReportGroup::CashAndBank
             })
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active bank account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("pankkitiliä"))
     }
 
     /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`. `fiscal_year_id` limits
@@ -5290,6 +5375,9 @@ impl LedgerStore {
     ///
     /// The payment is what is open after credit notes. `expected_open` is the amount the user was
     /// shown; nothing is written if it is no longer the open amount.
+    ///
+    /// Without a `bank_account` the voucher uses [`Self::default_bank_account`]. A blank one is an
+    /// error.
     pub fn record_invoice_payment(
         &mut self,
         id: &str,
@@ -5303,7 +5391,9 @@ impl LedgerStore {
         ensure_open(&inv)?;
 
         let validated_voucher: Option<VoucherDraft> = if create_voucher {
-            let bank = match bank_account.map(str::trim).filter(|s| !s.is_empty()) {
+            let bank = match bank_account.map(str::trim) {
+                // Not the default: the caller has a field for the account, and it is empty.
+                Some("") => return Err(StorageError::BankAccountMissing),
                 Some(b) => b.to_string(),
                 None => self.default_bank_account()?,
             };
@@ -5460,6 +5550,35 @@ impl LedgerStore {
             .find(|fy| fy.status == PeriodStatus::Open)
             .or_else(|| on_date.next());
         Ok(found.map_or_else(|| fallback.to_string(), |fy| fy.id.clone()))
+    }
+
+    /// The id of the fiscal year for an entry dated `date`. The caller's `chosen` year wins, but
+    /// is refused if the date is not in it. Without one it is the year of the date, or the latest
+    /// open year if the date is in none: a draft can wait there, and booking it is refused.
+    pub fn fiscal_year_for_entry(
+        &self,
+        date: NaiveDate,
+        chosen: Option<&str>,
+    ) -> Result<String, StorageError> {
+        if let Some(id) = chosen {
+            let fy = self.get_fiscal_year(id)?;
+            if !(fy.start_date..=fy.end_date).contains(&date) {
+                return Err(DomainError::DateOutsideFiscalYear {
+                    entry_date: date,
+                    start_date: fy.start_date,
+                    end_date: fy.end_date,
+                }
+                .into());
+            }
+            return Ok(fy.id);
+        }
+        let years = self.list_fiscal_years()?;
+        let latest = years
+            .iter()
+            .rfind(|fy| fy.status == PeriodStatus::Open)
+            .or(years.last())
+            .ok_or(StorageError::NoOpenFiscalYear(date))?;
+        self.fiscal_year_on(date, &latest.id)
     }
 }
 
@@ -5716,12 +5835,7 @@ fn check_draft_can_be_deleted(
             continue;
         };
         if inv.kind == InvoiceKind::CreditNote {
-            let committed: String = conn.query_row(
-                "SELECT committed_at FROM vouchers WHERE id = ?1",
-                [voucher_id],
-                |r| r.get(0),
-            )?;
-            let committed = parse_dt(&committed)?;
+            let committed = voucher_committed_at(conn, voucher_id)?;
             // A credit note made after the payment is not part of it.
             if inv.issued_at.is_none_or(|issued| issued > committed) {
                 continue;
@@ -5736,16 +5850,85 @@ fn check_draft_can_be_deleted(
     Ok(Some(inv))
 }
 
+/// Checks drafts against the ledger as it is, reading its accounts and periods only once.
+struct DraftValidator<'a> {
+    store: &'a LedgerStore,
+    accounts: HashMap<String, Account>,
+    vat_codes: HashMap<String, VatCode>,
+    single_series: Option<String>,
+    series: std::collections::HashSet<String>,
+    fiscal_years: HashMap<String, (FiscalYear, Vec<PeriodLock>)>,
+}
+
+impl<'a> DraftValidator<'a> {
+    fn new(store: &'a LedgerStore) -> Result<Self, StorageError> {
+        Ok(Self {
+            accounts: store
+                .list_accounts()?
+                .into_iter()
+                .map(|a| (a.code.clone(), a))
+                .collect(),
+            vat_codes: store
+                .list_vat_codes()?
+                .into_iter()
+                .map(|v| (v.code.clone(), v))
+                .collect(),
+            single_series: store.single_series_code()?,
+            series: store
+                .list_voucher_series()?
+                .into_iter()
+                .map(|s| s.code)
+                .collect(),
+            fiscal_years: HashMap::new(),
+            store,
+        })
+    }
+
+    fn validate(&mut self, draft: VoucherDraft) -> Result<VoucherDraft, StorageError> {
+        if !self.fiscal_years.contains_key(&draft.fiscal_year_id) {
+            let year = self.store.get_fiscal_year(&draft.fiscal_year_id)?;
+            let vat_periods = self.store.list_vat_periods(&draft.fiscal_year_id)?;
+            self.fiscal_years
+                .insert(draft.fiscal_year_id.clone(), (year, vat_periods));
+        }
+        let (fiscal_year, vat_periods) = &self.fiscal_years[&draft.fiscal_year_id];
+        let draft = draft
+            .validate(&ValidationContext {
+                fiscal_year,
+                accounts: &self.accounts,
+                vat_codes: &self.vat_codes,
+                vat_periods,
+            })?
+            .into_draft();
+        if let Some(code) = &self.single_series {
+            ensure_series_allowed(&draft.series_code, code)?;
+        }
+        if !self.series.contains(&draft.series_code) {
+            return Err(StorageError::UnknownSeries(draft.series_code));
+        }
+        check_correction(&self.store.conn, &draft)?;
+        Ok(draft)
+    }
+}
+
 /// Refuse the payment voucher of a booked invoice if it doesn't fit how the sale is in the ledger:
 /// the sale has been reversed, or it was booked to the account that the payment goes to.
 fn check_payment_of_booked_sale(
     conn: &Connection,
     inv: &Invoice,
-    payment: &Voucher,
+    payment: &[PostedLine],
 ) -> Result<(), StorageError> {
     if !inv.is_accrual_booked() {
         return Ok(());
     }
+    check_sale_not_reversed(conn, inv)?;
+    for line in payment.iter().filter(|l| l.side == Side::Debit) {
+        inv.check_payment_account(line.account_code)?;
+    }
+    Ok(())
+}
+
+fn check_sale_not_reversed(conn: &Connection, inv: &Invoice) -> Result<(), StorageError> {
     if let Some(sale) = committed_voucher_id(conn, inv)? {
         if cancelled_vouchers(conn)?.contains(&sale) {
             return Err(StorageError::PaymentOfReversedSale {
@@ -5754,8 +5937,22 @@ fn check_payment_of_booked_sale(
             });
         }
     }
-    for line in payment.lines.iter().filter(|l| l.side == Side::Debit) {
-        inv.check_payment_account(&line.account_code)?;
+    Ok(())
+}
+
+/// Refuse a payment of another amount than what is open, if it goes to the receivable of an invoice
+/// whose sale has been reversed, or was booked to the account that the payment goes to. It can still
+/// be booked to another account.
+fn check_partial_payment(
+    conn: &Connection,
+    inv: &Invoice,
+    payment: &[PostedLine],
+) -> Result<(), StorageError> {
+    let pays_receivable = payment
+        .iter()
+        .any(|l| l.side == Side::Credit && l.account_code == inv.receivable_account_code);
+    if pays_receivable {
+        check_payment_of_booked_sale(conn, inv, payment)?;
     }
     Ok(())
 }
@@ -5896,9 +6093,264 @@ fn check_restored_payments(
     Ok(())
 }
 
+fn voucher_committed_at(conn: &Connection, id: &str) -> Result<DateTime<Utc>, StorageError> {
+    let committed: String = conn.query_row(
+        "SELECT committed_at FROM vouchers WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    parse_dt(&committed)
+}
+
+/// When the voucher draft of the invoice or credit note was deleted. Unknown (`None`) for drafts that
+/// versions before schema version 15 deleted.
+fn voucher_draft_deleted_at(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    let deleted: Option<String> = conn.query_row(
+        "SELECT voucher_draft_deleted_at FROM invoices WHERE id = ?1",
+        [invoice_id],
+        |r| r.get(0),
+    )?;
+    deleted.as_deref().map(parse_dt).transpose()
+}
+
+/// When the invoice was marked paid without a voucher. Unknown (`None`) if a version before schema
+/// version 15 did it.
+fn marked_paid_at(
+    conn: &Connection,
+    invoice_id: &str,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    let marked: Option<String> = conn.query_row(
+        "SELECT marked_paid_at FROM invoices WHERE id = ?1",
+        [invoice_id],
+        |r| r.get(0),
+    )?;
+    marked.as_deref().map(parse_dt).transpose()
+}
+
+/// The time to save for deleting a voucher draft or marking an invoice paid. Later than the previous
+/// one also when the clock of the computer has been set back, because the two are compared.
+fn next_invoice_event_time(conn: &Connection) -> Result<String, StorageError> {
+    let latest: Option<String> = conn.query_row(
+        "SELECT MAX(at) FROM (SELECT MAX(voucher_draft_deleted_at) AS at FROM invoices
+                              UNION ALL SELECT MAX(marked_paid_at) FROM invoices)",
+        [],
+        |r| r.get(0),
+    )?;
+    let after_latest = latest
+        .as_deref()
+        .map(parse_dt)
+        .transpose()?
+        .and_then(|at| at.checked_add_signed(chrono::Duration::microseconds(1)));
+    let now = Utc::now();
+    Ok(after_latest.map_or(now, |at| at.max(now)).to_rfc3339())
+}
+
+/// Whether the voucher was booked after the voucher draft of the invoice was deleted. By the order
+/// of the vouchers, because the clock may have been set back in between.
+fn is_booked_after_draft_deletion(
+    conn: &Connection,
+    voucher_id: &str,
+    invoice_id: &str,
+) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT v.rowid > COALESCE((SELECT latest.rowid FROM invoices i
+                                    JOIN vouchers latest ON latest.id = i.voucher_draft_deleted_after
+                                    WHERE i.id = ?2), 0)
+         FROM vouchers v WHERE v.id = ?1",
+        [voucher_id, invoice_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the payment voucher also posts the whole revenue and VAT of the invoice or credit note.
+fn payment_books_document(
+    conn: &Connection,
+    payment_voucher: &str,
+    document: &Invoice,
+) -> Result<bool, StorageError> {
+    let revenue_side = match document.kind {
+        InvoiceKind::Invoice => Side::Credit,
+        InvoiceKind::CreditNote => Side::Debit,
+    };
+    // Any payment can post to the receivable account, so what the sale has there proves nothing.
+    let receivable = document.receivable_account_code.as_str();
+    let mut revenue: HashMap<&str, Decimal> = HashMap::new();
+    for line in &document.lines {
+        if line.line_net > Decimal::ZERO && line.account_code != receivable {
+            add_amount(
+                revenue.entry(&line.account_code).or_default(),
+                line.line_net,
+            )?;
+        }
+    }
+    let mut posted: HashMap<String, Decimal> = HashMap::new();
+    let mut posted_vat = Decimal::ZERO;
+    let mut coded_vat = Decimal::ZERO;
+    let mut receivable_has_vat = false;
+    let mut stmt = conn.prepare(
+        "SELECT l.account_code, l.amount, l.vat_amount, a.name,
+                l.account_code IN (SELECT vat_account_code FROM vat_codes)
+         FROM voucher_lines l JOIN accounts a ON a.code = l.account_code
+         WHERE l.voucher_id = ?1 AND l.side = ?2",
+    )?;
+    let mut rows = stmt.query([payment_voucher, revenue_side.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let account: String = row.get(0)?;
+        let amount = parse_dec_col(&row.get::<_, String>(1)?, "voucher_lines.amount")?;
+        if let Some(vat) = row.get::<_, Option<String>>(2)? {
+            let vat = parse_dec_col(&vat, "voucher_lines.vat_amount")?;
+            add_amount(&mut coded_vat, vat.abs())?;
+        }
+        let is_vat_account = kirja_core::is_vat_account_name(&row.get::<_, String>(3)?)
+            || row.get::<_, Option<bool>>(4)?.unwrap_or(false);
+        if account == receivable {
+            receivable_has_vat |= is_vat_account;
+            continue;
+        }
+        // The VAT can be on the account of the revenue too.
+        if is_vat_account || revenue.contains_key(account.as_str()) {
+            add_amount(&mut posted_vat, amount)?;
+        }
+        add_amount(posted.entry(account).or_default(), amount)?;
+    }
+    for (account, net) in &revenue {
+        if posted.get(*account).is_none_or(|amount| amount < net) {
+            return Ok(false);
+        }
+        posted_vat -= *net;
+    }
+    // The VAT can go to the receivable account too, and then only the codes of the lines tell.
+    let vat = if receivable_has_vat {
+        posted_vat.max(coded_vat)
+    } else {
+        posted_vat
+    };
+    Ok(vat >= document.total_vat)
+}
+
+/// Add to a sum of amounts read from the ledger file, which can be too large to add up.
+fn add_amount(sum: &mut Decimal, amount: Decimal) -> Result<(), StorageError> {
+    *sum = sum
+        .checked_add(amount)
+        .ok_or(DomainError::ArithmeticOverflow)?;
+    Ok(())
+}
+
+/// Whether an earlier version, which saved nothing about it, may have deleted the voucher draft of
+/// the invoice.
+fn draft_deletion_is_unknown(conn: &Connection, invoice: &Invoice) -> Result<bool, StorageError> {
+    let upgraded: Option<String> = conn
+        .query_row(
+            "SELECT applied_at FROM schema_migrations WHERE version = 15",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let upgraded = upgraded.as_deref().map(parse_dt).transpose()?;
+    Ok(match (invoice.issued_at, upgraded) {
+        (Some(issued), Some(upgraded)) => issued <= upgraded,
+        _ => true,
+    })
+}
+
+/// Notices of finalized invoices and credit notes that are not in the ledger because their voucher
+/// draft was deleted.
+fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError> {
+    if !has_column(conn, "invoices", "voucher_draft_deleted_at")? {
+        return Ok(Vec::new());
+    }
+    let ids = conn
+        .prepare(
+            "SELECT id FROM invoices
+             WHERE voucher_draft_deleted_at IS NOT NULL AND voucher_id IS NULL AND status != 'draft'
+             ORDER BY invoice_number",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut notices = Vec::new();
+    for id in ids {
+        let document = load_invoice(conn, &id)?;
+        let Some(deleted) = voucher_draft_deleted_at(conn, &id)? else {
+            continue;
+        };
+        let credited = match (document.kind, document.credits_invoice_id.as_deref()) {
+            (InvoiceKind::CreditNote, Some(original)) => Some(load_invoice(conn, original)?),
+            _ => None,
+        };
+        let paid = credited.as_ref().unwrap_or(&document);
+        // The user has booked it by hand, and then done what the notice says.
+        if marked_paid_at(conn, &paid.id)?.is_some_and(|marked| marked > deleted) {
+            continue;
+        }
+        let payments: Vec<&str> = paid
+            .payments
+            .iter()
+            .filter(|p| p.is_booked())
+            .filter_map(|p| p.voucher_id.as_deref())
+            .collect();
+        // The sale itself was left out of the ledger on purpose, so there is nothing to credit.
+        if credited.is_some()
+            && payments.is_empty()
+            && !paid.is_accrual_booked()
+            && voucher_draft_deleted_at(conn, &paid.id)?.is_none()
+        {
+            continue;
+        }
+        let has_own_revenue = document.kind == InvoiceKind::Invoice
+            && document.lines.iter().any(|l| {
+                l.line_net > Decimal::ZERO && l.account_code != document.receivable_account_code
+            });
+        let mut is_booked = false;
+        for payment in payments {
+            // An earlier payment relied on the draft, unless it has the revenue of the invoice.
+            is_booked |= (has_own_revenue || is_booked_after_draft_deletion(conn, payment, &id)?)
+                && payment_books_document(conn, payment, &document)?;
+        }
+        if !is_booked {
+            notices.push(deleted_draft_notice(&document, paid));
+        }
+    }
+    Ok(notices)
+}
+
+/// `paid` is the invoice itself, or the one that a credit note credits.
+fn deleted_draft_notice(document: &Invoice, paid: &Invoice) -> String {
+    let is_open = paid.open_gross > Decimal::ZERO;
+    let details = format!(
+        "#{} ({}, {} €) tositeluonnos on poistettu",
+        document.invoice_number,
+        document.issue_date.format("%-d.%-m.%Y"),
+        kirja_core::format_fi_eur(document.total_gross)
+    );
+    match document.kind {
+        InvoiceKind::Invoice => {
+            let advice = if is_open {
+                "Myynti kirjautuu, kun kirjaat laskun maksun Laskutuksessa (F9). Jos myynti kuuluu kirjanpitoon jo ennen maksua, kirjaa se käsin. Kirjaa silloin myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta."
+            } else {
+                "Jos se puuttuu, kirjaa se käsin."
+            };
+            format!("Laskun {details}. Sen myynti ei ole kirjanpidossa, ellet ole kirjannut sitä käsin. {advice}")
+        }
+        InvoiceKind::CreditNote => {
+            let advice = if is_open {
+                format!(
+                    "Se kirjautuu, kun kirjaat laskun #{} maksun Laskutuksessa (F9). Jos kirjaat sen käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.",
+                    paid.invoice_number
+                )
+            } else {
+                "Jos se puuttuu, kirjaa se käsin.".to_string()
+            };
+            format!("Hyvityslaskun {details}. Se ei ole kirjanpidossa, ellet ole kirjannut sitä käsin. {advice}")
+        }
+    }
+}
+
 /// Refuse to bring back a payment of a booked invoice whose sales voucher is reversed, like
-/// [`check_payment_of_booked_sale`], or whose draft has been deleted, so that only the receivable
-/// would be cleared. A payment that booked the sale itself doesn't need the voucher.
+/// [`check_payment_of_booked_sale`], or whose draft was deleted after the payment, so that only the
+/// receivable would be cleared. A payment that booked the sale itself doesn't need the voucher.
 fn check_sale_of_restored_payment(
     conn: &Connection,
     voucher_id: &str,
@@ -5919,31 +6371,7 @@ fn check_sale_of_restored_payment(
         let Some(payment) = then.voucher_id.as_deref() else {
             continue;
         };
-        if !then.is_booked() || now.is_booked() {
-            continue;
-        }
-        let postings = posting_lines(conn, payment)?;
-        let credits = |account: &str| {
-            postings
-                .iter()
-                .any(|(posted, side, _)| *side == Side::Credit && posted == account)
-        };
-        // Any payment can credit the receivable account, so there the sale shows only in its VAT.
-        let receivable = &after.receivable_account_code;
-        let mut elsewhere = after
-            .lines
-            .iter()
-            .filter(|l| l.line_net > Decimal::ZERO && l.account_code != *receivable)
-            .peekable();
-        let books_sale = if elsewhere.peek().is_some() {
-            elsewhere.any(|l| credits(&l.account_code))
-        } else {
-            after.total_vat.is_zero()
-                || postings
-                    .iter()
-                    .any(|(posted, side, _)| *side == Side::Credit && posted != receivable)
-        };
-        if books_sale {
+        if !then.is_booked() || now.is_booked() || payment_books_document(conn, payment, after)? {
             continue;
         }
         if let Some(sale) = &sale {
@@ -5953,7 +6381,18 @@ fn check_sale_of_restored_payment(
                 sale: stored_voucher_label(conn, sale)?,
             });
         }
-        if credits(&after.receivable_account_code) {
+        // A payment recorded after the deletion, or of an invoice that never had a draft, is for a
+        // sale that the user has booked by hand.
+        let relied_on_draft = match voucher_draft_deleted_at(conn, &after.id)? {
+            Some(_) => !is_booked_after_draft_deletion(conn, payment, &after.id)?,
+            None => draft_deletion_is_unknown(conn, after)?,
+        };
+        let is_to_receivable = posting_lines(conn, payment)?
+            .iter()
+            .any(|(account, side, _)| {
+                *side == Side::Credit && *account == after.receivable_account_code
+            });
+        if relied_on_draft && is_to_receivable {
             return Err(StorageError::RestoredPaymentLacksUnbookedSale {
                 voucher: label.to_string(),
                 invoice_number: after.invoice_number,
@@ -6141,7 +6580,7 @@ fn load_invoice_after(
     load_payments(conn, &mut found, reversed)?;
     let mut inv = found
         .pop()
-        .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
+        .ok_or_else(|| StorageError::NotFound(format!("Laskua '{id}'")))?;
     if inv.kind == InvoiceKind::Invoice && inv.status != InvoiceStatus::Draft {
         let notes = query_credit_notes(
             conn,
@@ -6177,6 +6616,67 @@ fn fit_draft_credit_note(conn: &Connection, inv: &mut Invoice) -> Result<(), Sto
     Ok(())
 }
 
+/// A line of a voucher that pays an invoice, before or after the voucher is booked.
+struct PostedLine<'a> {
+    account_code: &'a str,
+    side: Side,
+    amount: Decimal,
+    vat_code: Option<&'a str>,
+}
+
+impl<'a> From<&'a VoucherLine> for PostedLine<'a> {
+    fn from(l: &'a VoucherLine) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a VoucherLineDraft> for PostedLine<'a> {
+    fn from(l: &'a VoucherLineDraft) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+        }
+    }
+}
+
+/// Refuse a payment that `inv` can't be settled with. `lines` are those of the payment voucher, if
+/// there is one, and `expected_open` as in [`settle_invoice_in_tx`].
+fn check_invoice_payment(
+    conn: &Connection,
+    inv: &Invoice,
+    lines: Option<Vec<PostedLine>>,
+    expected_open: Option<Decimal>,
+) -> Result<(), StorageError> {
+    ensure_open(inv)?;
+    if let Some(expected) = expected_open.filter(|e| *e != inv.open_gross) {
+        return Err(StorageError::InvoiceOpenAmountChanged {
+            invoice_number: inv.invoice_number,
+            expected,
+            open: inv.open_gross,
+        });
+    }
+    if let Some(lines) = lines {
+        check_payment_of_booked_sale(conn, inv, &lines)?;
+        check_payment_vat_codes(conn, inv, &lines)?;
+    }
+    Ok(())
+}
+
+/// Refuse a payment whose postings were made for the invoice as it no longer is.
+fn check_payment_basis(inv: &Invoice, payment: &InvoiceToPay) -> Result<(), StorageError> {
+    if inv.payment_basis() != payment.basis {
+        return Err(StorageError::InvoicePostingsChanged(inv.invoice_number));
+    }
+    Ok(())
+}
+
 /// Mark an open invoice as paid. `expected_open` is the amount that was paid or shown to the user:
 /// if a credit note has changed what is open since, nothing may be written.
 fn settle_invoice_in_tx(
@@ -6187,21 +6687,17 @@ fn settle_invoice_in_tx(
     expected_open: Option<Decimal>,
 ) -> Result<(), StorageError> {
     let inv = load_invoice(conn, id)?;
-    ensure_open(&inv)?;
-    if let Some(expected) = expected_open.filter(|e| *e != inv.open_gross) {
-        return Err(StorageError::InvoiceOpenAmountChanged {
-            invoice_number: inv.invoice_number,
-            expected,
-            open: inv.open_gross,
-        });
-    }
-    if let Some(voucher) = payment_voucher {
-        check_payment_of_booked_sale(conn, &inv, voucher)?;
-        check_payment_vat_codes(conn, &inv, voucher)?;
-    }
+    let lines = payment_voucher.map(|v| v.lines.iter().map(PostedLine::from).collect());
+    check_invoice_payment(conn, &inv, lines, expected_open)?;
     let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());
     let now = Utc::now().to_rfc3339();
     let paid_at = paid_at.format("%Y-%m-%d").to_string();
+    if payment_voucher.is_none() {
+        conn.execute(
+            "UPDATE invoices SET marked_paid_at = ?1 WHERE id = ?2",
+            params![next_invoice_event_time(conn)?, id],
+        )?;
+    }
     // The first payment stays as it is on the invoice, also when its voucher has been reversed.
     if !inv.payments.is_empty() {
         conn.execute(
@@ -6392,7 +6888,7 @@ fn fit_sales_vat_code(
 fn check_payment_vat_codes(
     conn: &Connection,
     inv: &Invoice,
-    voucher: &Voucher,
+    payment: &[PostedLine],
 ) -> Result<(), StorageError> {
     let codes: std::collections::BTreeSet<&str> = inv
         .lines
@@ -6413,10 +6909,9 @@ fn check_payment_vat_codes(
         {
             continue;
         }
-        let posted = voucher
-            .lines
+        let posted = payment
             .iter()
-            .filter(|l| l.vat_code.as_deref() == Some(code))
+            .filter(|l| l.vat_code == Some(code))
             .map(|l| match l.side {
                 Side::Credit => l.amount,
                 Side::Debit => -l.amount,
@@ -6839,7 +7334,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
         .optional()?;
     let Some((series, number, entry_date)) = original else {
         return Err(StorageError::NotFound(format!(
-            "corrects_voucher_id '{orig_id}'"
+            "Korjattavaa tositetta '{orig_id}'"
         )));
     };
 
@@ -7222,7 +7717,7 @@ fn store_and_attach_receipt_in_tx(
         |r| r.get(0),
     )?;
     if !voucher_exists {
-        return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
+        return Err(StorageError::NotFound(format!("Tositetta '{voucher_id}'")));
     }
 
     let existing: Option<(String, String, String, i64, String)> = tx
@@ -7308,9 +7803,30 @@ pub(crate) fn reject_unexpected_schema_objects(conn: &Connection) -> Result<(), 
     match unexpected_schema_objects(conn)?.first() {
         None => Ok(()),
         Some((name, kind)) => Err(StorageError::CorruptedData(format!(
-            "unexpected SQLite {kind} '{name}' in .kirja database"
+            "Tiedostossa on ylimääräinen {} '{name}'.",
+            schema_object_fi(kind)
         ))),
     }
+}
+
+/// The Finnish name of an SQLite object `type`.
+fn schema_object_fi(kind: &str) -> &str {
+    match kind {
+        "table" => "taulu",
+        "view" => "näkymä",
+        "index" => "indeksi",
+        "trigger" => "herätin",
+        other => other,
+    }
+}
+
+fn format_fi_date(date: NaiveDate) -> String {
+    date.format("%-d.%-m.%Y").to_string()
+}
+
+/// The amount as it is stored, so that a wrong one is not hidden by rounding.
+fn exact_fi(amount: Decimal) -> String {
+    amount.to_string().replace('.', ",")
 }
 
 fn reject_untrusted_triggers(conn: &Connection) -> Result<(), StorageError> {
@@ -7323,7 +7839,7 @@ fn reject_untrusted_triggers(conn: &Connection) -> Result<(), StorageError> {
     for (name, sql) in triggers {
         if !is_canonical_trigger(&name, &sql) {
             return Err(StorageError::CorruptedData(format!(
-                "unexpected or modified SQLite trigger '{name}' in .kirja database"
+                "Tiedoston herätin '{name}' on ylimääräinen, tai sitä on muutettu."
             )));
         }
     }
@@ -7351,14 +7867,14 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         match present.get(name) {
             None => {
                 return Err(StorageError::CorruptedData(format!(
-                    "required immutability trigger '{name}' is missing; inspect the ledger in read-only mode (`kirja check`)"
+                    "Muuttamisen estävä suojaus '{name}' puuttuu. Tarkista tiedosto komennolla `kirja check`."
                 )));
             }
             Some(actual_sql)
                 if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql) =>
             {
                 return Err(StorageError::CorruptedData(format!(
-                    "required immutability trigger '{name}' has been modified; inspect the ledger in read-only mode (`kirja check`)"
+                    "Muuttamisen estävää suojausta '{name}' on muutettu. Tarkista tiedosto komennolla `kirja check`."
                 )));
             }
             Some(_) => {}
@@ -7408,7 +7924,7 @@ fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                StorageError::CorruptedData(format!("failed to create directory: {e}"))
+                StorageError::LedgerNotCreated(format!("Kansiota ei voitu luoda: {e}"))
             })?;
         }
     }
@@ -7478,7 +7994,7 @@ pub(crate) fn normalize_staged_input(
         )?;
         if !orig_exists {
             return Err(StorageError::NotFound(format!(
-                "corrects_voucher_id '{orig_id}'"
+                "Korjattavaa tositetta '{orig_id}'"
             )));
         }
     }
@@ -7607,7 +8123,7 @@ fn change_draft_version(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
-        .ok_or_else(|| StorageError::NotFound(format!("staged voucher '{draft_id}'")))?;
+        .ok_or_else(|| StorageError::NotFound(format!("Luonnosta '{draft_id}'")))?;
     if status != "pending" {
         return Err(StorageError::StagedVoucherAlreadyCommitted(
             draft_id.to_string(),
@@ -7725,26 +8241,6 @@ fn resolve_retained_earnings_account(
         return Err(StorageError::RetainedEarningsRenamed(code.to_string()));
     }
     Ok(account.clone())
-}
-
-/// The invoice that a bank statement entry pays, as it was when `draft` was made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvoiceToPay {
-    pub id: String,
-    /// [`Invoice::payment_basis`]. Nothing is written if it is another one now.
-    pub basis: String,
-}
-
-/// A voucher made from one bank statement entry, and what the payment settles.
-#[derive(Debug, Clone)]
-pub struct StatementVoucher {
-    pub draft: VoucherDraft,
-    /// Open sales invoice to mark as paid.
-    pub invoice: Option<InvoiceToPay>,
-    /// Open payroll liabilities that `draft` debits.
-    pub payroll: Option<PayrollPaymentMatch>,
-    /// The bank transaction to look for among the committed vouchers.
-    pub bank_row: Option<StatementRow>,
 }
 
 /// What to do with statement transactions that may already have been booked.

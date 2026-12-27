@@ -152,7 +152,7 @@
       "name": "get_report"
     },
     {
-      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
+      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -208,7 +208,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
-            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {

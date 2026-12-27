@@ -48,8 +48,8 @@ pub use payroll::{
 };
 pub use qr::{encode_qr_matrix, QrMatrix};
 pub use statement::{
-    find_possible_duplicates, looks_like_payment_reference, BookedTransaction, PossibleDuplicate,
-    StatementRow,
+    find_possible_duplicates, looks_like_payment_reference, BookedTransaction, InvoiceToPay,
+    PossibleDuplicate, StatementRow, StatementVoucher,
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 pub use vat::{

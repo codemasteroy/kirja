@@ -2234,9 +2234,7 @@ impl Invoice {
         let Some(first) = sales.next() else {
             return false;
         };
-        // A row without VAT has no VAT code, so the sale would be missing from the VAT report.
-        let loses_code = first.1.is_zero() && first.2.is_some();
-        !loses_code && sales.all(|s| s == first)
+        sales.all(|s| s == first)
     }
 
     /// Refuse a payment to the account that the sale of a booked invoice was already booked to: the
@@ -2347,14 +2345,21 @@ impl Invoice {
             if !can_add_codes {
                 return inv;
             }
-            for line in inv.lines.iter_mut().filter(|l| l.vat_code.is_none()) {
+            for line in &mut inv.lines {
+                // The code may be no longer in use since the invoice was made.
+                let is_usable = |c: &String| vat_codes.get(c).is_none_or(|v| v.is_active);
+                if line.vat_code.as_ref().is_some_and(is_usable) {
+                    continue;
+                }
                 let code = vat_code_for_rate(
                     vat_codes.values(),
                     VatDirection::Sales,
                     line.vat_rate,
                     paid_at,
                 );
-                line.vat_code = code.ok().flatten().map(|v| v.code.clone());
+                if let Ok(Some(code)) = code {
+                    line.vat_code = Some(code.code.clone());
+                }
             }
             inv
         };

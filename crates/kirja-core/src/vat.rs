@@ -595,6 +595,10 @@ pub struct VatChecker {
     /// Other VAT accounts, such as those of an imported chart, or one account for all VAT.
     other_accounts: HashSet<String>,
     result_accounts: HashSet<String>,
+    revenue_accounts: HashSet<String>,
+    /// Accounts whose default VAT code has VAT, or has none.
+    taxed_accounts: HashSet<String>,
+    untaxed_accounts: HashSet<String>,
     /// Fixed assets and stock, which are bought and sold with VAT.
     goods_accounts: HashSet<String>,
 }
@@ -620,7 +624,19 @@ impl VatChecker {
             .cloned()
             .collect();
         let (mut result_accounts, mut goods_accounts) = (HashSet::new(), HashSet::new());
+        let mut revenue_accounts = HashSet::new();
+        let (mut taxed_accounts, mut untaxed_accounts) = (HashSet::new(), HashSet::new());
         for a in accounts {
+            let default_code = a.default_vat_code.as_ref();
+            if let Some(code) = default_code.and_then(|c| vat_codes.get(c)) {
+                match code.direction {
+                    VatDirection::Exempt => untaxed_accounts.insert(a.code.clone()),
+                    _ => taxed_accounts.insert(a.code.clone()),
+                };
+            }
+            if a.account_type == AccountType::Revenue {
+                revenue_accounts.insert(a.code.clone());
+            }
             if a.account_type == AccountType::Asset
                 && matches!(
                     a.report_group,
@@ -644,6 +660,9 @@ impl VatChecker {
             input_accounts,
             other_accounts,
             result_accounts,
+            revenue_accounts,
+            taxed_accounts,
+            untaxed_accounts,
             goods_accounts,
         }
     }
@@ -1018,20 +1037,52 @@ impl VatChecker {
             }
             // A sale, a purchase or a refund has more income or cost than VAT on the same side. A
             // settlement also empties the VAT accounts, but rounds only a cent to an income account.
-            let has_more_than = |vat: Decimal, side: Side| {
+            // It can have a larger late fee or interest: a cost with the VAT to pay, or income with
+            // the VAT to get back. Those accounts have no VAT of their own.
+            let has_more_than = |vat: Decimal, side: Side, can_have_vat: &dyn Fn(&str) -> bool| {
                 lines.iter().any(|l| {
                     l.side == side
                         && l.amount > vat
                         && self.result_accounts.contains(l.account_code)
+                        && can_have_vat(l.account_code)
+                })
+            };
+            let is_revenue = |account: &str| self.revenue_accounts.contains(account);
+            let is_taxed = |account: &str| self.taxed_accounts.contains(account);
+            // An account without a default VAT code doesn't tell, but VAT by a rate does.
+            let has_vat_by_rate = |vat: Decimal, side: Side| {
+                let base: Option<Decimal> = lines
+                    .iter()
+                    .filter(|l| {
+                        l.side == side
+                            && self.result_accounts.contains(l.account_code)
+                            && !self.untaxed_accounts.contains(l.account_code)
+                    })
+                    .try_fold(Decimal::ZERO, |sum, l| sum.checked_add(l.amount));
+                base.is_some_and(|base| {
+                    // VAT of a cent is within the rounding of no base at all.
+                    base > Decimal::ZERO
+                        && self.vat_codes.values().any(|c| {
+                            c.rate > Decimal::ZERO
+                                && base
+                                    .checked_mul(c.rate / Decimal::ONE_HUNDRED)
+                                    .and_then(|exact| exact.checked_sub(vat))
+                                    .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
+                        })
                 })
             };
             return (totals.posted_input < Decimal::ZERO
-                && has_more_than(-totals.posted_input, Side::Credit))
+                && (has_more_than(-totals.posted_input, Side::Credit, &|a| {
+                    !is_revenue(a) || is_taxed(a)
+                }) || has_vat_by_rate(-totals.posted_input, Side::Credit)))
                 || (totals.posted_output < Decimal::ZERO
-                    && has_more_than(-totals.posted_output, Side::Debit))
+                    && (has_more_than(-totals.posted_output, Side::Debit, &|a| {
+                        is_revenue(a) || is_taxed(a)
+                    }) || has_vat_by_rate(-totals.posted_output, Side::Debit)))
                 || (!other.is_zero()
-                    && (has_more_than(other.abs(), other_side)
-                        || self.has_only_goods_and_vat(&lines, other_side)));
+                    && (has_more_than(other.abs(), other_side, &|a| {
+                        !self.untaxed_accounts.contains(a)
+                    }) || self.has_only_goods_and_vat(&lines, other_side)));
         }
         if lines
             .iter()
@@ -1145,12 +1196,17 @@ fn has_vat_data(line: VatLine<'_>) -> bool {
     line.vat_code.is_some() || line.vat_amount.is_some_and(|a| !a.is_zero())
 }
 
-/// Whether a balance sheet account is for VAT, by its name. A word must begin with `alv`: it is also
-/// inside other words, such as `palvelu`.
+/// Whether a balance sheet account is for VAT, by its name. `alv` must begin or end a word, as in
+/// `Myyntialv`: it is also inside other words, such as `palvelu`.
 pub fn is_vat_account_name(name: &str) -> bool {
     name.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.starts_with("alv") || word.starts_with("arvonlisä"))
+        .any(|word| {
+            word.starts_with("alv")
+                || word.ends_with("alv")
+                || word.contains("arvonlisä")
+                || ["myyntialv", "ostoalv"].iter().any(|w| word.starts_with(w))
+        })
 }
 
 #[cfg(test)]
@@ -1388,6 +1444,18 @@ mod tests {
                 account("3000", "Myynti", Revenue),
                 account("4100", "EU-ostot (käännetty ALV)", Expense),
                 account("7600", "Edustuskulut", Expense),
+                Account {
+                    default_vat_code: Some("OSTO255".into()),
+                    ..account("7650", "Pienhankinnat", Expense)
+                },
+                Account {
+                    default_vat_code: Some("VEROTON".into()),
+                    ..account("9050", "Korkotuotot", Revenue)
+                },
+                Account {
+                    default_vat_code: Some("VEROTON".into()),
+                    ..account("9500", "Korkokulut", Expense)
+                },
             ],
             codes,
         )
@@ -1514,6 +1582,14 @@ mod tests {
             &["29391:D:100", "2940:C:99.99", "3000:C:0.01"],
             &["29391:D:100", "2940:C:100.01", "3000:D:0.01"],
             &["2940:D:60", "1910:C:60"],
+            &["2939:D:0.01", "1910:C:0.01"],
+            // Paid with a larger late fee, and returned with larger interest. On an account without
+            // a default VAT code only if the amounts don't fit a VAT rate.
+            &["2939:D:5.10", "7600:D:50", "1910:C:55.10"],
+            &["2939:D:45", "1763:C:40", "9500:D:50", "1910:C:55"],
+            &["2940:D:5", "9500:D:50", "1910:C:55"],
+            &["1910:D:55", "1763:C:5", "9050:C:50"],
+            &["1910:D:55", "2940:C:5", "9050:C:50"],
             &["1910:D:125.50", "1701:C:125.50"],
             // A VAT account that no code names.
             &["1910:D:125.50", "3000:C:100:ALV255:25.50", "29391:C:25.50"],
@@ -1528,7 +1604,7 @@ mod tests {
         let sale = ["1910:D:125.50", "3000:C:100", "2939:C:25.50"];
         let expected = "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia.";
         for lines in [
-            &sale,
+            &sale[..],
             &["7600:D:100", "1763:D:25.50", "1910:C:125.50"],
             // Their refunds.
             &["1910:C:125.50", "3000:D:100", "2939:D:25.50"],
@@ -1539,6 +1615,11 @@ mod tests {
             &["1910:C:125.50", "3000:D:100", "29391:D:25.50"],
             &["7600:C:100", "29391:C:25.50", "1910:D:125.50"],
             &["1160:D:1000", "29391:D:255", "1910:C:1255"],
+            // A purchase with its VAT on the account of sales.
+            &["7650:D:100", "2939:D:25.50", "1910:C:125.50"],
+            // Also when the cost account has no default VAT code, and on two lines.
+            &["7600:D:100", "2939:D:25.50", "1910:C:125.50"],
+            &["7600:D:60", "7600:D:40", "2939:D:25.50", "1910:C:125.50"],
         ] {
             let found = warnings(lines);
             assert!(
@@ -1844,16 +1925,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_word_that_begins_with_alv_names_a_vat_account() {
+    fn only_a_word_that_begins_or_ends_with_alv_names_a_vat_account() {
         for name in [
             "ALV-velka",
             "Myynnin alv",
             "Tilitettävä ARVONLISÄVERO (Verotili)",
             "Arvonlisäverosaaminen",
+            "Myyntialv",
+            "OSTOALV 25,5 %",
+            "Myyntialvvelka",
+            "Myyntiarvonlisävero",
         ] {
             assert!(is_vat_account_name(name), "{name}");
         }
-        for name in ["Palvelumaksuvelat", "PALVELUT", "Salvat", "Lisävero", ""] {
+        for name in [
+            "Palvelumaksuvelat",
+            "PALVELUT",
+            "Myyntipalvelut",
+            "Salvat",
+            "Lisävero",
+            "",
+        ] {
             assert!(!is_vat_account_name(name), "{name}");
         }
     }

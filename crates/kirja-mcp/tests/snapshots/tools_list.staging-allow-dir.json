@@ -152,7 +152,7 @@
       "name": "get_report"
     },
     {
-      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
+      "description": "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, 20 immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ, and finalized invoices and credit notes that are not booked because their voucher draft was deleted; they don't affect `ok`.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -208,7 +208,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
-            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -441,7 +441,7 @@
       "name": "inspect_csv_statement"
     },
     {
-      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -534,7 +534,7 @@
       "name": "preview_csv_statement"
     },
     {
-      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
+      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -597,7 +597,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
-            "description": "Fiscal year ID (defaults to latest open fiscal year).",
+            "description": "Fiscal year ID (defaults to the fiscal year of entry_date). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -723,6 +723,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
+            "description": "Fiscal year ID (a new entry_date selects its fiscal year). Refused if the date is not in it.",
             "type": "string"
           },
           "lines": {
@@ -1059,6 +1060,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
+            "description": "Fiscal year ID (defaults to the fiscal year of issue_date). Refused if the date is not in it.",
             "type": "string"
           },
           "invoice_number": {

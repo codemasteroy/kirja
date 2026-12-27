@@ -69,6 +69,8 @@ jobs:
       - name: Promote CHANGELOG.md and bump versions
         id: promote
         env:
+          # The release date is the local one, and the runner's clock is in UTC.
+          TZ: Europe/Helsinki
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_CUSTOM: ${{ inputs.custom_version }}
         run: |

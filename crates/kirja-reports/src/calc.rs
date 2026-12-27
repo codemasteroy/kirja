@@ -304,8 +304,7 @@ fn load_context(
 ) -> Result<ReportContext, ReportError> {
     let org = store.organization()?;
     let fy = store.get_fiscal_year(fiscal_year_id)?;
-    let p_start = start_date.unwrap_or(fy.start_date);
-    let p_end = end_date.unwrap_or(fy.end_date);
+    let (p_start, p_end) = fy.report_period(start_date, end_date)?;
     let accounts: HashMap<String, Account> = store
         .list_accounts()?
         .into_iter()
