@@ -2824,6 +2824,24 @@ test.describe("payroll payments in a CSV statement", () => {
       expect((await app.calls("commit_csv_events")).every((c) => c.args.req.duplicate_choice.action === "ask")).toBe(true);
     });
 
+    test("are not booked when another ledger is opened during the VAT question", async ({ app }) => {
+      const { page } = app;
+      await preview(app);
+      await page.evaluate(() => {
+        const t = window.__kirjaTest;
+        t.vatWarnings = ["ALV eroaa."];
+        t.confirm = true;
+        t.beforeConfirm = async () => {
+          t.beforeConfirm = null;
+          t.snapshot = { ...structuredClone(t.snapshot), file_path: "/muu/kopio.kirja" };
+          await switchLedger("/muu/kopio.kirja");
+        };
+      });
+      await page.locator("#btn-csv-commit").click();
+      await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+      expect(await app.calls("commit_csv_events")).toHaveLength(0);
+    });
+
     test("are not booked when the backend refuses the choice", async ({ app }) => {
       const { page } = app;
       await preview(app);
@@ -3570,6 +3588,36 @@ test.describe("VAT in voucher entry", () => {
       ["7650", "OSTO255", "25.50"],
       ["3000", "ALV255", "25.50"],
     ]);
+  });
+
+  test("an amount typed before the answer gets the rate of the new code", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const row = rowsOf(page).first();
+    await row.locator(".line-account").fill("7650");
+    await row.locator(".line-debit").fill("100");
+    await expect(row.locator(".line-vat-amount")).toHaveValue("25,50");
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeLineVat = () => new Promise((done) => (window.__answerVat = done));
+    });
+    await row.locator(".line-vat").selectOption("OSTO135");
+    await page.waitForFunction(() => window.__answerVat);
+    await row.locator(".line-vat-amount").fill("13,49");
+    await page.evaluate(() => window.__answerVat());
+    const [saved] = await savedLines(app);
+    expect([saved.vat_code, saved.vat_rate, saved.vat_amount]).toEqual(["OSTO135", "13.5", "13.49"]);
+  });
+
+  test("Alt+B also fills in the VAT of the line", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const [bank, sale] = [rowsOf(page).nth(0), rowsOf(page).nth(1)];
+    await bank.locator(".line-account").fill("1910");
+    await bank.locator(".line-debit").fill("100");
+    await sale.locator(".line-account").fill("3000");
+    await expect(sale.locator(".line-vat")).toHaveValue("ALV255");
+    await page.keyboard.press("Alt+b");
+    await expect.poll(() => values(page)).toEqual(["1910|100|||", "3000||100,00|ALV255|25,50"]);
   });
 
   test("the VAT amount of the receipt can be typed", async ({ app }) => {

@@ -1362,11 +1362,11 @@ async function refreshStaleLineVat(tr) {
     }
     if (tr.vatStale || !tr.isConnected) continue;
     if (useDefaultCode) tr.querySelector(".line-vat").value = vat.vat_code || "";
+    tr.vatRate = vat.vat_rate;
     // The user can have typed the amount meanwhile.
     if (!tr.vatAmountGiven) {
       const shown = vat.vat_amount ? formatAmountInput(vat.vat_amount) : "";
       tr.querySelector(".line-vat-amount").value = shown;
-      tr.vatRate = vat.vat_rate;
       if (tr.replacedVat) showLineVatNote(tr, tr.replacedVat === shown ? "" : `oli ${tr.replacedVat}`);
     }
     updateLineVatField(tr);
@@ -1558,6 +1558,7 @@ function balanceRemainingLine() {
     target.querySelector(".line-debit").value = formatCentsFi(-diff).replace(/\s/g, "");
   }
   recalcBalance();
+  lineVatChanged(target);
   target.querySelector(".line-account").focus();
 }
 
@@ -5606,7 +5607,12 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
+    // Another ledger can be opened from the OS while the question is open, also a copy of this one.
+    const ledgerPath = snapshot.file_path;
     if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
+    if (snapshot.file_path !== ledgerPath) {
+      return showToast("Kirjanpito vaihtui. Mitään ei kirjattu. Lue tiliote uudelleen.", true);
+    }
     // Marked rows were not matched to invoices or payroll, whatever has been edited since.
     const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
