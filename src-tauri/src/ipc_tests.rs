@@ -36,7 +36,15 @@ impl Harness {
         Self { _app: app, webview }
     }
 
-    fn invoke(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+    /// Commands that change the ledger want the one on screen. Tests that don't care about it
+    /// leave `ledgerPath` out and get the open one.
+    fn invoke(&self, cmd: &str, mut body: Value) -> Result<Value, Value> {
+        let has_arguments = body.as_object().is_some_and(|args| !args.is_empty());
+        if has_arguments && body.get("ledgerPath").is_none() {
+            let state = self.webview.state::<AppState>();
+            let open = state.active_path.lock().unwrap().clone();
+            body["ledgerPath"] = json!(open.unwrap_or_default().display().to_string());
+        }
         let url = if cfg!(windows) {
             "http://tauri.localhost"
         } else {
@@ -91,7 +99,7 @@ impl Harness {
             json!({ "req": {
                 "path": path.display().to_string(),
                 "org_name": "IPC Testi Oy",
-                "business_id": "1234567-8",
+                "business_id": "1234567-1",
                 "domicile": "Helsinki",
                 "template": "liikekirjuri",
                 "fy_name": "Tilikausi 2026",
@@ -121,6 +129,14 @@ fn draft(fy: &str, date: &str, desc: &str, amount: &str) -> Value {
               "description": null, "vat_code": null, "vat_rate": null, "vat_amount": null }
         ]
     })
+}
+
+/// The arguments for finalizing the invoice draft `id` as it is on screen now.
+fn finalization(h: &Harness, id: &Value) -> Value {
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let mut invoices = snapshot["invoices"].as_array().unwrap().iter();
+    let invoice = invoices.find(|i| i["id"] == *id).expect("listed invoice");
+    json!({ "invoice": invoice, "bookingMode": "commit" })
 }
 
 fn voucher_count(h: &Harness) -> usize {
@@ -261,7 +277,8 @@ fn unasked(h: &Harness, events: &Value) -> Value {
         .map(|e| e["possible_duplicate"].clone())
         .filter(Value::is_object)
         .collect();
-    json!({ "ledger_path": ledger, "action": "ask", "seen": seen })
+    let left_out: Vec<&Value> = seen.iter().map(|d| &d["index"]).collect();
+    json!({ "ledger_path": ledger, "action": "ask", "seen": seen, "left_out": left_out })
 }
 
 /// Arguments for approving `draft` as it was when it was read.
@@ -595,6 +612,551 @@ fn voucher_draft_and_reversal_lifecycle_over_ipc() {
 }
 
 #[test]
+fn late_interest_is_set_per_invoice_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(
+        snapshot["organization"]["default_late_interest_pct"],
+        Value::Null
+    );
+    let draft = |rate: Value| {
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "late_interest_pct": rate,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } })
+    };
+    for (typed, saved, finalized) in [
+        (json!("10,5"), json!("10.5"), json!("10.5")),
+        (json!("0"), json!("0"), json!("0")),
+        (Value::Null, Value::Null, json!("statutory")),
+    ] {
+        let res = h.ok("save_invoice_draft", draft(typed));
+        assert_eq!(res["invoice"]["late_interest_pct"], saved);
+        let res = h.ok(
+            "finalize_invoice_cmd",
+            finalization(&h, &res["invoice"]["id"]),
+        );
+        assert_eq!(res["invoice"]["late_interest_pct"], finalized);
+    }
+    let err = h.err("save_invoice_draft", draft(json!("abc")));
+    assert!(err.starts_with("Viivästyskorko 'abc' ei kelpaa."), "{err}");
+    let mut late = draft(Value::Null);
+    late["req"]["due_date"] = json!("2020-01-01");
+    let err = h.err("save_invoice_draft", late);
+    assert!(err.starts_with("Eräpäivä 1.1.2020 on ennen"), "{err}");
+}
+
+#[test]
+fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } }),
+    );
+    let finalize = |id: &Value| finalization(&h, id);
+    let id = &saved["invoice"]["id"];
+    h.ok("finalize_invoice_cmd", finalize(id));
+    let credit = || {
+        h.ok(
+            "create_credit_note_cmd",
+            json!({ "invoiceId": id, "issueDate": "2026-02-02", "notes": null }),
+        )["invoice"]["id"]
+            .clone()
+    };
+    let (first, second) = (credit(), credit());
+    h.ok("finalize_invoice_cmd", finalize(&first));
+    let before = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(
+        h.err("finalize_invoice_cmd", finalize(&second)),
+        "Lasku #1001 on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos."
+    );
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+}
+
+/// A copy of a ledger has the same ids, so only the path tells that another one was opened.
+#[test]
+fn nothing_is_changed_in_a_ledger_that_is_not_on_screen_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let receipt = dir.path().join("kuitti.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4").unwrap();
+    h.approve_read(&receipt);
+    let mut input = draft(&fy, "2026-02-02", "Luonnos", "5.00");
+    input["source"] = json!("desktop");
+    input["notes"] = Value::Null;
+    let staged = h.ok("save_staged_voucher", json!({ "input": input }));
+    let voucher = h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Tosite", "5.00") }),
+    );
+    let invoice = || {
+        json!({
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        })
+    };
+    let save = || h.ok("save_invoice_draft", json!({ "req": invoice() }))["invoice"]["id"].clone();
+    let (issued, unfinished) = (save(), save());
+    h.ok("finalize_invoice_cmd", finalization(&h, &issued));
+    let account = json!({
+        "code": "4001", "name": "Uusi", "account_type": "expense", "is_heading": false,
+        "is_active": true
+    });
+    let before = h.ok("get_ledger_snapshot", json!({}));
+    let changes = [
+        (
+            "commit_voucher",
+            json!({ "draft": draft(&fy, "2026-02-03", "Uusi", "1.00") }),
+        ),
+        ("save_staged_voucher", json!({ "input": input })),
+        (
+            "attach_staged_receipt_file",
+            json!({ "stagedVoucherId": staged["id"], "filePath": receipt }),
+        ),
+        (
+            "attach_receipt_file",
+            json!({ "voucherId": voucher["id"], "filePath": receipt }),
+        ),
+        (
+            "start_new_fiscal_year",
+            json!({ "req": { "name": "2027", "start_date": "2027-01-01", "end_date": "2027-12-31" } }),
+        ),
+        ("create_account", json!({ "req": account })),
+        ("update_account", json!({ "req": account })),
+        (
+            "update_organization_billing",
+            json!({ "update": { "name": "Uusi Oy" } }),
+        ),
+        ("save_contact", json!({ "input": { "name": "Uusi Oy" } })),
+        ("save_invoice_draft", json!({ "req": invoice() })),
+        ("finalize_invoice_cmd", finalization(&h, &unfinished)),
+        (
+            "mark_invoice_paid_cmd",
+            json!({ "invoiceId": issued, "paidAt": "2026-02-10" }),
+        ),
+        (
+            "record_invoice_payment_cmd",
+            json!({ "invoiceId": issued, "paidAt": "2026-02-10", "createVoucher": true,
+                    "expectedOpen": "10.00" }),
+        ),
+        (
+            "create_credit_note_cmd",
+            json!({ "invoiceId": issued, "issueDate": "2026-02-10" }),
+        ),
+    ];
+    for (command, mut args) in changes {
+        args["ledgerPath"] = json!("/muu/kopio.kirja");
+        let err = h.err(command, args);
+        assert!(err.starts_with("Kirjanpito vaihtui. "), "{command}: {err}");
+    }
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+}
+
+#[test]
+fn an_invoice_draft_changed_elsewhere_is_not_finalized_saved_or_deleted_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ipc.kirja");
+    let h = Harness::new();
+    let fy = h.create_ledger(&path);
+    let save = |id: Value, version: Value, price: &str| {
+        json!({ "req": {
+            "invoice_id": id, "draft_version": version,
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } })
+    };
+    let seen = h.ok(
+        "save_invoice_draft",
+        save(Value::Null, Value::Null, "10.00"),
+    )["invoice"]
+        .clone();
+    let (id, version) = (seen["id"].clone(), seen["updated_at"].clone());
+    let shown = finalization(&h, &id);
+    let changed = h.ok(
+        "save_invoice_draft",
+        save(id.clone(), version.clone(), "9000.00"),
+    );
+    let before = h.ok("get_ledger_snapshot", json!({}));
+
+    let err = h.err("finalize_invoice_cmd", shown);
+    assert!(
+        err.contains("on muuttunut, eikä sitä viimeistelty"),
+        "{err}"
+    );
+    let err = h.err(
+        "save_invoice_draft",
+        save(id.clone(), version.clone(), "10.00"),
+    );
+    assert!(err.contains("Mitään ei tallennettu"), "{err}");
+    let err = h.err(
+        "delete_invoice_draft",
+        json!({ "invoiceId": id, "draftVersion": version }),
+    );
+    assert!(err.contains("eikä sitä poistettu"), "{err}");
+    assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
+
+    // What the user sees now can be finalized.
+    assert_eq!(changed["invoice"]["total_gross"], "9000.00");
+    let done = h.ok("finalize_invoice_cmd", finalization(&h, &id));
+    assert_eq!(done["invoice"]["total_gross"], "9000.00");
+}
+
+#[test]
+fn finvoice_export_says_what_is_missing_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ipc.kirja");
+    let h = Harness::new();
+    let fy = h.create_ledger(&ledger);
+    let saved = h.ok(
+        "save_invoice_draft",
+        json!({ "req": {
+            "fiscal_year_id": fy, "buyer_name": "Asiakas Oy", "buyer_business_id": "2345678-0",
+            "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+            "reference_format": "fi", "receivable_account_code": "1701",
+            "lines": [{
+                "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                "vat_code": null, "vat_rate": "0", "account_code": "3000"
+            }]
+        } }),
+    );
+    let id = &saved["invoice"]["id"];
+    let xml = dir.path().join("lasku.xml");
+    h.approve_write(&xml);
+    let check = json!({ "invoiceId": id });
+    let export = json!({ "invoiceId": id, "outputPath": xml.display().to_string() });
+    let error = h.err("check_invoice_finvoice_cmd", check.clone());
+    assert!(error.contains("Laskutustiedot") && error.contains("Asiakkaat"));
+    assert_eq!(h.err("export_invoice_finvoice_cmd", export.clone()), error);
+    assert!(!xml.exists());
+
+    let mut store = kirja_storage::LedgerStore::open(&ledger).unwrap();
+    store
+        .update_organization(&kirja_core::OrganizationBillingUpdate {
+            street_address: Some("Esimerkkikatu 10".into()),
+            postal_code: Some("00100".into()),
+            iban: Some("FI21 1234 5600 0007 85".into()),
+            einvoice_address: Some("003712345678".into()),
+            einvoice_operator: Some("003721291126".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let customer = json!({
+        "name": "Asiakas Oy", "business_id": "2345678-0",
+        "einvoice_address": "003723456789", "einvoice_operator": "NDEAFIHH"
+    });
+    store
+        .create_contact(&serde_json::from_value(customer).unwrap())
+        .unwrap();
+    h.ok("check_invoice_finvoice_cmd", check);
+    h.ok("export_invoice_finvoice_cmd", export);
+    assert!(std::fs::read_to_string(&xml)
+        .unwrap()
+        .contains("<ToIntermediator>NDEAFIHH</ToIntermediator>"));
+}
+
+#[test]
+fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |invoice_id: Value, kind: &str, credits: Value, price: &str| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": invoice_id, "kind": kind, "credits_invoice_id": credits,
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": price,
+                    "vat_code": "ALV255", "vat_rate": "25.5", "account_code": "3000"
+                }]
+            } }),
+        )["invoice"]["id"]
+            .clone()
+    };
+    let finalize = |id: &Value| h.ok("finalize_invoice_cmd", finalization(&h, id));
+    let id = save(Value::Null, "invoice", Value::Null, "300.00");
+    finalize(&id);
+    let note = h.ok(
+        "create_credit_note_cmd",
+        json!({ "invoiceId": id, "issueDate": "2026-02-02", "notes": null }),
+    )["invoice"]["id"]
+        .clone();
+    save(note.clone(), "credit_note", id.clone(), "50.00");
+    let snapshot = finalize(&note)["snapshot"].clone();
+    let invoice = snapshot["invoices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap();
+    assert_eq!(invoice["status"], "issued");
+    assert_eq!(invoice["open_gross"], "313.75");
+    assert_eq!(invoice["credited_gross"], "62.75");
+    assert_eq!(snapshot["receivables"]["total_open_gross"], "313.75");
+
+    let pay = |expected: &str| {
+        json!({
+            "invoiceId": id, "paidAt": "2026-02-10", "bankAccount": "1910", "createVoucher": true,
+            "expectedOpen": expected
+        })
+    };
+    assert!(h
+        .err("record_invoice_payment_cmd", pay("376.50"))
+        .contains("on avoinna 313,75 €"));
+    let paid = h.ok("record_invoice_payment_cmd", pay("313.75"));
+    assert_eq!(paid["invoice"]["status"], "paid");
+    let vouchers = paid["snapshot"]["vouchers"].as_array().unwrap();
+    let payment = vouchers
+        .iter()
+        .find(|v| v["lines"][0]["amount"] == "313.75")
+        .unwrap();
+
+    // A draft that reverses the payment says that the invoice opens again, a partial one does not.
+    let mut reversal = draft(&fy, "2026-02-11", "Peruutus", "313.75");
+    reversal["corrects_voucher_id"] = payment["id"].clone();
+    reversal["lines"][0]["account_code"] = json!("1701");
+    let mut partial = reversal.clone();
+    partial["lines"][0]["amount"] = json!("13.75");
+    partial["lines"][1]["amount"] = json!("13.75");
+    for (input, changes) in [
+        (
+            reversal,
+            json!([{ "invoice_number": 1001, "status": "issued" }]),
+        ),
+        (partial, json!([])),
+    ] {
+        let saved = h.ok("save_staged_voucher", json!({ "input": input }));
+        let snapshot = h.ok("get_ledger_snapshot", json!({}));
+        let mut items = snapshot["staged_vouchers"].as_array().unwrap().iter();
+        let item = items.find(|i| i["draft"]["id"] == saved["id"]).unwrap();
+        assert_eq!(item["invoice_changes"], changes, "{item}");
+        // Approval tells what really happened to the invoice.
+        let approved = h.ok("commit_staged_voucher", approval(&h, &item["draft"]));
+        assert_eq!(approved["invoice_changes"], changes, "{approved}");
+        assert!(approved["voucher_number"].is_u64());
+    }
+
+    // Bulk approval tells it too, once per invoice.
+    let snapshot = h.ok("record_invoice_payment_cmd", pay("313.75"))["snapshot"].clone();
+    let vouchers = snapshot["vouchers"].as_array().unwrap();
+    let last = vouchers
+        .iter()
+        .max_by_key(|v| v["voucher_number"].as_u64())
+        .unwrap();
+    let mut reversal = draft(&fy, "2026-02-12", "Peruutus", "313.75");
+    reversal["corrects_voucher_id"] = last["id"].clone();
+    reversal["lines"][0]["account_code"] = json!("1701");
+    let saved = h.ok("save_staged_voucher", json!({ "input": reversal }));
+    let result = h.ok(
+        "commit_all_staged_vouchers",
+        json!({
+            "ledgerPath": snapshot["file_path"],
+            "drafts": [{ "id": saved["id"], "updated_at": saved["updated_at"] }]
+        }),
+    );
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["invoice_changes"],
+        json!([{ "invoice_number": 1001, "status": "issued" }])
+    );
+}
+
+#[test]
+fn a_csv_payment_that_needs_several_lines_is_left_to_invoicing_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("ipc.kirja");
+    let fy = h.create_ledger(&path);
+    let line = |rate: &str| {
+        json!({
+            "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
+            "vat_code": null, "vat_rate": rate, "account_code": "3000"
+        })
+    };
+    let issue = |lines: Value| {
+        let saved = h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": null, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "kind": "invoice", "credits_invoice_id": null, "issue_date": "2026-02-01",
+                "due_date": "2026-02-15", "payment_terms_days": 14, "reference_format": "fi",
+                "receivable_account_code": "1701", "lines": lines
+            } }),
+        );
+        let mut args = finalization(&h, &saved["invoice"]["id"]);
+        args["bookingMode"] = json!("none");
+        h.ok("finalize_invoice_cmd", args)["invoice"].clone()
+    };
+    let mixed = issue(json!([line("25.5"), line("0")]));
+    let plain = issue(json!([line("25.5")]));
+    let rows = format!(
+        "10.02.2026;225,50;Asiakas;{}\n11.02.2026;125,50;Asiakas;{}\n",
+        mixed["reference_number"].as_str().unwrap(),
+        plain["reference_number"].as_str().unwrap()
+    );
+    let preview = preview_csv(&h, &dir.path().join("tili.csv"), &rows);
+    assert_eq!(preview["matched_invoice_count"], 1);
+    let mut events = preview["events"].clone();
+    assert_eq!(events[0]["settle_in_invoicing"], mixed["invoice_number"]);
+    assert_eq!(events[0]["matched_invoice_id"], Value::Null);
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let commit = |events: &Value| {
+        json!({ "req": {
+            "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910", "events": events,
+            "duplicate_choice": { "ledger_path": ledger, "action": "ask", "seen": [] }
+        }})
+    };
+    let err = h.err("commit_csv_events", commit(&events));
+    assert!(err.contains("Laskutuksessa"), "{err}");
+    assert_eq!(voucher_count(&h), 0);
+
+    // An invoice match without the state it was made with can't be checked.
+    let mut alone = json!([events[1]]);
+    let basis = alone[0]["matched_invoice_basis"].take();
+    let err = h.err("commit_csv_events", commit(&alone));
+    assert!(err.contains("on muuttunut"), "{err}");
+    alone[0]["matched_invoice_basis"] = basis;
+    let booked = h.ok("commit_csv_events", commit(&alone));
+    assert_eq!(booked["invoices_reconciled"], 1);
+
+    // The user may still choose other postings for the row.
+    events[0]["settle_in_invoicing"] = Value::Null;
+    events[0]["source_account"] = json!("2990");
+    let chosen = json!([events[0]]);
+    assert_eq!(
+        h.ok("commit_csv_events", commit(&chosen))["vouchers_committed"],
+        1
+    );
+}
+
+#[test]
+fn open_invoices_of_the_previous_year_are_shown_paid_and_credited_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("ipc.kirja");
+    let old = h.create_ledger(&path);
+    let save = |fy: &Value, id: &Value, date: &str, credits: &Value| {
+        let kind = if credits.is_null() {
+            "invoice"
+        } else {
+            "credit_note"
+        };
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": id, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "kind": kind, "credits_invoice_id": credits, "issue_date": date, "due_date": date, "payment_terms_days": 0,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": null, "vat_rate": "0", "account_code": "3000"
+                }]
+            } }),
+        )["invoice"]
+            .clone()
+    };
+    let finalize = |id: &Value| h.ok("finalize_invoice_cmd", finalization(&h, id));
+    let ids: Vec<Value> = (0..2)
+        .map(|_| {
+            let id = save(&json!(old), &Value::Null, "2026-12-15", &Value::Null)["id"].clone();
+            finalize(&id);
+            id
+        })
+        .collect();
+    let new = {
+        let store = kirja_storage::LedgerStore::open(&path).unwrap();
+        let id = store
+            .create_fiscal_year(
+                "2027",
+                "2027-01-01".parse().unwrap(),
+                "2027-12-31".parse().unwrap(),
+            )
+            .unwrap()
+            .id;
+        store.lock_fiscal_year(&old).unwrap();
+        json!(id)
+    };
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let select = |fy: &Value| {
+        h.ok(
+            "select_fiscal_year",
+            json!({ "ledgerPath": ledger, "fiscalYearId": fy }),
+        )
+    };
+    for year in [&json!(old), &new] {
+        let snapshot = select(year);
+        assert_eq!(snapshot["active_fiscal_year_id"], *year);
+        assert_eq!(snapshot["invoices"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["receivables"]["open_count"], 2);
+        assert_eq!(snapshot["receivables"]["total_open_gross"], "20.00");
+    }
+
+    let paid = h.ok(
+        "record_invoice_payment_cmd",
+        json!({
+            "invoiceId": ids[0], "paidAt": "2027-01-10", "bankAccount": "1910",
+            "createVoucher": true, "expectedOpen": "10.00"
+        }),
+    );
+    let after = &paid["snapshot"];
+    assert_eq!(after["vouchers"].as_array().unwrap().len(), 1);
+    assert_eq!(after["receivables"]["total_open_gross"], "10.00");
+    // Paid in another year's list: neither shown nor counted here.
+    assert_eq!(after["receivables"]["paid_count"], 0);
+    assert_eq!(after["invoices"].as_array().unwrap().len(), 1);
+
+    // The credit note belongs to its own year, whichever year is active while it is edited.
+    select(&json!(old));
+    let note = h.ok(
+        "create_credit_note_cmd",
+        json!({ "invoiceId": ids[1], "issueDate": "2027-01-10", "notes": null }),
+    );
+    assert_eq!(note["invoice"]["fiscal_year_id"], new);
+    let shown = note["snapshot"]["invoices"].as_array().unwrap();
+    assert!(shown.iter().any(|i| i["id"] == note["invoice"]["id"]));
+    let edited = save(&json!(old), &note["invoice"]["id"], "2027-01-11", &ids[1]);
+    assert_eq!(edited["fiscal_year_id"], new);
+    // An edited date can also move a draft to another year.
+    let moved = save(&json!(old), &note["invoice"]["id"], "2026-12-20", &ids[1]);
+    assert_eq!(moved["fiscal_year_id"], json!(old));
+    for draft in [&edited, &moved] {
+        assert_eq!(draft["kind"], "credit_note");
+        assert_eq!(draft["credits_invoice_id"], ids[1]);
+    }
+}
+
+#[test]
 fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
@@ -650,7 +1212,8 @@ fn drafts_and_contacts_are_deleted_only_in_the_confirmed_ledger_over_ipc() {
             ),
             (
                 "delete_invoice_draft",
-                json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"] }),
+                json!({ "ledgerPath": ledger, "invoiceId": saved["invoice"]["id"],
+                        "draftVersion": saved["invoice"]["updated_at"] }),
             ),
             (
                 "delete_contact",
@@ -696,7 +1259,10 @@ fn a_voucher_in_a_locked_fiscal_year_is_reversed_in_the_next_one_over_ipc() {
         json!({ "draft": draft(&fy, "2026-01-31", "Tarvikkeet", "12.40"), "receiptPaths": [] }),
     );
     let suggest = || h.ok("suggest_reversal_date", json!({ "voucherId": v["id"] }));
-    assert_eq!(suggest(), json!({ "date": "2026-01-31", "reason": null }));
+    assert_eq!(
+        suggest(),
+        json!({ "date": "2026-01-31", "reason": null, "invoices": [] })
+    );
 
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     let vat_lock = |ledger: &Value| json!({ "ledgerPath": ledger, "fiscalYearId": fy, "startDate": "2026-01-01", "endDate": "2026-01-31" });
@@ -1441,7 +2007,8 @@ fn csv_rows_that_look_booked_need_a_choice() {
     assert_eq!(res["vouchers_committed"], 0);
     assert_eq!(voucher_count(&h), 2);
 
-    let choice = |action: &str, seen: &Value| json!({ "ledger_path": ledger, "action": action, "seen": seen });
+    // The preview had marked the first two.
+    let choice = |action: &str, seen: &Value| json!({ "ledger_path": ledger, "action": action, "seen": seen, "left_out": [0, 1] });
     // The user was asked about another ledger.
     let mut other = choice("skip", &seen);
     other["ledger_path"] = json!("/muu/kopio.kirja");
@@ -1704,6 +2271,48 @@ fn a_booked_payment_does_not_take_the_payroll_match_of_a_new_one() {
 }
 
 #[test]
+fn skipping_a_payment_that_was_booked_after_the_preview_needs_a_new_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let csv = dir.path().join("tiliote.csv");
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": payroll_voucher(&fy), "receiptPaths": [] }),
+    );
+    let rows = "12.02.2026;-438,20;Verohallinto;\n13.02.2026;-438,20;Verohallinto;\n";
+    let events = preview_csv(&h, &csv, rows)["events"].clone();
+    assert!(events[0]["matched_payroll"].is_object(), "{events}");
+    assert!(events[1]["matched_payroll"].is_null());
+    let req = |events: &Value, choice: &Value| {
+        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+                         "events": events, "duplicate_choice": choice }})
+    };
+
+    // Another program books the matched payment to another account.
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-12", "Verot", "438.20"), "receiptPaths": [] }),
+    );
+    let mut choice = unasked(&h, &events);
+    let asked = h.ok("commit_csv_events", req(&events, &choice));
+    assert_eq!(asked["possible_duplicates"].as_array().unwrap().len(), 1);
+    choice["seen"] = asked["possible_duplicates"].clone();
+    choice["action"] = json!("skip");
+    let e = h.err("commit_csv_events", req(&events, &choice));
+    assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
+    assert_eq!(voucher_count(&h), 2);
+
+    // The new preview gives the match to the payment that is left.
+    let events = preview_csv(&h, &csv, rows)["events"].clone();
+    assert!(events[1]["matched_payroll"].is_object());
+    let mut choice = unasked(&h, &events);
+    choice["action"] = json!("skip");
+    let res = h.ok("commit_csv_events", req(&events, &choice));
+    assert_eq!(res["vouchers_committed"], 1);
+}
+
+#[test]
 fn csv_event_lines_can_be_edited_before_booking() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
@@ -1936,6 +2545,71 @@ fn commands_without_an_open_ledger_fail_cleanly() {
         h.ok("get_app_info", json!({}))["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn invoice_with_a_purchase_vat_code_is_refused_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    for code in ["OSTO255", "EU-OSTO255"] {
+        let error = h.err(
+            "save_invoice_draft",
+            json!({ "req": {
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": code, "vat_rate": "25.5", "account_code": "3000"
+                }]
+            } }),
+        );
+        assert_eq!(
+            error,
+            format!("Rivin 1 ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")
+        );
+    }
+}
+
+#[test]
+fn eu_service_invoice_needs_the_buyers_country_and_vat_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let countries = h.ok("list_countries", json!({}));
+    assert_eq!(countries.as_array().unwrap().len(), 249);
+    assert!(countries
+        .as_array()
+        .unwrap()
+        .contains(&json!({ "code": "SE", "name": "Ruotsi", "is_eu": true })));
+
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |id: &Value, country: &str, vat_id: Value| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": id, "fiscal_year_id": fy, "buyer_name": "Kund AB",
+                "buyer_country": country, "buyer_vat_id": vat_id,
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "10.00",
+                    "vat_code": "ALV0", "vat_rate": "0", "account_code": "3300"
+                }]
+            } }),
+        )["invoice"]
+            .clone()
+    };
+    let finalize = |id: &Value| h.invoke("finalize_invoice_cmd", finalization(&h, id));
+    let id = save(&Value::Null, "FI", Value::Null)["id"].clone();
+    let error = finalize(&id).unwrap_err();
+    assert!(
+        error.as_str().unwrap().contains("ostajan ALV-tunnus"),
+        "{error}"
+    );
+    let invoice = save(&id, "SE", json!("SE 556677889901"));
+    assert_eq!(invoice["buyer_vat_id"], "SE556677889901");
+    assert_eq!(finalize(&id).unwrap()["invoice"]["status"], "issued");
 }
 
 #[test]

@@ -1017,11 +1017,10 @@ test.describe("correcting voucher", () => {
         const t = window.__kirjaTest;
         t.beforeReverse = async () => {
           await new Promise((r) => (window.__finish = r));
-          // The backend books in the first ledger.
           if (fails) throw "hylätty";
-          t.snapshot = window.__first;
         };
         window.__first = t.snapshot;
+        window.__count = t.snapshot.vouchers.length;
       }, fails);
       await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
       await expect(page.locator("#reverse-submit")).toBeDisabled();
@@ -1047,11 +1046,50 @@ test.describe("correcting voucher", () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("alert")).toBeHidden();
       await expect(page.locator("#reverse-submit")).toBeEnabled();
-      // Still the second ledger on screen.
+      // Still the second ledger on screen, also after the refresh that runs every few seconds.
+      await page.evaluate(() => refreshSnapshotIfChanged({ force: true }));
       await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
       expect(await page.evaluate(() => snapshot.file_path)).toBe("/muu/toinen.kirja");
+      // Booked in the first ledger.
+      expect(await page.evaluate(() => window.__first.vouchers.length - window.__count)).toBe(fails ? 0 : 1);
     });
   }
+
+  test("a refresh that arrives after another ledger was opened is ignored", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    const refreshed = await page.evaluate(async () => {
+      const t = window.__kirjaTest;
+      // A refresh of the timer may be running.
+      while (snapshotRefreshInFlight) await new Promise((r) => setTimeout(r, 5));
+      let arrive;
+      t.beforeSnapshotArrives = () => new Promise((r) => (arrive = r));
+      const refresh = refreshSnapshotIfChanged({ force: true });
+      const path = "/muu/toinen.kirja";
+      t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+      t.snapshot.organization.name = "Toinen Oy";
+      await switchLedger(path);
+      arrive();
+      return refresh;
+    });
+    expect(refreshed).toBe(false);
+    await expect(page.locator("#org-subtitle")).toHaveText("Toinen Oy");
+  });
+
+  test.describe("of an invoice payment", () => {
+    for (const [status, text] of [
+      ["issued", "Tosite on laskun #1001 maksu. Korjauksen jälkeen lasku on taas avoinna."],
+      ["paid", "Korjaus palauttaa laskun #1001 maksun. Sen jälkeen lasku on taas maksettu."],
+    ]) {
+      test.describe(status, () => {
+        test.use({ backend: { reversalSuggestion: { invoices: [{ invoice_number: 1001, status }] } } });
+        test("says what happens to the invoice", async ({ app }) => {
+          const { dialog } = await open(app);
+          await expect(dialog.locator("#reverse-invoice-note")).toHaveText(text);
+        });
+      });
+    }
+  });
 
   test("a close event from the previous dialog does not clear a reopened one", async ({ app }) => {
     const { page } = app;
@@ -1337,6 +1375,725 @@ test.describe("locking a period", () => {
   }
 });
 
+test("a second credit note is warned about, and a refusal is shown in the dialog", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const t = window.__kirjaTest;
+    const base = {
+      buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "10.00", lines: [],
+    };
+    t.snapshot.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", status: "draft", credits_invoice_id: "inv-1" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", status: "issued" },
+    ];
+    t.confirm = false;
+    t.failFinalize = "Lasku #1001 on jo hyvitetty kokonaan.";
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  await page.locator(".inv-menu-toggle").nth(1).click();
+  await page.locator(".inv-act-credit").click();
+  await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+  const [{ args: question }] = await app.calls("ask_confirm");
+  expect(question.message).toContain("Laskulla on jo hyvityslaskun luonnos #1002.");
+  expect(await app.calls("create_credit_note_cmd")).toEqual([]);
+
+  await page.locator(".inv-act-finalize").click();
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#fin-inv-error")).toHaveText("Lasku #1001 on jo hyvitetty kokonaan.");
+  await expect(page.locator("#finalize-invoice-dialog")).toBeVisible();
+  await page.locator("#fin-inv-cancel").click();
+  await page.locator(".inv-act-finalize").click();
+  await expect(page.locator("#fin-inv-error")).toBeHidden();
+});
+
+test("a late answer to finalizing does not touch the window of another invoice", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const base = {
+    kind: "invoice", status: "draft", buyer_name: "Asiakas Oy", fiscal_year_id: snapshot.active_fiscal_year_id,
+    issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016", total_gross: "10.00", lines: [],
+  };
+  const dialog = page.locator("#finalize-invoice-dialog");
+  for (const failure of ["Laskun #1002 vika.", null]) {
+    await page.evaluate(async ([b, fail]) => {
+      const t = window.__kirjaTest;
+      t.snapshot.invoices = [
+        { ...b, id: "inv-2", invoice_number: 1002 },
+        { ...b, id: "inv-1", invoice_number: 1001 },
+      ];
+      t.failFinalize = fail;
+      t.finalizeGate = new Promise((resolve) => { t.openFinalizeGate = resolve; });
+      await refreshSnapshotIfChanged({ force: true });
+    }, [base, failure]);
+    if (failure) await page.keyboard.press("F9");
+    await page.locator(".inv-act-finalize").first().click();
+    await page.locator("#fin-inv-submit").click();
+    await page.locator("#fin-inv-cancel").click();
+    await page.locator(".inv-act-finalize").nth(1).click();
+    await page.evaluate(() => window.__kirjaTest.openFinalizeGate());
+    await expect(page.locator("#toast")).toContainText(failure ?? "Lasku #1002 viimeistelty");
+    await expect(dialog).toBeVisible();
+    await expect(page.locator("#fin-inv-title")).toHaveText("Viimeistele Lasku #1001");
+    await expect(page.locator("#fin-inv-error")).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+});
+
+test("an invoice draft changed elsewhere must be looked at again before finalizing", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const seen = {
+    id: "inv-1", invoice_number: 1001, kind: "invoice", status: "draft", buyer_name: "Asiakas Oy",
+    fiscal_year_id: snapshot.active_fiscal_year_id, issue_date: "2026-02-01", due_date: "2026-02-15",
+    reference_number: "10016", total_gross: "10.00", updated_at: "2026-02-01T09:00:00Z",
+    payment_terms_days: 14, reference_format: "finnish", receivable_account_code: "1701",
+    lines: [{ description: "Työ", quantity: "1", unit: "kpl", unit_price_net: "10.00", vat_rate: "0", account_code: "3000" }],
+  };
+  const changed = { ...seen, total_gross: "9000.00", updated_at: "2026-02-01T10:00:00Z" };
+  const setDraft = (draft, refresh) => page.evaluate(async ([d, r]) => {
+    window.__kirjaTest.snapshot.invoices = [d];
+    if (r) await refreshSnapshotIfChanged({ force: true });
+  }, [draft, refresh]);
+  await setDraft(seen, true);
+  await page.keyboard.press("F9");
+  await page.locator(".inv-act-finalize").click();
+  // The list may be refreshed behind the dialog, but the dialog still shows the old amount.
+  await setDraft(changed, true);
+  await expect(page.locator("#fin-inv-desc")).toContainText("10,00 €");
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#fin-inv-error")).toContainText("on muuttunut");
+  let calls = await app.calls("finalize_invoice_cmd");
+  expect(calls.map((c) => c.args)).toEqual([
+    { ledgerPath: snapshot.file_path, invoice: seen, bookingMode: expect.any(String) },
+  ]);
+
+  await page.locator("#fin-inv-cancel").click();
+  await page.locator(".inv-act-finalize").click();
+  await expect(page.locator("#fin-inv-desc")).toContainText(/9\s?000,00 €/);
+  await page.locator("#fin-inv-submit").click();
+  await expect(page.locator("#toast")).toHaveText("Lasku #1001 viimeistelty.");
+  await expect(page.locator("#finalize-invoice-dialog")).toBeHidden();
+
+  // A draft open in the editor is saved and deleted only as the version it was opened in.
+  await setDraft(seen, true);
+  await page.locator(".inv-act-edit").click();
+  await setDraft(changed, true);
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect.poll(() => app.calls("save_invoice_draft")).toHaveLength(1);
+  const [{ args }] = await app.calls("save_invoice_draft");
+  expect(args.ledgerPath).toBe(snapshot.file_path);
+  expect(args.req).toMatchObject({ invoice_id: "inv-1", draft_version: seen.updated_at });
+});
+
+test("a voucher confirmed in one ledger is not booked in another", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F2");
+  await page.locator("#v-desc").fill("Muistio");
+  // Another ledger is opened while the question about a voucher without lines is open.
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.beforeConfirm = async () => {
+      t.beforeConfirm = null;
+      const path = "/muu/kopio.kirja";
+      t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+      await switchLedger(path);
+    };
+  });
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#toast")).toContainText("Kirjanpito vaihtui");
+  const [{ args }] = await app.calls("commit_voucher");
+  expect(args.ledgerPath).toBe(snapshot.file_path);
+});
+
+test("a Finvoice export says what is missing before asking for a file name", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const t = window.__kirjaTest;
+    t.snapshot.invoices = [{
+      id: "inv-1", invoice_number: 1001, kind: "invoice", status: "issued", buyer_name: "Asiakas Oy",
+      fiscal_year_id: t.snapshot.active_fiscal_year_id, issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "10.00", lines: [],
+    }];
+    t.finvoiceMissing = "Tietoja puuttuu.\nLisää asiakkaan tietoihin: välittäjätunnus.";
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  await page.locator(".inv-menu-toggle").click();
+  await page.locator(".inv-act-xml").click();
+  const dialog = page.locator("#finvoice-missing-dialog");
+  await expect(dialog).toContainText("välittäjätunnus");
+  expect(await app.calls("pick_save_file")).toEqual([]);
+  await dialog.getByRole("button", { name: "Sulje" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.evaluate(() => (window.__kirjaTest.finvoiceMissing = null));
+  await page.locator(".inv-menu-toggle").click();
+  await page.locator(".inv-act-xml").click();
+  await expect.poll(async () => (await app.calls("pick_save_file")).length).toBe(1);
+});
+
+test("the delivery date follows the invoice date until it is changed", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const base = {
+      buyer_name: "Asiakas Oy", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "10.00", status: "draft",
+      delivery_date: "2019-12-15", lines: [{ description: "Työ", quantity: "1", unit_price_net: "10.00", account_code: "3000" }],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, kind: "invoice", delivery_date: null },
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", credits_invoice_id: "inv-0" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice" },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const issue = page.locator("#inv-issue-date");
+  const delivery = page.locator("#inv-delivery-date");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req;
+  };
+  const setDate = async (input, value) => {
+    await input.fill(value);
+    await input.press("Tab");
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  await expect(delivery).toHaveValue(await issue.inputValue());
+  await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+  await page.locator(".inv-l-desc").fill("Työ");
+  await setDate(issue, "05.01.2026");
+  await expect(delivery).toHaveValue("05.01.2026");
+  await setDate(delivery, "15.12.2025");
+  await setDate(issue, "07.01.2026");
+  await expect(delivery).toHaveValue("15.12.2025");
+  expect(await saved(1)).toMatchObject({ issue_date: "2026-01-07", delivery_date: "2025-12-15" });
+  await setDate(delivery, "32.12.2025");
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect(page.locator("#toast")).toContainText("Virheellinen toimituspäivä");
+  expect(await app.calls("save_invoice_draft")).toHaveLength(1);
+  await setDate(delivery, "");
+  expect((await saved(2)).delivery_date).toBeNull();
+
+  // Drafts and credit notes keep what was saved, also when the invoice date changes.
+  const rows = page.locator("#inv-list-body tr");
+  for (const [row, value] of [[0, null], [1, "2019-12-15"], [2, "2019-12-15"]]) {
+    await rows.nth(row).locator(".inv-act-edit").click();
+    await setDate(issue, "09.02.2026");
+    expect((await saved(row + 3)).delivery_date).toBe(value);
+  }
+
+  // Only an invoice delivered in another fiscal year is noted when it is finalized.
+  const note = page.locator("#fin-inv-delivery-note");
+  for (const row of [2, 1, 0]) {
+    await rows.nth(row).locator(".inv-act-finalize").click();
+    if (row === 2) await expect(note).toContainText("Toimituspäivä 15.12.2019 ei ole laskun tilikaudella");
+    else await expect(note).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+});
+
+test("the buyer's country and VAT number are kept on customers and invoices", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const line = { description: "Työ", quantity: "1", unit_price_net: "10.00", vat_rate: "0", account_code: "3300" };
+    const base = {
+      buyer_name: "Kund AB", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15", kind: "invoice",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "10.00", status: "draft",
+    };
+    const s = window.__kirjaTest.snapshot;
+    s.contacts = [
+      { id: "c-1", name: "Kund AB", country: "SE", vat_id: "SE556677889901" },
+      { id: "c-2", name: "Vanha Oy", country: "Suomi" },
+      { id: "c-3", name: "Muu Ltd", country: "Atlantis" },
+    ];
+    s.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, buyer_country: "Ruotsi", buyer_vat_id: "SE556677889901", lines: [{ ...line, reverse_charge: true }] },
+      { ...base, id: "inv-2", invoice_number: 1002, buyer_country: null, buyer_vat_id: "SE556677889901", lines: [{ ...line, account_code: "3100" }] },
+      { ...base, id: "inv-1", invoice_number: 1001, buyer_country: "FI", lines: [line] },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const country = page.locator("#inv-buyer-country");
+  const vatId = page.locator("#inv-buyer-vat-id");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req;
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  await expect(country).toHaveValue("FI");
+  await expect(country.locator("optgroup").first().locator("option")).toHaveText(["Itävalta", "Ruotsi"]);
+  for (const [contact, code, vat] of [["c-1", "SE", "SE556677889901"], ["c-3", "Atlantis", ""], ["c-2", "FI", ""]]) {
+    await page.locator("#inv-contact-select").selectOption(contact);
+    await expect(country).toHaveValue(code);
+    await expect(vatId).toHaveValue(vat);
+  }
+  await country.selectOption("NO");
+  await vatId.fill("NO123456789MVA");
+  await page.locator(".inv-l-desc").fill("Työ");
+  expect(await saved(1)).toMatchObject({ buyer_country: "NO", buyer_vat_id: "NO123456789MVA" });
+
+  // A missing country is shown as missing and doesn't become Finland.
+  const rows = page.locator("#inv-list-body tr");
+  for (const [row, value] of [[0, "SE"], [1, null], [2, "FI"]]) {
+    await rows.nth(row).locator(".inv-act-edit").click();
+    expect((await saved(row + 2)).buyer_country).toBe(value);
+  }
+
+  const note = page.locator("#fin-inv-vat-note");
+  for (const text of ["VIES-palvelussa", "ilman merkintää", null]) {
+    const row = ["VIES-palvelussa", "ilman merkintää", null].indexOf(text);
+    await rows.nth(row).locator(".inv-act-finalize").click();
+    if (text) await expect(note).toContainText(text);
+    else await expect(note).toBeHidden();
+    await page.locator("#fin-inv-cancel").click();
+  }
+
+  await page.locator("#btn-open-contacts").click();
+  const contacts = page.locator("#contacts-list-body tr");
+  await contacts.nth(2).locator(".ct-edit-btn").click();
+  await expect(page.locator("#ct-country")).toHaveValue("Atlantis");
+  await page.locator("#ct-cancel-edit").click();
+  await expect(page.locator("#ct-country")).toHaveValue("FI");
+  await contacts.nth(0).locator(".ct-edit-btn").click();
+  await page.locator("#ct-submit-btn").click();
+  await expect.poll(async () => (await app.calls("save_contact")).length).toBe(1);
+  expect((await app.calls("save_contact"))[0].args.input).toMatchObject({ country: "SE", vat_id: "SE556677889901" });
+});
+
+test("invoice lines offer only VAT codes for sales and show a wrong one on a draft", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const fy = snapshot.fiscal_years.find((f) => f.id === snapshot.active_fiscal_year_id) ?? snapshot.fiscal_years[0];
+  await page.evaluate(async (fyId) => {
+    const line = { description: "Työ", quantity: "1", unit_price_net: "10.00", vat_rate: "25.5", account_code: "3000" };
+    const base = {
+      buyer_name: "Asiakas Oy", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15",
+      payment_terms_days: 14, reference_number: "10016", total_gross: "12.55", status: "draft",
+    };
+    const s = window.__kirjaTest.snapshot;
+    s.vat_codes.push({ code: "VANHA", description: "", rate: "22", direction: "sales", is_active: false });
+    s.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "credit_note", credits_invoice_id: "inv-0", lines: [{ ...line, vat_code: "OSTO255" }] },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", lines: [
+        { ...line, vat_code: "ALV255" }, { ...line, vat_code: "EU-OSTO255" }, { ...line, vat_code: "VANHA" },
+      ] },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, fy.id);
+  await page.keyboard.press("F9");
+  const codes = page.locator(".inv-l-vat");
+  const error = page.locator("#inv-vat-code-error");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req.lines.map((l) => l.vat_code);
+  };
+
+  await page.locator("#btn-new-invoice").click();
+  const allowed = snapshot.vat_codes
+    .filter((v) => v.is_active && ["sales", "exempt"].includes(v.direction))
+    .map((v) => v.code);
+  const offered = await codes.locator("option").evaluateAll((opts) => opts.map((o) => o.value));
+  expect(offered).toEqual(["", ...allowed]);
+  await expect(error).toBeHidden();
+
+  // The codes stay as they are until the user changes them.
+  const rows = page.locator("#inv-list-body tr");
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(error).toHaveText("Rivin 2 ALV-koodi EU-OSTO255 on ostoille. Valitse myynnin ALV-koodi.");
+  expect(await saved(1)).toEqual(["ALV255", "EU-OSTO255", "VANHA"]);
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await codes.nth(1).selectOption("ALV255");
+  await expect(error).toBeHidden();
+  expect(await saved(2)).toEqual(["ALV255", "ALV255", "VANHA"]);
+
+  // A credit note has the code of its invoice.
+  await rows.nth(0).locator(".inv-act-edit").click();
+  await expect(error).toBeHidden();
+  expect(await saved(3)).toEqual(["OSTO255"]);
+});
+
+test("late interest is set per invoice and may be empty", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const setUp = (rate) => page.evaluate(async (rate) => {
+    const s = window.__kirjaTest.snapshot;
+    s.organization.default_late_interest_pct = rate;
+    const base = {
+      fiscal_year_id: s.active_fiscal_year_id, buyer_name: "Asiakas Oy", issue_date: "2026-02-01",
+      due_date: "2026-02-15", payment_terms_days: 14, reference_number: "10016", total_gross: "10.00",
+      status: "draft", lines: [{ description: "Työ", quantity: "1", unit_price_net: "10.00", account_code: "3000" }],
+    };
+    s.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, kind: "credit_note", credits_invoice_id: "inv-0" },
+      { ...base, id: "inv-2", invoice_number: 1002, kind: "invoice", late_interest_pct: "11.5" },
+      { ...base, id: "inv-1", invoice_number: 1001, kind: "invoice", late_interest_pct: null },
+    ];
+    await refreshSnapshotIfChanged({ force: true });
+  }, rate);
+  await setUp(null);
+  await page.keyboard.press("F9");
+  const interest = page.locator("#inv-interest");
+  const rows = page.locator("#inv-list-body tr");
+  const saved = async (n) => {
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(n);
+    return (await app.calls("save_invoice_draft"))[n - 1].args.req.late_interest_pct;
+  };
+  const fillNew = async () => {
+    await page.locator("#btn-new-invoice").click();
+    await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+    await page.locator(".inv-l-desc").fill("Työ");
+  };
+
+  // Billing details don't suggest a rate.
+  await page.locator("#btn-open-billing").click();
+  await expect(page.locator("#bill-interest")).toHaveValue("");
+  await page.locator("#bill-cancel").click();
+
+  await fillNew();
+  await expect(interest).toHaveValue("");
+  expect(await saved(1)).toBeNull();
+  await fillNew();
+  await interest.fill("0");
+  expect(await saved(2)).toBe("0");
+
+  // A new invoice gets the organization's rate, and drafts keep their own.
+  await setUp("9.5");
+  await fillNew();
+  await expect(interest).toHaveValue("9,5");
+  expect(await saved(3)).toBe("9,5");
+  await rows.nth(1).locator(".inv-act-edit").click();
+  await expect(interest).toHaveValue("11,5");
+  expect(await saved(4)).toBe("11,5");
+  await rows.nth(2).locator(".inv-act-edit").click();
+  await expect(page.locator("#inv-interest-note")).toBeVisible();
+  expect(await saved(5)).toBeNull();
+  await rows.nth(0).locator(".inv-act-edit").click();
+  await expect(interest).toBeHidden();
+  await expect(page.locator("#inv-interest-note")).toBeHidden();
+  expect(await saved(6)).toBeNull();
+});
+
+test("default payment terms of 0 days are kept", async ({ app }) => {
+  const { page } = app;
+  const terms = page.locator("#bill-terms");
+  await page.keyboard.press("F9");
+  const saved = async (typed, n) => {
+    await page.locator("#btn-open-billing").click();
+    await terms.fill(typed);
+    await page.locator("#billing-form button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("update_organization_billing")).length).toBe(n);
+    return (await app.calls("update_organization_billing"))[n - 1].args.update.default_payment_terms_days;
+  };
+  expect(await saved("", 1)).toBe(14);
+  expect(await saved("30", 2)).toBe(30);
+  expect(await saved("0", 3)).toBe(0);
+
+  await page.evaluate(async () => {
+    window.__kirjaTest.snapshot.organization.default_payment_terms_days = 0;
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.locator("#btn-open-billing").click();
+  await expect(terms).toHaveValue("0");
+  await page.locator("#bill-cancel").click();
+  // A new invoice is due on the invoice date.
+  await page.locator("#btn-new-invoice").click();
+  await expect(page.locator("#inv-terms")).toHaveValue("0");
+  const due = page.locator("#inv-due-date");
+  await expect(due).toHaveValue(await page.locator("#inv-issue-date").inputValue());
+});
+
+test("old invalid billing details and customer IDs are named", async ({ app }) => {
+  const { page } = app;
+  const issues = page.locator("#bill-issues");
+  const interest = page.locator("#bill-interest");
+  const setUp = (org, issues) => page.evaluate(async ([org, issues]) => {
+    const s = window.__kirjaTest.snapshot;
+    Object.assign(s.organization, org);
+    s.billing_issues = issues;
+    s.contacts = [{ id: "c-1", name: "Asiakas Oy", business_id: "1234567-8", country: "FI" }];
+    s.contact_issues = { "c-1": "Y-tunnuksen <b>'1234567-8'</b> tarkistusnumero on väärä." };
+    await refreshSnapshotIfChanged({ force: true });
+  }, [org, issues]);
+  await page.keyboard.press("F9");
+
+  await setUp({ bic: "??", default_late_interest_pct: "abc.d" }, ["BIC-koodi '??' ei kelpaa."]);
+  await page.locator("#btn-open-billing").click();
+  await expect(issues).toHaveText("BIC-koodi '??' ei kelpaa.");
+  // Sent back as it was, so that the backend sees that it was not changed.
+  await page.locator("#billing-form button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("update_organization_billing")).length).toBe(1);
+  expect((await app.calls("update_organization_billing"))[0].args.update)
+    .toMatchObject({ bic: "??", default_late_interest_pct: "abc.d" });
+  await expect(page.locator("#toast")).toContainText("tallennettu. BIC-koodi '??' ei kelpaa.");
+
+  await setUp({ bic: "NDEAFIHH", default_late_interest_pct: "10.5" }, []);
+  await page.locator("#btn-open-billing").click();
+  await expect(issues).toBeHidden();
+  await expect(interest).toHaveValue("10,5");
+  await page.locator("#bill-cancel").click();
+
+  await page.locator("#btn-open-contacts").click();
+  await expect(page.locator("#contacts-list-body")).toContainText("<b>'1234567-8'</b> tarkistusnumero");
+});
+
+for (const width of [1280, 960]) {
+  test(`the invoice and customer forms fit in ${width} px`, async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.setViewportSize({ width, height: 800 });
+    await page.keyboard.press("F9");
+    await page.locator("#btn-new-invoice").click();
+    const overflow = (form) => page.locator(form).evaluate((el) => {
+      const right = el.getBoundingClientRect().right;
+      return [...el.querySelectorAll(".form-row input, .form-row select")]
+        .filter((f) => f.getBoundingClientRect().right > right || f.getBoundingClientRect().width < 60)
+        .map((f) => f.id);
+    });
+    expect(await overflow("#invoice-editor-card")).toEqual([]);
+    await page.locator("#btn-open-contacts").click();
+    expect(await overflow("#contact-add-form")).toEqual([]);
+  });
+}
+
+for (const width of [1280, 960]) {
+  test(`all invoice actions are reachable without scrolling in ${width} px`, async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(async () => {
+      const s = window.__kirjaTest.snapshot;
+      const base = {
+        kind: "invoice", buyer_name: "Pohjois-Pohjanmaan Rakennus- ja Kiinteistöpalvelut Oy Ab",
+        fiscal_year_id: "other", issue_date: "2025-12-28", due_date: "2026-12-30",
+        reference_number: "RF18539007547034000000001", virtual_barcode: "4".repeat(54), voucher_id: "v-1",
+        total_gross: "12345.60", credited_gross: "1000.00", open_gross: "11345.60", lines: [],
+      };
+      s.fiscal_years.push({ ...s.fiscal_years[0], id: "other", name: "Tilikausi 2025" });
+      s.invoices = [
+        { ...base, id: "inv-5", invoice_number: 12005, status: "draft", credited_gross: "0.00" },
+        { ...base, id: "inv-4", invoice_number: 12004, status: "issued" },
+        { ...base, id: "inv-3", invoice_number: 12003, status: "issued", kind: "credit_note", virtual_barcode: null },
+        { ...base, id: "inv-2", invoice_number: 12002, status: "paid", buyer_name: "Yhtiö".repeat(20), payment_voucher_id: "v-2" },
+        { ...base, id: "inv-1", invoice_number: 12001, status: "credited" },
+      ];
+      s.receivables = { ...s.receivables, open_items: [{ invoice_id: "inv-4", days_overdue: 123, is_overdue: true }] };
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await page.keyboard.press("F9");
+    const rows = page.locator("#inv-list-body tr");
+    await expect(rows).toHaveCount(5);
+    // Also with what this computer may not have: a scroll bar of 15 px, and a mono font whose
+    // characters are rounded up to whole pixels, as on Linux. 10 px are left for other fonts.
+    await page.addStyleTag({ content: ".content { border-right: 25px solid transparent !important; }" });
+    await page.locator(".inv-table-wrap").evaluate((wrap) => {
+      const context = document.createElement("canvas").getContext("2d");
+      for (const el of wrap.querySelectorAll("td, td *")) {
+        const { font, fontFamily } = getComputedStyle(el);
+        context.font = font;
+        const char = context.measureText("0".repeat(100)).width / 100;
+        const isMono = /^"?Spline Sans Mono/.test(fontFamily);
+        el.style.letterSpacing = isMono ? `${Math.ceil(char - 0.01) - char}px` : "0";
+      }
+    });
+    if (width === 1280) {
+      expect(await page.locator(".inv-table-wrap").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+    // The point in the middle of a button belongs to it, so nothing covers or cuts it off.
+    const hidden = (buttons) => buttons.evaluateAll((all) => all.filter((b) => {
+      const { left, right, top, bottom } = b.getBoundingClientRect();
+      return [left + 2, right - 2].some((x) => !b.contains(document.elementFromPoint(x, (top + bottom) / 2)));
+    }).map((b) => b.textContent));
+    const expected = [
+      [["Viimeistele", "Muokkaa", "PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Poista luonnos"]],
+      [["Kirjaa maksu", "PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Luo hyvityslasku"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi", "Luo hyvityslasku"]],
+      [["PDF", "⋯"], ["Vie verkkolasku (Finvoice XML)", "Kopioi virtuaaliviivakoodi"]],
+    ];
+    for (const [n, [shown, inMenu]] of expected.entries()) {
+      const row = rows.nth(n);
+      await row.scrollIntoViewIfNeeded();
+      const buttons = row.locator(".inv-actions-cell > button");
+      await expect(buttons).toHaveText(shown);
+      expect(await hidden(buttons)).toEqual([]);
+      await row.locator(".inv-menu-toggle").click();
+      const items = row.getByRole("menuitem");
+      await expect(items).toHaveText(inMenu);
+      expect(await hidden(items)).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(items).toHaveCount(0);
+    }
+  });
+}
+
+test("the number on the Laskutus button and Avoimet leave out finalized credit notes", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const show = (rows) => page.evaluate(async (rows) => {
+    window.__kirjaTest.snapshot.invoices = rows.map(([kind, status], n) => ({
+      id: `inv-${n}`, invoice_number: 1001 + n, kind, status, buyer_name: "Asiakas Oy",
+      issue_date: "2026-02-01", due_date: "2026-02-15", reference_number: "10016", total_gross: "10.00", lines: [],
+    }));
+    await refreshSnapshotIfChanged({ force: true });
+  }, rows);
+  await show([
+    ["invoice", "draft"], ["credit_note", "draft"], ["invoice", "issued"],
+    ["credit_note", "issued"], ["invoice", "paid"], ["invoice", "credited"],
+  ]);
+  await expect(page.locator("#invoices-badge")).toHaveText("3");
+  await page.keyboard.press("F9");
+  await page.locator('[data-inv-filter="issued"]').click();
+  await expect(page.locator("#inv-list-body tr")).toHaveCount(1);
+  await expect(page.locator("#inv-list-body tr")).toContainText("#1003");
+  await show([["credit_note", "issued"]]);
+  await expect(page.locator("#invoices-badge")).toBeHidden();
+});
+
+test("the invoice row menu works with the keyboard", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const base = {
+      kind: "invoice", status: "issued", buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", virtual_barcode: "4".repeat(54), total_gross: "10.00", lines: [],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002 },
+      { ...base, id: "inv-1", invoice_number: 1001 },
+    ];
+    window.__kirjaTest.confirm = false;
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  const toggles = page.locator(".inv-menu-toggle");
+  const item = (name) => page.getByRole("menuitem", { name });
+  await toggles.nth(0).focus();
+  await page.keyboard.press("Enter");
+  await expect(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(item("Finvoice")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(item("Luo hyvityslasku")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item("Finvoice")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(item("Finvoice")).toHaveCount(0);
+  await expect(toggles.nth(0)).toBeFocused();
+
+  // One menu at a time, and a click elsewhere closes it.
+  await toggles.nth(0).click();
+  await toggles.nth(1).click();
+  await expect(page.getByRole("menu")).toHaveCount(1);
+  await page.locator("#inv-list-summary").click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await toggles.nth(1).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+  const [{ args }] = await app.calls("ask_confirm");
+  expect(args.message).toContain("#1001");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(toggles.nth(1)).toBeFocused();
+});
+
+test("a partly credited invoice shows and pays what is open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(async () => {
+    const base = {
+      kind: "invoice", buyer_name: "Asiakas Oy", issue_date: "2026-02-01", due_date: "2026-02-15",
+      reference_number: "10016", total_gross: "376.50", receivable_account_code: "1701", lines: [],
+    };
+    window.__kirjaTest.snapshot.invoices = [
+      { ...base, id: "inv-3", invoice_number: 1003, status: "paid", credited_gross: "62.75", open_gross: "0.00" },
+      { ...base, id: "inv-2", invoice_number: 1002, status: "issued", credited_gross: "0.00", open_gross: "376.50" },
+      { ...base, id: "inv-1", invoice_number: 1001, status: "issued", credited_gross: "62.75", open_gross: "313.75" },
+    ];
+    const payments = ["v-1", "v-2", "v-3"].map((voucher_id) => ({ voucher_id, paid_at: "2026-02-10", is_cancelled: false }));
+    payments[0].is_cancelled = true;
+    window.__kirjaTest.snapshot.invoices[0].payments = payments;
+    window.__kirjaTest.snapshot.invoices[1].payments = payments.slice(0, 1);
+    await refreshSnapshotIfChanged({ force: true });
+  });
+  await page.keyboard.press("F9");
+  const rows = page.locator("#inv-list-body tr");
+  await expect(rows.nth(0).locator(".inv-credited")).toHaveText("hyvitetty 62,75 €");
+  await expect(rows.nth(1).locator(".inv-credited")).toHaveCount(0);
+  await expect(rows.nth(0)).toContainText("Maksettu 2 kertaa");
+  await expect(rows.nth(1)).not.toContainText("kertaa");
+  await expect(rows.nth(2).locator(".inv-credited")).toHaveText("avoinna 313,75 €");
+  await rows.nth(2).locator(".inv-act-paid").click();
+  await expect(page.locator("#pay-inv-desc")).toContainText(
+    "313,75 € (laskun summa 376,50 €, hyvitetty 62,75 €)"
+  );
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(1);
+  const [{ args }] = await app.calls("record_invoice_payment_cmd");
+  expect(args.expectedOpen).toBe("313.75");
+});
+
+test("open invoices of another year are labelled and paid today", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  const today = await page.evaluate(async () => {
+    const s = window.__kirjaTest.snapshot;
+    const own = s.fiscal_years[0];
+    // The active year has ended, and today is in another open year.
+    const today = todayIsoDate();
+    Object.assign(own, { name: "Tilikausi 2020", start_date: "2020-01-01", end_date: "2020-12-31" });
+    s.fiscal_years.push({ ...own, id: "fy-new", name: "2021 <b>", start_date: "2021-01-01", end_date: "2099-12-31" });
+    const base = {
+      kind: "invoice", status: "issued", buyer_name: "Asiakas Oy", issue_date: "2020-12-15",
+      due_date: "2020-12-29", reference_number: "10016", total_gross: "10.00", open_gross: "10.00",
+      credited_gross: "0.00", receivable_account_code: "1701", lines: [],
+    };
+    s.invoices = [
+      { ...base, id: "inv-2", invoice_number: 1002, fiscal_year_id: "fy-new" },
+      { ...base, id: "inv-1", invoice_number: 1001, fiscal_year_id: own.id },
+    ];
+    s.receivables = {
+      ...s.receivables, open_count: 2, total_open_gross: "20.00",
+      open_items: s.invoices.map((i) => ({ invoice_id: i.id, days_overdue: 3, is_overdue: true })),
+    };
+    await refreshSnapshotIfChanged({ force: true });
+    return today;
+  });
+  await page.keyboard.press("F9");
+  const rows = page.locator("#inv-list-body tr");
+  await expect(rows.nth(0).locator(".inv-year")).toHaveText("Tilikausi 2021 <b>");
+  await expect(rows.nth(1).locator(".inv-year")).toHaveCount(0);
+  await expect(page.locator("#rec-open-count")).toHaveText("2 avointa laskua, joista 1 muilta tilikausilta");
+  await expect(page.locator("#rec-paid-count")).toHaveText("0 maksettua laskua · Tilikausi 2020");
+  await page.locator('[data-inv-filter="overdue"]').click();
+  await expect(rows).toHaveCount(2);
+  for (const n of [0, 1]) {
+    await rows.nth(n).locator(".inv-act-paid").click();
+    await page.locator("#pay-invoice-form button[type=submit]").click();
+    await expect.poll(async () => (await app.calls("record_invoice_payment_cmd")).length).toBe(n + 1);
+    await page.evaluate(() => document.getElementById("pay-invoice-dialog").close());
+  }
+  const calls = await app.calls("record_invoice_payment_cmd");
+  expect(calls.map((c) => c.args.invoiceId)).toEqual(["inv-2", "inv-1"]);
+  for (const { args } of calls) expect(args.paidAt).toBe(today);
+});
+
 test.describe("deleting a draft", () => {
   // The draft in the fixture gets two receipts, and an invoice draft is added.
   const start = async ({ page, snapshot }, view = "F8") => {
@@ -1468,11 +2225,18 @@ test.describe("deleting a draft", () => {
     await start(app, "F9");
     await page.locator(".inv-act-edit").click();
     await expect(page.locator("#invoice-editor-card")).toBeVisible();
+    await page.locator(".inv-menu-toggle").click();
     await page.locator(".inv-act-delete").click();
     await expect(page.locator("#toast")).toHaveText("Laskuluonnos #1001 poistettu.");
     await expect(page.locator("#invoice-editor-card")).toBeHidden();
     await expect(page.locator(".inv-act-delete")).toHaveCount(0);
   });
+
+  const press = async (page, button) => {
+    // In the invoice list, deleting is in the menu of the row.
+    if (button === ".inv-act-delete") await page.locator(".inv-menu-toggle").first().click();
+    await page.locator(button).first().click();
+  };
 
   for (const [view, button, command] of [
     ["F8", ".btn-delete-draft", "delete_staged_voucher"],
@@ -1486,7 +2250,7 @@ test.describe("deleting a draft", () => {
       await page.evaluate(() => (window.__kirjaTest.confirm = false));
       // Asking again works, so the first question has been handled.
       await expect.poll(async () => {
-        await page.locator(button).first().click();
+        await press(page, button);
         return (await app.calls("ask_confirm")).length;
       }).toBeGreaterThan(1);
       expect(await app.calls(command)).toHaveLength(0);
@@ -1496,7 +2260,7 @@ test.describe("deleting a draft", () => {
       const { page, snapshot } = app;
       await start(app, view);
       await holdConfirm(page);
-      await page.locator(button).first().click();
+      await press(page, button);
       await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
       await page.evaluate(async () => {
         const t = window.__kirjaTest;
@@ -1513,7 +2277,7 @@ test.describe("deleting a draft", () => {
       expect(args.ledgerPath).toBe(snapshot.file_path);
       // Opening a ledger closes the contacts dialog.
       if (view === "contacts") await page.locator("#btn-open-contacts").click();
-      await expect(page.locator(button).first()).toBeVisible();
+      await expect(page.locator(button)).not.toHaveCount(0);
     });
   }
 });
@@ -1776,6 +2540,9 @@ test.describe("payroll payments in a CSV statement", () => {
         const original = await input.inputValue();
         await input.fill(value);
         expect(await seen()).toEqual([]);
+        // It was still left out of the matching.
+        const last = (await app.calls("commit_csv_events")).at(-1);
+        expect(last.args.req.duplicate_choice.left_out).toEqual([duplicate.index]);
         await input.fill(original);
         expect(await seen()).toEqual([duplicate]);
       }
@@ -1796,12 +2563,12 @@ test.describe("payroll payments in a CSV statement", () => {
         await expect(page.locator("#toast")).toContainText(toast);
         const [first, second] = (await app.calls("commit_csv_events")).map((c) => c.args.req);
         expect(first.duplicate_choice).toEqual({
-          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate],
+          ledger_path: snapshot.file_path, action: "ask", seen: [duplicate], left_out: [duplicate.index],
         });
         expect(first.bank_account).toBe("1910");
         expect(first.events[0].statement_text).toBe("Vero <b>x</b>");
         expect(second.duplicate_choice).toEqual({
-          ledger_path: snapshot.file_path, action, seen: [duplicate],
+          ledger_path: snapshot.file_path, action, seen: [duplicate], left_out: [duplicate.index],
         });
         expect(second.events).toEqual(first.events);
         await expect(page.locator("#csv-staging-section")).toBeHidden();
@@ -2179,6 +2946,124 @@ test.describe("opening balances that no longer match", () => {
       await expect(page.locator("#opening-differences")).toContainText(obstacle);
       await expect(page.locator(".btn-draft-opening")).toHaveCount(0);
     });
+  });
+});
+
+test("a draft that reverses an invoice payment says what happens to the invoice", async ({ app }) => {
+  const { page } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+  await page.keyboard.press("F8");
+  const note = page.locator(".draft-invoice-note");
+  await expect(note).toHaveCount(0);
+  for (const [status, text] of [
+    ["issued", "Luonnos peruu laskun #1001 maksun. Hyväksymisen jälkeen lasku on taas avoinna."],
+    ["paid", "Luonnos palauttaa laskun #1001 maksun. Hyväksymisen jälkeen lasku on taas maksettu."],
+  ]) {
+    await page.evaluate(async (status) => {
+      window.__kirjaTest.snapshot.staged_vouchers[0].invoice_changes = [{ invoice_number: 1001, status }];
+      await refreshSnapshotIfChanged({ force: true });
+    }, status);
+    await expect(note).toHaveText(text);
+  }
+});
+
+test("approving a draft tells what really happened to the invoice", async ({ app }) => {
+  const { page } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+  await page.evaluate(() => {
+    window.__kirjaTest.approvedDraft = {
+      series_code: "MU",
+      voucher_number: 7,
+      invoice_changes: [{ invoice_number: 1001, status: "issued" }],
+    };
+    window.__kirjaTest.bulkInvoiceChanges = [{ invoice_number: 1002, status: "paid" }];
+  });
+  await page.keyboard.press("F8");
+  await page.locator(".btn-commit-draft:enabled").first().click();
+  await expect(page.locator("#toast")).toHaveText(
+    "Luonnos hyväksytty ja kirjattu tositteeksi MU-0007. Lasku #1001 on taas avoinna."
+  );
+  await page.locator("#btn-commit-all-drafts").click();
+  await expect(page.locator("#toast")).toContainText("Lasku #1002 on taas maksettu.");
+});
+
+test.describe("a CSV payment that must be recorded in invoicing", () => {
+  const event = (over) => ({
+    row_number: 1,
+    transaction_label: "Asiakas Oy",
+    direction: "CRDT",
+    entry_date: "2026-02-10",
+    gross_amount: "225.50",
+    vat_rate: "0",
+    source_account: "2990",
+    target_account: "1910",
+    description: "Maksu",
+    ...over,
+  });
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";",
+        encoding: "UTF-8",
+        has_header: true,
+        headers: ["Pvm", "Summa"],
+        sample_rows: [["10.02.2026", "225,50"]],
+        total_rows: 2,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [
+          event({ settle_in_invoicing: 1001, match_note: "Maksaa laskun #1001 <b>x</b>" }),
+          event({
+            row_number: 2,
+            matched_invoice_id: "inv-2",
+            matched_invoice_number: 1002,
+            matched_invoice_basis: "booked:1701",
+          }),
+        ],
+        skipped_rows: [],
+        matched_invoice_count: 1,
+        matched_payroll_count: 0,
+      },
+    },
+  });
+
+  const preview = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
+    await expect(row).toContainText("Lasku #1001: kirjaa Laskutuksessa");
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Rivi 1 maksaa laskun #1001");
+    await expect(row.locator(".csv-ev-remove")).toBeFocused();
+    return row;
+  };
+
+  test("stops the booking until its row is removed", async ({ app }) => {
+    const row = await preview(app);
+    expect(await app.calls("commit_csv_events")).toHaveLength(0);
+    await row.locator(".csv-ev-remove").click();
+    await app.page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.row_number, e.matched_invoice_id, e.matched_invoice_basis])).toEqual([
+      [2, "inv-2", "booked:1701"],
+    ]);
+  });
+
+  test("is booked when the user chooses another account", async ({ app }) => {
+    const row = await preview(app);
+    await row.locator(".csv-ev-source").fill("3000");
+    await app.page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.source_account, e.settle_in_invoicing])).toEqual([
+      ["3000", null],
+      ["2990", null],
+    ]);
   });
 });
 

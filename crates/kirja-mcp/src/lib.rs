@@ -9,6 +9,7 @@
 //! - `--allow-direct-commit` explicitly opts into direct immutable commits/reversals.
 //! - Irreversible period locks (`lock-period`, `lock-vat`) are never exposed via MCP.
 
+mod args;
 mod win_path;
 
 pub use win_path::{canonical_plain_path, plain_path};
@@ -20,7 +21,7 @@ use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, Local, NaiveDate};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
@@ -37,10 +38,10 @@ use kirja_import::{
     CsvImportDefaults,
 };
 use kirja_reports::{
-    finalize_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
+    finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
     generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
-use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
+use kirja_storage::{LedgerStore, StorageError, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -127,13 +128,21 @@ pub fn build_client_config_json(
 
 /// Run the JSON-RPC 2.0 MCP server over `stdin`/`stdout` (newline-delimited JSON).
 ///
-/// Validates that the `.kirja` ledger file exists and can be opened before entering the loop.
+/// Validates that the `.kirja` ledger file exists and can be opened before entering the loop. With
+/// the ledger of a newer version only `check_integrity` can read it: the other tools fail to open it.
 pub fn run_stdio_server(config: McpServerConfig) -> Result<()> {
     // Verify the ledger opens cleanly up front so misconfigured paths fail loudly on stderr.
-    let _ = if config.read_only {
+    let opened = if config.read_only {
         LedgerStore::open_read_only(&config.ledger_path)
     } else {
         LedgerStore::open(&config.ledger_path)
+    };
+    match opened {
+        Err(e @ StorageError::NewerLedger) => {
+            eprintln!("[kirja-mcp] {e}");
+            LedgerStore::open_for_check(&config.ledger_path)
+        }
+        opened => opened,
     }
     .with_context(|| {
         format!(
@@ -538,7 +547,7 @@ impl McpServer {
             ),
             tool_def(
                 "list_invoices",
-                "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+                "List Finnish invoices and credit notes (laskut) of all fiscal years, optionally filtered by fiscal year or status. Invoices of an earlier year can still be open, so leave out fiscal_year_id to find everything that is owed.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -562,11 +571,11 @@ impl McpServer {
             ),
             tool_def(
                 "get_receivables_summary",
-                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes. Covers all fiscal years unless fiscal_year_id is given; open invoices of other years are then only in excluded_open_count and excluded_open_gross.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "fiscal_year_id": { "type": "string" },
+                        "fiscal_year_id": { "type": "string", "description": "Only invoices of this fiscal year. Leave out for everything owed." },
                         "as_of": { "type": "string", "description": "Reference date YYYY-MM-DD (defaults to today)." }
                     },
                     "additionalProperties": false
@@ -622,7 +631,8 @@ impl McpServer {
                                         "keyword": { "type": "string" },
                                         "account_code": { "type": "string" }
                                     },
-                                    "required": ["keyword", "account_code"]
+                                    "required": ["keyword", "account_code"],
+                                    "additionalProperties": false
                                 }
                             }
                         },
@@ -648,7 +658,8 @@ impl McpServer {
                                         "keyword": { "type": "string" },
                                         "account_code": { "type": "string" }
                                     },
-                                    "required": ["keyword", "account_code"]
+                                    "required": ["keyword", "account_code"],
+                                    "additionalProperties": false
                                 }
                             }
                         },
@@ -717,10 +728,11 @@ impl McpServer {
                         "properties": {
                             "name": { "type": "string" },
                             "business_id": { "type": "string" },
+                            "vat_id": { "type": "string", "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES." },
                             "street_address": { "type": "string" },
                             "postal_code": { "type": "string" },
                             "city": { "type": "string" },
-                            "country": { "type": "string" },
+                            "country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name; Finland (FI) if omitted from a new contact." },
                             "email": { "type": "string" },
                             "phone": { "type": "string" },
                             "reference_note": { "type": "string" },
@@ -741,10 +753,11 @@ impl McpServer {
                             "contact_id": { "type": "string", "description": "Contact ID (e.g. cust-...)." },
                             "name": { "type": "string" },
                             "business_id": { "type": "string" },
+                            "vat_id": { "type": "string", "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES." },
                             "street_address": { "type": "string" },
                             "postal_code": { "type": "string" },
                             "city": { "type": "string" },
-                            "country": { "type": "string" },
+                            "country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name." },
                             "email": { "type": "string" },
                             "phone": { "type": "string" },
                             "reference_note": { "type": "string" },
@@ -807,7 +820,7 @@ impl McpServer {
                     ),
                     tool_def(
                         "export_invoice_finvoice",
-                        "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+                        "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root. Refused, with a list of what is missing, unless the organization has its address, IBAN, e-invoice address and operator, and the buyer is a saved contact with `einvoice_address` and `einvoice_operator` (see `update_contact`). Ask the user for them and never guess: an address derived from a business ID can be wrong.",
                         json!({
                             "type": "object",
                             "properties": {
@@ -840,7 +853,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "record_invoice_payment",
-                    "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+                    "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -923,10 +936,39 @@ impl McpServer {
             .cloned()
             .unwrap_or_else(|| json!({}));
 
-        match self.dispatch_tool(name, &args) {
+        match self
+            .check_tool_args(name, args)
+            .and_then(|args| self.dispatch_tool(name, &args))
+        {
             Ok(payload) => Ok(tool_success(payload)),
             Err(e) => Ok(tool_error(&e.to_string())),
         }
+    }
+
+    /// The arguments in the types that `tools/list` promises, see [`args::check_args`]. A tool that
+    /// is not listed has no schema, and `dispatch_tool` refuses it.
+    fn check_tool_args(&self, name: &str, args: Value) -> Result<Value> {
+        let tools = self.handle_tools_list();
+        let tool = tools["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == name));
+        let Some(tool) = tool else {
+            return Ok(args);
+        };
+        // The descriptions name these arguments, but the schema has them only with --allow-dir.
+        if !self.config.has_allowed_dirs() {
+            let path_argument = match name {
+                "create_staged_voucher" | "update_staged_voucher" => Some("receipt_paths"),
+                "attach_staged_receipt" | "attach_receipt" => Some("file_path"),
+                _ => None,
+            };
+            if let Some(key) = path_argument.filter(|key| args.get(key).is_some()) {
+                bail!(
+                    "'{key}' needs the server option --allow-dir; without it, send the content of the receipt as base64"
+                );
+            }
+        }
+        args::check_args(&tool["inputSchema"], &args)
     }
 
     fn dispatch_tool(&self, name: &str, args: &Value) -> Result<Value> {
@@ -941,7 +983,7 @@ impl McpServer {
             "get_voucher" => self.tool_get_voucher(args),
             "get_report" => self.tool_get_report(args),
             "check_integrity" => {
-                let store = LedgerStore::open_read_only(&self.config.ledger_path)?;
+                let store = LedgerStore::open_for_check(&self.config.ledger_path)?;
                 let report = store.verify_integrity()?;
                 Ok(serde_json::to_value(report)?)
             }
@@ -1063,11 +1105,13 @@ impl McpServer {
         } else {
             LedgerStore::open(&self.config.ledger_path)
         }
-        .with_context(|| {
-            format!(
+        .map_err(|e| match e {
+            // Only the outermost message reaches the client, and this one says what to do.
+            StorageError::NewerLedger => e.into(),
+            e => anyhow::Error::new(e).context(format!(
                 "failed to open .kirja ledger at '{}'",
                 self.config.ledger_path.display()
-            )
+            )),
         })
     }
 
@@ -1781,13 +1825,14 @@ impl McpServer {
     fn tool_commit_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        let voucher = store.commit_staged_voucher(id)?;
+        let (voucher, invoices) = store.commit_staged_voucher_with_changes(id, None)?;
         let receipts = store.list_voucher_receipts(&voucher.id)?;
         Ok(json!({
             "staged_voucher_id": id,
             "display_number": voucher.display_number(),
             "receipts": receipts,
             "voucher": voucher,
+            "invoices_changed": invoices,
         }))
     }
 
@@ -1811,7 +1856,7 @@ impl McpServer {
         let series_code = opt_str(args, "series_code");
         let description = opt_str(args, "description");
         let mut store = self.open_store()?;
-        let rev = store.reverse_voucher(
+        let (rev, invoices) = store.reverse_voucher_with_changes(
             voucher_id,
             reversal_date,
             series_code.as_deref(),
@@ -1820,6 +1865,7 @@ impl McpServer {
         Ok(json!({
             "display_number": rev.display_number(),
             "voucher": rev,
+            "invoices_changed": invoices,
         }))
     }
 
@@ -1905,6 +1951,7 @@ impl McpServer {
             payment_terms_days: args.get("payment_terms_days").and_then(Value::as_i64),
             einvoice_address: opt_str(args, "einvoice_address"),
             einvoice_operator: opt_str(args, "einvoice_operator"),
+            vat_id: opt_str(args, "vat_id"),
         };
         let contact = store.create_contact(&input)?;
         Ok(serde_json::to_value(contact)?)
@@ -1946,9 +1993,15 @@ impl McpServer {
             payment_terms_days,
             einvoice_address: opt_field("einvoice_address", existing.einvoice_address),
             einvoice_operator: opt_field("einvoice_operator", existing.einvoice_operator),
+            vat_id: opt_field("vat_id", existing.vat_id),
         };
         let contact = store.update_contact(id, &input)?;
-        Ok(serde_json::to_value(contact)?)
+        let mut result = serde_json::to_value(&contact)?;
+        // Kept because it was not changed.
+        if let Some(issue) = contact.business_id_issue() {
+            result["note"] = json!(issue.to_string());
+        }
+        Ok(result)
     }
 
     fn tool_list_invoices(&self, args: &Value) -> Result<Value> {
@@ -1973,13 +2026,13 @@ impl McpServer {
         let inv = store.get_invoice(id)?;
         let org = store.organization()?;
         let epc_qr_payload =
-            if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
+            if inv.kind != InvoiceKind::CreditNote && inv.payment_code_amount() > Decimal::ZERO {
                 org.iban.as_deref().and_then(|iban| {
                     build_epc_sepa_qr_payload(
                         &org.name,
                         iban,
                         org.bic.as_deref(),
-                        inv.total_gross,
+                        inv.payment_code_amount(),
                         Some(&inv.reference_number),
                         None,
                     )
@@ -2017,7 +2070,7 @@ impl McpServer {
             bail!("payment_terms_days must be between 0 and 365 (got {payment_terms_days})");
         }
         let issue_date =
-            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Utc::now().date_naive());
+            parse_opt_date(args, "issue_date")?.unwrap_or_else(|| Local::now().date_naive());
         let due_date = match parse_opt_date(args, "due_date")? {
             Some(d) => d,
             None => Duration::try_days(payment_terms_days)
@@ -2127,6 +2180,8 @@ impl McpServer {
             buyer_name,
             buyer_business_id: opt_str(args, "buyer_business_id")
                 .or_else(|| contact.as_ref().and_then(|c| c.business_id.clone())),
+            buyer_vat_id: opt_str(args, "buyer_vat_id")
+                .or_else(|| contact.as_ref().and_then(|c| c.vat_id.clone())),
             buyer_address: opt_str(args, "buyer_address")
                 .or_else(|| contact.as_ref().and_then(|c| c.street_address.clone())),
             buyer_postal_code: opt_str(args, "buyer_postal_code")
@@ -2139,7 +2194,7 @@ impl McpServer {
                 .or_else(|| contact.as_ref().and_then(|c| c.email.clone())),
             issue_date,
             due_date,
-            delivery_date: parse_opt_date(args, "delivery_date")?,
+            delivery_date: Some(parse_opt_date(args, "delivery_date")?.unwrap_or(issue_date)),
             payment_terms_days,
             late_interest_pct: opt_str(args, "late_interest_pct")
                 .or_else(|| org.default_late_interest_pct.clone()),
@@ -2154,6 +2209,7 @@ impl McpServer {
         })?;
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
+            "note": store.delivery_year_note(&inv)?,
             "invoice": inv,
         }))
     }
@@ -2218,8 +2274,11 @@ impl McpServer {
             anyhow!("invalid booking_mode '{booking_raw}'; use stage, commit, or none")
         })?;
         let mut store = self.open_store()?;
-        let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, id, mode)?;
+        let draft = store.get_invoice(id)?;
+        let note = store.delivery_year_note(&draft)?;
+        let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
         Ok(json!({
+            "note": note,
             "formatted_reference": fin.invoice.formatted_reference(),
             "pdf_byte_size": pdf_bytes.len(),
             "invoice": fin.invoice,
@@ -2232,24 +2291,30 @@ impl McpServer {
     fn tool_get_receivables_summary(&self, args: &Value) -> Result<Value> {
         let store = self.open_store()?;
         let fy_id = opt_str(args, "fiscal_year_id");
-        let as_of = parse_opt_date(args, "as_of")?.unwrap_or_else(|| Utc::now().date_naive());
+        let as_of = parse_opt_date(args, "as_of")?.unwrap_or_else(|| Local::now().date_naive());
         let summary = store.receivables_summary(fy_id.as_deref(), as_of)?;
         Ok(serde_json::to_value(summary)?)
     }
 
     fn tool_record_invoice_payment(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "invoice_id")?;
-        let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Utc::now().date_naive());
+        let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Local::now().date_naive());
         let bank_account = opt_str(args, "bank_account");
         let create_voucher = args
             .get("create_voucher")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let mut store = self.open_store()?;
-        let settled =
-            store.record_invoice_payment(id, paid_at, bank_account.as_deref(), create_voucher)?;
+        let settled = store.record_invoice_payment(
+            id,
+            paid_at,
+            bank_account.as_deref(),
+            create_voucher,
+            None,
+        )?;
         Ok(json!({
             "invoice": settled.invoice,
+            "paid_amount": settled.paid_amount.to_string(),
             "payment_voucher": settled.payment_voucher,
         }))
     }
@@ -2599,7 +2664,6 @@ fn parse_rules_from_args(args: &Value) -> Result<Vec<CamtMappingRule>> {
                 .ok_or_else(|| anyhow!("rule missing 'keyword'"))?;
             let account = item
                 .get("account_code")
-                .or_else(|| item.get("contra_account"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("rule missing 'account_code'"))?;
             out.push(CamtMappingRule {
@@ -2724,16 +2788,17 @@ fn invoice_input_schema() -> Value {
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
             "buyer_business_id": { "type": "string" },
+            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES." },
             "buyer_address": { "type": "string" },
             "buyer_postal_code": { "type": "string" },
             "buyer_city": { "type": "string" },
-            "buyer_country": { "type": "string" },
+            "buyer_country": { "type": "string", "description": "ISO 3166-1 code (e.g. SE) or a country name." },
             "buyer_email": { "type": "string" },
             "issue_date": { "type": "string", "description": "YYYY-MM-DD (defaults to today)." },
             "due_date": { "type": "string", "description": "YYYY-MM-DD (defaults to issue_date + payment_terms_days)." },
-            "delivery_date": { "type": "string" },
+            "delivery_date": { "type": "string", "description": "YYYY-MM-DD, when the goods were delivered or the service was completed (defaults to issue_date). Shown on the invoice." },
             "payment_terms_days": { "type": "integer" },
-            "late_interest_pct": { "type": "string" },
+            "late_interest_pct": { "type": "string", "description": "Late payment interest in percent, 0-100 (e.g. \"10.5\"). \"0\": the invoice says 0 %, so none is charged. \"statutory\": the invoice says that the interest follows the Finnish Interest Act; saved as null in a draft. Defaults to the organization's rate, or statutory if it has none. Consumers can't be charged more than the statutory rate, and their invoice should state the rate in force." },
             "our_reference": { "type": "string" },
             "your_reference": { "type": "string" },
             "reference_format": { "type": "string", "enum": ["finnish", "rf"], "description": "Default: finnish (v4 virtual barcode); rf uses ISO 11649 (v5)." },
@@ -2751,7 +2816,7 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\")." },
+                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused." },
                         "vat_rate": { "type": "string", "description": "Optional VAT percentage (auto-filled from vat_code if omitted)." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },
@@ -3138,7 +3203,7 @@ mod tests {
             &db,
             InitLedgerParams {
                 org_name: "MCP Testi Oy".into(),
-                business_id: Some("1234567-8".into()),
+                business_id: Some("1234567-1".into()),
                 domicile: Some("Helsinki".into()),
                 template: TemplateKind::Liikekirjuri,
                 fiscal_year_name: "Tilikausi 2026".into(),
@@ -3801,6 +3866,11 @@ mod tests {
                 .update_organization(&kirja_core::OrganizationBillingUpdate {
                     iban: Some("FI21 1234 5600 0007 85".into()),
                     bic: Some("NDEAFIHH".into()),
+                    street_address: Some("Esimerkkikatu 10".into()),
+                    postal_code: Some("00100".into()),
+                    city: Some("Helsinki".into()),
+                    einvoice_address: Some("003712345678".into()),
+                    einvoice_operator: Some("003721291126".into()),
                     ..Default::default()
                 })
                 .unwrap();
@@ -3838,6 +3908,7 @@ mod tests {
             "create_invoice_draft",
             json!({
                 "buyer_name": "MCP Asiakas Oy",
+                "buyer_business_id": "1234567-1",
                 "issue_date": "2026-05-01",
                 "due_date": "2026-05-15",
                 "lines": [
@@ -3855,6 +3926,49 @@ mod tests {
             created["isError"], false,
             "create_invoice_draft failed: {created}"
         );
+        let refused = call_tool(
+            &mut server,
+            21,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00", "vat_code": "EU-OSTO255" }]
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused
+                .to_string()
+                .contains("ALV-koodi EU-OSTO255 on ostoille"),
+            "{refused}"
+        );
+        // The invoice date, unless another one is given.
+        assert_eq!(
+            created["structuredContent"]["invoice"]["delivery_date"],
+            "2026-05-01"
+        );
+        assert!(created["structuredContent"]["note"].is_null());
+        let earlier = call_tool(
+            &mut server,
+            20,
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "MCP Asiakas Oy",
+                "issue_date": "2026-01-05",
+                "delivery_date": "2025-12-15",
+                "late_interest_pct": "10,5",
+                "lines": [{ "description": "Työ", "unit_price_net": "10.00" }]
+            }),
+        );
+        let earlier = &earlier["structuredContent"];
+        assert_eq!(earlier["invoice"]["delivery_date"], "2025-12-15");
+        // The rate is the organization's unless the call has one.
+        assert_eq!(
+            created["structuredContent"]["invoice"]["late_interest_pct"],
+            Value::Null
+        );
+        assert_eq!(earlier["invoice"]["late_interest_pct"], "10.5");
+        assert!(earlier["note"].as_str().unwrap().contains("2025-12-15"));
         let inv_id = created["structuredContent"]["invoice"]["id"]
             .as_str()
             .unwrap()
@@ -3928,6 +4042,44 @@ mod tests {
         assert_eq!(rec_after["structuredContent"]["open_count"], 0);
         assert_eq!(rec_after["structuredContent"]["paid_count"], 1);
 
+        // Reversing the payment opens the invoice again, and it can be paid again.
+        let reversed = call_tool(
+            &mut commit_server,
+            70,
+            "reverse_voucher",
+            json!({
+                "voucher_id": paid["structuredContent"]["payment_voucher"]["id"],
+                "reversal_date": "2026-05-15"
+            }),
+        );
+        assert_eq!(
+            reversed["structuredContent"]["invoices_changed"][0]["status"],
+            "issued"
+        );
+        let open = call_tool(
+            &mut commit_server,
+            71,
+            "list_invoices",
+            json!({ "status": "issued" }),
+        );
+        assert!(open.to_string().contains(inv_id.as_str()), "{open}");
+        let again = call_tool(
+            &mut commit_server,
+            72,
+            "record_invoice_payment",
+            json!({ "invoice_id": inv_id, "paid_at": "2026-05-16", "create_voucher": true }),
+        );
+        assert_eq!(again["structuredContent"]["invoice"]["status"], "paid");
+
+        let invalid = call_tool(
+            &mut commit_server,
+            80,
+            "create_contact",
+            json!({ "name": "Verkkolasku Oy", "business_id": "2345678-9" }),
+        );
+        assert_eq!(invalid["isError"], true);
+        assert!(invalid.to_string().contains("Y-tunnuksen '2345678-9'"));
+
         // Phase 3: Contact create + in-place update + get_invoice EPC QR + Finvoice 3.0 XML export
         let created_ct = call_tool(
             &mut commit_server,
@@ -3935,7 +4087,7 @@ mod tests {
             "create_contact",
             json!({
                 "name": "Verkkolasku Oy",
-                "business_id": "2345678-9",
+                "business_id": "2345678-0",
                 "city": "Helsinki",
                 "payment_terms_days": 14
             }),
@@ -3953,6 +4105,8 @@ mod tests {
             json!({
                 "contact_id": ct_id,
                 "city": "Tampere",
+                "country": "Viro",
+                "vat_id": "EE 123456789",
                 "einvoice_address": "003723456789",
                 "einvoice_operator": "003721291126"
             }),
@@ -3963,6 +4117,25 @@ mod tests {
         );
         assert_eq!(updated_ct["structuredContent"]["name"], "Verkkolasku Oy");
         assert_eq!(updated_ct["structuredContent"]["city"], "Tampere");
+        assert_eq!(updated_ct["structuredContent"]["country"], "EE");
+        assert_eq!(updated_ct["structuredContent"]["vat_id"], "EE123456789");
+        let eu_draft = call_tool(
+            &mut commit_server,
+            90,
+            "create_invoice_draft",
+            json!({
+                "contact_id": ct_id,
+                "issue_date": "2026-05-20",
+                "lines": [{
+                    "description": "Konsultointi", "unit_price_net": "100.00",
+                    "vat_code": "ALV0", "account_code": "3300"
+                }]
+            }),
+        );
+        let eu_invoice = &eu_draft["structuredContent"]["invoice"];
+        assert_eq!(eu_invoice["buyer_vat_id"], "EE123456789", "{eu_draft}");
+        assert_eq!(eu_invoice["buyer_country"], "EE");
+        assert_eq!(eu_invoice["lines"][0]["reverse_charge"], true);
         assert_eq!(
             updated_ct["structuredContent"]["einvoice_address"],
             "003723456789"
@@ -3989,6 +4162,34 @@ mod tests {
             allowed_dirs: vec![out_dir.clone()],
         });
         let xml_out_path = out_dir.join("lasku-1001.xml");
+        let refused = call_tool(
+            &mut export_server,
+            110,
+            "export_invoice_finvoice",
+            json!({
+                "invoice_id": inv_id,
+                "output_path": xml_out_path.to_str().unwrap()
+            }),
+        );
+        assert_eq!(refused["isError"], true);
+        assert!(
+            refused.to_string().contains("verkkolaskuosoite"),
+            "{refused}"
+        );
+        assert!(!xml_out_path.exists());
+        let buyer = &got_inv["structuredContent"]["invoice"];
+        let saved = call_tool(
+            &mut export_server,
+            111,
+            "create_contact",
+            json!({
+                "name": buyer["buyer_name"],
+                "business_id": buyer["buyer_business_id"].as_str().unwrap_or(""),
+                "einvoice_address": "003723456789",
+                "einvoice_operator": "003721291126"
+            }),
+        );
+        assert_eq!(saved["isError"], false, "{saved}");
         let xml_res = call_tool(
             &mut export_server,
             11,

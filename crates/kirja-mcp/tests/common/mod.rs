@@ -69,7 +69,7 @@ impl Fixture {
             &ledger,
             InitLedgerParams {
                 org_name: "MCP Testi Oy".into(),
-                business_id: Some("1234567-8".into()),
+                business_id: Some("1234567-1".into()),
                 domicile: Some("Helsinki".into()),
                 template: TemplateKind::Liikekirjuri,
                 fiscal_year_name: "Tilikausi 2026".into(),

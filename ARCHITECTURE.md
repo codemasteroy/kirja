@@ -132,7 +132,7 @@ Every `.kirja` file is configured on open/create with:
 A `.kirja` file may come from someone else, so its schema is treated as untrusted. Every connection also sets `trusted_schema = OFF`, `SQLITE_DBCONFIG_DEFENSIVE` and `cell_size_check = ON`. Read-only connections add `query_only = ON` and leave the journal mode unchanged.
 
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v10`).
+- `schema_migrations` — tracks applied schema versions (currently `v13`).
 - `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer, bank name), `single_series_code` (v9, `NULL` = several series), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
@@ -143,7 +143,9 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
 - `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed. `updated_at` is the version of a draft, so everything that changes the draft or its receipts must make it later (`next_draft_version`); the desktop app approves and deletes only the version it showed. The `source` value `tappio-tlk` is reserved for Tappio imports: it marks an earlier import, so it cannot be set or removed by editing a draft, and such a draft cannot be moved to another fiscal year. `tilinavaus` is reserved in the same way for the drafts of `draft_opening_difference`. A committed draft stays in the table with its `committed_voucher_id`, so the source also tells which vouchers are opening corrections, whatever their description says.
 - `capture_imports` (v10) — which receipt package each phone draft came from, so a package is imported only once and its draft is not committed without posting lines.
-- `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link.
+- `contacts`, `invoices` & `invoice_lines` (v4–v7) — editable saved customer contacts (including optional `einvoice_address` / `einvoice_operator`), Finnish sales invoices and credit notes with a display `language` (`fi`, `en`, `sv`), reference numbers, 54-digit virtual barcodes, optional linked `voucher_id`/`staged_voucher_id`/`receipt_id`, and `payment_voucher_id` reconciliation link. The status and open amount of a finalized invoice are derived from its payments and finalized credit notes when it is read (`Invoice::derive_status`): the stored `credited` status is final and older versions also set it after a partial credit, and the stored `paid` status and first payment stay when the payment voucher is fully reversed.
+- `contacts.vat_id`, `invoices.buyer_vat_id` & `invoice_lines.reverse_charge` (v13) — the buyer's VAT number, checked for format only (`normalize_vat_id`), and which lines the buyer is liable for the VAT on. In a draft the mark follows the account (`is_eu_service_sales_account`); it is stored when the invoice is finalized. Countries are saved as ISO codes, but rows of earlier versions have names (`find_country`).
+- `invoice_payments` (v12) — append-only payments of an invoice after its first one, which stays on the `invoices` row. A new payment can be recorded once the voucher of the earlier one is cancelled by a full reversal (`cancelled_vouchers`). A reversal that would bring back an earlier payment of an invoice that has been paid again is refused (`check_restored_payments`).
 
 ### Atomic Voucher Commits & Gapless Numbering
 `LedgerStore::commit_voucher`:
@@ -177,6 +179,8 @@ All 20 mandatory statutory triggers in `REQUIRED_TRIGGERS` are created at migrat
 Schema v4 adds 5 finalized-invoice immutability triggers (`26` triggers total in current schemas, with the v10 one below):
 - `trg_invoices_issued_no_delete`, `trg_invoices_issued_no_mutate`
 - `trg_invoice_lines_issued_no_insert`, `trg_invoice_lines_issued_no_update`, `trg_invoice_lines_issued_no_delete`
+
+Schema v13 adds `trg_invoices_issued_vat_id_no_update`, which protects the buyer's VAT number of a finalized invoice.
 
 Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft as a voucher without posting lines. `verify_integrity` checks it in ledgers on v10 or later.
 
@@ -264,7 +268,7 @@ All 5 statutory reports compute directly from committed vouchers in `LedgerStore
 - **JSON** (`generate_report_json`) — exact decimal strings for programmatic consumption.
 - **CSV** (`generate_vouchers_csv`) — *Päiväkirja* only, Excel-compatible.
 - **Audit package** (`generate_audit_package_zip`) — `.zip` with the five PDFs, JSON and CSV data, the integrity report, and all receipts with `SHA256SUMS.txt`.
-- **Finvoice 3.0 XML** (`generate_finvoice_xml`) — invoices and credit notes.
+- **Finvoice 3.0 XML** (`generate_finvoice_xml`) — invoices and credit notes. Refused with `FinvoiceMissing` when details that the file needs are missing; e-invoice addresses are never guessed. `tests/finvoice_schema.rs` checks files against the rules of the official schema.
 - **Offline PDF** (`render_*_pdf`) — generates Typst markup and compiles it in-process using embedded `typst` + `typst-pdf` with bundled `typst-assets` fonts (implementing a minimal in-memory `typst::World`).
 
 ---

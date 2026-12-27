@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, normalize_eur, round_eur, DomainError, VatCode, VoucherDraft,
-    VoucherLineDraft,
+    compute_vat_from_net, find_country, normalize_eur, round_eur, AccountType, DomainError,
+    Organization, VatCode, VoucherDraft, VoucherLineDraft,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -60,6 +60,16 @@ impl InvoiceStatus {
             Self::Issued => "issued",
             Self::Paid => "paid",
             Self::Credited => "credited",
+        }
+    }
+
+    /// The name of the status in the desktop app.
+    pub fn fi_label(&self) -> &'static str {
+        match self {
+            Self::Draft => "Luonnos",
+            Self::Issued => "Lähetetty",
+            Self::Paid => "Maksettu",
+            Self::Credited => "Hyvitetty",
         }
     }
 
@@ -178,14 +188,10 @@ pub fn compute_finnish_reference(base: &str) -> Result<String, DomainError> {
     } else if digits.len() >= 3 {
         digits
     } else {
-        return Err(DomainError::InvalidFinnishReference(format!(
-            "base '{base}' must be at least 3 digits (e.g. 1001)"
-        )));
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
     };
     if normalized.len() > 19 {
-        return Err(DomainError::InvalidFinnishReference(format!(
-            "base '{base}' exceeds 19 digits"
-        )));
+        return Err(DomainError::InvalidFinnishReference(base.to_string()));
     }
 
     let check = finnish_ref_check_digit(&normalized);
@@ -350,7 +356,7 @@ pub fn generate_invoice_reference(
 ) -> Result<String, DomainError> {
     if invoice_number <= 0 {
         return Err(DomainError::InvalidInvoice(
-            "invoice number must be positive".into(),
+            "Laskun numeron on oltava vähintään 1.".into(),
         ));
     }
     let base = if invoice_number < 100 {
@@ -397,13 +403,13 @@ pub fn normalize_finnish_iban(raw: &str) -> Result<String, DomainError> {
         || !cleaned.starts_with("FI")
         || !cleaned.as_bytes()[2..].iter().all(|b| b.is_ascii_digit())
     {
-        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+        return Err(DomainError::InvalidFinnishIban(shown_input(raw)));
     }
     let rearranged = format!("{}{}", &cleaned[4..], &cleaned[0..4]);
     let rem = iso7064_mod97(&rearranged)
-        .ok_or_else(|| DomainError::InvalidFinnishIban(raw.to_string()))?;
+        .ok_or_else(|| DomainError::InvalidFinnishIban(shown_input(raw)))?;
     if rem != 1 {
-        return Err(DomainError::InvalidFinnishIban(raw.to_string()));
+        return Err(DomainError::InvalidFinnishIban(shown_input(raw)));
     }
     Ok(cleaned)
 }
@@ -423,7 +429,148 @@ pub fn format_iban(raw: &str) -> String {
     group_left(&cleaned, 4)
 }
 
-/// Derive a Finnish EU VAT ID (`FI12345678`) from a standard Finnish Business ID (*Y-tunnus*, e.g. `1234567-8`).
+/// The start of a text typed by the user, for an error message.
+fn shown_input(raw: &str) -> String {
+    raw.trim().chars().take(40).collect()
+}
+
+/// Whether 8 digits are a Finnish business ID: the last one is the check digit of the others.
+fn business_id_check_digit_ok(digits: &str) -> bool {
+    let digits: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
+    let [number @ .., check] = digits.as_slice() else {
+        return false;
+    };
+    let sum: u32 = number
+        .iter()
+        .zip([7, 9, 10, 5, 8, 4, 2])
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    // A remainder of 1 would need the check digit 10, so such numbers are not in use.
+    number.len() == 7
+        && match sum % 11 {
+            0 => *check == 0,
+            1 => false,
+            rest => *check == 11 - rest,
+        }
+}
+
+/// Normalize a Finnish business ID (*Y-tunnus*) to the form `1234567-1` and check its check digit.
+///
+/// IDs of old companies are often written with 6 digits, so the leading zero is added. The hyphen
+/// may be missing from an ID of 8 digits.
+pub fn normalize_business_id(raw: &str) -> Result<String, DomainError> {
+    let id: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let invalid = || DomainError::InvalidBusinessId(shown_input(raw));
+    if !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err(invalid());
+    }
+    let (number, check) = match id.split_once('-') {
+        Some(parts) => parts,
+        None if id.len() == 8 => id.split_at(7),
+        None => return Err(invalid()),
+    };
+    if !matches!(number.len(), 6 | 7) || check.len() != 1 || check == "-" {
+        return Err(invalid());
+    }
+    if !business_id_check_digit_ok(&format!("{number:0>7}{check}")) {
+        return Err(DomainError::BusinessIdCheckDigit(shown_input(raw)));
+    }
+    Ok(format!("{number:0>7}-{check}"))
+}
+
+/// Normalize a BIC (ISO 9362) to capital letters without spaces, and check its format: 8 or 11
+/// characters with a country code as the fifth and sixth. Whether the bank exists is not checked.
+pub fn normalize_bic(raw: &str) -> Result<String, DomainError> {
+    let bic: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let valid = matches!(bic.len(), 8 | 11)
+        && bic
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        // Kosovo has a code in BICs but not in ISO 3166.
+        && (&bic[4..6] == "XK" || find_country(&bic[4..6]).is_some_and(|c| c.code == &bic[4..6]));
+    if valid {
+        Ok(bic)
+    } else {
+        Err(DomainError::InvalidBic(shown_input(raw)))
+    }
+}
+
+/// Whether the business ID of a buyer must be a Finnish one: the country is Finland or missing,
+/// and there is no foreign VAT number. Foreign business IDs have no common format.
+pub fn buyer_has_finnish_business_id(country: Option<&str>, vat_id: Option<&str>) -> bool {
+    let given = |text: Option<&'_ str>| {
+        text.map(|t| t.trim().to_uppercase())
+            .filter(|t| !t.is_empty())
+    };
+    given(country).is_none_or(|c| find_country(&c).is_some_and(|c| c.code == "FI"))
+        && given(vat_id).is_none_or(|id| id.starts_with("FI"))
+}
+
+/// What is wrong with the business ID of a buyer, if it should be a Finnish one.
+pub fn buyer_business_id_issue(
+    business_id: Option<&str>,
+    country: Option<&str>,
+    vat_id: Option<&str>,
+) -> Option<DomainError> {
+    let id = business_id.filter(|id| !id.trim().is_empty())?;
+    if !buyer_has_finnish_business_id(country, vat_id) {
+        return None;
+    }
+    normalize_business_id(id).err()
+}
+
+impl Contact {
+    /// What is wrong with the saved business ID, which a version before 0.17 did not check.
+    pub fn business_id_issue(&self) -> Option<DomainError> {
+        buyer_business_id_issue(
+            self.business_id.as_deref(),
+            Some(&self.country),
+            self.vat_id.as_deref(),
+        )
+    }
+}
+
+impl Organization {
+    /// What is wrong with the seller details printed on invoices. A version before 0.17 saved
+    /// them unchecked.
+    pub fn seller_issues(&self) -> Vec<DomainError> {
+        fn issue<T>(
+            value: Option<&str>,
+            check: impl Fn(&str) -> Result<T, DomainError>,
+        ) -> Option<DomainError> {
+            check(value.filter(|v| !v.trim().is_empty())?).err()
+        }
+        [
+            issue(self.business_id.as_deref(), normalize_business_id),
+            issue(self.bic.as_deref(), normalize_bic),
+            // Not printed if the seller is not registered for VAT.
+            issue(
+                self.vat_id.as_deref().filter(|_| self.vat_registered),
+                normalize_vat_id,
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Everything that is wrong in the billing details, including the default for new invoices.
+    pub fn billing_issues(&self) -> Vec<DomainError> {
+        let mut issues = self.seller_issues();
+        issues.extend(
+            self.default_late_interest_pct
+                .as_deref()
+                .and_then(|rate| parse_late_interest(rate).err()),
+        );
+        issues
+    }
+}
+
+/// Derive a Finnish EU VAT ID (`FI12345671`) from a standard Finnish Business ID (*Y-tunnus*, e.g. `1234567-1`).
 pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
     let digits: String = business_id.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() == 8 {
@@ -431,6 +578,161 @@ pub fn derive_fi_vat_id(business_id: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// VAT number formats in the EU by prefix: `9` is a digit, `A` a letter, `X` either, and anything
+/// else stands for itself. Greece uses `EL` and Northern Ireland `XI`.
+const EU_VAT_FORMATS: &[(&str, &[&str])] = &[
+    ("AT", &["U99999999"]),
+    ("BE", &["0999999999", "1999999999"]),
+    ("BG", &["999999999", "9999999999"]),
+    ("CY", &["99999999A"]),
+    ("CZ", &["99999999", "999999999", "9999999999"]),
+    ("DE", &["999999999"]),
+    ("DK", &["99999999"]),
+    ("EE", &["999999999"]),
+    ("EL", &["999999999"]),
+    ("ES", &["A99999999", "99999999A", "A9999999A"]),
+    ("FI", &["99999999"]),
+    ("FR", &["XX999999999"]),
+    ("HR", &["99999999999"]),
+    ("HU", &["99999999"]),
+    (
+        "IE",
+        &["9999999A", "9999999AA", "9A99999A", "9+99999A", "9*99999A"],
+    ),
+    ("IT", &["99999999999"]),
+    ("LT", &["999999999", "999999999999"]),
+    ("LU", &["99999999"]),
+    ("LV", &["99999999999"]),
+    ("MT", &["99999999"]),
+    ("NL", &["999999999B99"]),
+    ("PL", &["9999999999"]),
+    ("PT", &["999999999"]),
+    (
+        "RO",
+        &[
+            "99",
+            "999",
+            "9999",
+            "99999",
+            "999999",
+            "9999999",
+            "99999999",
+            "999999999",
+            "9999999999",
+        ],
+    ),
+    ("SE", &["999999999999"]),
+    ("SI", &["99999999"]),
+    ("SK", &["9999999999"]),
+    ("XI", &["999999999", "999999999999", "GD999", "HA999"]),
+];
+
+/// Stored in `late_interest_pct` of a finalized invoice that says that the late payment interest
+/// follows the Interest Act (*korkolaki 633/1982*). Accepted as input, too.
+pub const STATUTORY_LATE_INTEREST: &str = "statutory";
+
+/// Parse a late payment interest typed by the user, e.g. `10`, `10,5` or `10.5 %`.
+///
+/// `None` means the statutory interest: nothing was typed, or [`STATUTORY_LATE_INTEREST`]. Zero is
+/// a rate like any other: the invoice says 0 %, so no interest is charged.
+pub fn parse_late_interest(raw: &str) -> Result<Option<Decimal>, DomainError> {
+    let text = raw.trim();
+    if text.is_empty() || text == STATUTORY_LATE_INTEREST {
+        return Ok(None);
+    }
+    let number = text.strip_suffix('%').unwrap_or(text).trim_end();
+    let (whole, decimals) = number.split_once([',', '.']).unwrap_or((number, "0"));
+    let digits =
+        |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    Some(())
+        .filter(|()| digits(whole, 3) && digits(decimals, 2))
+        .and_then(|()| number.replace(',', ".").parse::<Decimal>().ok())
+        .filter(|rate| *rate <= Decimal::ONE_HUNDRED)
+        .map(Some)
+        .ok_or_else(|| DomainError::InvalidLateInterest(text.chars().take(40).collect()))
+}
+
+/// What an invoice says about late payment interest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateInterest<'a> {
+    /// The interest follows the Interest Act.
+    Statutory,
+    /// A percentage as it was stored, without the percent sign.
+    Rate(&'a str),
+}
+
+/// Normalize a VAT number (*ALV-tunnus*) to capital letters without separators, and check its
+/// format. The Greek ISO code `GR` becomes the VAT prefix `EL`.
+///
+/// Numbers of EU countries and Northern Ireland are checked by country. For others, only the
+/// country code and length are. A Finnish number is a business ID, so its check digit is checked,
+/// too. Nothing is asked from VIES, so the number may still be invalid.
+pub fn normalize_vat_id(raw: &str) -> Result<String, DomainError> {
+    let mut id: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.'))
+        .flat_map(char::to_uppercase)
+        .collect();
+    let shown = || raw.trim().chars().take(30).collect::<String>();
+    if id.starts_with("GR") {
+        id.replace_range(..2, "EL");
+    }
+    let unknown = || DomainError::UnknownVatIdCountry(shown());
+    let (prefix, number) = id.split_at_checked(2).ok_or_else(unknown)?;
+    let matches = |format: &str| {
+        format.len() == number.len()
+            && format.bytes().zip(number.bytes()).all(|(f, c)| match f {
+                b'9' => c.is_ascii_digit(),
+                b'A' => c.is_ascii_uppercase(),
+                b'X' => c.is_ascii_digit() || c.is_ascii_uppercase(),
+                _ => f == c,
+            })
+    };
+    let (valid, expected) = match EU_VAT_FORMATS.iter().find(|(p, _)| *p == prefix) {
+        Some((_, formats)) => {
+            let shown: Vec<String> = match formats {
+                [first, .., last] if prefix == "RO" => {
+                    vec![format!("RO{first}–RO{last}")]
+                }
+                _ => formats.iter().map(|f| format!("{prefix}{f}")).collect(),
+            };
+            (
+                formats.iter().any(|f| matches(f)),
+                format!(
+                    "{} (9 = numero, A = kirjain, X = numero tai kirjain)",
+                    shown.join(" tai ")
+                ),
+            )
+        }
+        None if find_country(prefix).is_some_and(|c| c.code == prefix) => (
+            (2..=15).contains(&number.len()) && number.bytes().all(|c| c.is_ascii_alphanumeric()),
+            format!("{prefix} ja 2–15 numeroa tai kirjainta"),
+        ),
+        None => return Err(unknown()),
+    };
+    if !valid {
+        return Err(DomainError::InvalidVatId {
+            vat_id: shown(),
+            expected,
+        });
+    }
+    if prefix == "FI" && !business_id_check_digit_ok(number) {
+        return Err(DomainError::VatIdCheckDigit(shown()));
+    }
+    Ok(id)
+}
+
+/// Why an invoice with reverse charge lines can't be finalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReverseChargeIssue {
+    NoVatId,
+    /// The number is not from another EU country. Services sold to Northern Ireland (`XI`) are
+    /// treated as sales outside the EU.
+    VatIdNotFromOtherEuCountry,
+    /// The country of the buyer is missing or Finland.
+    BuyerCountry,
 }
 
 /// Auto-detect the Finnish bank display name from a BIC/SWIFT code and/or Finnish IBAN.
@@ -555,7 +857,7 @@ fn format_barcode_amount(amount: Decimal) -> Result<(String, String), DomainErro
     let rounded = round_eur(amount);
     if rounded.is_sign_negative() {
         return Err(DomainError::InvalidVirtualBarcode(
-            "virtual barcode amount cannot be negative".into(),
+            "summa on negatiivinen.".into(),
         ));
     }
     let max_supported = Decimal::new(99_999_999, 2); // 999 999.99 EUR
@@ -568,7 +870,7 @@ fn format_barcode_amount(amount: Decimal) -> Result<(String, String), DomainErro
         .trunc()
         .to_string()
         .parse()
-        .map_err(|_| DomainError::InvalidVirtualBarcode("invalid EUR cents".into()))?;
+        .map_err(|_| DomainError::InvalidVirtualBarcode("summa ei kelpaa.".into()))?;
     let euros = total_cents / 100;
     let cents = total_cents % 100;
     Ok((format!("{euros:06}"), format!("{cents:02}")))
@@ -631,12 +933,12 @@ pub fn build_virtual_barcode_v5(
     let rf_body = &norm_rf[4..];
     if !rf_body.bytes().all(|b| b.is_ascii_digit()) {
         return Err(DomainError::InvalidVirtualBarcode(
-            "Version 5 virtual barcode requires an all-numeric RF reference body".into(),
+            "RF-viitteessä saa olla vain numeroita RF-tunnuksen jälkeen.".into(),
         ));
     }
     if rf_body.len() > 21 {
         return Err(DomainError::InvalidVirtualBarcode(
-            "RF reference body exceeds 21 digits".into(),
+            "RF-viitteessä on yli 21 numeroa.".into(),
         ));
     }
     let (euros, cents) = format_barcode_amount(amount)?;
@@ -692,7 +994,7 @@ pub fn build_epc_sepa_qr_payload(
     let name = sanitize_epc_text(beneficiary_name, 70);
     if name.is_empty() {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR requires a non-empty beneficiary name".into(),
+            "QR-koodia ei voi tehdä, koska saajan nimi puuttuu.".into(),
         ));
     }
 
@@ -709,20 +1011,20 @@ pub fn build_epc_sepa_qr_payload(
             || !bic_clean.bytes().all(|b| b.is_ascii_alphanumeric()))
     {
         return Err(DomainError::InvalidInvoice(format!(
-            "invalid BIC '{bic_clean}' for EPC SEPA QR"
+            "QR-koodia ei voi tehdä, koska BIC-koodi '{bic_clean}' ei kelpaa."
         )));
     }
 
     let rounded = round_eur(amount);
     if rounded.is_sign_negative() {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR amount cannot be negative".into(),
+            "QR-koodia ei voi tehdä, koska summa on negatiivinen.".into(),
         ));
     }
     let max_epc = Decimal::new(99_999_999_999, 2); // 999 999 999.99 EUR
     if rounded > max_epc {
         return Err(DomainError::InvalidInvoice(
-            "EPC SEPA QR amount exceeds 999 999 999.99 EUR".into(),
+            "QR-koodia ei voi tehdä, koska summa on yli 999 999 999,99 €.".into(),
         ));
     }
     let amount_line = if rounded.is_zero() {
@@ -779,7 +1081,7 @@ pub fn build_epc_sepa_qr_payload(
     let payload = lines.join("\n");
     if payload.len() > 331 {
         return Err(DomainError::InvalidInvoice(format!(
-            "EPC SEPA QR payload exceeds 331 bytes ({} bytes)",
+            "QR-koodia ei voi tehdä, koska siihen tulisi {} tavua (enintään 331).",
             payload.len()
         )));
     }
@@ -901,7 +1203,7 @@ pub fn encode_code128c(digits: &str) -> Result<Code128Barcode, DomainError> {
         || !bytes.iter().all(u8::is_ascii_digit)
     {
         return Err(DomainError::InvalidBarcodeData(format!(
-            "Code 128C requires a non-empty even-length string of at most {MAX_CODE128C_DIGITS} ASCII digits"
+            "siinä on oltava parillinen määrä numeroita, enintään {MAX_CODE128C_DIGITS}."
         )));
     }
 
@@ -981,6 +1283,9 @@ pub struct ContactInput {
     /// Optional buyer e-invoice operator / intermediator code (*Välittäjätunnus* / BIC) for Finvoice 3.0.
     #[serde(default)]
     pub einvoice_operator: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub vat_id: Option<String>,
 }
 
 /// Saved customer/buyer record stored in the `.kirja` ledger.
@@ -992,6 +1297,7 @@ pub struct Contact {
     pub street_address: Option<String>,
     pub postal_code: Option<String>,
     pub city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub country: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -1001,6 +1307,8 @@ pub struct Contact {
     pub einvoice_address: Option<String>,
     #[serde(default)]
     pub einvoice_operator: Option<String>,
+    #[serde(default)]
+    pub vat_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1041,6 +1349,17 @@ pub struct InvoiceLine {
     pub line_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub line_gross: Decimal,
+    /// The buyer is liable for the VAT. Follows the account while the invoice is a draft, see
+    /// [`is_eu_service_sales_account`], and is stored when the invoice is finalized.
+    #[serde(default)]
+    pub reverse_charge: bool,
+}
+
+/// Whether 0 % sales on this account are services to businesses in other EU countries, for which
+/// the buyer is liable for the VAT. `ALV0` can't tell that, because exports, EU goods sales and
+/// exempt sales use it too, and the code 3300 can be another account in an imported chart.
+pub fn is_eu_service_sales_account(account_type: AccountType, name: &str) -> bool {
+    account_type == AccountType::Revenue && name.to_lowercase().contains("eu-palvelu")
 }
 
 impl InvoiceLineInput {
@@ -1048,30 +1367,30 @@ impl InvoiceLineInput {
     pub fn compute_amounts(&self) -> Result<(Decimal, Decimal, Decimal), DomainError> {
         if self.description.trim().is_empty() {
             return Err(DomainError::InvalidInvoice(
-                "invoice line description cannot be empty".into(),
+                "Laskurivin kuvaus puuttuu.".into(),
             ));
         }
         if self.quantity <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' quantity must be > 0",
+                "Rivin '{}' määrän on oltava suurempi kuin nolla.",
                 self.description
             )));
         }
         if self.unit_price_net < Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' unit price cannot be negative",
+                "Rivin '{}' yksikköhinta ei voi olla negatiivinen.",
                 self.description
             )));
         }
         if self.vat_rate < Decimal::ZERO || self.vat_rate > Decimal::from(100) {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' has invalid VAT rate {}",
+                "Rivin '{}' ALV-kanta {} ei kelpaa. Sen on oltava 0–100 %.",
                 self.description, self.vat_rate
             )));
         }
         if self.account_code.trim().is_empty() {
             return Err(DomainError::InvalidInvoice(format!(
-                "line '{}' must specify a revenue account code",
+                "Rivin '{}' myyntitili puuttuu.",
                 self.description
             )));
         }
@@ -1103,15 +1422,20 @@ pub struct InvoiceInput {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub buyer_country: Option<String>,
     pub buyer_email: Option<String>,
     pub issue_date: NaiveDate,
     pub due_date: NaiveDate,
     pub delivery_date: Option<NaiveDate>,
     pub payment_terms_days: i64,
+    /// Percentage, or `None` for the statutory interest. See [`parse_late_interest`].
     pub late_interest_pct: Option<String>,
     pub our_reference: Option<String>,
     pub your_reference: Option<String>,
@@ -1138,12 +1462,213 @@ pub struct InvoiceVatBreakdown {
     pub gross_amount: Decimal,
 }
 
+/// What the finalized credit notes of an invoice have credited at one VAT rate, and what is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceCreditRate {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub vat_rate: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_vat: Decimal,
+    /// Never negative, also when an old ledger has credited too much.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_net: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_vat: Decimal,
+}
+
+/// How much of an invoice its finalized credit notes have credited, and what is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceCredits {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_gross: Decimal,
+    /// Never negative, also when an old ledger has credited too much.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub left_gross: Decimal,
+    pub by_rate: Vec<InvoiceCreditRate>,
+}
+
+/// Why a credit note does not fit in what is left of its invoice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreditExcess {
+    /// The total is larger than [`InvoiceCredits::left_gross`].
+    Total,
+    /// The total fits, but the net amount or VAT at one rate does not.
+    Rate {
+        credit: InvoiceVatBreakdown,
+        left_net: Decimal,
+        left_vat: Decimal,
+    },
+}
+
+impl InvoiceCredits {
+    /// `candidates` may be any invoices: only finalized credit notes of `original` are counted.
+    pub fn new<'a>(
+        original: &Invoice,
+        candidates: impl IntoIterator<Item = &'a Invoice>,
+    ) -> Result<Self, DomainError> {
+        let add = |sum: &mut Decimal, amount: Decimal| {
+            *sum = sum
+                .checked_add(amount)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+            Ok::<(), DomainError>(())
+        };
+        let left = |invoiced: Decimal, credited: Decimal| {
+            invoiced
+                .checked_sub(credited)
+                .map(|left| canon_eur(left.max(Decimal::ZERO)))
+                .ok_or(DomainError::ArithmeticOverflow)
+        };
+
+        let mut credited_gross = Decimal::ZERO;
+        // VAT rate -> invoiced net and VAT, credited net and VAT
+        let mut rates: BTreeMap<Decimal, [Decimal; 4]> = BTreeMap::new();
+        for row in original.vat_breakdown()? {
+            rates.insert(
+                row.vat_rate,
+                [row.net_amount, row.vat_amount, Decimal::ZERO, Decimal::ZERO],
+            );
+        }
+        for note in candidates {
+            if note.kind != InvoiceKind::CreditNote
+                || note.status == InvoiceStatus::Draft
+                || note.credits_invoice_id.as_deref() != Some(original.id.as_str())
+            {
+                continue;
+            }
+            add(&mut credited_gross, note.total_gross)?;
+            for row in note.vat_breakdown()? {
+                let sums = rates.entry(row.vat_rate).or_default();
+                add(&mut sums[2], row.net_amount)?;
+                add(&mut sums[3], row.vat_amount)?;
+            }
+        }
+        Ok(Self {
+            credited_gross: canon_eur(credited_gross),
+            left_gross: left(original.total_gross, credited_gross)?,
+            by_rate: rates
+                .into_iter()
+                .map(|(vat_rate, [net, vat, credited_net, credited_vat])| {
+                    Ok(InvoiceCreditRate {
+                        vat_rate,
+                        credited_net: canon_eur(credited_net),
+                        credited_vat: canon_eur(credited_vat),
+                        left_net: left(net, credited_net)?,
+                        left_vat: left(vat, credited_vat)?,
+                    })
+                })
+                .collect::<Result<_, DomainError>>()?,
+        })
+    }
+
+    /// Nothing is left to credit. A cent of VAT that rounding left over in an old ledger, after all
+    /// of the net amount was credited, can't be credited any more and doesn't count.
+    pub fn is_fully_credited(&self) -> bool {
+        self.left_gross.is_zero() || self.by_rate.iter().all(|r| r.left_net.is_zero())
+    }
+
+    /// Fit the VAT of a draft credit note to what is left of the invoice's VAT.
+    ///
+    /// VAT is rounded on every line, so the parts of an invoice can have a few cents more or less
+    /// VAT than the whole. A credit note never gets more VAT than is left at the rate, and one that
+    /// credits all that is left of the net amount gets all of the VAT that is left. The credit notes
+    /// then add up to exactly the invoice. A rate whose net amount doesn't fit is not changed.
+    pub fn fit(&self, credit_note: &mut Invoice) -> Result<(), DomainError> {
+        for credit in credit_note.vat_breakdown()? {
+            let Some(left) = self.by_rate.iter().find(|r| r.vat_rate == credit.vat_rate) else {
+                continue;
+            };
+            if credit.net_amount.is_zero() || credit.net_amount > left.left_net {
+                continue;
+            }
+            let target = if credit.net_amount == left.left_net {
+                left.left_vat
+            } else {
+                credit.vat_amount.min(left.left_vat)
+            };
+            let mut lines: Vec<&mut InvoiceLine> = credit_note
+                .lines
+                .iter_mut()
+                .filter(|l| l.vat_rate == credit.vat_rate && !l.line_net.is_zero())
+                .collect();
+            lines.sort_by_key(|l| std::cmp::Reverse(l.line_net));
+            // A rise goes to the largest line. A cut goes on to the next one when VAT runs out.
+            let mut change = target.saturating_sub(credit.vat_amount);
+            for line in lines {
+                if change.is_zero() {
+                    break;
+                }
+                let part = change.max(-line.line_vat);
+                line.line_vat = canon_eur(line.line_vat.saturating_add(part));
+                line.line_gross = canon_eur(line.line_net.saturating_add(line.line_vat));
+                change = change.saturating_sub(part);
+            }
+        }
+        let mut total_vat = Decimal::ZERO;
+        for line in &credit_note.lines {
+            total_vat = total_vat
+                .checked_add(line.line_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?;
+        }
+        credit_note.total_gross = canon_eur(
+            credit_note
+                .subtotal_net
+                .checked_add(total_vat)
+                .ok_or(DomainError::ArithmeticOverflow)?,
+        );
+        credit_note.total_vat = canon_eur(total_vat);
+        Ok(())
+    }
+
+    /// Check a credit note that is not yet counted in `self`. `None` means that it fits: neither
+    /// its total nor its net amount or VAT at any rate is more than what is left.
+    pub fn excess(&self, credit_note: &Invoice) -> Result<Option<CreditExcess>, DomainError> {
+        if credit_note.total_gross > self.left_gross {
+            return Ok(Some(CreditExcess::Total));
+        }
+        for credit in credit_note.vat_breakdown()? {
+            let (left_net, left_vat) = self
+                .by_rate
+                .iter()
+                .find(|r| r.vat_rate == credit.vat_rate)
+                .map_or((Decimal::ZERO, Decimal::ZERO), |r| (r.left_net, r.left_vat));
+            if credit.net_amount > left_net || credit.vat_amount > left_vat {
+                return Ok(Some(CreditExcess::Rate {
+                    credit,
+                    left_net,
+                    left_vat,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A recorded payment of an invoice. Payments are never removed: a full reversal of the voucher
+/// only cancels its payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoicePayment {
+    pub paid_at: NaiveDate,
+    /// `None` if the invoice was marked paid without booking anything.
+    pub voucher_id: Option<String>,
+    pub is_cancelled: bool,
+}
+
+impl InvoicePayment {
+    /// The ledger has this payment: it has a voucher that is not cancelled.
+    pub fn is_booked(&self) -> bool {
+        !self.is_cancelled && self.voucher_id.is_some()
+    }
+}
+
 /// Persisted Finnish sales invoice or credit note (*lasku* / *hyvityslasku*).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invoice {
     pub id: String,
     pub fiscal_year_id: String,
     pub invoice_number: i64,
+    /// For a finalized invoice, see [`Invoice::derive_status`].
     pub status: InvoiceStatus,
     pub kind: InvoiceKind,
     #[serde(default)]
@@ -1152,15 +1677,20 @@ pub struct Invoice {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    /// VAT number, see [`normalize_vat_id`].
+    #[serde(default)]
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
+    /// ISO 3166-1 code, or a name saved by a version before 0.17. See [`find_country`].
     pub buyer_country: Option<String>,
     pub buyer_email: Option<String>,
     pub issue_date: NaiveDate,
     pub due_date: NaiveDate,
     pub delivery_date: Option<NaiveDate>,
     pub payment_terms_days: i64,
+    /// As stored. Use [`Invoice::late_interest`] for what the invoice says.
     pub late_interest_pct: Option<String>,
     pub our_reference: Option<String>,
     pub your_reference: Option<String>,
@@ -1172,6 +1702,8 @@ pub struct Invoice {
     pub voucher_id: Option<String>,
     pub staged_voucher_id: Option<String>,
     pub receipt_id: Option<String>,
+    /// The voucher of the payment in force, like `paid_at`. Both are empty when all payments have
+    /// been cancelled.
     #[serde(default)]
     pub payment_voucher_id: Option<String>,
     #[serde(with = "rust_decimal::serde::str")]
@@ -1180,6 +1712,22 @@ pub struct Invoice {
     pub total_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_gross: Decimal,
+    /// Total of the finalized credit notes of this invoice. Derived, not stored.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    pub credited_gross: Decimal,
+    /// What the customer still owes on this invoice: zero unless it is `Issued`. Derived, not stored.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    pub open_gross: Decimal,
+    /// The finalized credit notes of this invoice, from any fiscal year.
+    #[serde(skip)]
+    pub credit_notes: Vec<Invoice>,
+    /// For a credit note in `credit_notes`: its voucher is fully reversed, so the ledger no longer
+    /// has the credit. Derived, not stored.
+    #[serde(skip)]
+    pub is_voucher_reversed: bool,
+    /// All recorded payments, oldest first, also the cancelled ones.
+    #[serde(default)]
+    pub payments: Vec<InvoicePayment>,
     pub issued_at: Option<DateTime<Utc>>,
     pub paid_at: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
@@ -1188,6 +1736,67 @@ pub struct Invoice {
 }
 
 impl Invoice {
+    /// Derive the status and the open amount from the stored row, `payments` and the finalized
+    /// credit notes of this invoice. This is the only place that decides what is open.
+    ///
+    /// A credit note counts from the moment it is finalized, whether or not it is booked and
+    /// whatever its date is, just like a payment does. The stored status can't be trusted alone:
+    /// versions before 0.17 stored `Credited` also after a partial credit, and that can't be undone.
+    /// `Paid` stays stored when the payment is cancelled by reversing its voucher.
+    pub fn derive_status(&mut self, notes: Vec<Invoice>) -> Result<(), DomainError> {
+        self.credit_notes = notes;
+        self.credited_gross = canon_eur(Decimal::ZERO);
+        self.open_gross = self.credited_gross;
+        if self.kind != InvoiceKind::Invoice || self.status == InvoiceStatus::Draft {
+            return Ok(());
+        }
+        let is_paid = if self.payments.is_empty() {
+            self.status == InvoiceStatus::Paid || self.paid_at.is_some()
+        } else {
+            let in_force = self.payments.iter().rev().find(|p| !p.is_cancelled);
+            self.paid_at = in_force.map(|p| p.paid_at);
+            self.payment_voucher_id = in_force.and_then(|p| p.voucher_id.clone());
+            in_force.is_some()
+        };
+        let unless_credited = if is_paid {
+            InvoiceStatus::Paid
+        } else {
+            InvoiceStatus::Issued
+        };
+        let mut left = canon_eur(self.total_gross.max(Decimal::ZERO));
+        if !self.credit_notes.is_empty() {
+            let credits = InvoiceCredits::new(self, &self.credit_notes)?;
+            self.credited_gross = credits.credited_gross;
+            left = credits.left_gross;
+            self.status = if credits.is_fully_credited() {
+                InvoiceStatus::Credited
+            } else {
+                unless_credited
+            };
+        } else if self.status != InvoiceStatus::Credited {
+            self.status = unless_credited;
+        }
+        if self.status == InvoiceStatus::Issued {
+            self.open_gross = left;
+        }
+        Ok(())
+    }
+
+    /// How many payments in force are booked. More than one means that the ledger has the payment
+    /// twice, which kirja refuses to book but versions before 0.17 did not.
+    pub fn booked_payment_count(&self) -> usize {
+        self.payments.iter().filter(|p| p.is_booked()).count()
+    }
+
+    /// The amount for a payment code made now: what is open, or the total before finalizing.
+    pub fn payment_code_amount(&self) -> Decimal {
+        if self.status == InvoiceStatus::Issued {
+            self.open_gross
+        } else {
+            self.total_gross
+        }
+    }
+
     /// Human-readable display title (e.g. `"Lasku #1001"` or `"Hyvityslasku #1002"`).
     pub fn display_title(&self) -> String {
         match self.kind {
@@ -1211,37 +1820,71 @@ impl Invoice {
 
     /// Group invoice line amounts by VAT rate for Finnish statutory *ALV-erittely*.
     pub fn vat_breakdown(&self) -> Result<Vec<InvoiceVatBreakdown>, DomainError> {
-        let mut by_rate: BTreeMap<Decimal, (Decimal, Decimal, Decimal)> = BTreeMap::new();
+        let rows = self.vat_breakdown_by(|line| line.vat_rate.normalize())?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// Like [`Self::vat_breakdown`], but with a row for each value of `key`, in its order. Lines
+    /// with the same key must have the same VAT rate.
+    pub fn vat_breakdown_by<K: Ord>(
+        &self,
+        key: impl Fn(&InvoiceLine) -> K,
+    ) -> Result<Vec<(K, InvoiceVatBreakdown)>, DomainError> {
+        let mut groups: BTreeMap<K, InvoiceVatBreakdown> = BTreeMap::new();
         for line in &self.lines {
-            let rate = line.vat_rate.normalize();
-            let entry =
-                by_rate
-                    .entry(rate)
-                    .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
-            entry.0 = entry
-                .0
-                .checked_add(line.line_net)
-                .ok_or(DomainError::ArithmeticOverflow)?;
-            entry.1 = entry
-                .1
-                .checked_add(line.line_vat)
-                .ok_or(DomainError::ArithmeticOverflow)?;
-            entry.2 = entry
-                .2
-                .checked_add(line.line_gross)
-                .ok_or(DomainError::ArithmeticOverflow)?;
+            let row = groups
+                .entry(key(line))
+                .or_insert_with(|| InvoiceVatBreakdown {
+                    vat_rate: line.vat_rate.normalize(),
+                    net_amount: Decimal::ZERO,
+                    vat_amount: Decimal::ZERO,
+                    gross_amount: Decimal::ZERO,
+                });
+            for (sum, amount) in [
+                (&mut row.net_amount, line.line_net),
+                (&mut row.vat_amount, line.line_vat),
+                (&mut row.gross_amount, line.line_gross),
+            ] {
+                *sum = sum
+                    .checked_add(amount)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
+            }
         }
-        Ok(by_rate
-            .into_iter()
-            .map(
-                |(vat_rate, (net_amount, vat_amount, gross_amount))| InvoiceVatBreakdown {
-                    vat_rate,
-                    net_amount: round_eur(net_amount),
-                    vat_amount: round_eur(vat_amount),
-                    gross_amount: round_eur(gross_amount),
-                },
-            )
-            .collect())
+        for row in groups.values_mut() {
+            row.net_amount = round_eur(row.net_amount);
+            row.vat_amount = round_eur(row.vat_amount);
+            row.gross_amount = round_eur(row.gross_amount);
+        }
+        Ok(groups.into_iter().collect())
+    }
+
+    pub fn has_reverse_charge(&self) -> bool {
+        self.lines.iter().any(|l| l.reverse_charge)
+    }
+
+    /// What reverse charge lines still need before the invoice can be finalized.
+    pub fn reverse_charge_issue(&self) -> Option<ReverseChargeIssue> {
+        if !self.has_reverse_charge() {
+            return None;
+        }
+        let Some(vat_id) = self.buyer_vat_id.as_deref() else {
+            return Some(ReverseChargeIssue::NoVatId);
+        };
+        let other_eu = normalize_vat_id(vat_id).is_ok_and(|id| {
+            !id.starts_with("FI")
+                && !id.starts_with("XI")
+                && EU_VAT_FORMATS.iter().any(|(p, _)| id.starts_with(p))
+        });
+        if !other_eu {
+            return Some(ReverseChargeIssue::VatIdNotFromOtherEuCountry);
+        }
+        match self.buyer_country.as_deref().map(str::trim) {
+            None | Some("") => Some(ReverseChargeIssue::BuyerCountry),
+            Some(c) if find_country(c).is_some_and(|c| c.code == "FI") => {
+                Some(ReverseChargeIssue::BuyerCountry)
+            }
+            Some(_) => None,
+        }
     }
 
     /// Build a balanced double-entry `MY` sales voucher (or reversing credit-note voucher) from this invoice.
@@ -1258,7 +1901,7 @@ impl Invoice {
     ) -> Result<VoucherDraft, DomainError> {
         if self.total_gross <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(
-                "cannot build sales voucher for a zero-total invoice".into(),
+                "Laskusta ei voi tehdä myyntitositetta, koska sen summa on 0 €.".into(),
             ));
         }
 
@@ -1330,7 +1973,8 @@ impl Invoice {
 
         if lines.len() < 2 {
             return Err(DomainError::InvalidInvoice(
-                "invoice has no positive lines to book".into(),
+                "Laskusta ei voi tehdä myyntitositetta, koska siinä ei ole kirjattavia rivejä."
+                    .into(),
             ));
         }
 
@@ -1345,7 +1989,82 @@ impl Invoice {
         })
     }
 
-    /// Build a draft [`InvoiceInput`] for a full credit note (*hyvityslasku*) reversing this invoice.
+    /// The invoice lines without what the credit notes have credited. A credited amount is taken
+    /// from the line it resembles most, but always at the same VAT rate.
+    fn lines_left_to_credit(&self) -> Vec<InvoiceLineInput> {
+        let mut left: Vec<Decimal> = self.lines.iter().map(|l| l.line_net).collect();
+        let mut credited: Vec<(&InvoiceLine, Decimal)> = self
+            .credit_notes
+            .iter()
+            .flat_map(|n| &n.lines)
+            .map(|l| (l, l.line_net))
+            .collect();
+        for pass in 0..3 {
+            for (credit, amount) in &mut credited {
+                for (line, left) in self.lines.iter().zip(&mut left) {
+                    let same_posting = line.account_code == credit.account_code
+                        && line.vat_code == credit.vat_code;
+                    if line.vat_rate == credit.vat_rate
+                        && (pass > 1 || same_posting)
+                        && (pass > 0 || line.description == credit.description)
+                    {
+                        // A damaged file may have negative amounts.
+                        let part = (*left).min(*amount).max(Decimal::ZERO);
+                        *left -= part;
+                        *amount -= part;
+                    }
+                }
+            }
+        }
+        self.lines
+            .iter()
+            .zip(left)
+            .filter(|(_, left)| self.credit_notes.is_empty() || !left.is_zero())
+            .map(|(l, left)| {
+                let (quantity, unit_price_net) = if left == l.line_net {
+                    (l.quantity, l.unit_price_net)
+                } else {
+                    // Fewer pieces at the same price if that is exact, else one piece.
+                    left.checked_div(l.unit_price_net)
+                        .map(|q| q.round_dp(l.quantity.normalize().scale()))
+                        .filter(|q| {
+                            q.checked_mul(l.unit_price_net)
+                                .is_some_and(|net| round_eur(net) == left)
+                        })
+                        .map_or((Decimal::ONE, left), |q| (q, l.unit_price_net))
+                };
+                InvoiceLineInput {
+                    description: l.description.clone(),
+                    quantity,
+                    unit: l.unit.clone(),
+                    unit_price_net,
+                    vat_code: l.vat_code.clone(),
+                    vat_rate: l.vat_rate,
+                    account_code: l.account_code.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// What the invoice says about late payment interest.
+    ///
+    /// An empty rate in a draft means the statutory interest, and finalizing writes that down as
+    /// [`STATUTORY_LATE_INTEREST`]. A finalized invoice without a rate is from a version before
+    /// 0.17, which printed nothing, so nothing is said about it now either.
+    pub fn late_interest(&self) -> Option<LateInterest<'_>> {
+        let stored = self.late_interest_pct.as_deref().unwrap_or("").trim();
+        let statutory = stored == STATUTORY_LATE_INTEREST
+            || (stored.is_empty() && self.status == InvoiceStatus::Draft);
+        if statutory {
+            (self.kind == InvoiceKind::Invoice).then_some(LateInterest::Statutory)
+        } else {
+            let rate = stored.trim_end_matches('%').trim_end();
+            (!rate.is_empty()).then_some(LateInterest::Rate(rate))
+        }
+    }
+
+    /// Build a draft [`InvoiceInput`] for a credit note (*hyvityslasku*) of all that is left to
+    /// credit of this invoice.
     pub fn build_credit_note_input(
         &self,
         issue_date: NaiveDate,
@@ -1365,6 +2084,7 @@ impl Invoice {
             contact_id: self.contact_id.clone(),
             buyer_name: self.buyer_name.clone(),
             buyer_business_id: self.buyer_business_id.clone(),
+            buyer_vat_id: self.buyer_vat_id.clone(),
             buyer_address: self.buyer_address.clone(),
             buyer_postal_code: self.buyer_postal_code.clone(),
             buyer_city: self.buyer_city.clone(),
@@ -1381,19 +2101,7 @@ impl Invoice {
             reference_number: None,
             receivable_account_code: self.receivable_account_code.clone(),
             notes: Some(notes.unwrap_or(default_note)),
-            lines: self
-                .lines
-                .iter()
-                .map(|l| InvoiceLineInput {
-                    description: l.description.clone(),
-                    quantity: l.quantity,
-                    unit: l.unit.clone(),
-                    unit_price_net: l.unit_price_net,
-                    vat_code: l.vat_code.clone(),
-                    vat_rate: l.vat_rate,
-                    account_code: l.account_code.clone(),
-                })
-                .collect(),
+            lines: self.lines_left_to_credit(),
         }
     }
 
@@ -1402,14 +2110,79 @@ impl Invoice {
         self.voucher_id.is_some() || self.staged_voucher_id.is_some()
     }
 
-    /// Build a balanced double-entry bank settlement voucher (`PA`) recording full payment of this invoice.
+    /// This is a credit note whose voucher is in the ledger or waits as a draft. One whose voucher
+    /// has been fully reversed is like one that was never booked.
+    pub fn is_booked_credit(&self) -> bool {
+        self.is_accrual_booked() && !self.is_voucher_reversed
+    }
+
+    /// A credit note of this invoice has been booked or waits as a voucher draft.
+    pub fn has_booked_credit(&self) -> bool {
+        self.credit_notes
+            .iter()
+            .any(|n| n.is_booked_credit() && n.total_gross > Decimal::ZERO)
+    }
+
+    /// What the postings of a payment depend on, besides the open amount: whether the sale and each
+    /// credit note have been booked. If this changes, a payment voucher made earlier is wrong.
+    pub fn payment_basis(&self) -> String {
+        let sale = if self.is_accrual_booked() {
+            "booked"
+        } else {
+            "unbooked"
+        };
+        let mut notes: Vec<String> = self
+            .credit_notes
+            .iter()
+            .filter(|n| n.total_gross > Decimal::ZERO)
+            .map(|n| format!(";{}={}", n.id, n.is_booked_credit()))
+            .collect();
+        notes.sort_unstable();
+        format!("{sale}:{}{}", self.receivable_account_code, notes.concat())
+    }
+
+    /// Whether one contra account and one VAT rate are enough to book the payment. If not, only
+    /// [`Self::build_payment_voucher_draft`] gives the right postings.
+    pub fn payment_fits_one_row(&self) -> bool {
+        let mut notes = self
+            .credit_notes
+            .iter()
+            .filter(|n| n.total_gross > Decimal::ZERO);
+        if self.is_accrual_booked() {
+            return notes.all(|n| {
+                n.is_booked_credit() && n.receivable_account_code == self.receivable_account_code
+            });
+        }
+        if self.has_booked_credit() {
+            return false;
+        }
+        let mut sales = self
+            .lines
+            .iter()
+            .chain(notes.flat_map(|n| &n.lines))
+            .filter(|l| l.line_net > Decimal::ZERO)
+            .map(|l| (&l.account_code, l.vat_rate, &l.vat_code));
+        let Some(first) = sales.next() else {
+            return false;
+        };
+        // A row without VAT has no VAT code, so the sale would be missing from the VAT report.
+        let loses_code = first.1.is_zero() && first.2.is_some();
+        !loses_code && sales.all(|s| s == first)
+    }
+
+    /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
+    /// `open_gross`, what is left of this invoice after its credit notes.
     ///
     /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
     ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
-    ///   for `total_gross`, settling the receivable with zero double-counting of revenue or VAT.
+    ///   for `open_gross`, settling the receivable with zero double-counting of revenue or VAT.
+    ///   Credit notes that are not booked are booked here: their revenue and VAT are debited, and
+    ///   the receivable is credited with them too, so that nothing is left on it.
     /// - **Cash-basis (unbooked) invoice**:
     ///   Recognizes revenue and VAT on `paid_at` directly against `bank_account` (`Debit bank_account`,
-    ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`).
+    ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`). Credit notes that are not
+    ///   booked either are deducted from revenue and VAT. A booked one has already done that against
+    ///   its receivable account, which is cleared here.
     pub fn build_payment_voucher_draft(
         &self,
         fiscal_year_id: &str,
@@ -1421,19 +2194,19 @@ impl Invoice {
     ) -> Result<VoucherDraft, DomainError> {
         if self.kind != InvoiceKind::Invoice {
             return Err(DomainError::InvalidInvoice(
-                "cannot record customer payment against a credit note".into(),
+                "Hyvityslaskulle ei voi kirjata maksua.".into(),
             ));
         }
-        if self.total_gross <= Decimal::ZERO {
+        if self.open_gross <= Decimal::ZERO {
             return Err(DomainError::InvalidInvoice(
-                "cannot record payment for a zero-total invoice".into(),
+                "Laskulla ei ole avointa summaa, joten sille ei voi kirjata maksua.".into(),
             ));
         }
 
         let bank = bank_account.trim();
         if bank.is_empty() {
             return Err(DomainError::InvalidInvoice(
-                "bank account code cannot be empty".into(),
+                "Pankkitilin tilinumero puuttuu.".into(),
             ));
         }
 
@@ -1443,18 +2216,37 @@ impl Invoice {
                 self.display_title(),
                 self.buyer_name
             );
+            let mut receivable = self.open_gross;
+            let mut credited = Vec::new();
+            for note in &self.credit_notes {
+                let is_settled = note.is_booked_credit()
+                    && note.receivable_account_code == self.receivable_account_code;
+                if note.total_gross <= Decimal::ZERO || is_settled {
+                    continue;
+                }
+                receivable = receivable
+                    .checked_add(note.total_gross)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
+                credited.extend(note.credit_lines(
+                    vat_codes,
+                    default_vat_payable_account,
+                    series_code,
+                )?);
+            }
+            let mut lines = vec![
+                VoucherLineDraft::debit(bank, self.open_gross).with_description(desc.clone()),
+                VoucherLineDraft::credit(&self.receivable_account_code, receivable)
+                    .with_description(desc.clone()),
+            ];
+            lines.extend(credited);
             return Ok(VoucherDraft {
                 fiscal_year_id: fiscal_year_id.to_string(),
                 series_code: series_code.to_string(),
                 entry_date: paid_at,
-                description: desc.clone(),
+                description: desc,
                 reference: Some(self.reference_number.clone()),
                 corrects_voucher_id: None,
-                lines: vec![
-                    VoucherLineDraft::debit(bank, self.total_gross).with_description(desc.clone()),
-                    VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
-                        .with_description(desc),
-                ],
+                lines,
             });
         }
 
@@ -1468,12 +2260,45 @@ impl Invoice {
             default_vat_payable_account,
             series_code,
         )?;
+        // The first line debits the bank with the invoice total.
+        draft.lines[0].amount = self.open_gross;
+        for note in &self.credit_notes {
+            if note.total_gross <= Decimal::ZERO {
+                continue;
+            }
+            draft.lines.extend(note.credit_lines(
+                vat_codes,
+                default_vat_payable_account,
+                series_code,
+            )?);
+        }
         draft.description = format!(
             "Maksusuoritus {} — {}",
             self.display_title(),
             self.buyer_name
         );
         Ok(draft)
+    }
+
+    /// The debit lines that take this credit note into account in a payment of its invoice: the
+    /// receivable account if it has been booked there, otherwise its revenue and VAT.
+    fn credit_lines(
+        &self,
+        vat_codes: &HashMap<String, VatCode>,
+        default_vat_payable_account: &str,
+        series_code: &str,
+    ) -> Result<Vec<VoucherLineDraft>, DomainError> {
+        if self.is_booked_credit() {
+            return Ok(vec![VoucherLineDraft::debit(
+                &self.receivable_account_code,
+                self.total_gross,
+            )
+            .with_description(self.display_title())]);
+        }
+        let mut credit =
+            self.build_sales_voucher_draft(vat_codes, default_vat_payable_account, series_code)?;
+        // The first line credits the receivable.
+        Ok(credit.lines.split_off(1))
     }
 }
 
@@ -1553,7 +2378,7 @@ pub fn references_match(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchConfidence {
-    /// Reference number matches AND incoming EUR amount equals the open invoice total exactly.
+    /// Reference number matches AND incoming EUR amount equals what is open on the invoice exactly.
     Exact,
     /// Reference number matches, but the incoming EUR amount differs (partial payment or overpayment).
     ReferenceAmountMismatch,
@@ -1568,12 +2393,19 @@ pub struct InvoicePaymentMatch {
     pub invoice_reference: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub invoice_total_gross: Decimal,
+    /// What was open before the payment: the total less credit notes.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub invoice_open_gross: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub payment_amount: Decimal,
+    /// The payment less [`Self::invoice_open_gross`].
     #[serde(with = "rust_decimal::serde::str")]
     pub amount_difference: Decimal,
     pub receivable_account_code: String,
     pub is_accrual_booked: bool,
+    /// [`Invoice::payment_basis`] when the payment was matched.
+    #[serde(default)]
+    pub payment_basis: String,
     pub confidence: MatchConfidence,
 }
 
@@ -1596,8 +2428,8 @@ pub fn match_reference_to_open_invoice(
         if !references_match(reference, &inv.reference_number) {
             continue;
         }
-        let inv_eur = round_eur(inv.total_gross);
-        let diff = round_eur(pay_eur.saturating_sub(inv_eur));
+        let open_eur = round_eur(inv.open_gross);
+        let diff = round_eur(pay_eur.saturating_sub(open_eur));
         let confidence = if diff.is_zero() {
             MatchConfidence::Exact
         } else {
@@ -1608,11 +2440,13 @@ pub fn match_reference_to_open_invoice(
             invoice_number: inv.invoice_number,
             buyer_name: inv.buyer_name.clone(),
             invoice_reference: inv.reference_number.clone(),
-            invoice_total_gross: inv_eur,
+            invoice_total_gross: round_eur(inv.total_gross),
+            invoice_open_gross: open_eur,
             payment_amount: pay_eur,
             amount_difference: diff,
             receivable_account_code: inv.receivable_account_code.clone(),
             is_accrual_booked: inv.is_accrual_booked(),
+            payment_basis: inv.payment_basis(),
             confidence,
         };
         if confidence == MatchConfidence::Exact {
@@ -1638,6 +2472,12 @@ pub struct OpenReceivableItem {
     pub formatted_reference: String,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_gross: Decimal,
+    /// Credited by finalized credit notes.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub credited_gross: Decimal,
+    /// What is still owed. The totals and aging of the summary add up these.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub open_gross: Decimal,
     pub days_overdue: i64,
     pub is_overdue: bool,
     pub is_accrual_booked: bool,
@@ -1669,10 +2509,16 @@ pub struct ReceivablesSummary {
     pub total_open_gross: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_overdue_gross: Decimal,
+    /// Totals of the paid invoices less their credit notes.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_paid_gross: Decimal,
     pub aging: ReceivablesAging,
     pub open_items: Vec<OpenReceivableItem>,
+    /// Open invoices of other fiscal years, which a summary limited to one year leaves out of
+    /// everything above. Zero if nothing owed is missing.
+    pub excluded_open_count: usize,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub excluded_open_gross: Decimal,
 }
 
 /// Round to EUR cents and rescale to canonical 2 decimal places (`"376.50"`, `"0.00"`).
@@ -1683,6 +2529,9 @@ fn canon_eur(amount: Decimal) -> Decimal {
 }
 
 /// Compute exact `Decimal` open receivables & aging (*Myyntireskontra*) from a list of invoices.
+///
+/// `as_of` only decides what is overdue. Payments and credit notes finalized so far count whatever
+/// their date is.
 pub fn compute_receivables_summary(
     invoices: &[Invoice],
     as_of: NaiveDate,
@@ -1712,38 +2561,42 @@ pub fn compute_receivables_summary(
             InvoiceStatus::Paid => {
                 paid_count += 1;
                 total_paid_gross = total_paid_gross
-                    .checked_add(inv.total_gross)
+                    .checked_add(
+                        inv.total_gross
+                            .saturating_sub(inv.credited_gross)
+                            .max(Decimal::ZERO),
+                    )
                     .ok_or(DomainError::ArithmeticOverflow)?;
             }
             InvoiceStatus::Credited => credited_count += 1,
             InvoiceStatus::Issued => {
                 open_count += 1;
                 total_open_gross = total_open_gross
-                    .checked_add(inv.total_gross)
+                    .checked_add(inv.open_gross)
                     .ok_or(DomainError::ArithmeticOverflow)?;
                 let days_overdue = (as_of - inv.due_date).num_days().max(0);
                 let is_overdue = days_overdue > 0;
                 if is_overdue {
                     overdue_count += 1;
                     total_overdue_gross = total_overdue_gross
-                        .checked_add(inv.total_gross)
+                        .checked_add(inv.open_gross)
                         .ok_or(DomainError::ArithmeticOverflow)?;
                     if days_overdue <= 30 {
                         overdue_1_30 = overdue_1_30
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     } else if days_overdue <= 60 {
                         overdue_31_60 = overdue_31_60
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     } else {
                         overdue_61_plus = overdue_61_plus
-                            .checked_add(inv.total_gross)
+                            .checked_add(inv.open_gross)
                             .ok_or(DomainError::ArithmeticOverflow)?;
                     }
                 } else {
                     not_due = not_due
-                        .checked_add(inv.total_gross)
+                        .checked_add(inv.open_gross)
                         .ok_or(DomainError::ArithmeticOverflow)?;
                 }
                 open_items.push(OpenReceivableItem {
@@ -1755,6 +2608,8 @@ pub fn compute_receivables_summary(
                     reference_number: inv.reference_number.clone(),
                     formatted_reference: inv.formatted_reference(),
                     total_gross: canon_eur(inv.total_gross),
+                    credited_gross: canon_eur(inv.credited_gross),
+                    open_gross: canon_eur(inv.open_gross),
                     days_overdue,
                     is_overdue,
                     is_accrual_booked: inv.is_accrual_booked(),
@@ -1783,6 +2638,8 @@ pub fn compute_receivables_summary(
             overdue_61_plus: canon_eur(overdue_61_plus),
         },
         open_items,
+        excluded_open_count: 0,
+        excluded_open_gross: canon_eur(Decimal::ZERO),
     })
 }
 
@@ -1847,7 +2704,7 @@ mod tests {
         assert!(!validate_finnish_iban("DE89 3704 0044 0532 0130 00")); // not FI
 
         assert_eq!(format_iban("FI2112345600000785"), "FI21 1234 5600 0007 85");
-        assert_eq!(derive_fi_vat_id("1234567-8").as_deref(), Some("FI12345678"));
+        assert_eq!(derive_fi_vat_id("1234567-1").as_deref(), Some("FI12345671"));
     }
 
     #[test]
@@ -1955,7 +2812,8 @@ mod tests {
             credits_invoice_id: None,
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
-            buyer_business_id: Some("2345678-9".into()),
+            buyer_business_id: Some("2345678-0".into()),
+            buyer_vat_id: None,
             buyer_address: Some("Esimerkkikatu 1".into()),
             buyer_postal_code: Some("00100".into()),
             buyer_city: Some("Helsinki".into()),
@@ -1980,6 +2838,11 @@ mod tests {
             subtotal_net: net,
             total_vat: vat,
             total_gross: gross,
+            credited_gross: Decimal::ZERO,
+            open_gross: gross,
+            credit_notes: Vec::new(),
+            is_voucher_reversed: false,
+            payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
             created_at: Utc::now(),
@@ -1997,6 +2860,7 @@ mod tests {
                 line_net: net,
                 line_vat: vat,
                 line_gross: gross,
+                reverse_charge: false,
             }],
         };
 
@@ -2076,6 +2940,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: format!("Asiakas {num}"),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: None,
@@ -2100,6 +2965,11 @@ mod tests {
                 subtotal_net: dec(net),
                 total_vat: dec(vat),
                 total_gross: dec(gross),
+                credited_gross: Decimal::ZERO,
+                open_gross: dec(gross),
+                credit_notes: Vec::new(),
+                is_voucher_reversed: false,
+                payments: Vec::new(),
                 issued_at: Some(Utc::now()),
                 paid_at: None,
                 created_at: Utc::now(),
@@ -2117,6 +2987,7 @@ mod tests {
                     line_net: dec(net),
                     line_vat: dec(vat),
                     line_gross: dec(gross),
+                    reverse_charge: false,
                 }],
             }
         };
@@ -2420,6 +3291,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Test".into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -2444,6 +3316,11 @@ mod tests {
             subtotal_net: Decimal::MAX,
             total_vat: Decimal::ZERO,
             total_gross: Decimal::MAX,
+            credited_gross: Decimal::ZERO,
+            open_gross: Decimal::MAX,
+            credit_notes: Vec::new(),
+            is_voucher_reversed: false,
+            payments: Vec::new(),
             issued_at: None,
             paid_at: None,
             created_at: Utc::now(),
@@ -2462,6 +3339,7 @@ mod tests {
                     line_net: Decimal::MAX,
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
+                    reverse_charge: false,
                 },
                 InvoiceLine {
                     id: "l2".into(),
@@ -2476,6 +3354,7 @@ mod tests {
                     line_net: Decimal::MAX,
                     line_vat: Decimal::MAX,
                     line_gross: Decimal::MAX,
+                    reverse_charge: false,
                 },
             ],
         };
@@ -2492,11 +3371,259 @@ mod tests {
             Err(DomainError::ArithmeticOverflow)
         ));
 
+        // Damaged credit notes give an error or a draft, never a panic.
+        for (net, vat) in [
+            (Decimal::MIN, Decimal::MAX),
+            (Decimal::MAX, Decimal::MIN),
+            (dec("-1.00"), dec("1.00")),
+        ] {
+            let mut invoice = extreme_inv.clone();
+            invoice.lines.truncate(1);
+            let mut note = invoice.clone();
+            note.kind = InvoiceKind::CreditNote;
+            note.credits_invoice_id = Some(invoice.id.clone());
+            note.lines[0].line_net = net;
+            note.lines[0].line_vat = vat;
+            note.subtotal_net = net;
+            for amount in [Decimal::MAX, Decimal::MIN, dec("5.00")] {
+                invoice.lines[0].line_net = amount;
+                invoice.lines[0].line_vat = amount;
+                let _ = invoice.derive_status(vec![note.clone()]);
+                let _ = invoice.build_credit_note_input(today, None);
+                if let Ok(credits) = InvoiceCredits::new(&invoice, &[]) {
+                    let _ = credits.fit(&mut note.clone());
+                }
+            }
+        }
+
         // Valid per-invoice amounts whose aggregate exceeds MAX_EUR_AMOUNT still sum accurately.
         let mut large_valid = extreme_inv;
         large_valid.subtotal_net = dec("900000000000.00");
         large_valid.total_gross = dec("900000000000.00");
+        large_valid.open_gross = large_valid.total_gross;
         let sum = compute_receivables_summary(&[large_valid.clone(), large_valid], today).unwrap();
         assert_eq!(sum.total_open_gross, dec("1800000000000.00"));
+    }
+
+    #[test]
+    fn business_id_format_and_check_digit() {
+        for (raw, expected) in [
+            ("1234567-1", "1234567-1"),
+            (" 1234567 - 1 ", "1234567-1"),
+            ("12345671", "1234567-1"),
+            // Remainder 0.
+            ("2345678-0", "2345678-0"),
+            // Written without the leading zero.
+            ("123456-2", "0123456-2"),
+            ("0123456-2", "0123456-2"),
+        ] {
+            assert_eq!(normalize_business_id(raw).unwrap(), expected, "{raw}");
+        }
+        // The remainder of 1111111 is 1, so it has no check digit.
+        for raw in [
+            "1234567-8",
+            "2345678-9",
+            "12345678",
+            "1111111-1",
+            "1111111-0",
+        ] {
+            assert_eq!(
+                normalize_business_id(raw),
+                Err(DomainError::BusinessIdCheckDigit(raw.into()))
+            );
+        }
+        let long = "1".repeat(10_000);
+        for raw in [
+            "",
+            "-",
+            "foo",
+            "1234567",
+            "1234567-",
+            "1234567--",
+            "-1234567",
+            "12345-6",
+            "1234567-11",
+            "12345678-1",
+            "123-4567-1",
+            "FI12345671",
+            "１234567-1",
+            "€",
+            &long,
+        ] {
+            assert!(
+                matches!(
+                    normalize_business_id(raw),
+                    Err(DomainError::InvalidBusinessId(_))
+                ),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn bic_format() {
+        for (raw, expected) in [
+            ("ndeafihh", "NDEAFIHH"),
+            ("NDEA FI HH XXX", "NDEAFIHHXXX"),
+            ("OKOYFIHH", "OKOYFIHH"),
+            ("NCBVXKPR", "NCBVXKPR"),
+        ] {
+            assert_eq!(normalize_bic(raw).unwrap(), expected);
+        }
+        for raw in [
+            "",
+            "??",
+            "NDEAFIH",
+            "NDEAFIHHX",
+            "NDEAZZHH",
+            "NDEA12HH",
+            "NDEAFIH-",
+            "NDEAFIÄÄ",
+            "€€€",
+        ] {
+            assert!(
+                matches!(normalize_bic(raw), Err(DomainError::InvalidBic(_))),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_finnish_buyers_need_a_finnish_business_id() {
+        for (country, vat_id, finnish) in [
+            (Some("FI"), None, true),
+            (Some("suomi"), Some("FI12345671"), true),
+            (None, None, true),
+            (Some(" "), Some(""), true),
+            (None, Some("SE556677889901"), false),
+            // Customers saved without a country get Finland.
+            (Some("FI"), Some("SE556677889901"), false),
+            (Some("SE"), None, false),
+            (Some("Atlantis"), None, false),
+        ] {
+            assert_eq!(
+                buyer_has_finnish_business_id(country, vat_id),
+                finnish,
+                "{country:?} {vat_id:?}"
+            );
+            assert_eq!(
+                buyer_business_id_issue(Some("foo"), country, vat_id).is_some(),
+                finnish
+            );
+        }
+        assert_eq!(buyer_business_id_issue(None, None, None), None);
+        assert_eq!(buyer_business_id_issue(Some(" "), None, None), None);
+    }
+
+    #[test]
+    fn finnish_vat_id_has_the_check_digit_of_the_business_id() {
+        assert_eq!(
+            normalize_vat_id("FI1234567-8"),
+            Err(DomainError::VatIdCheckDigit("FI1234567-8".into()))
+        );
+    }
+
+    #[test]
+    fn vat_id_formats() {
+        for (raw, expected) in [
+            ("se 5566778899-01", "SE556677889901"),
+            ("DE 123 456 789", "DE123456789"),
+            ("ATU12345678", "ATU12345678"),
+            ("BE 0123.456.789", "BE0123456789"),
+            ("nl123456789b01", "NL123456789B01"),
+            ("ESX1234567X", "ESX1234567X"),
+            ("FRXX123456789", "FRXX123456789"),
+            ("IE1234567FA", "IE1234567FA"),
+            ("RO12", "RO12"),
+            ("EL123456789", "EL123456789"),
+            ("GR123456789", "EL123456789"),
+            ("XI123456789", "XI123456789"),
+            ("FI12345671", "FI12345671"),
+            ("CHE-123.456.789 MWST", "CHE123456789MWST"),
+            ("NO123456789MVA", "NO123456789MVA"),
+        ] {
+            assert_eq!(normalize_vat_id(raw).unwrap(), expected, "{raw}");
+        }
+        for raw in [
+            "SE5566778899",
+            "DE12345678",
+            "AT12345678",
+            "ES123456789",
+            "RO1",
+            "RO12345678901",
+            "XI1234",
+            "DE12345678Ä",
+            "NO",
+        ] {
+            assert!(
+                matches!(normalize_vat_id(raw), Err(DomainError::InvalidVatId { .. })),
+                "{raw}"
+            );
+        }
+        for raw in ["", "1234567-1", "XX123456789", "Ä", "ÄÖ123456", "€€€€", "S"] {
+            assert!(
+                matches!(
+                    normalize_vat_id(raw),
+                    Err(DomainError::UnknownVatIdCountry(_))
+                ),
+                "{raw}"
+            );
+        }
+        let long = normalize_vat_id(&"SE9".repeat(100_000)).unwrap_err();
+        assert!(long.to_string().len() < 200);
+        let all: Vec<&str> = crate::COUNTRIES
+            .iter()
+            .filter(|c| c.is_eu())
+            .map(|c| if c.code == "GR" { "EL" } else { c.code })
+            .chain(["XI"])
+            .collect();
+        assert_eq!(all.len(), EU_VAT_FORMATS.len());
+        assert!(all
+            .iter()
+            .all(|p| EU_VAT_FORMATS.iter().any(|(q, _)| p == q)));
+    }
+
+    #[test]
+    fn late_interest_is_a_percentage_or_statutory() {
+        for raw in ["", "  ", "statutory"] {
+            assert_eq!(parse_late_interest(raw).unwrap(), None, "{raw:?}");
+        }
+        for (raw, rate) in [
+            ("0", "0"),
+            (" 10 ", "10"),
+            ("11,5", "11.5"),
+            ("11.50 %", "11.50"),
+            ("100%", "100"),
+        ] {
+            let parsed = parse_late_interest(raw).unwrap().unwrap();
+            assert_eq!(parsed.to_string(), rate, "{raw:?}");
+        }
+        for raw in [
+            "abc",
+            "-1",
+            "+1",
+            "100,01",
+            "1000",
+            "1e1",
+            "1_0",
+            "1.234",
+            "1,2,3",
+            ",5",
+            "5,",
+            "%",
+            "10 %%",
+            "korkolain mukainen",
+        ] {
+            assert!(
+                matches!(
+                    parse_late_interest(raw),
+                    Err(DomainError::InvalidLateInterest(_))
+                ),
+                "{raw:?}"
+            );
+        }
+        // The message doesn't repeat a whole pasted text.
+        let long = parse_late_interest(&"ä".repeat(5000)).unwrap_err();
+        assert!(long.to_string().len() < 400);
     }
 }

@@ -244,7 +244,7 @@ fn alignment_coords(version: u8) -> &'static [usize] {
 pub fn encode_qr_matrix(data: &[u8]) -> Result<QrMatrix, DomainError> {
     if data.is_empty() {
         return Err(DomainError::InvalidInvoice(
-            "QR code payload cannot be empty".into(),
+            "QR-koodia ei voi tehdä, koska sen sisältö puuttuu.".into(),
         ));
     }
     let spec = SPECS_M
@@ -253,7 +253,7 @@ pub fn encode_qr_matrix(data: &[u8]) -> Result<QrMatrix, DomainError> {
         .copied()
         .ok_or_else(|| {
             DomainError::InvalidInvoice(format!(
-                "QR code payload is {} bytes (max 331 bytes for EPC SEPA QR EC-M Version 13)",
+                "QR-koodia ei voi tehdä, koska siihen tulisi {} tavua (enintään 331).",
                 data.len()
             ))
         })?;

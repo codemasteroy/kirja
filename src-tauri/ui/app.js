@@ -25,12 +25,16 @@ let selectedAccountCode = null;
 let accountLedgerData = null;
 let accountLedgerRequestSeq = 0;
 let editingInvoiceId = null;
+// `updated_at` of the opened invoice draft, like `editingDraftVersion`.
+let editingInvoiceVersion = null;
 let editingContactId = null;
 let editingInvoiceKind = "invoice";
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
-let pendingFinalizeInvoiceId = null;
+// The draft as it is in the dialog: another version of it must not be finalized.
+let pendingFinalizeInvoice = null;
 let pendingPayInvoiceId = null;
+let pendingPayOpenGross = null; // The open amount that the dialog shows
 let invPreviewRequestSeq = 0;
 let invPreviewTimer = null;
 
@@ -986,6 +990,7 @@ function initFiDateInputs() {
 }
 
 function switchView(name) {
+  closeInvoiceMenu();
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -1005,8 +1010,11 @@ function switchView(name) {
 async function refreshSnapshotIfChanged({ force = false, preserveEntryForm = true } = {}) {
   if (!snapshot || snapshotRefreshInFlight) return false;
   snapshotRefreshInFlight = true;
+  const shownPath = snapshot.file_path;
   try {
     const data = await invoke("get_ledger_snapshot");
+    // Another ledger was opened meanwhile, so this may be the previous one.
+    if (snapshot.file_path !== shownPath) return false;
     const nextDigest = JSON.stringify(data);
     if (force || nextDigest !== snapshotDigest) {
       applySnapshot(data, { preserveEntryForm, digest: nextDigest });
@@ -1047,6 +1055,14 @@ function clearDraftEditingState() {
   if (banner) banner.classList.add("hidden");
   const saveBtn = $("btn-save-draft");
   if (saveBtn) saveBtn.textContent = "Tallenna luonnoksena";
+}
+
+/// Shows the result of a change made in `ledgerPath`, unless another ledger was opened meanwhile.
+/// Returns whether it was shown.
+function applyChangedSnapshot(ledgerPath, data, opts) {
+  if (snapshot.file_path !== ledgerPath) return false;
+  applySnapshot(data, opts);
+  return true;
 }
 
 function applySnapshot(data, opts = {}) {
@@ -1398,6 +1414,7 @@ async function saveCurrentAsDraft() {
     const receiptPaths = pendingReceiptPaths.slice();
     const wasEditing = Boolean(editingDraftId);
     await invoke("save_staged_voucher", {
+      ledgerPath: snapshot.file_path,
       draftId: editingDraftId,
       draftVersion: editingDraftVersion,
       input,
@@ -1434,6 +1451,8 @@ async function submitVoucher(e) {
   }
   const lines = collectEntryFormLines();
   if (!lines) return;
+  // Another ledger can be opened from the OS while the question is open.
+  const ledgerPath = snapshot.file_path;
 
   if (lines.length === 0 && !editingDraftId) {
     const ok = await invoke("ask_confirm", {
@@ -1447,11 +1466,11 @@ async function submitVoucher(e) {
   try {
     const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
     const receiptPaths = pendingReceiptPaths.slice();
-    const ledgerPath = snapshot.file_path;
     let committed;
     if (editingDraftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
       const saved = await invoke("save_staged_voucher", {
+        ledgerPath,
         draftId: editingDraftId,
         draftVersion: editingDraftVersion,
         input: {
@@ -1487,7 +1506,7 @@ async function submitVoucher(e) {
         corrects_voucher_id: null,
         lines,
       };
-      committed = await invoke("commit_voucher", { draft, receiptPaths });
+      committed = await invoke("commit_voucher", { ledgerPath, draft, receiptPaths });
     }
     const receiptNote =
       receiptPaths.length === 1
@@ -1496,7 +1515,7 @@ async function submitVoucher(e) {
         ? ` + ${receiptPaths.length} kuittia liitetty`
         : "";
     showToast(
-      `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.`
+      `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.${invoiceChangesNote(committed.invoice_changes)}`
     );
     $("v-desc").value = "";
     $("v-ref").value = "";
@@ -2043,6 +2062,7 @@ function renderJournal() {
     });
     card.querySelector(".btn-attach-receipt").addEventListener("click", async (ev) => {
       const id = ev.currentTarget.dataset.id;
+      const ledgerPath = snapshot.file_path;
       try {
         const picked = await invoke("pick_open_file", {
           title: "Valitse liitettävä kuitti (PDF / JPEG / PNG)",
@@ -2050,7 +2070,7 @@ function renderJournal() {
           extensions: ["pdf", "jpg", "jpeg", "png"],
         });
         if (!picked) return;
-        const meta = await invoke("attach_receipt_file", { voucherId: id, filePath: picked });
+        const meta = await invoke("attach_receipt_file", { ledgerPath, voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty.`);
         applySnapshot(await invoke("get_ledger_snapshot"));
       } catch (err) {
@@ -2072,6 +2092,7 @@ async function openReverseVoucherDialog(v, num) {
   $("reverse-title").textContent = `Korjaa tosite ${num}`;
   $("reverse-voucher").textContent = `${num} · ${formatDateFi(v.entry_date)} · ${v.description}`;
   setDateInputIso($("reverse-date"), "");
+  showReversalInvoiceNote([]);
   showReversalDateNote("");
   showReversalError("");
   // Booking is possible once there is a date for it.
@@ -2079,8 +2100,9 @@ async function openReverseVoucherDialog(v, num) {
   $("reverse-cancel").disabled = false;
   $("reverse-voucher-dialog").showModal();
   try {
-    const { date, reason } = await invoke("suggest_reversal_date", { voucherId: v.id });
+    const { date, reason, invoices } = await invoke("suggest_reversal_date", { voucherId: v.id });
     if (pendingReversal !== reversal) return;
+    showReversalInvoiceNote(invoices);
     if (!date) {
       showReversalDateNote(`${reason} Myöhempää avointa päivää ei ole. Aloita ensin uusi tilikausi yläpalkin valikosta (Uusi tilikausi…).`);
       return;
@@ -2091,6 +2113,39 @@ async function openReverseVoucherDialog(v, num) {
   } catch (err) {
     if (pendingReversal === reversal) showReversalError(String(err));
   }
+}
+
+/// Reversing the payment of an invoice opens the invoice, and reversing that makes it paid again.
+function showReversalInvoiceNote(invoices) {
+  const note = $("reverse-invoice-note");
+  note.textContent = invoices
+    .map(({ invoice_number: number, status }) =>
+      status === "issued"
+        ? `Tosite on laskun #${number} maksu. Korjauksen jälkeen lasku on taas avoinna.`
+        : `Korjaus palauttaa laskun #${number} maksun. Sen jälkeen lasku on taas maksettu.`
+    )
+    .join(" ");
+  note.classList.toggle("hidden", !invoices.length);
+}
+
+/// The same for a draft that reverses a payment, shown before it is approved.
+function draftInvoiceNote(invoices) {
+  return (invoices || [])
+    .map(({ invoice_number: number, status }) =>
+      status === "issued"
+        ? `Luonnos peruu laskun #${number} maksun. Hyväksymisen jälkeen lasku on taas avoinna.`
+        : `Luonnos palauttaa laskun #${number} maksun. Hyväksymisen jälkeen lasku on taas maksettu.`
+    )
+    .join(" ");
+}
+
+// What an approved voucher did to invoices, for a toast
+function invoiceChangesNote(changes) {
+  return (changes || [])
+    .map(({ invoice_number: number, status }) =>
+      status === "issued" ? ` Lasku #${number} on taas avoinna.` : ` Lasku #${number} on taas maksettu.`
+    )
+    .join("");
 }
 
 function showReversalDateNote(message) {
@@ -2307,6 +2362,11 @@ function renderDrafts() {
       ? `<div class="draft-notes"><strong>Huomio / perustelu:</strong> ${escapeHtml(d.notes)}</div>`
       : "";
 
+    const invoiceNote = draftInvoiceNote(item.invoice_changes);
+    const invoiceNoteHtml = invoiceNote
+      ? `<div class="draft-notes draft-invoice-note">${escapeHtml(invoiceNote)}</div>`
+      : "";
+
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
           <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length})</div>
@@ -2350,6 +2410,7 @@ function renderDrafts() {
           <button type="button" class="btn btn-ghost-danger btn-sm btn-delete-draft">Poista</button>
         </div>
       </div>
+      ${invoiceNoteHtml}
       ${notesHtml}
       <table class="ledger">
         ${LEDGER_COLS_HTML}
@@ -2368,7 +2429,7 @@ function renderDrafts() {
           draftVersion: d.updated_at,
         });
         showToast(
-          `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.`
+          `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.${invoiceChangesNote(committed.invoice_changes)}`
         );
         applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
       } catch (err) {
@@ -2383,6 +2444,7 @@ function renderDrafts() {
     });
 
     card.querySelector(".btn-attach-staged-receipt").addEventListener("click", async () => {
+      const ledgerPath = snapshot.file_path;
       try {
         const picked = await invoke("pick_open_file", {
           title: "Valitse luonnokseen liitettävä kuitti (PDF / JPEG / PNG)",
@@ -2391,6 +2453,7 @@ function renderDrafts() {
         });
         if (!picked) return;
         const meta = await invoke("attach_staged_receipt_file", {
+          ledgerPath,
           stagedVoucherId: d.id,
           filePath: picked,
         });
@@ -2619,7 +2682,7 @@ $("btn-commit-all-drafts").addEventListener("click", async () => {
     return;
   }
   const { committed, refused } = result;
-  const parts = [`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`];
+  const parts = [`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.${invoiceChangesNote(result.invoice_changes)}`];
   if (refused.length) {
     // The list shows the reasons of the rest.
     const shown = refused
@@ -2864,9 +2927,9 @@ $("new-fy-form").addEventListener("submit", async (e) => {
         ? $("nfy-re-account").selectedOptions[0]?.dataset.name ?? null
         : null,
     };
-    const res = await invoke("start_new_fiscal_year", { req });
-    $("new-fy-dialog").close();
-    applySnapshot(res.snapshot);
+    const ledgerPath = snapshot.file_path;
+    const res = await invoke("start_new_fiscal_year", { ledgerPath, req });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot)) $("new-fy-dialog").close();
     if (res.opening_voucher) {
       const ov = res.opening_voucher;
       const num = `${ov.series_code}-${String(ov.voucher_number).padStart(4, "0")}`;
@@ -2990,11 +3053,11 @@ $("account-form").addEventListener("submit", async (e) => {
       is_heading: isHeading,
       is_active: $("acc-active").checked,
     };
-    const snap = await invoke(isEdit ? "update_account" : "create_account", { req });
-    $("account-dialog").close();
-    applySnapshot(snap, { preserveEntryForm: true });
-    if (!req.is_heading) {
-      selectAccount(req.code);
+    const ledgerPath = snapshot.file_path;
+    const snap = await invoke(isEdit ? "update_account" : "create_account", { ledgerPath, req });
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      $("account-dialog").close();
+      if (!req.is_heading) selectAccount(req.code);
     }
     showToast(
       isEdit
@@ -4807,6 +4870,18 @@ async function inspectCsvStatement() {
   }
 }
 
+// The postings a row got from the preview are wrong if its payment must be recorded in invoicing.
+// Another account, amount or lines are the user's own choice.
+const CSV_CHOICE_FIELDS = [".csv-ev-source", ".csv-ev-amount"];
+
+function csvRowBelongsToInvoicing(tr) {
+  return (
+    tr.settleInInvoicing != null &&
+    !tr.customLines &&
+    CSV_CHOICE_FIELDS.every((sel) => tr.querySelector(sel).value.trim() === tr.querySelector(sel).defaultValue)
+  );
+}
+
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
   return {
@@ -4830,6 +4905,8 @@ function csvEventPayload(tr) {
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
     statement_text: tr.statementText,
     matched_invoice_id: tr.dataset.matchedInvoiceId || null,
+    matched_invoice_basis: tr.matchedInvoiceBasis,
+    settle_in_invoicing: csvRowBelongsToInvoicing(tr) ? tr.settleInInvoicing : null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
     lines: custom ? filledLines(tr.lines) : null,
@@ -4959,6 +5036,8 @@ function appendCsvEventRow(ev) {
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
   tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
+  tr.matchedInvoiceBasis = ev.matched_invoice_basis || null;
+  tr.settleInInvoicing = ev.settle_in_invoicing ?? null;
   tr.statementText = ev.statement_text || null;
 
   const isIncoming = ev.direction === "CRDT";
@@ -4973,6 +5052,8 @@ function appendCsvEventRow(ev) {
   }
   if (ev.matched_payroll) {
     invMatchPill = `<span class="inv-badge inv-badge-paid csv-payroll-pill" title="${escapeHtml(ev.match_note || "")}">Palkka ${escapeHtml(ev.matched_payroll.voucher_number)}</span>`;
+  } else if (ev.settle_in_invoicing != null) {
+    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.settle_in_invoicing))}: kirjaa Laskutuksessa</span>`;
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
@@ -5220,6 +5301,16 @@ $("btn-csv-commit").addEventListener("click", async () => {
     return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
   }
 
+  const toInvoicing = rows.find(csvRowBelongsToInvoicing);
+  if (toInvoicing) {
+    toInvoicing.scrollIntoView({ block: "center" });
+    toInvoicing.querySelector(".csv-ev-remove").focus();
+    return showToast(
+      `Rivi ${toInvoicing.dataset.rowNumber} maksaa laskun #${toInvoicing.settleInInvoicing}, eikä sen tiliöinti mahdu yhdelle riville. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.`,
+      true
+    );
+  }
+
   let events;
   try {
     events = rows.map(csvEventPayload);
@@ -5234,10 +5325,12 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
+    // Marked rows were not matched to invoices or payroll, whatever has been edited since.
+    const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
       csvMarkedDuplicates(rows),
       () => events.length,
-      (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: choice } }),
+      (choice) => invoke("commit_csv_events", { req: { ...req, duplicate_choice: { ...choice, left_out: leftOut } } }),
     );
     if (!res) return;
     $("csv-events-tbody").innerHTML = "";
@@ -5393,6 +5486,8 @@ async function confirmAndRun({ title, message, confirmLabel, run, done, afterRun
     }
   } catch (err) {
     showToast(String(err), true);
+    // Someone else may have changed what was to be deleted: show it as it is now.
+    refreshSnapshotIfChanged();
   } finally {
     confirmedActionInProgress = false;
   }
@@ -5475,6 +5570,9 @@ window.addEventListener("keydown", (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o" && !dialogOpen) {
     e.preventDefault();
     openLedgerDialog();
+  } else if (e.key === "Escape" && closeInvoiceMenu(true)) {
+    e.preventDefault();
+    e.stopPropagation();
   } else if (e.key === "Escape" && document.querySelector("[data-dropdown-panel]:not(.hidden)")) {
     e.preventDefault();
     e.stopPropagation();
@@ -5566,15 +5664,32 @@ function defaultInvoiceVatCode() {
   return "";
 }
 
+/// The same rule as `VatDirection::is_for_sales`.
+function isSalesVatCode(vc) {
+  return vc.direction === "sales" || vc.direction === "exempt";
+}
+
+/// A draft from an earlier version can have a VAT code for purchases. A credit note keeps the
+/// codes of its invoice, so there the backend tells if one is wrong.
+function showInvoiceVatCodeError() {
+  const wrong = editingInvoiceKind === "credit_note" ? [] : [...document.querySelectorAll("#inv-lines-body tr")]
+    .map((tr, i) => ({ line: i + 1, opt: tr.querySelector(".inv-l-vat").selectedOptions[0] }))
+    .filter(({ opt }) => opt && "purchase" in opt.dataset)
+    .map(({ line, opt }) => `Rivin ${line} ALV-koodi ${opt.value} on ostoille. Valitse myynnin ALV-koodi.`);
+  $("inv-vat-code-error").textContent = wrong.join(" ");
+  $("inv-vat-code-error").classList.toggle("hidden", !wrong.length);
+}
+
 function buildInvoiceVatOptions(selectedCode = "") {
   const opts = ['<option value="" data-rate="0">ALV 0 %</option>'];
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
-      if (!vc.is_active) continue;
-      if (vc.direction === "purchase") continue;
-      const sel = vc.code === selectedCode ? " selected" : "";
+      const selected = vc.code === selectedCode;
+      const forSales = isSalesVatCode(vc);
+      // A code already on the line is shown even if it can't be chosen, or saving would change it.
+      if (!selected && !(vc.is_active && forSales)) continue;
       opts.push(
-        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${sel}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
+        `<option value="${escapeHtml(vc.code)}" data-rate="${escapeHtml(vc.rate)}"${forSales ? "" : " data-purchase"}${selected ? " selected" : ""}>${escapeHtml(vc.code)} (${escapeHtml(String(vc.rate).replace(".", ","))} %)</option>`
       );
     }
   }
@@ -5654,6 +5769,7 @@ function recalcInvoiceTotals() {
   if ($("inv-sum-vat")) $("inv-sum-vat").textContent = `${formatCentsFi(totalVatCents)} €`;
   if ($("inv-sum-gross")) $("inv-sum-gross").textContent = `${formatCentsFi(grandCents)} €`;
 
+  showInvoiceVatCodeError();
   scheduleInvoicePaymentPreview(grandCents);
 }
 
@@ -5733,6 +5849,51 @@ function populateInvoiceContactDropdown() {
   if (cur) sel.value = cur;
 }
 
+/// From `list_countries`: { code, name, is_eu }.
+let countries = [];
+
+/// Finland first, then the other EU countries and the rest.
+async function loadCountries() {
+  try {
+    countries = await invoke("list_countries");
+  } catch {
+    return;
+  }
+  countries.sort((a, b) => a.name.localeCompare(b.name, "fi"));
+  for (const id of ["inv-buyer-country", "ct-country"]) {
+    const sel = $(id);
+    const current = sel.value;
+    sel.innerHTML = '<option value="FI">Suomi</option>';
+    for (const [label, isEu] of [["EU-maat", true], ["Muut maat", false]]) {
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const c of countries) {
+        if (c.is_eu === isEu && c.code !== "FI") group.appendChild(new Option(c.name, c.code));
+      }
+      sel.appendChild(group);
+    }
+    setCountry(sel, current);
+  }
+}
+
+/// Earlier versions saved names instead of codes. An unknown or missing country is shown as it is,
+/// so that it doesn't turn into Finland.
+function setCountry(sel, country) {
+  sel.querySelector("[data-unknown]")?.remove();
+  const text = country || "";
+  const code = countries.find((c) => c.name.toLowerCase() === text.toLowerCase())?.code
+    || (text === "Suomi" ? "FI" : text);
+  if (![...sel.options].some((o) => o.value === code)) {
+    const opt = new Option(text || "— Ei valittu —", text);
+    opt.dataset.unknown = "";
+    sel.prepend(opt);
+  }
+  sel.value = code;
+}
+
+/// Only in a new invoice, until the user changes the delivery date.
+let invDeliveryFollowsIssue = false;
+
 function openInvoiceEditor(existingInvoice = null) {
   if (!snapshot) {
     showToast("Avaa tai luo ensin .kirja-tiedosto.", true);
@@ -5749,6 +5910,7 @@ function openInvoiceEditor(existingInvoice = null) {
 
   if (existingInvoice) {
     editingInvoiceId = existingInvoice.id;
+    editingInvoiceVersion = existingInvoice.updated_at;
     editingInvoiceKind = existingInvoice.kind || "invoice";
     editingCreditsInvoiceId = existingInvoice.credits_invoice_id || null;
     $("inv-editor-title").textContent =
@@ -5758,13 +5920,18 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-contact-select").value = existingInvoice.contact_id || "";
     $("inv-buyer-name").value = existingInvoice.buyer_name || "";
     $("inv-buyer-bid").value = existingInvoice.buyer_business_id || "";
+    $("inv-buyer-vat-id").value = existingInvoice.buyer_vat_id || "";
+    setCountry($("inv-buyer-country"), existingInvoice.buyer_country);
     $("inv-buyer-address").value = existingInvoice.buyer_address || "";
     $("inv-buyer-postal").value = existingInvoice.buyer_postal_code || "";
     $("inv-buyer-city").value = existingInvoice.buyer_city || "";
     $("inv-buyer-email").value = existingInvoice.buyer_email || "";
     $("inv-number").value = existingInvoice.invoice_number;
     setDateInputIso($("inv-issue-date"), existingInvoice.issue_date);
+    setDateInputIso($("inv-delivery-date"), existingInvoice.delivery_date);
+    invDeliveryFollowsIssue = false;
     $("inv-terms").value = existingInvoice.payment_terms_days;
+    $("inv-interest").value = (existingInvoice.late_interest_pct || "").replace(".", ",");
     setDateInputIso($("inv-due-date"), existingInvoice.due_date);
     $("inv-ref-format").value = existingInvoice.reference_format || "finnish";
     if ($("inv-language")) $("inv-language").value = existingInvoice.language || "fi";
@@ -5785,6 +5952,7 @@ function openInvoiceEditor(existingInvoice = null) {
     }
   } else {
     editingInvoiceId = null;
+    editingInvoiceVersion = null;
     editingInvoiceKind = "invoice";
     editingCreditsInvoiceId = null;
     const nextNo = snapshot.next_invoice_number || 1001;
@@ -5797,13 +5965,18 @@ function openInvoiceEditor(existingInvoice = null) {
     $("inv-contact-select").value = "";
     $("inv-buyer-name").value = "";
     $("inv-buyer-bid").value = "";
+    $("inv-buyer-vat-id").value = "";
+    setCountry($("inv-buyer-country"), "FI");
     $("inv-buyer-address").value = "";
     $("inv-buyer-postal").value = "";
     $("inv-buyer-city").value = "";
     $("inv-buyer-email").value = "";
     $("inv-number").value = nextNo;
     setDateInputIso($("inv-issue-date"), issueIso);
+    setDateInputIso($("inv-delivery-date"), issueIso);
+    invDeliveryFollowsIssue = true;
     $("inv-terms").value = terms;
+    $("inv-interest").value = (org?.default_late_interest_pct || "").replace(".", ",");
     setDateInputIso($("inv-due-date"), addDaysIso(issueIso, terms));
     $("inv-ref-format").value = "finnish";
     if ($("inv-language")) $("inv-language").value = "fi";
@@ -5815,16 +5988,109 @@ function openInvoiceEditor(existingInvoice = null) {
     addInvoiceLineRow();
   }
 
+  // Nothing is paid on a credit note.
+  for (const id of ["inv-interest-label", "inv-interest-note"]) {
+    $(id).classList.toggle("hidden", editingInvoiceKind === "credit_note");
+  }
   $("inv-buyer-name").focus();
   card.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function closeInvoiceEditor() {
   editingInvoiceId = null;
+  editingInvoiceVersion = null;
   editingInvoiceKind = "invoice";
   editingCreditsInvoiceId = null;
   const card = $("invoice-editor-card");
   if (card) card.classList.add("hidden");
+}
+
+/// "Tilikausi 2026", also when the year is named just "2026".
+function fiscalYearLabel(id) {
+  const name = snapshot?.fiscal_years.find((f) => f.id === id)?.name || "";
+  return /tilikausi/i.test(name) ? name : `Tilikausi ${name}`.trim();
+}
+
+/// For a message about something booked in another fiscal year than the active one.
+function otherYearNote(fiscalYearId) {
+  return fiscalYearId && fiscalYearId !== activeFiscalYear()?.id
+    ? ` (${fiscalYearLabel(fiscalYearId)})`
+    : "";
+}
+
+/// The open fiscal year that a payment on this day is booked in.
+function openFiscalYearOn(iso) {
+  return snapshot.fiscal_years.find(
+    (f) => f.status === "open" && f.start_date <= iso && iso <= f.end_date
+  );
+}
+
+/// The menu of an invoice row is placed on the window, because the table would cut it off.
+function placeInvoiceMenu() {
+  const cell = document.querySelector(".inv-actions-td.menu-open");
+  if (!cell) return;
+  const menu = cell.querySelector(".inv-menu");
+  const at = cell.querySelector(".inv-menu-toggle").getBoundingClientRect();
+  if (at.bottom < 0 || at.top > window.innerHeight) {
+    closeInvoiceMenu();
+    return;
+  }
+  const below = at.bottom + 4;
+  const fits = below + menu.offsetHeight <= window.innerHeight - 8;
+  menu.style.top = `${fits ? below : Math.max(8, at.top - 4 - menu.offsetHeight)}px`;
+  menu.style.right = `${document.documentElement.clientWidth - at.right}px`;
+}
+
+function openInvoiceMenu(toggle) {
+  const cell = toggle.closest(".inv-actions-td");
+  const menu = cell.querySelector(".inv-menu");
+  cell.classList.add("menu-open");
+  menu.classList.remove("hidden");
+  toggle.setAttribute("aria-expanded", "true");
+  placeInvoiceMenu();
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+
+function closeInvoiceMenu(restoreFocus = false) {
+  const cell = document.querySelector(".inv-actions-td.menu-open");
+  if (!cell) return false;
+  const toggle = cell.querySelector(".inv-menu-toggle");
+  cell.classList.remove("menu-open");
+  cell.querySelector(".inv-menu").classList.add("hidden");
+  toggle.setAttribute("aria-expanded", "false");
+  if (restoreFocus) toggle.focus({ preventScroll: true });
+  return true;
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest?.(".inv-actions-td.menu-open")) closeInvoiceMenu();
+});
+window.addEventListener("resize", placeInvoiceMenu);
+document.addEventListener("scroll", placeInvoiceMenu, true);
+
+$("inv-list-body").addEventListener("keydown", (e) => {
+  const menu = e.target.closest(".inv-menu");
+  if (!menu) return;
+  const items = [...menu.querySelectorAll("button")];
+  const at = items.indexOf(e.target);
+  const next = {
+    ArrowDown: (at + 1) % items.length,
+    ArrowUp: (at - 1 + items.length) % items.length,
+    Home: 0,
+    End: items.length - 1,
+  }[e.key];
+  if (next !== undefined) {
+    e.preventDefault();
+    items[next].focus();
+  } else if (e.key === "Tab") {
+    // From the button of the menu, the focus moves on in the table.
+    closeInvoiceMenu(true);
+  }
+});
+
+/// A finalized credit note stays `issued`, but nobody pays it.
+function isOpenInvoice(inv) {
+  return inv.status === "issued" && inv.kind !== "credit_note";
 }
 
 function renderInvoices() {
@@ -5837,6 +6103,9 @@ function renderInvoices() {
   populateInvoiceContactDropdown();
 
   const allInvoices = snapshot.invoices || [];
+  // Open invoices and drafts of other years are listed too, see `list_current_invoices`.
+  const activeFyId = activeFiscalYear()?.id;
+  const isOtherYear = (i) => Boolean(i.fiscal_year_id) && i.fiscal_year_id !== activeFyId;
   const rec = snapshot.receivables || null;
   const openMap = new Map();
   if (rec && Array.isArray(rec.open_items)) {
@@ -5848,7 +6117,11 @@ function renderInvoices() {
   // Update Myyntireskontra KPI & aging bar
   if (rec) {
     if ($("rec-open-total")) $("rec-open-total").textContent = `${formatDecimalFi(rec.total_open_gross)} €`;
-    if ($("rec-open-count")) $("rec-open-count").textContent = `${rec.open_count} avointa laskua`;
+    const otherOpen = allInvoices.filter((i) => openMap.has(i.id) && isOtherYear(i)).length;
+    if ($("rec-open-count")) {
+      $("rec-open-count").textContent =
+        `${rec.open_count} avointa laskua${otherOpen ? `, joista ${otherOpen} muilta tilikausilta` : ""}`;
+    }
     if ($("rec-overdue-total")) $("rec-overdue-total").textContent = `${formatDecimalFi(rec.total_overdue_gross)} €`;
     const odCard = $("rec-overdue-card");
     if (odCard) odCard.classList.toggle("has-overdue", rec.overdue_count > 0);
@@ -5866,10 +6139,10 @@ function renderInvoices() {
     if ($("rec-notdue-total") && rec.aging) $("rec-notdue-total").textContent = `${formatDecimalFi(rec.aging.not_due)} €`;
     if ($("rec-draft-count")) $("rec-draft-count").textContent = `${rec.draft_count} luonnosta`;
     if ($("rec-paid-total")) $("rec-paid-total").textContent = `${formatDecimalFi(rec.total_paid_gross)} €`;
-    if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua`;
+    if ($("rec-paid-count")) $("rec-paid-count").textContent = `${rec.paid_count} maksettua laskua · ${fiscalYearLabel(activeFyId)}`;
   }
 
-  const openCount = allInvoices.filter((i) => i.status === "draft" || i.status === "issued").length;
+  const openCount = allInvoices.filter((i) => i.status === "draft" || isOpenInvoice(i)).length;
   const badge = $("invoices-badge");
   if (badge) {
     badge.textContent = String(openCount);
@@ -5880,7 +6153,9 @@ function renderInvoices() {
     ? allInvoices
     : invoiceStatusFilter === "overdue"
       ? allInvoices.filter((i) => openMap.get(i.id)?.is_overdue)
-      : allInvoices.filter((i) => i.status === invoiceStatusFilter);
+      : invoiceStatusFilter === "issued"
+        ? allInvoices.filter(isOpenInvoice)
+        : allInvoices.filter((i) => i.status === invoiceStatusFilter);
 
   const summary = $("inv-list-summary");
   if (summary) {
@@ -5908,41 +6183,64 @@ function renderInvoices() {
     const numLabel = isCredit ? `H-${inv.invoice_number}` : `#${inv.invoice_number}`;
     const grossText = isCredit ? `-${formatDecimalFi(inv.total_gross)}` : formatDecimalFi(inv.total_gross);
     const refText = formatRefDisplayJs(inv.reference_number);
+    // Only an earlier version can have booked a payment twice.
+    const bookedPayments = (inv.payments ?? []).filter((p) => p.voucher_id && !p.is_cancelled).length;
+    let creditedText = "";
+    if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
+      creditedText = inv.status === "issued"
+        ? `avoinna ${formatDecimalFi(inv.open_gross)} €`
+        : `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;
+    }
 
-    let actionsHtml = `<button type="button" class="btn btn-ghost btn-sm inv-act-pdf" title="Tallenna lasku PDF:nä">PDF</button>`;
-    actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-xml" title="Vie Finvoice 3.0 XML -verkkolasku">XML</button>`;
-    if (inv.virtual_barcode) {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-copy-bc" title="Kopioi 54-numeroinen virtuaaliviivakoodi">Viivakoodi</button>`;
-    }
+    // The table must fit in the default window, so a row shows its next step and the PDF. The
+    // rest is in the row's menu.
+    const button = (act, label, look = "ghost") =>
+      `<button type="button" class="btn btn-${look} btn-sm inv-act-${act}">${label}</button>`;
+    const menuItem = (act, label) =>
+      `<button type="button" class="topbar-menu-item inv-act-${act}" role="menuitem">${label}</button>`;
+    let actionsHtml = "";
     if (inv.status === "draft") {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-edit">Muokkaa</button>`;
-      actionsHtml += `<button type="button" class="btn btn-primary btn-sm inv-act-finalize">Viimeistele</button>`;
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-delete" title="Poista luonnos">&times;</button>`;
-    } else if (inv.status === "issued") {
-      if (!isCredit) {
-        actionsHtml += `<button type="button" class="btn btn-secondary btn-sm inv-act-paid">Kirjaa maksu</button>`;
-        actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
-      }
-    } else if (inv.status === "paid" && !isCredit) {
-      actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-act-credit" title="Luo hyvityslasku">Hyvitä</button>`;
+      actionsHtml += button("finalize", "Viimeistele", "primary") + button("edit", "Muokkaa");
+    } else if (isOpenInvoice(inv)) {
+      actionsHtml += button("paid", "Kirjaa maksu", "secondary");
     }
+    actionsHtml += button("pdf", "PDF");
+    let menuHtml = menuItem("xml", "Vie verkkolasku (Finvoice XML)");
+    if (inv.virtual_barcode) menuHtml += menuItem("copy-bc", "Kopioi virtuaaliviivakoodi");
+    if (inv.status === "draft") {
+      menuHtml += menuItem("delete", "Poista luonnos");
+    } else if ((inv.status === "issued" || inv.status === "paid") && !isCredit) {
+      menuHtml += menuItem("credit", "Luo hyvityslasku");
+    }
+    const menuLabel = `Lisää toimintoja: ${isCredit ? "hyvityslasku" : "lasku"} ${numLabel}`;
+    actionsHtml += `<button type="button" class="btn btn-ghost btn-sm inv-menu-toggle" title="Lisää toimintoja" aria-label="${escapeHtml(menuLabel)}" aria-haspopup="menu" aria-expanded="false">⋯</button>`;
+    actionsHtml += `<div class="topbar-menu-panel inv-menu hidden" role="menu" aria-label="${escapeHtml(menuLabel)}">${menuHtml}</div>`;
 
     tr.innerHTML = `
       <td style="font-family: var(--mono); font-weight: 700;">${escapeHtml(numLabel)}</td>
       <td><span class="inv-badge inv-badge-${escapeHtml(statusBadgeClass)}">${escapeHtml(statusLabel)}</span></td>
       <td>
         <strong>${escapeHtml(inv.buyer_name)}</strong>
+        ${isOtherYear(inv) ? `<span class="entry-tag entry-tag-correction inv-year" title="Kuuluu toiseen tilikauteen">${escapeHtml(fiscalYearLabel(inv.fiscal_year_id))}</span>` : ""}
         ${inv.voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Myyntitosite kirjattu kirjanpitoon">MY</span>' : ""}
         ${!inv.voucher_id && inv.staged_voucher_id ? '<span class="entry-tag entry-tag-correction" title="Odottaa hyväksyntää F8 Luonnoksissa">F8</span>' : ""}
         ${inv.payment_voucher_id ? '<span class="entry-tag entry-tag-receipt" title="Maksusuoritus kirjattu pankkitositteeksi">PA</span>' : ""}
+        ${bookedPayments > 1 ? `<span class="entry-tag entry-tag-correction" title="Kirjanpidossa on tälle laskulle ${bookedPayments} maksua. Peru ylimääräinen maksutosite.">Maksettu ${bookedPayments} kertaa</span>` : ""}
       </td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
       <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
-      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €</td>
-      <td><div class="inv-actions-cell">${actionsHtml}</div></td>
+      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €${creditedText ? `<div class="muted inv-credited">${escapeHtml(creditedText)}</div>` : ""}</td>
+      <td class="inv-actions-td"><div class="inv-actions-cell">${actionsHtml}</div></td>
     `;
 
+    tr.querySelector(".inv-menu-toggle").addEventListener("click", (e) => {
+      const wasOpen = e.currentTarget.getAttribute("aria-expanded") === "true";
+      closeInvoiceMenu();
+      if (!wasOpen) openInvoiceMenu(e.currentTarget);
+    });
+    // Closed before the action runs, so that a dialog gives the focus back to the row.
+    tr.querySelector(".inv-menu").addEventListener("click", () => closeInvoiceMenu(true), true);
     tr.querySelector(".inv-act-pdf")?.addEventListener("click", () => exportInvoicePdfInteractive(inv));
     tr.querySelector(".inv-act-xml")?.addEventListener("click", () => exportInvoiceFinvoiceInteractive(inv));
     tr.querySelector(".inv-act-copy-bc")?.addEventListener("click", async () => {
@@ -5960,7 +6258,8 @@ function renderInvoices() {
         title: "Poista laskuluonnos",
         message: `Poistetaanko laskuluonnos #${inv.invoice_number} (${inv.buyer_name})?`,
         confirmLabel: "Poista",
-        run: (ledgerPath) => invoke("delete_invoice_draft", { ledgerPath, invoiceId: inv.id }),
+        run: (ledgerPath) => 
+          invoke("delete_invoice_draft", { ledgerPath, invoiceId: inv.id, draftVersion: inv.updated_at }),
         done: `Laskuluonnos #${inv.invoice_number} poistettu`,
         afterRun: () => {
           if (editingInvoiceId === inv.id) closeInvoiceEditor();
@@ -5970,20 +6269,29 @@ function renderInvoices() {
     );
     tr.querySelector(".inv-act-paid")?.addEventListener("click", () => openPayInvoiceModal(inv));
     tr.querySelector(".inv-act-credit")?.addEventListener("click", async () => {
+      const draft = allInvoices.find(
+        (i) => i.kind === "credit_note" && i.status === "draft" && i.credits_invoice_id === inv.id
+      );
+      const existing = draft
+        ? `Laskulla on jo hyvityslaskun luonnos #${draft.invoice_number}. Laskua ei voi hyvittää yli sen summan. `
+        : "";
+      const ledgerPath = snapshot.file_path;
       try {
         const ok = await invoke("ask_confirm", {
           title: "Luo hyvityslasku",
-          message: `Luodaanko hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
+          message: `${existing}Luodaanko ${draft ? "toinen " : ""}hyvityslaskuluonnos laskulle #${inv.invoice_number} (${inv.buyer_name})?`,
           confirmLabel: "Luo hyvityslasku",
         });
         if (!ok) return;
         const res = await invoke("create_credit_note_cmd", {
+          ledgerPath,
           invoiceId: inv.id,
           issueDate: todayIsoDate(),
           notes: null,
         });
-        applySnapshot(res.snapshot, { preserveEntryForm: true });
-        openInvoiceEditor(res.invoice);
+        if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+          openInvoiceEditor(res.invoice);
+        }
         showToast(`Hyvityslaskuluonnos #${res.invoice.invoice_number} luotu.`);
       } catch (err) {
         showToast(String(err), true);
@@ -6018,6 +6326,14 @@ async function exportInvoicePdfInteractive(inv) {
 
 async function exportInvoiceFinvoiceInteractive(inv) {
   try {
+    await invoke("check_invoice_finvoice_cmd", { invoiceId: inv.id });
+  } catch (err) {
+    // Too long for a toast, and the user needs it while adding the details.
+    $("finvoice-missing-text").textContent = String(err);
+    $("finvoice-missing-dialog").showModal();
+    return;
+  }
+  try {
     const defaultName = inv.kind === "credit_note"
       ? `hyvityslasku-${inv.invoice_number}-finvoice3.xml`
       : `lasku-${inv.invoice_number}-finvoice3.xml`;
@@ -6038,26 +6354,63 @@ async function exportInvoiceFinvoiceInteractive(inv) {
   }
 }
 
+/// The same rule as `LedgerStore::delivery_year_note`.
+function deliveryYearNote(inv) {
+  const fy = snapshot.fiscal_years.find((f) => f.id === inv.fiscal_year_id);
+  const day = inv.delivery_date;
+  if (inv.kind === "credit_note" || !fy || !day || (fy.start_date <= day && day <= fy.end_date)) return "";
+  return `Toimituspäivä ${formatDateFi(day)} ei ole laskun tilikaudella (${fiscalYearLabel(fy.id)}). ` +
+    `Myyntitosite päivätään laskun päivälle ${formatDateFi(inv.issue_date)}. ` +
+    "Tarkista, mille tilikaudelle ja ALV-kaudelle myynti kuuluu.";
+}
+
+/// What to check before an invoice to another EU country is locked.
+function buyerVatNote(inv) {
+  const lines = inv.lines || [];
+  if (lines.some((l) => l.reverse_charge)) {
+    return "Laskulle tulee merkintä käännetystä verovelvollisuudesta. kirja tarkistaa vain ostajan ALV-tunnuksen muodon. " +
+      "Tarkista tunnuksen voimassaolo EU:n VIES-palvelussa.";
+  }
+  const prefix = (inv.buyer_vat_id || "").slice(0, 2);
+  const isEu = ["EL", "XI"].includes(prefix) || countries.some((c) => c.is_eu && c.code === prefix);
+  if (prefix === "FI" || !isEu || !lines.some((l) => Number(l.vat_rate) === 0)) return "";
+  return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää käännetystä verovelvollisuudesta. " +
+    "Jos myyt palvelua, käytä rivillä EU-palvelumyynnin tiliä. " +
+    "Jos myyt tavaraa yhteisömyyntinä, kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
+}
+
 function openFinalizeInvoiceModal(inv) {
-  pendingFinalizeInvoiceId = inv.id;
+  pendingFinalizeInvoice = inv;
   const label = inv.kind === "credit_note" ? `Hyvityslasku #${inv.invoice_number}` : `Lasku #${inv.invoice_number}`;
   $("fin-inv-title").textContent = `Viimeistele ${label}`;
   $("fin-inv-desc").textContent =
     `${inv.buyer_name} — ${formatDecimalFi(inv.total_gross)} €, viite ${formatRefDisplayJs(inv.reference_number)}. Viimeistelyn jälkeen laskun tiedot lukitaan muuttumattomiksi.`;
+  const deliveryNote = deliveryYearNote(inv);
+  $("fin-inv-delivery-note").textContent = deliveryNote;
+  $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
+  const vatNote = buyerVatNote(inv);
+  $("fin-inv-vat-note").textContent = vatNote;
+  $("fin-inv-vat-note").classList.toggle("hidden", !vatNote);
+  $("fin-inv-error").classList.add("hidden");
   $("finalize-invoice-dialog").showModal();
 }
 
 function openPayInvoiceModal(inv) {
   pendingPayInvoiceId = inv.id;
+  pendingPayOpenGross = inv.open_gross;
   const bankAcc = (snapshot && snapshot.default_bank_account) || "1910";
   const fy = activeFiscalYear();
   let payIso = todayIsoDate();
-  if (fy && (payIso < fy.start_date || payIso > fy.end_date)) {
+  // The payment goes to the year of its date, which need not be the active one.
+  if (fy && !openFiscalYearOn(payIso)) {
     payIso = inv.due_date || fy.start_date;
   }
+  const credited = Number(inv.credited_gross) > 0
+    ? ` (laskun summa ${formatDecimalFi(inv.total_gross)} €, hyvitetty ${formatDecimalFi(inv.credited_gross)} €)`
+    : "";
   $("pay-inv-title").textContent = `Kirjaa maksu — Lasku #${inv.invoice_number}`;
   $("pay-inv-desc").textContent =
-    `${inv.buyer_name} · ${formatDecimalFi(inv.total_gross)} € · viite ${formatRefDisplayJs(inv.reference_number)}`;
+    `${inv.buyer_name} · ${formatDecimalFi(inv.open_gross)} €${credited} · viite ${formatRefDisplayJs(inv.reference_number)}`;
   setDateInputIso($("pay-inv-date"), payIso);
   $("pay-inv-bank").value = bankAcc;
   $("pay-inv-create-voucher").checked = true;
@@ -6091,7 +6444,11 @@ function openBillingDialog() {
   $("bill-email").value = org.email || "";
   $("bill-phone").value = org.phone || "";
   $("bill-terms").value = org.default_payment_terms_days ?? 14;
-  $("bill-interest").value = org.default_late_interest_pct || "11.5";
+  // An invalid rate from an earlier version is shown as it is.
+  $("bill-interest").value = (org.default_late_interest_pct || "").replace(/^(\d+)\.(\d+)$/, "$1,$2");
+  const issues = snapshot.billing_issues || [];
+  $("bill-issues").textContent = issues.join(" ");
+  $("bill-issues").classList.toggle("hidden", !issues.length);
   if ($("bill-einvoice-addr")) $("bill-einvoice-addr").value = org.einvoice_address || "";
   if ($("bill-einvoice-op")) $("bill-einvoice-op").value = org.einvoice_operator || "";
   $("bill-footer").value = org.invoice_footer || "";
@@ -6101,6 +6458,7 @@ function openBillingDialog() {
 function resetContactForm() {
   editingContactId = null;
   $("contact-add-form")?.reset();
+  setCountry($("ct-country"), "FI");
   if ($("ct-form-title")) $("ct-form-title").textContent = "Lisää uusi asiakas";
   if ($("ct-submit-btn")) $("ct-submit-btn").textContent = "+ Tallenna asiakas";
   $("ct-cancel-edit")?.classList.add("hidden");
@@ -6111,6 +6469,8 @@ function startEditingContact(c) {
   editingContactId = c.id;
   $("ct-name").value = c.name || "";
   $("ct-bid").value = c.business_id || "";
+  $("ct-vat-id").value = c.vat_id || "";
+  setCountry($("ct-country"), c.country);
   $("ct-terms").value = Number.isInteger(c.payment_terms_days) ? String(c.payment_terms_days) : "";
   $("ct-street").value = c.street_address || "";
   $("ct-postal").value = c.postal_code || "";
@@ -6141,6 +6501,7 @@ function renderContactsModalList() {
     const addr = [c.street_address, [c.postal_code, c.city].filter(Boolean).join(" ")]
       .filter(Boolean)
       .join(", ");
+    const issue = snapshot.contact_issues?.[c.id];
     const contactInfoParts = [];
     if (c.email) contactInfoParts.push(escapeHtml(c.email));
     if (c.einvoice_address) {
@@ -6151,7 +6512,7 @@ function renderContactsModalList() {
     if (editingContactId === c.id) tr.classList.add("ct-row-editing");
     tr.innerHTML = `
       <td><strong>${escapeHtml(c.name)}</strong>${Number.isInteger(c.payment_terms_days) ? `<div class="muted" style="font-size: 11.5px;">${c.payment_terms_days} pv netto</div>` : ""}</td>
-      <td style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</td>
+      <td><span style="font-family: var(--mono);">${escapeHtml(c.business_id || "—")}</span>${issue ? `<div style="color: var(--err); font-size: 11.5px;">${escapeHtml(issue)}</div>` : ""}</td>
       <td>${escapeHtml(addr || "—")}</td>
       <td>${contactInfoParts.length ? contactInfoParts.join("<br>") : "—"}</td>
       <td style="text-align: right; white-space: nowrap;">
@@ -6212,18 +6573,22 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   }
   const bankAcc = $("pay-inv-bank").value.trim() || "1910";
   const createVoucher = $("pay-inv-create-voucher").checked;
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("record_invoice_payment_cmd", {
+      ledgerPath,
       invoiceId: pendingPayInvoiceId,
       paidAt: paidIso,
       bankAccount: bankAcc,
       createVoucher,
+      expectedOpen: pendingPayOpenGross,
     });
-    $("pay-invoice-dialog").close();
-    pendingPayInvoiceId = null;
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+      $("pay-invoice-dialog").close();
+      pendingPayInvoiceId = null;
+    }
     if (res.payment_voucher_number) {
-      showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} maksettu ja kirjattu tositteeksi ${res.payment_voucher_number}${otherYearNote(openFiscalYearOn(paidIso)?.id)}.`);
     } else {
       showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
     }
@@ -6249,6 +6614,8 @@ $("inv-contact-select")?.addEventListener("change", () => {
   if (!c) return;
   $("inv-buyer-name").value = c.name || "";
   $("inv-buyer-bid").value = c.business_id || "";
+  $("inv-buyer-vat-id").value = c.vat_id || "";
+  setCountry($("inv-buyer-country"), c.country);
   $("inv-buyer-address").value = c.street_address || "";
   $("inv-buyer-postal").value = c.postal_code || "";
   $("inv-buyer-city").value = c.city || "";
@@ -6270,7 +6637,16 @@ const syncInvDueFromTerms = () => {
   }
   recalcInvoiceTotals();
 };
-$("inv-issue-date")?.addEventListener("change", syncInvDueFromTerms);
+$("inv-issue-date")?.addEventListener("change", () => {
+  const issueIso = parseFiDateToIso($("inv-issue-date").value);
+  if (invDeliveryFollowsIssue && issueIso) setDateInputIso($("inv-delivery-date"), issueIso);
+  syncInvDueFromTerms();
+});
+["input", "change"].forEach((type) => {
+  $("inv-delivery-date")?.addEventListener(type, () => {
+    invDeliveryFollowsIssue = false;
+  });
+});
 $("inv-terms")?.addEventListener("change", syncInvDueFromTerms);
 ["inv-number", "inv-due-date", "inv-ref-format", "inv-custom-ref"].forEach((id) => {
   $(id)?.addEventListener("input", () => recalcInvoiceTotals());
@@ -6291,16 +6667,27 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     showToast("Tarkista päivämäärät (muoto pp.kk.vvvv).", true);
     return;
   }
+  let deliveryIso;
+  try {
+    deliveryIso = optionalDateInputIso($("inv-delivery-date"), "toimituspäivä");
+  } catch (err) {
+    showToast(err.message, true);
+    return;
+  }
   const lines = collectInvoiceLinesFromDom().filter((l) => l.description);
   if (!lines.length) {
     showToast("Lisää vähintään yksi laskurivi.", true);
     return;
   }
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("save_invoice_draft", {
+      ledgerPath,
       req: {
         invoice_id: editingInvoiceId,
-        fiscal_year_id: fy.id,
+        draft_version: editingInvoiceVersion,
+        // Used only if the date is in no fiscal year.
+        fiscal_year_id: snapshot.invoices.find((i) => i.id === editingInvoiceId)?.fiscal_year_id || fy.id,
         invoice_number: Number($("inv-number").value) || null,
         kind: editingInvoiceKind,
         language: $("inv-language") ? $("inv-language").value || "fi" : "fi",
@@ -6311,13 +6698,14 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         buyer_address: $("inv-buyer-address").value.trim() || null,
         buyer_postal_code: $("inv-buyer-postal").value.trim() || null,
         buyer_city: $("inv-buyer-city").value.trim() || null,
-        buyer_country: "Suomi",
+        buyer_vat_id: $("inv-buyer-vat-id").value.trim() || null,
+        buyer_country: $("inv-buyer-country").value || null,
         buyer_email: $("inv-buyer-email").value.trim() || null,
         issue_date: issueIso,
         due_date: dueIso,
-        delivery_date: issueIso,
+        delivery_date: deliveryIso,
         payment_terms_days: Number($("inv-terms").value) || 0,
-        late_interest_pct: snapshot.organization.default_late_interest_pct || null,
+        late_interest_pct: $("inv-interest").value.trim() || null,
         our_reference: $("inv-our-ref").value.trim() || null,
         your_reference: $("inv-your-ref").value.trim() || null,
         reference_format: $("inv-ref-format").value || "finnish",
@@ -6327,18 +6715,21 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         lines,
       },
     });
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
-    closeInvoiceEditor();
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) closeInvoiceEditor();
     showToast(`Laskuluonnos #${res.invoice.invoice_number} tallennettu (viite ${formatRefDisplayJs(res.invoice.reference_number)}).`);
   } catch (err) {
     showToast(String(err), true);
+    // If someone else has changed the draft, *Muokkaa* must open it as it is now.
+    refreshSnapshotIfChanged();
   }
 });
 
 $("billing-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
+    const ledgerPath = snapshot.file_path;
     const snap = await invoke("update_organization_billing", {
+      ledgerPath,
       update: {
         name: $("bill-name").value.trim(),
         business_id: $("bill-bid").value.trim(),
@@ -6357,17 +6748,20 @@ $("billing-form")?.addEventListener("submit", async (e) => {
           : undefined,
         email: $("bill-email").value.trim(),
         phone: $("bill-phone").value.trim(),
-        default_payment_terms_days: Number($("bill-terms").value) || 14,
+        // A number input is empty also when its text is not a number. 0 days is a valid term.
+        default_payment_terms_days: $("bill-terms").value === "" ? 14 : Number($("bill-terms").value),
         default_late_interest_pct: $("bill-interest").value.trim(),
         invoice_footer: $("bill-footer").value.trim(),
         einvoice_address: $("bill-einvoice-addr") ? $("bill-einvoice-addr").value.trim() : undefined,
         einvoice_operator: $("bill-einvoice-op") ? $("bill-einvoice-op").value.trim() : undefined,
       },
     });
-    $("billing-dialog").close();
-    applySnapshot(snap, { preserveEntryForm: true });
-    recalcInvoiceTotals();
-    showToast("Yrityksen laskutustiedot tallennettu.");
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+      $("billing-dialog").close();
+      recalcInvoiceTotals();
+    }
+    const issues = snap.billing_issues || [];
+    showToast(["Yrityksen laskutustiedot tallennettu.", ...issues].join(" "), issues.length > 0);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -6378,7 +6772,9 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
   try {
     const termsVal = $("ct-terms").value.trim();
     const isEdit = Boolean(editingContactId);
+    const ledgerPath = snapshot.file_path;
     const snap = await invoke("save_contact", {
+      ledgerPath,
       id: editingContactId,
       input: {
         name: $("ct-name").value.trim(),
@@ -6386,7 +6782,8 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         street_address: $("ct-street").value.trim() || null,
         postal_code: $("ct-postal").value.trim() || null,
         city: $("ct-city").value.trim() || null,
-        country: "Suomi",
+        vat_id: $("ct-vat-id").value.trim() || null,
+        country: $("ct-country").value || null,
         email: $("ct-email").value.trim() || null,
         phone: $("ct-phone")?.value.trim() || null,
         reference_note: $("ct-ref-note")?.value.trim() || null,
@@ -6395,8 +6792,7 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
         einvoice_operator: $("ct-einvoice-op")?.value.trim() || null,
       },
     });
-    applySnapshot(snap, { preserveEntryForm: true });
-    resetContactForm();
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) resetContactForm();
     showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
@@ -6405,33 +6801,51 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
 
 $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!pendingFinalizeInvoiceId) return;
+  const invoice = pendingFinalizeInvoice;
+  if (!invoice) return;
+  // The dialog may be closed and opened for another invoice before the answer comes.
+  const ownsDialog = () => $("finalize-invoice-dialog").open && pendingFinalizeInvoice === invoice;
+  $("fin-inv-error").classList.add("hidden");
   const selected = document.querySelector('input[name="fin-booking"]:checked');
   const bookingMode = selected ? selected.value : "stage";
+  const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("finalize_invoice_cmd", {
-      invoiceId: pendingFinalizeInvoiceId,
+      ledgerPath,
+      invoice,
       bookingMode,
     });
-    $("finalize-invoice-dialog").close();
-    pendingFinalizeInvoiceId = null;
-    if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
-    applySnapshot(res.snapshot, { preserveEntryForm: true });
+    if (applyChangedSnapshot(ledgerPath, res.snapshot, { preserveEntryForm: true })) {
+      if (ownsDialog()) {
+        $("finalize-invoice-dialog").close();
+        pendingFinalizeInvoice = null;
+      }
+      if (editingInvoiceId === res.invoice.id) closeInvoiceEditor();
+    }
     if (res.voucher_number) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja kirjattu tositteeksi ${res.voucher_number}${otherYearNote(res.invoice.fiscal_year_id)}.`);
     } else if (res.staged_voucher_id) {
-      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin.`);
+      showToast(`Lasku #${res.invoice.invoice_number} viimeistelty ja MY-luonnos luotu F8 Luonnoksiin${otherYearNote(res.invoice.fiscal_year_id)}.`);
     } else {
       showToast(`Lasku #${res.invoice.invoice_number} viimeistelty.`);
     }
   } catch (err) {
-    showToast(String(err), true);
+    // A toast would be behind the dialog.
+    if (ownsDialog()) {
+      $("fin-inv-error").textContent = String(err);
+      $("fin-inv-error").classList.remove("hidden");
+    } else {
+      showToast(String(err), true);
+    }
+    // Someone else may have changed the draft: show it as it is now behind the dialog.
+    refreshSnapshotIfChanged();
   }
 });
 
 // Initialize theme, app version metadata, Finnish date inputs & blank entry rows on load
 applyThemePreference(readSavedTheme(), false);
 loadAppInfo();
+loadCountries();
 initFiDateInputs();
 resetEntryLines();
 initOsFileOpen();

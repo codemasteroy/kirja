@@ -896,7 +896,11 @@
               </label>
               <label>
                 Ostajan Y-tunnus
-                <input type="text" id="inv-buyer-bid" placeholder="1234567-8" />
+                <input type="text" id="inv-buyer-bid" placeholder="1234567-1" />
+              </label>
+              <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">
+                Ostajan ALV-tunnus
+                <input type="text" id="inv-buyer-vat-id" placeholder="esim. SE556677889901" autocomplete="off" />
               </label>
             </div>
 
@@ -913,6 +917,10 @@
                 Postitoimipaikka
                 <input type="text" id="inv-buyer-city" placeholder="Helsinki" />
               </label>
+              <label style="width: 170px;">
+                Maa
+                <select id="inv-buyer-country"><option value="FI">Suomi</option></select>
+              </label>
               <label>
                 Sähköposti
                 <input type="email" id="inv-buyer-email" placeholder="laskut@asiakas.fi" />
@@ -927,6 +935,10 @@
               <label>
                 Päivämäärä
                 <input type="text" id="inv-issue-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" required />
+              </label>
+              <label title="Tavaran toimituspäivä tai palvelun suorituspäivä. Jos tarkkaa päivää ei tiedetä, jätä tyhjäksi ja kirjoita kuukausi tai ajanjakso lisätietoihin.">
+                Toimituspäivä
+                <input type="text" id="inv-delivery-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" />
               </label>
               <label style="width: 104px;">
                 Maksuehto (pv)
@@ -970,11 +982,18 @@
                 Viitteenne
                 <input type="text" id="inv-your-ref" placeholder="Valinnainen" />
               </label>
+              <label id="inv-interest-label" style="width: 160px;">
+                Viivästyskorko (%)
+                <input type="text" id="inv-interest" placeholder="Korkolain mukainen" autocomplete="off" aria-describedby="inv-interest-note" />
+              </label>
               <label class="grow">
                 Lisätiedot laskulle
                 <input type="text" id="inv-notes" placeholder="esim. Kiitos tilauksesta!" />
               </label>
             </div>
+            <p id="inv-interest-note" class="muted" style="margin: -4px 0 8px; font-size: 12.5px;">
+              Viivästyskorko: tyhjä = korkolain mukainen, 0 = korkoa ei peritä. Kuluttajan laskuun kirjoita voimassa oleva korko, enintään korkolain mukainen.
+            </p>
 
             <table class="entry-table" style="margin-top: 8px;">
               <thead>
@@ -991,6 +1010,7 @@
               </thead>
               <tbody id="inv-lines-body"></tbody>
             </table>
+            <p id="inv-vat-code-error" class="hidden" role="alert" style="color: var(--err);"></p>
 
             <div class="inv-preview-grid">
               <div class="inv-barcode-box">
@@ -1100,7 +1120,7 @@
         <div class="modal-grid-2">
           <label>
             <span>Y-tunnus <span class="label-opt">(valinnainen)</span></span>
-            <input type="text" id="nl-bid" placeholder="1234567-8" />
+            <input type="text" id="nl-bid" placeholder="1234567-1" />
           </label>
           <label>
             <span>Kotipaikka <span class="label-opt">(valinnainen)</span></span>
@@ -1251,6 +1271,7 @@
     <form method="dialog" id="billing-form">
       <h2>Yrityksen laskutustiedot (IBAN &amp; osoite)</h2>
       <p class="muted">Tiedot tulostetaan laskujen myyjäosioon ja tilisiirtolomakkeelle. Suomalaisella IBANilla laskuun tulee myös virtuaaliviivakoodi.</p>
+      <p id="bill-issues" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="modal-grid-2">
         <label>
           Yrityksen / organisaation nimi
@@ -1258,7 +1279,7 @@
         </label>
         <label>
           Y-tunnus
-          <input type="text" id="bill-bid" placeholder="1234567-8" />
+          <input type="text" id="bill-bid" placeholder="1234567-1" />
         </label>
       </div>
       <div class="modal-grid-3">
@@ -1291,8 +1312,8 @@
       </div>
       <div class="modal-grid-2">
         <label>
-          ALV-tunnus (esim. FI12345678)
-          <input type="text" id="bill-vat-id" placeholder="FI12345678" />
+          ALV-tunnus (esim. FI12345671)
+          <input type="text" id="bill-vat-id" placeholder="FI12345671" />
         </label>
         <label class="checkbox-row" style="align-self: end; padding-bottom: 8px;">
           <input type="checkbox" id="bill-vat-reg" checked />
@@ -1329,16 +1350,19 @@
         </label>
         <label>
           Viivästyskorko (%)
-          <input type="text" id="bill-interest" placeholder="11.5" />
+          <input type="text" id="bill-interest" placeholder="Korkolain mukainen" autocomplete="off" />
         </label>
       </div>
+      <p class="muted" style="margin: -4px 0 8px; font-size: 12.5px;">
+        Oletus uusille laskuille. Jos jätät viivästyskoron tyhjäksi, laskussa lukee, että se on korkolain mukainen. 0 = korkoa ei peritä. Kuluttajalta voi periä enintään korkolain mukaisen koron. Se voi muuttua puolivuosittain, joten tarkista korko Suomen Pankin sivuilta.
+      </p>
       <div class="modal-grid-2">
         <label>
-          Verkkolaskuosoite (OVT / IBAN, valinn.)
+          Verkkolaskuosoite (OVT / IBAN, Finvoicea varten)
           <input type="text" id="bill-einvoice-addr" placeholder="003712345678" autocomplete="off" />
         </label>
         <label>
-          Välittäjätunnus (BIC / OVT, valinn.)
+          Välittäjätunnus (BIC / OVT, Finvoicea varten)
           <input type="text" id="bill-einvoice-op" placeholder="003721291126 tai NDEAFIHH" autocomplete="off" />
         </label>
       </div>
@@ -1366,13 +1390,15 @@
       </div>
       <div class="form-row">
         <label class="grow">Asiakkaan nimi <input type="text" id="ct-name" required placeholder="Asiakas Oy" /></label>
-        <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-8" /></label>
+        <label>Y-tunnus <input type="text" id="ct-bid" placeholder="1234567-1" /></label>
+        <label title="ALV-tunnus maatunnuksen kanssa, esim. SE556677889901. kirja tarkistaa vain muodon, ei voimassaoloa. Voimassaolon voi tarkistaa EU:n VIES-palvelussa.">ALV-tunnus <input type="text" id="ct-vat-id" placeholder="esim. SE556677889901" autocomplete="off" /></label>
         <label>Maksuehto (pv) <input type="number" id="ct-terms" min="0" max="365" placeholder="14" style="width: 90px;" /></label>
       </div>
       <div class="form-row">
         <label class="grow">Lähiosoite <input type="text" id="ct-street" placeholder="Katu 1" /></label>
         <label style="width: 100px;">Postinro <input type="text" id="ct-postal" placeholder="00100" /></label>
         <label>Kaupunki <input type="text" id="ct-city" placeholder="Helsinki" /></label>
+        <label style="width: 170px;">Maa <select id="ct-country"><option value="FI">Suomi</option></select></label>
         <label>Sähköposti <input type="email" id="ct-email" placeholder="ostolaskut@asiakas.fi" /></label>
       </div>
       <div class="form-row">
@@ -1405,6 +1431,8 @@
     <form method="dialog" id="finalize-invoice-form">
       <h2 id="fin-inv-title">Viimeistele lasku</h2>
       <p class="muted" id="fin-inv-desc">Viimeistelyn jälkeen laskun rivit ja summat lukitaan muuttumattomiksi (mahdolliset korjaukset tehdään hyvityslaskulla).</p>
+      <p id="fin-inv-delivery-note" class="hidden" role="status" style="color: var(--warn);"></p>
+      <p id="fin-inv-vat-note" class="hidden" role="status" style="color: var(--warn);"></p>
       <div class="modal-section">
         <div class="modal-section-title">Kirjanpitokirjaus</div>
         <label class="checkbox-row" style="margin-bottom: 8px;">
@@ -1420,6 +1448,7 @@
           <span><strong>Vain lasku (ei kirjausta nyt)</strong> — maksuperusteinen kirjanpito</span>
         </label>
       </div>
+      <p id="fin-inv-error" class="hidden" role="alert" style="color: var(--err);"></p>
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="fin-inv-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary" id="fin-inv-submit">Viimeistele lasku</button>
@@ -1461,6 +1490,7 @@
       <h2 id="reverse-title">Korjaa tosite</h2>
       <p><strong id="reverse-voucher"></strong></p>
       <p class="muted">Kirjataan korjaustosite, joka peruu tositteen kokonaan. Korjaustositetta ei voi muokata eikä poistaa.</p>
+      <p id="reverse-invoice-note" class="hidden" role="status"></p>
       <p id="reverse-date-note" class="hidden" role="status"></p>
       <label>
         Korjaustositteen päivä
@@ -1485,6 +1515,17 @@
         <button type="submit" class="btn btn-secondary" value="" autofocus>Peruuta</button>
         <button type="submit" class="btn btn-secondary" id="duplicates-book" value="book">Kirjaa kaikki silti</button>
         <button type="submit" class="btn btn-primary" id="duplicates-skip" value="skip">Kirjaa vain uudet</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: What to add before an invoice can be exported as Finvoice -->
+  <dialog id="finvoice-missing-dialog" class="modal" aria-labelledby="finvoice-missing-title">
+    <form method="dialog">
+      <h2 id="finvoice-missing-title">Verkkolaskua ei voi viedä vielä</h2>
+      <p id="finvoice-missing-text" style="white-space: pre-line;"></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">Sulje</button>
       </div>
     </form>
   </dialog>

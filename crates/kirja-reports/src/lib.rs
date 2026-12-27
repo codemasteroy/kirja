@@ -9,8 +9,8 @@ pub mod text;
 pub mod typst_engine;
 
 use chrono::NaiveDate;
-use kirja_core::InvoiceBookingMode;
-use kirja_storage::{FinalizedInvoice, LedgerStore};
+use kirja_core::{Invoice, InvoiceBookingMode};
+use kirja_storage::{FinalizedInvoice, LedgerStore, StorageError};
 
 pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
@@ -22,7 +22,7 @@ pub use error::ReportError;
 pub use export::{
     generate_audit_package_zip, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
 };
-pub use finvoice::generate_finvoice_xml;
+pub use finvoice::{generate_finvoice_xml, FinvoiceBuyer, FinvoiceMissing};
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,
@@ -41,18 +41,21 @@ pub fn generate_invoice_pdf(store: &LedgerStore, invoice_id: &str) -> Result<Vec
     render_invoice_pdf(&org, &invoice)
 }
 
-/// Generate an offline **Finvoice 3.0** XML document for a stored invoice or credit note.
+/// Generate an offline **Finvoice 3.0** XML document for a stored invoice or credit note, or tell
+/// what must be added first: see [`FinvoiceMissing`].
 pub fn generate_invoice_finvoice_xml(
     store: &LedgerStore,
     invoice_id: &str,
 ) -> Result<String, ReportError> {
     let org = store.organization()?;
     let invoice = store.get_invoice(invoice_id)?;
-    let buyer_contact = invoice
-        .contact_id
+    let buyer = FinvoiceBuyer::find(&invoice, &store.list_contacts()?);
+    let original = invoice
+        .credits_invoice_id
         .as_deref()
-        .and_then(|cid| store.get_contact(cid).ok());
-    generate_finvoice_xml(&org, &invoice, buyer_contact.as_ref())
+        .map(|id| store.get_invoice(id))
+        .transpose()?;
+    generate_finvoice_xml(&org, &invoice, &buyer, original.as_ref())
 }
 
 /// Render the finalized offline Typst PDF for a draft invoice and atomically finalize it
@@ -62,10 +65,27 @@ pub fn finalize_invoice_with_pdf(
     invoice_id: &str,
     booking_mode: InvoiceBookingMode,
 ) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
+    let draft = store.get_invoice(invoice_id)?;
+    finalize_seen_invoice_with_pdf(store, &draft, booking_mode)
+}
+
+/// Like [`finalize_invoice_with_pdf`], but refused if the draft is no longer exactly `seen`, the
+/// one that the user was shown.
+pub fn finalize_seen_invoice_with_pdf(
+    store: &mut LedgerStore,
+    seen: &Invoice,
+    booking_mode: InvoiceBookingMode,
+) -> Result<(FinalizedInvoice, Vec<u8>), ReportError> {
+    // Before the PDF, so that a changed draft is not refused for something else. A change made
+    // after this is noticed when finalizing, so the PDF is always of the finalized invoice.
+    let draft = store.get_invoice(&seen.id)?;
+    if draft != *seen {
+        return Err(StorageError::InvoiceDraftChanged(draft.invoice_number).into());
+    }
     let org = store.organization()?;
-    let preview = store.prepare_invoice_for_pdf(invoice_id)?;
+    let preview = store.prepare_invoice_for_pdf(&seen.id)?;
     let pdf_bytes = render_invoice_pdf(&org, &preview)?;
-    let finalized = store.finalize_invoice(invoice_id, booking_mode, Some(&pdf_bytes))?;
+    let finalized = store.finalize_invoice_as_seen(seen, booking_mode, Some(&pdf_bytes))?;
     Ok((finalized, pdf_bytes))
 }
 
@@ -182,7 +202,7 @@ pub fn generate_report_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirja_core::{Side, TemplateKind, VoucherDraft, VoucherLineDraft};
+    use kirja_core::{ContactInput, Side, TemplateKind, VoucherDraft, VoucherLineDraft};
     use kirja_storage::InitLedgerParams;
     use rust_decimal::Decimal;
     use std::str::FromStr;
@@ -191,10 +211,29 @@ mod tests {
         Decimal::from_str(s).unwrap()
     }
 
+    /// A customer who receives e-invoices.
+    fn finvoice_contact(name: &str, business_id: Option<&str>) -> ContactInput {
+        ContactInput {
+            name: name.into(),
+            business_id: business_id.map(Into::into),
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: None,
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: Some("FI55 4234 5670 0000 81".into()),
+            einvoice_operator: Some("NDEAFIHH".into()),
+            vat_id: None,
+        }
+    }
+
     fn seeded_ledger() -> (LedgerStore, String) {
         let mut store = LedgerStore::create_in_memory(InitLedgerParams {
             org_name: "Koodipaja Oy".into(),
-            business_id: Some("2345678-9".into()),
+            business_id: Some("2345678-0".into()),
             domicile: Some("Helsinki".into()),
             template: TemplateKind::Liikekirjuri,
             fiscal_year_name: "Tilikausi 2026".into(),
@@ -472,9 +511,24 @@ mod tests {
                 bic: Some("NDEAFIHH".into()),
                 email: Some("laskutus@koodipaja.fi".into()),
                 phone: Some("+358 40 123 4567".into()),
+                einvoice_address: Some("003723456789".into()),
+                einvoice_operator: Some("003721291126".into()),
                 ..Default::default()
             })
             .unwrap();
+
+        for (name, business_id) in [
+            ("Asiakas & Kumppanit Oy", Some("1234567-1")),
+            ("Nordic Client AB", None),
+        ] {
+            store
+                .create_contact(&ContactInput {
+                    city: business_id.is_none().then(|| "Stockholm".into()),
+                    country: business_id.is_none().then(|| "SE".into()),
+                    ..finvoice_contact(name, business_id)
+                })
+                .unwrap();
+        }
 
         // 1. Standard Finnish v4 invoice with hostile Typst chars in description
         let inv_fi = store
@@ -486,7 +540,8 @@ mod tests {
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_name: "Asiakas & Kumppanit Oy".into(),
-                buyer_business_id: Some("1234567-8".into()),
+                buyer_business_id: Some("1234567-1".into()),
+                buyer_vat_id: None,
                 buyer_address: Some("Keskuskatu 5".into()),
                 buyer_postal_code: Some("33100".into()),
                 buyer_city: Some("Tampere".into()),
@@ -545,6 +600,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: "Nordic Client AB".into(),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: Some("Stockholm".into()),
@@ -601,6 +657,7 @@ mod tests {
                 contact_id: None,
                 buyer_name: "Kemiö Ab".into(),
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: Some("Pedersåvägen 144".into()),
                 buyer_postal_code: Some("25700".into()),
                 buyer_city: Some("Kimito".into()),
@@ -608,7 +665,7 @@ mod tests {
                 buyer_email: None,
                 issue_date: NaiveDate::from_ymd_opt(2026, 8, 27).unwrap(),
                 due_date: NaiveDate::from_ymd_opt(2026, 9, 10).unwrap(),
-                delivery_date: None,
+                delivery_date: Some(NaiveDate::from_ymd_opt(2026, 7, 31).unwrap()),
                 payment_terms_days: 14,
                 late_interest_pct: None,
                 our_reference: None,
@@ -632,6 +689,55 @@ mod tests {
         assert!(src_sv.contains("FAKTURA"));
         assert!(src_sv.contains("GIRERING"));
         assert!(src_sv.contains("Förfallodag"));
+        assert!(src_sv.contains("[*Leveransdatum:*], [31.07.2026]"));
+        // Left out when it is not known.
+        assert!(!src_en.contains("Delivery date"));
+        let src_fi = build_invoice_typst_source(&org, &finalized.invoice).unwrap();
+        assert!(src_fi.contains("[*Toimituspäivä:*], [30.04.2026]"));
+        // The rate, or the Interest Act when there is none.
+        assert!(src_fi.contains("[*Viivästyskorko:*], [11,5 %]"));
+        assert!(src_en.contains("[*Late payment interest:*], [under the Finnish Interest Act]"));
+        assert!(src_sv.contains("[*Dröjsmålsränta:*], [enligt räntelagen]"));
+        let late_interest_row = |status, rate: Option<&str>| {
+            let mut inv = inv_fi.clone();
+            inv.status = status;
+            inv.late_interest_pct = rate.map(Into::into);
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            src.lines()
+                .find(|l| l.contains("Viivästyskorko"))
+                .map(|l| l.trim().to_string())
+        };
+        let statutory = Some("[*Viivästyskorko:*], [korkolain mukainen],".to_string());
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Draft, None),
+            statutory
+        );
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, Some("statutory")),
+            statutory
+        );
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, Some("0")).unwrap(),
+            "[*Viivästyskorko:*], [0 %],"
+        );
+        // The PDF made when finalizing says the same as one exported later.
+        for id in [&inv_rf.id, &inv_sv.id] {
+            let preview = store.prepare_invoice_for_pdf(id).unwrap();
+            let src = build_invoice_typst_source(&org, &preview).unwrap();
+            let (done, _) =
+                finalize_invoice_with_pdf(&mut store, id, InvoiceBookingMode::CommitVoucher)
+                    .unwrap();
+            assert!(src.contains("Interest Act") || src.contains("räntelagen"));
+            assert_eq!(
+                src,
+                build_invoice_typst_source(&org, &done.invoice).unwrap()
+            );
+        }
+        // An invoice finalized by an earlier version without a rate still says nothing.
+        assert_eq!(
+            late_interest_row(kirja_core::InvoiceStatus::Issued, None),
+            None
+        );
         let pdf_sv = generate_invoice_pdf(&store, &inv_sv.id).unwrap();
         assert!(pdf_sv.starts_with(b"%PDF-"));
         assert!(pdf_sv.len() > 3000);
@@ -646,12 +752,18 @@ mod tests {
         assert!(xml_fi.contains(
             "<EpiAccountID IdentificationSchemeName=\"IBAN\">FI2112345600000785</EpiAccountID>"
         ));
-        assert!(xml_fi.contains("<ImplementationCode>FINVOICE3.0</ImplementationCode>"));
+        assert!(xml_fi.contains("<ToIdentifier>FI5542345670000081</ToIdentifier>"));
         assert!(xml_fi.contains("</Finvoice>"));
+        // The schema wants it between the buyer and the invoice details.
+        assert!(xml_fi.contains(
+            "  </BuyerPartyDetails>\n  <DeliveryDetails>\n    <DeliveryDate Format=\"CCYYMMDD\">20260430</DeliveryDate>\n  </DeliveryDetails>\n  <InvoiceDetails>"
+        ));
 
         let xml_rf = generate_invoice_finvoice_xml(&store, &inv_rf.id).unwrap();
         assert!(xml_rf.contains("IdentificationSchemeName=\"ISO\""));
-        assert!(xml_rf.contains("<CountryCode>SE</CountryCode>"));
+        assert!(xml_rf
+            .contains("<InvoiceFreeText>Nordic Client AB, Stockholm, Sweden</InvoiceFreeText>"));
+        assert!(!xml_rf.contains("DeliveryDetails"));
         assert!(xml_rf.contains("500,00"));
 
         // 4. Credit note PDF & Finvoice 3.0 XML (INV02 with negative amounts)
@@ -668,6 +780,11 @@ mod tests {
         assert!(xml_cn
             .contains("<InvoiceTypeCode CodeListAgencyIdentifier=\"SPY\">INV02</InvoiceTypeCode>"));
         assert!(xml_cn.contains("<InvoiceTypeText>HYVITYSLASKU</InvoiceTypeText>"));
+        assert!(xml_cn.contains(">20260430</DeliveryDate>"));
+        assert!(xml_cn.contains(&format!(
+            "<OriginalInvoiceNumber>{}</OriginalInvoiceNumber>\n    <OriginalInvoiceDate Format=\"CCYYMMDD\">20260501<",
+            inv_fi.invoice_number
+        )));
         assert!(
             xml_cn.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">-")
         );
@@ -719,6 +836,151 @@ mod tests {
     }
 
     #[test]
+    fn reverse_charge_and_buyer_country_on_pdf_and_finvoice() {
+        use kirja_core::{
+            InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, ReferenceFormat,
+        };
+        let (mut store, fy_id) = seeded_ledger();
+        store
+            .update_organization(&kirja_core::OrganizationBillingUpdate {
+                street_address: Some("Esimerkkikatu 12 A".into()),
+                postal_code: Some("00100".into()),
+                iban: Some("FI21 1234 5600 0007 85".into()),
+                bic: Some("NDEAFIHH".into()),
+                einvoice_address: Some("003723456789".into()),
+                einvoice_operator: Some("003721291126".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let contact = store
+            .create_contact(&ContactInput {
+                country: Some("DE".into()),
+                ..finvoice_contact("Kunde GmbH", Some("12345671"))
+            })
+            .unwrap();
+        let org = store.organization().unwrap();
+        let line = |account: &str, net: &str| InvoiceLineInput {
+            description: "Työ".into(),
+            quantity: dec("1"),
+            unit: "kpl".into(),
+            unit_price_net: dec(net),
+            vat_code: Some("ALV0".into()),
+            vat_rate: dec("0"),
+            account_code: account.into(),
+        };
+        let mut input = InvoiceInput {
+            fiscal_year_id: fy_id,
+            invoice_number: None,
+            kind: InvoiceKind::Invoice,
+            language: InvoiceLanguage::Fi,
+            credits_invoice_id: None,
+            contact_id: None,
+            buyer_name: "Kunde GmbH".into(),
+            buyer_business_id: Some("12345671".into()),
+            buyer_vat_id: Some("DE123456789".into()),
+            buyer_address: Some("Hauptstr. 1".into()),
+            buyer_postal_code: Some("10115".into()),
+            buyer_city: Some("Berlin".into()),
+            buyer_country: Some("Saksa".into()),
+            buyer_email: None,
+            issue_date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(2026, 5, 15).unwrap(),
+            delivery_date: None,
+            payment_terms_days: 14,
+            late_interest_pct: None,
+            our_reference: None,
+            your_reference: None,
+            reference_format: ReferenceFormat::Finnish,
+            reference_number: None,
+            receivable_account_code: "1701".into(),
+            notes: None,
+            lines: vec![line("3300", "500.00")],
+        };
+        let inv = store.create_invoice(&input).unwrap();
+        for (language, text, vat_id, country) in [
+            (
+                InvoiceLanguage::Fi,
+                "Käännetty verovelvollisuus",
+                "ALV-tunnus",
+                "Saksa",
+            ),
+            (InvoiceLanguage::En, "Reverse charge", "VAT ID", "Germany"),
+            (
+                InvoiceLanguage::Sv,
+                "Omvänd betalningsskyldighet",
+                "Momsnummer",
+                "Tyskland",
+            ),
+        ] {
+            input.language = language;
+            let inv = store.update_invoice(&inv.id, &input).unwrap();
+            let src = build_invoice_typst_source(&org, &inv).unwrap();
+            assert_eq!(src.matches(text).count(), 1, "{language:?}");
+            assert!(src.contains(&format!("{vat_id}: DE123456789")));
+            assert!(src.contains(country));
+            // Neither the rate nor the amount of VAT is marked.
+            assert!(src.contains("[–], [500"), "{language:?}");
+            assert!(!src.contains("[0 %]") && !src.contains("[0%]"));
+            assert!(generate_invoice_pdf(&store, &inv.id)
+                .unwrap()
+                .starts_with(b"%PDF-"));
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            assert!(xml.contains(&format!("<VatFreeText>{text}</VatFreeText>")));
+            assert!(xml.contains(&format!("<InvoiceFreeText>{text}</InvoiceFreeText>")));
+        }
+        let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+        assert!(xml.contains(
+            "</BuyerOrganisationName>\n    <BuyerOrganisationTaxCode>DE123456789</BuyerOrganisationTaxCode>\n    <BuyerPostalAddressDetails>"
+        ));
+        assert!(xml
+            .contains("<CountryCode>DE</CountryCode>\n      <CountryName>Tyskland</CountryName>"));
+        assert!(xml.contains("<VatCode>AE</VatCode>"));
+        assert!(xml.contains("<RowVatCode>AE</RowVatCode>"));
+        // A German number of 8 digits is not the e-invoice address of a Finnish company.
+        assert!(!xml.contains("003712345678"));
+
+        // Other 0 % sales on the same invoice are separate, and the lines tell which is which.
+        input.lines.push(line("3100", "70.00"));
+        let mixed = store.update_invoice(&inv.id, &input).unwrap();
+        let src = build_invoice_typst_source(&org, &mixed).unwrap();
+        assert_eq!(src.matches("Omvänd betalningsskyldighet").count(), 2);
+        assert!(src.contains("[0 %], [70"));
+        assert!(generate_invoice_pdf(&store, &inv.id)
+            .unwrap()
+            .starts_with(b"%PDF-"));
+        let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+        assert_eq!(xml.matches("<VatSpecificationDetails>").count(), 2);
+        assert!(xml.contains(">70,00</VatBaseAmount>"));
+        assert!(xml.contains("<VatCode>Z</VatCode>"));
+
+        // No other country becomes Finland. Linked, because the customer is in Germany.
+        input.contact_id = Some(contact.id);
+        input.lines.truncate(1);
+        input.language = InvoiceLanguage::Fi;
+        for (country, vat_id, code, name) in [
+            (Some("Itävalta"), None, Some("AT"), Some("Itävalta")),
+            (Some("Atlantis & Co"), None, None, Some("Atlantis &amp; Co")),
+            (None, Some("DE123456789"), None, None),
+            (None, None, Some("FI"), Some("Suomi")),
+        ] {
+            input.buyer_country = country.map(Into::into);
+            input.buyer_vat_id = vat_id.map(Into::into);
+            store.update_invoice(&inv.id, &input).unwrap();
+            let xml = generate_invoice_finvoice_xml(&store, &inv.id).unwrap();
+            let buyer = &xml[xml.find("<BuyerPostalAddressDetails>").unwrap()
+                ..xml.find("</BuyerPostalAddressDetails>").unwrap()];
+            let element = |tag: &str| {
+                buyer
+                    .split_once(&format!("<{tag}>"))
+                    .and_then(|(_, rest)| rest.split_once('<'))
+                    .map(|(value, _)| value)
+            };
+            assert_eq!(element("CountryCode"), code, "{country:?}");
+            assert_eq!(element("CountryName"), name, "{country:?}");
+        }
+    }
+
+    #[test]
     fn booked_invoice_credit_note_cancels_invoice_vat() {
         use kirja_core::{
             InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
@@ -747,6 +1009,7 @@ mod tests {
                 credits_invoice_id: None,
                 contact_id: None,
                 buyer_business_id: None,
+                buyer_vat_id: None,
                 buyer_address: None,
                 buyer_postal_code: None,
                 buyer_city: None,

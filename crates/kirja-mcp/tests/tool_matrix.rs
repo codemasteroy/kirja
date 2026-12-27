@@ -83,6 +83,11 @@ fn seed(fx: &Fixture) -> Seed {
             .update_organization(&kirja_core::OrganizationBillingUpdate {
                 iban: Some("FI21 1234 5600 0007 85".into()),
                 bic: Some("NDEAFIHH".into()),
+                street_address: Some("Esimerkkikatu 10".into()),
+                postal_code: Some("00100".into()),
+                city: Some("Helsinki".into()),
+                einvoice_address: Some("003712345678".into()),
+                einvoice_operator: Some("003721291126".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -128,7 +133,15 @@ fn seed(fx: &Fixture) -> Seed {
     let (_, staged_receipt_id) = staged("Staged D");
 
     let contact = ok(
-        &call(&mut s, "create_contact", json!({ "name": "Asiakas Oy" })),
+        &call(
+            &mut s,
+            "create_contact",
+            json!({
+                "name": "Asiakas Oy",
+                "einvoice_address": "003723456789",
+                "einvoice_operator": "003723327487"
+            }),
+        ),
         "seed create_contact",
     );
     let contact_id = id_at(&contact, &["id"]);

@@ -6,12 +6,12 @@ use std::sync::Mutex;
 
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use kirja_capture::{Capture, LineSuggester, SuggestedLine, MAX_PACKAGE_BYTES};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, encode_code128c, encode_qr_matrix,
     format_reference_display, generate_invoice_reference, normalize_reference, parse_eur, Account,
-    AccountType, Contact, ContactInput, DomainError, FiscalYear, IntegrityCheckReport, Invoice,
+    AccountType, Contact, ContactInput, FiscalYear, IntegrityCheckReport, Invoice,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
     MatchConfidence, Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock,
     PeriodStatus, PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
@@ -28,17 +28,17 @@ use kirja_import::{
     TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
-    build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
+    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
     generate_report_text, generate_voucher_pdf, generate_vouchers_csv, AuditPackageSummary,
-    ReportKind,
+    ReportError, ReportKind,
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
-    TappioYearImport,
+    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, InvoiceToPay,
+    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    RetainedEarningsAccount, ReversalDateSuggestion, ReversalInvoiceChange, StatementOutcome,
+    StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -270,6 +270,8 @@ pub struct StagedVoucherSnapshotItem {
     pub validation_error: Option<String>,
     /// What the entry form starts from when a phone receipt has no lines yet.
     pub suggested_lines: Vec<SuggestedLine>,
+    /// The invoices that approving the draft opens again or makes paid again.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -335,6 +337,10 @@ pub struct LedgerSnapshot {
     pub default_retained_earnings_account: Option<String>,
     /// Years whose opening balances no longer match the year before, over the whole ledger.
     pub opening_differences: Vec<OpeningDifference>,
+    /// What is wrong in billing details that an earlier version saved unchecked.
+    pub billing_issues: Vec<String>,
+    /// What is wrong in the business IDs of saved customers, by customer id.
+    pub contact_issues: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -491,6 +497,12 @@ pub struct CsvCommitEventInput {
     pub reference: Option<String>,
     #[serde(default)]
     pub matched_invoice_id: Option<String>,
+    /// From the preview, sent back unchanged.
+    #[serde(default)]
+    pub matched_invoice_basis: Option<String>,
+    /// From the preview, if the user has not chosen other postings for the row.
+    #[serde(default)]
+    pub settle_in_invoicing: Option<i64>,
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
@@ -539,6 +551,10 @@ pub struct ConfirmedDuplicateChoice {
     /// place among its events, and rows whose date, amount, bank account or reference was edited
     /// after the preview are left out: the mark was not about them.
     pub seen: Vec<PossibleDuplicate>,
+    /// The places of the events that were marked in the preview, also those edited since. A
+    /// CAMT.053 file is matched again for each request, so there it is not used.
+    #[serde(default)]
+    pub left_out: Vec<usize>,
 }
 
 /// Opens the active ledger for booking a statement. It must still be the one of the preview or the
@@ -551,6 +567,7 @@ fn open_for_statement(
     let choice = DuplicateChoice {
         action: choice.action,
         seen: choice.seen,
+        left_out: choice.left_out,
     };
     Ok((store, choice))
 }
@@ -559,6 +576,10 @@ fn open_for_statement(
 /// accounts may be wrong.
 const DUPLICATES_GONE: &str = "Kirjanpito muuttui: tapahtuma, joka näytti jo kirjatulta, ei enää \
      näytä siltä. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen.";
+
+const SKIPPED_WAS_MATCHED: &str = "Tapahtuma, joka nyt näyttää jo kirjatulta, oli mukana, kun \
+     maksut täsmäytettiin laskuihin ja palkkoihin. Jos se jätetään pois, muiden tilit voivat olla \
+     väärin. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen tai poista rivi itse.";
 
 /// Says which entry of a statement can't be booked. `entry` names it by its index.
 fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
@@ -639,8 +660,8 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
     Ok((path.clone(), store))
 }
 
-/// Opens the active ledger for a permanent action the user confirmed in `ledger_path`. A copy of
-/// it, with the same ids, can be opened from the OS while the confirmation is up, and must not be
+/// Opens the active ledger for a change the user made or confirmed in `ledger_path`, the ledger on
+/// screen. A copy of it, with the same ids, can be opened from the OS meanwhile, and must not be
 /// changed. `not_done` tells what was left undone.
 fn open_confirmed(
     state: &State<'_, AppState>,
@@ -857,7 +878,7 @@ fn build_snapshot(
         let suggester = LineSuggester::new(&vouchers, &accounts, &vat_codes);
         let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
             .into_iter()
-            .map(|draft| {
+            .map(|draft| -> Result<_, StorageError> {
                 let total_debit = format!("{:.2}", draft.total_debit());
                 let total_credit = format!("{:.2}", draft.total_credit());
                 let is_balanced = draft.is_balanced();
@@ -871,16 +892,18 @@ fn build_snapshot(
                             }
                             e => e.to_string(),
                         });
-                StagedVoucherSnapshotItem {
+                Ok(StagedVoucherSnapshotItem {
                     suggested_lines: suggester.suggest(&draft),
+                    invoice_changes: store.invoices_changed_by_draft(&draft)?,
                     draft,
                     total_debit,
                     total_credit,
                     is_balanced,
                     validation_error,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         (
             Some(fy.id.clone()),
             vouchers,
@@ -907,9 +930,9 @@ fn build_snapshot(
     let account_summaries = compute_account_summaries(&accounts, &vouchers)?;
     let contacts = store.list_contacts().map_err(|e| e.to_string())?;
     let invoices = store
-        .list_invoices(active_fiscal_year_id.as_deref(), None)
+        .list_current_invoices(active_fiscal_year_id.as_deref())
         .map_err(|e| e.to_string())?;
-    let receivables = kirja_core::compute_receivables_summary(&invoices, Utc::now().date_naive())
+    let receivables = kirja_core::compute_receivables_summary(&invoices, Local::now().date_naive())
         .map_err(|e| e.to_string())?;
     let next_invoice_number = store.next_invoice_number().unwrap_or(1001);
     let default_receivable_account = store.default_receivable_account().ok();
@@ -922,6 +945,16 @@ fn build_snapshot(
     // Damaged data in another year must not keep the ledger from opening; the integrity check
     // reports it.
     let opening_differences = store.opening_differences().unwrap_or_default();
+
+    let billing_issues = organization
+        .billing_issues()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let contact_issues = contacts
+        .iter()
+        .filter_map(|c| Some((c.id.clone(), c.business_id_issue()?.to_string())))
+        .collect();
 
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
@@ -946,6 +979,8 @@ fn build_snapshot(
         default_bank_account,
         default_retained_earnings_account,
         opening_differences,
+        billing_issues,
+        contact_issues,
     })
 }
 
@@ -956,16 +991,6 @@ fn current_fy_id(state: &State<'_, AppState>) -> Option<String> {
 fn set_current_fy_id(state: &State<'_, AppState>, fy_id: Option<String>) {
     if let Ok(mut guard) = state.active_fy_id.lock() {
         *guard = fy_id;
-    }
-}
-
-fn new_fiscal_year_error(e: StorageError) -> String {
-    match e {
-        StorageError::Domain(DomainError::FiscalYearTooLong { latest_end, .. }) => format!(
-            "Tilikausi voi olla enintään 18 kuukautta. Tällä alkupäivällä se voi päättyä viimeistään {}.",
-            latest_end.format("%-d.%-m.%Y")
-        ),
-        e => e.to_string(),
     }
 }
 
@@ -989,7 +1014,7 @@ fn create_ledger(
             fiscal_year_end: req.fy_end,
         },
     )
-    .map_err(new_fiscal_year_error)?;
+    .map_err(|e| e.to_string())?;
 
     approve_read_path(&state, &path);
     // Same form as `open_ledger`, so that the UI recognizes the ledger when it is opened again.
@@ -1066,9 +1091,10 @@ fn select_fiscal_year(
 #[tauri::command]
 fn start_new_fiscal_year(
     state: State<'_, AppState>,
+    ledger_path: String,
     req: StartFiscalYearRequest,
 ) -> Result<StartFiscalYearResponse, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Tilikautta ei avattu")?;
     let opened = store
         .open_new_fiscal_year(OpenNewFiscalYearParams {
             name: req.name,
@@ -1094,12 +1120,12 @@ fn start_new_fiscal_year(
             StorageError::RetainedEarningsRenamed(code) => {
                 format!("Tilin {code} nimi on muuttunut. Tilikautta ei avattu. Avaa ikkuna uudelleen ja tarkista Voitto/tappio -tili.")
             }
-            e => new_fiscal_year_error(e),
+            e => e.to_string(),
         })?;
 
     let new_id = opened.fiscal_year.id.clone();
     set_current_fy_id(&state, Some(new_id.clone()));
-    let snapshot = build_snapshot(&path, &store, Some(&new_id))?;
+    let snapshot = build_snapshot(Path::new(&ledger_path), &store, Some(&new_id))?;
     Ok(StartFiscalYearResponse {
         snapshot,
         opening_voucher: opened.opening_voucher,
@@ -1296,6 +1322,7 @@ fn build_receipt_protocol_response(
 #[tauri::command]
 fn commit_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     draft: VoucherDraft,
     receipt_paths: Option<Vec<String>>,
 ) -> Result<Voucher, String> {
@@ -1308,7 +1335,7 @@ fn commit_voucher(
         }
     }
 
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Tositetta ei kirjattu")?;
     let (voucher, _metas) = store
         .commit_voucher_with_receipts(draft, &prepared_receipts)
         .map_err(|e| e.to_string())?;
@@ -1319,6 +1346,7 @@ fn commit_voucher(
 #[tauri::command]
 fn save_staged_voucher(
     state: State<'_, AppState>,
+    ledger_path: String,
     draft_id: Option<String>,
     draft_version: Option<DateTime<Utc>>,
     input: StagedVoucherInput,
@@ -1332,7 +1360,7 @@ fn save_staged_voucher(
         }
     }
 
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei tallennettu")?;
     // The receipts go in the same transaction, so that the returned draft can be approved: it has
     // nothing the user has not seen.
     match draft_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1355,11 +1383,23 @@ fn commit_staged_voucher(
     ledger_path: String,
     staged_voucher_id: String,
     draft_version: DateTime<Utc>,
-) -> Result<Voucher, String> {
+) -> Result<ApprovedDraft, String> {
     let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei kirjattu")?;
-    store
-        .commit_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
-        .map_err(approval_error)
+    let (voucher, invoice_changes) = store
+        .commit_staged_voucher_with_changes(&staged_voucher_id, Some(draft_version))
+        .map_err(approval_error)?;
+    Ok(ApprovedDraft {
+        voucher,
+        invoice_changes,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApprovedDraft {
+    #[serde(flatten)]
+    pub voucher: Voucher,
+    /// The invoices that the voucher opened again or made paid again.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 fn approval_error(err: StorageError) -> String {
@@ -1391,6 +1431,8 @@ pub struct RefusedDraft {
 pub struct BulkCommitResult {
     pub committed: Vec<Voucher>,
     pub refused: Vec<RefusedDraft>,
+    /// The invoices that the vouchers opened again or made paid again, with their final status.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 /// Book the `approved` drafts. Each draft is booked or refused on its own. One can become invalid here although it was fine on
@@ -1413,8 +1455,11 @@ fn commit_staged_vouchers_in_store(
         let Some(seen) = seen_versions.get(draft.id.as_str()) else {
             continue;
         };
-        match store.commit_staged_voucher_if_unchanged(&draft.id, Some(*seen)) {
-            Ok(v) => result.committed.push(v),
+        match store.commit_staged_voucher_with_changes(&draft.id, Some(*seen)) {
+            Ok((voucher, invoices)) => {
+                result.committed.push(voucher);
+                ReversalInvoiceChange::merge(&mut result.invoice_changes, invoices);
+            }
             Err(e) => result.refused.push(RefusedDraft {
                 entry_date: draft.entry_date,
                 description: draft.description,
@@ -1490,10 +1535,11 @@ pub struct AttachedReceipt {
 #[tauri::command]
 fn attach_staged_receipt_file(
     state: State<'_, AppState>,
+    ledger_path: String,
     staged_voucher_id: String,
     file_path: String,
 ) -> Result<AttachedReceipt, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Kuittia ei liitetty")?;
     let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
         .attach_staged_receipt_versioned(&staged_voucher_id, &filename, mime, &bytes)
@@ -1684,10 +1730,11 @@ fn reverse_voucher_in_store(
 #[tauri::command]
 fn attach_receipt_file(
     state: State<'_, AppState>,
+    ledger_path: String,
     voucher_id: String,
     file_path: String,
 ) -> Result<ReceiptMeta, String> {
-    let (_path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Kuittia ei liitetty")?;
     let (filename, mime, bytes) = read_receipt_input(&state, &file_path)?;
     store
         .store_and_attach_receipt(&voucher_id, &filename, mime, &bytes)
@@ -2231,22 +2278,27 @@ fn import_camt_into_store(
             .into_iter()
             .map(|item| StatementVoucher {
                 draft: item.draft,
-                invoice_id: item
+                invoice: item
                     .matched_invoice
                     .filter(|m| m.confidence == MatchConfidence::Exact)
-                    .map(|m| m.invoice_id),
+                    .map(|m| InvoiceToPay {
+                        id: m.invoice_id,
+                        basis: m.payment_basis,
+                    }),
                 payroll: item.matched_payroll,
                 bank_row: item.statement_row,
             })
             .collect();
-        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
         // The postings above were made with these marks.
-        let unasked = DuplicateChoice {
+        let mut choice = choice.cloned().unwrap_or(DuplicateChoice {
             action: DuplicateAction::Ask,
             seen: possible_duplicates.clone(),
-        };
+            left_out: Vec::new(),
+        });
+        choice.left_out = possible_duplicates.iter().map(|d| d.index).collect();
         let outcome = store
-            .commit_statement_vouchers(items, choice.unwrap_or(&unasked))
+            .commit_statement_vouchers(items, &choice)
             .map_err(|e| {
                 statement_error(e, |i| {
                     let date = dates.get(i).map(|d| format!(" ({d})")).unwrap_or_default();
@@ -2256,6 +2308,7 @@ fn import_camt_into_store(
         match outcome {
             StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
             StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+            StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
             StatementOutcome::Committed { vouchers, skipped } => {
                 invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
                 vouchers_committed = vouchers.len();
@@ -2393,6 +2446,8 @@ fn csv_event_draft(
         description: ev.description.clone(),
         reference: ev.reference.clone(),
         matched_invoice_id: ev.matched_invoice_id.clone(),
+        matched_invoice_basis: None,
+        settle_in_invoicing: None,
         matched_invoice_number: None,
         matched_invoice_buyer: None,
         matched_invoice_confidence: None,
@@ -2467,6 +2522,12 @@ fn commit_csv_events(
 
     let mut items = Vec::with_capacity(req.events.len());
     for ev in &req.events {
+        if let Some(number) = ev.settle_in_invoicing {
+            return Err(format!(
+                "Rivi {} maksaa laskun #{number}, eikä sen tiliöinti mahdu yhdelle riville. Yhtään tapahtumaa ei kirjattu. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.",
+                ev.row_number
+            ));
+        }
         let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
         let bank_row = StatementRow::from_draft(
             &draft,
@@ -2476,13 +2537,17 @@ fn commit_csv_events(
         );
         items.push(StatementVoucher {
             draft,
-            invoice_id: ev.matched_invoice_id.clone(),
+            // Without a basis the postings can't be checked, so they are refused as changed.
+            invoice: ev.matched_invoice_id.clone().map(|id| InvoiceToPay {
+                id,
+                basis: ev.matched_invoice_basis.clone().unwrap_or_default(),
+            }),
             payroll: ev.matched_payroll.clone(),
             bank_row,
         });
     }
 
-    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
     let outcome = store
         .commit_statement_vouchers(items, &choice)
         .map_err(|e| {
@@ -2501,6 +2566,7 @@ fn commit_csv_events(
             last_voucher: None,
         },
         StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
+        StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
         StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
             possible_duplicates: Vec::new(),
             duplicates_skipped: skipped.len(),
@@ -2600,25 +2666,27 @@ fn parse_account_upsert_request(req: AccountUpsertRequest) -> Result<Account, St
 #[tauri::command]
 fn create_account(
     state: State<'_, AppState>,
+    ledger_path: String,
     req: AccountUpsertRequest,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tiliä ei lisätty")?;
     let account = parse_account_upsert_request(req)?;
     store.create_account(&account).map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+    build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())
 }
 
 #[tauri::command]
 fn update_account(
     state: State<'_, AppState>,
+    ledger_path: String,
     req: AccountUpsertRequest,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, store) = open_active(&state)?;
+    let store = open_confirmed(&state, &ledger_path, "Tiliä ei muutettu")?;
     let account = parse_account_upsert_request(req)?;
     store.update_account(&account).map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+    build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())
 }
 
 #[tauri::command]
@@ -3093,6 +3161,8 @@ pub struct InvoiceLineDto {
 #[derive(Debug, Deserialize)]
 pub struct SaveInvoiceDraftRequest {
     pub invoice_id: Option<String>,
+    /// The draft's `updated_at` when it was opened for editing.
+    pub draft_version: Option<DateTime<Utc>>,
     pub fiscal_year_id: String,
     pub invoice_number: Option<i64>,
     pub kind: Option<String>,
@@ -3101,6 +3171,7 @@ pub struct SaveInvoiceDraftRequest {
     pub contact_id: Option<String>,
     pub buyer_name: String,
     pub buyer_business_id: Option<String>,
+    pub buyer_vat_id: Option<String>,
     pub buyer_address: Option<String>,
     pub buyer_postal_code: Option<String>,
     pub buyer_city: Option<String>,
@@ -3155,26 +3226,48 @@ pub struct PreviewPaymentCodesResponse {
     pub warning: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct CountryDto {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub is_eu: bool,
+}
+
+/// Countries for the customer and invoice forms, with their Finnish names.
+#[tauri::command]
+fn list_countries() -> Vec<CountryDto> {
+    kirja_core::COUNTRIES
+        .iter()
+        .map(|c| CountryDto {
+            code: c.code,
+            name: c.name_fi,
+            is_eu: c.is_eu(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn update_organization_billing(
     state: State<'_, AppState>,
+    ledger_path: String,
     update: OrganizationBillingUpdate,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Laskutustietoja ei tallennettu")?;
     store
         .update_organization(&update)
         .map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+    build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())
 }
 
 #[tauri::command]
 fn save_contact(
     state: State<'_, AppState>,
+    ledger_path: String,
     id: Option<String>,
     input: ContactInput,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Asiakasta ei tallennettu")?;
     match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(existing_id) => {
             store
@@ -3186,7 +3279,7 @@ fn save_contact(
         }
     }
     let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+    build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())
 }
 
 /// `ledger_path` is the ledger where the user confirmed the deletion.
@@ -3203,9 +3296,10 @@ fn delete_contact(
 #[tauri::command]
 fn save_invoice_draft(
     state: State<'_, AppState>,
+    ledger_path: String,
     req: SaveInvoiceDraftRequest,
 ) -> Result<SaveInvoiceDraftResponse, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Laskuluonnosta ei tallennettu")?;
     let kind = match req.kind.as_deref() {
         Some(raw) => {
             InvoiceKind::parse(raw).ok_or_else(|| format!("Tuntematon laskutyyppi: {raw}"))?
@@ -3245,8 +3339,13 @@ fn save_invoice_draft(
         });
     }
 
+    // The list also has drafts of other years, so the year comes from the date and not from the
+    // view: an invoice dated outside its year could not be booked.
+    let fiscal_year_id = store
+        .fiscal_year_on(req.issue_date, &req.fiscal_year_id)
+        .map_err(|e| e.to_string())?;
     let input = InvoiceInput {
-        fiscal_year_id: req.fiscal_year_id,
+        fiscal_year_id,
         invoice_number: req.invoice_number,
         kind,
         language,
@@ -3254,6 +3353,7 @@ fn save_invoice_draft(
         contact_id: req.contact_id,
         buyer_name: req.buyer_name,
         buyer_business_id: req.buyer_business_id,
+        buyer_vat_id: req.buyer_vat_id,
         buyer_address: req.buyer_address,
         buyer_postal_code: req.buyer_postal_code,
         buyer_city: req.buyer_city,
@@ -3280,12 +3380,17 @@ fn save_invoice_draft(
         .filter(|s| !s.is_empty())
     {
         Some(id) => store
-            .update_invoice(id, &input)
-            .map_err(|e| e.to_string())?,
+            .update_invoice_if_unchanged(id, &input, req.draft_version)
+            .map_err(|e| match e {
+                StorageError::InvoiceDraftChanged(n) => format!(
+                    "Laskuluonnosta #{n} on muutettu muualla sen jälkeen, kun avasit sen. Mitään ei tallennettu. Avaa luonnos uudelleen, niin näet muutokset."
+                ),
+                e => e.to_string(),
+            })?,
         None => store.create_invoice(&input).map_err(|e| e.to_string())?,
     };
     let preferred = current_fy_id(&state);
-    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    let snapshot = build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())?;
     Ok(SaveInvoiceDraftResponse { invoice, snapshot })
 }
 
@@ -3295,24 +3400,39 @@ fn delete_invoice_draft(
     state: State<'_, AppState>,
     ledger_path: String,
     invoice_id: String,
+    draft_version: DateTime<Utc>,
 ) -> Result<(), String> {
     let mut store = open_confirmed(&state, &ledger_path, "Laskuluonnosta ei poistettu")?;
-    store.delete_invoice(&invoice_id).map_err(|e| e.to_string())
+    store
+        .delete_invoice_if_unchanged(&invoice_id, Some(draft_version))
+        .map_err(|e| match e {
+            StorageError::InvoiceDraftChanged(n) => format!(
+                "Laskuluonnosta #{n} on muutettu muualla, eikä sitä poistettu. Tarkista se ennen poistamista."
+            ),
+            e => e.to_string(),
+        })
 }
 
+/// `invoice` is the draft as the user saw it. It is only compared with the one in the ledger.
 #[tauri::command]
 fn finalize_invoice_cmd(
     state: State<'_, AppState>,
-    invoice_id: String,
+    ledger_path: String,
+    invoice: Invoice,
     booking_mode: String,
 ) -> Result<FinalizeInvoiceResponse, String> {
     let mode = InvoiceBookingMode::parse(&booking_mode)
         .ok_or_else(|| format!("Tuntematon kirjaustapa: {booking_mode}"))?;
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Laskua ei viimeistelty")?;
     let (fin, _pdf) =
-        finalize_invoice_with_pdf(&mut store, &invoice_id, mode).map_err(|e| e.to_string())?;
+        finalize_seen_invoice_with_pdf(&mut store, &invoice, mode).map_err(|e| match e {
+            ReportError::Storage(StorageError::InvoiceDraftChanged(n)) => format!(
+                "Laskuluonnos #{n} on muuttunut, eikä sitä viimeistelty. Sulje ikkuna, tarkista luonnos ja viimeistele se uudelleen."
+            ),
+            e => e.to_string(),
+        })?;
     let preferred = current_fy_id(&state);
-    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    let snapshot = build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())?;
     Ok(FinalizeInvoiceResponse {
         invoice: fin.invoice,
         voucher_number: fin.voucher.map(|v| v.display_number()),
@@ -3331,36 +3451,42 @@ pub struct RecordPaymentResponse {
 #[tauri::command]
 fn mark_invoice_paid_cmd(
     state: State<'_, AppState>,
+    ledger_path: String,
     invoice_id: String,
     paid_at: NaiveDate,
 ) -> Result<LedgerSnapshot, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Laskua ei merkitty maksetuksi")?;
     store
         .mark_invoice_paid(&invoice_id, paid_at)
         .map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    build_snapshot(&path, &store, preferred.as_deref())
+    build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())
 }
 
+/// `expected_open` is the open amount that the user was shown.
 #[tauri::command]
 fn record_invoice_payment_cmd(
     state: State<'_, AppState>,
+    ledger_path: String,
     invoice_id: String,
     paid_at: NaiveDate,
     bank_account: Option<String>,
     create_voucher: bool,
+    expected_open: String,
 ) -> Result<RecordPaymentResponse, String> {
-    let (path, mut store) = open_active(&state)?;
+    let expected_open = parse_eur(&expected_open).map_err(|e| e.to_string())?;
+    let mut store = open_confirmed(&state, &ledger_path, "Maksua ei kirjattu")?;
     let settled = store
         .record_invoice_payment(
             &invoice_id,
             paid_at,
             bank_account.as_deref(),
             create_voucher,
+            Some(expected_open),
         )
         .map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    let snapshot = build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())?;
     Ok(RecordPaymentResponse {
         invoice: settled.invoice,
         payment_voucher_number: settled.payment_voucher.map(|v| v.display_number()),
@@ -3371,16 +3497,17 @@ fn record_invoice_payment_cmd(
 #[tauri::command]
 fn create_credit_note_cmd(
     state: State<'_, AppState>,
+    ledger_path: String,
     invoice_id: String,
     issue_date: NaiveDate,
     notes: Option<String>,
 ) -> Result<SaveInvoiceDraftResponse, String> {
-    let (path, mut store) = open_active(&state)?;
+    let mut store = open_confirmed(&state, &ledger_path, "Hyvityslaskua ei luotu")?;
     let invoice = store
         .create_credit_note_draft(&invoice_id, issue_date, notes)
         .map_err(|e| e.to_string())?;
     let preferred = current_fy_id(&state);
-    let snapshot = build_snapshot(&path, &store, preferred.as_deref())?;
+    let snapshot = build_snapshot(Path::new(&ledger_path), &store, preferred.as_deref())?;
     Ok(SaveInvoiceDraftResponse { invoice, snapshot })
 }
 
@@ -3398,6 +3525,19 @@ fn export_invoice_pdf_cmd(
         output_path: dest.display().to_string(),
         byte_size: pdf.len(),
     })
+}
+
+/// Fails with what the user must add before the invoice can be exported, so that the app can say
+/// it before asking for a file name.
+#[tauri::command]
+fn check_invoice_finvoice_cmd(
+    state: State<'_, AppState>,
+    invoice_id: String,
+) -> Result<(), String> {
+    let (_path, store) = open_active(&state)?;
+    generate_invoice_finvoice_xml(&store, &invoice_id)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3547,6 +3687,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         pick_directory,
         ask_confirm,
         get_app_info,
+        list_countries,
         check_for_update,
         open_download_page,
         set_window_theme,
@@ -3603,6 +3744,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         record_invoice_payment_cmd,
         create_credit_note_cmd,
         export_invoice_pdf_cmd,
+        check_invoice_finvoice_cmd,
         export_invoice_finvoice_cmd,
         preview_invoice_payment_codes,
     ]

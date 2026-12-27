@@ -527,6 +527,7 @@ mod tests {
             contact_id: None,
             buyer_name: "Asiakas Oy".into(),
             buyer_business_id: None,
+            buyer_vat_id: None,
             buyer_address: None,
             buyer_postal_code: None,
             buyer_city: None,
@@ -551,6 +552,11 @@ mod tests {
             subtotal_net: dec("100.00"),
             total_vat: dec("25.50"),
             total_gross: dec("125.50"),
+            credited_gross: Decimal::ZERO,
+            open_gross: dec("125.50"),
+            credit_notes: Vec::new(),
+            is_voucher_reversed: false,
+            payments: Vec::new(),
             issued_at: Some(Utc::now()),
             paid_at: None,
             created_at: Utc::now(),
@@ -568,6 +574,7 @@ mod tests {
                 line_net: dec("100.00"),
                 line_vat: dec("25.50"),
                 line_gross: dec("125.50"),
+                reverse_charge: false,
             }],
         };
 
@@ -625,7 +632,7 @@ mod tests {
             "1910",
             "2990",
             &[],
-            &[open_inv],
+            std::slice::from_ref(&open_inv),
             &HashMap::new(),
             "2939",
             Vec::new(),
@@ -639,6 +646,118 @@ mod tests {
         assert_eq!(m.invoice_id, "inv-1001");
         assert_eq!(reconciled[0].draft.lines[0].account_code, "1910");
         assert_eq!(reconciled[0].draft.lines[1].account_code, "1701");
+
+        // 3. After a partial credit of 25.50 the full amount no longer matches, and 100.00 does.
+        let mut note = open_inv.clone();
+        note.id = "inv-1002".into();
+        note.kind = InvoiceKind::CreditNote;
+        note.credits_invoice_id = Some(open_inv.id.clone());
+        note.lines[0].line_net = dec("20.32");
+        note.lines[0].line_vat = dec("5.18");
+        note.lines[0].line_gross = dec("25.50");
+        note.subtotal_net = dec("20.32");
+        note.total_vat = dec("5.18");
+        note.total_gross = dec("25.50");
+        let mut credited = open_inv.clone();
+        credited.derive_status(vec![note]).unwrap();
+        let camt_match = |inv: &Invoice, amount: &str| {
+            parse_camt053(&camt_xml.replace("125.50", amount))
+                .unwrap()
+                .to_voucher_drafts_with_invoices(
+                    "fy-2026",
+                    "PA",
+                    "1910",
+                    "2990",
+                    &[],
+                    std::slice::from_ref(inv),
+                    &HashMap::new(),
+                    "2939",
+                    Vec::new(),
+                )
+                .remove(0)
+        };
+        let csv_match = |inv: &Invoice, amount: &str| {
+            let csv = csv.replace("125,50", amount);
+            let stmt = parse_csv_statement_bytes(csv.as_bytes(), &insp.suggested_mapping).unwrap();
+            let mut events = stmt.to_staging_events(&CsvImportDefaults {
+                bank_account: "1910".into(),
+                credit_account: "2990".into(),
+                ..Default::default()
+            });
+            annotate_csv_events_with_open_invoices(&mut events, std::slice::from_ref(inv));
+            events.remove(0)
+        };
+        let item = camt_match(&credited, "125.50");
+        let m = item.matched_invoice.unwrap();
+        assert_eq!(m.confidence, MatchConfidence::ReferenceAmountMismatch);
+        assert_eq!(m.amount_difference, dec("25.50"));
+        assert!(csv_match(&credited, "125,50").matched_invoice_id.is_none());
+        let item = camt_match(&credited, "100.00");
+        assert_eq!(
+            item.matched_invoice.unwrap().confidence,
+            MatchConfidence::Exact
+        );
+        assert_eq!(item.draft.lines[1].amount, dec("100.00"));
+        assert!(csv_match(&credited, "100,00").matched_invoice_id.is_some());
+
+        // 4. An unbooked invoice with a booked credit note needs more lines than a CSV row has.
+        credited.voucher_id = None;
+        let ev = csv_match(&credited, "100,00");
+        assert!(ev.matched_invoice_id.is_none());
+        assert!(ev
+            .match_note
+            .unwrap()
+            .contains("kirjaa maksu Laskutuksessa"));
+        let draft = camt_match(&credited, "100.00").draft;
+        assert_eq!(draft.lines[0].amount, dec("100.00"));
+        assert_eq!(draft.lines.last().unwrap().account_code, "1701");
+        assert_eq!(ev.settle_in_invoicing, Some(1001));
+        credited.credit_notes[0].voucher_id = None;
+        let ev = csv_match(&credited, "100,00");
+        assert!(ev.matched_invoice_id.is_some());
+        assert_eq!(ev.matched_invoice_basis, Some(credited.payment_basis()));
+
+        // 5. Neither do those of a booked invoice with a credit note that is not booked.
+        credited.voucher_id = open_inv.voucher_id.clone();
+        let ev = csv_match(&credited, "100,00");
+        assert_eq!(
+            (ev.settle_in_invoicing, ev.matched_invoice_id),
+            (Some(1001), None)
+        );
+        let draft = camt_match(&credited, "100.00").draft;
+        assert_eq!(draft.lines[1].amount, dec("125.50"));
+        assert_eq!(draft.lines[2].vat_amount, Some(dec("-5.18")));
+
+        // 6. An unbooked invoice fits only if it has one account, VAT rate and VAT code.
+        let mut unbooked = open_inv.clone();
+        unbooked.voucher_id = None;
+        let mut second = unbooked.lines[0].clone();
+        unbooked.lines[0].line_net = dec("50.00");
+        unbooked.lines[0].line_vat = dec("12.75");
+        second.line_net = dec("50.00");
+        second.line_vat = dec("12.75");
+        unbooked.lines.push(second);
+        assert!(csv_match(&unbooked, "125,50").matched_invoice_id.is_some());
+        let change_line: [fn(&mut kirja_core::InvoiceLine); 3] = [
+            |l| l.vat_rate = Decimal::from(10),
+            |l| l.account_code = "3100".into(),
+            |l| l.vat_code = None,
+        ];
+        for change in change_line {
+            let mut mixed = unbooked.clone();
+            change(&mut mixed.lines[1]);
+            let ev = csv_match(&mixed, "125,50");
+            assert_eq!(
+                (ev.settle_in_invoicing, ev.matched_invoice_id),
+                (Some(1001), None)
+            );
+        }
+        // A row without VAT would lose the VAT code.
+        for l in &mut unbooked.lines {
+            l.vat_rate = Decimal::ZERO;
+            l.vat_code = Some("ALV0".into());
+        }
+        assert!(csv_match(&unbooked, "125,50").settle_in_invoicing.is_some());
     }
 
     #[test]

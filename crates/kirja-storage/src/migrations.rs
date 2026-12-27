@@ -720,6 +720,41 @@ pub const INVOICE_V11_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_no_downgrade BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND (NEW.status = 'draft' OR (OLD.status = 'paid' AND NEW.status NOT IN ('paid', 'credited')) OR (OLD.status = 'credited' AND NEW.status != 'credited') OR OLD.id != NEW.id OR OLD.fiscal_year_id != NEW.fiscal_year_id OR OLD.language != NEW.language OR OLD.buyer_business_id IS NOT NEW.buyer_business_id OR OLD.buyer_address IS NOT NEW.buyer_address OR OLD.buyer_postal_code IS NOT NEW.buyer_postal_code OR OLD.buyer_city IS NOT NEW.buyer_city OR OLD.buyer_country IS NOT NEW.buyer_country OR OLD.buyer_email IS NOT NEW.buyer_email OR OLD.delivery_date IS NOT NEW.delivery_date OR OLD.late_interest_pct IS NOT NEW.late_interest_pct OR OLD.our_reference IS NOT NEW.our_reference OR OLD.your_reference IS NOT NEW.your_reference OR OLD.virtual_barcode IS NOT NEW.virtual_barcode OR OLD.notes IS NOT NEW.notes OR OLD.credits_invoice_id IS NOT NEW.credits_invoice_id OR OLD.receivable_account_code != NEW.receivable_account_code OR OLD.reference_format != NEW.reference_format OR OLD.payment_terms_days != NEW.payment_terms_days OR OLD.created_at != NEW.created_at OR (NEW.contact_id IS NOT NULL AND OLD.contact_id IS NOT NEW.contact_id) OR (NEW.staged_voucher_id IS NOT NULL AND OLD.staged_voucher_id IS NOT NEW.staged_voucher_id) OR (OLD.voucher_id IS NOT NULL AND NEW.voucher_id IS NOT OLD.voucher_id) OR (OLD.receipt_id IS NOT NULL AND NEW.receipt_id IS NOT OLD.receipt_id) OR (OLD.payment_voucher_id IS NOT NULL AND NEW.payment_voucher_id IS NOT OLD.payment_voucher_id) OR (OLD.issued_at IS NOT NULL AND NEW.issued_at IS NOT OLD.issued_at) OR (OLD.paid_at IS NOT NULL AND NEW.paid_at IS NOT OLD.paid_at)) BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be downgraded or altered (Kirjanpitolaki)'); END",
 );
 
+/// Schema version 12: the payments of an invoice after its first one. The first is on the `invoices`
+/// row, where it can't be changed. A new payment is possible when the voucher of the earlier one
+/// has been fully reversed.
+const MIGRATION_V12: &str = r#"
+CREATE TABLE IF NOT EXISTS invoice_payments (
+    id INTEGER PRIMARY KEY,
+    invoice_id TEXT NOT NULL REFERENCES invoices(id),
+    voucher_id TEXT REFERENCES vouchers(id),
+    paid_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoice_payments_invoice
+    ON invoice_payments (invoice_id);
+"#;
+
+/// Part of schema version 12: recorded payments are append-only.
+pub const INVOICE_V12_TRIGGER_DEFS: &[(&str, &str)] = &[
+    (
+        "trg_invoice_payments_no_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_no_update BEFORE UPDATE ON invoice_payments BEGIN SELECT RAISE(ABORT, 'Recorded invoice payments are immutable; reverse the payment voucher instead'); END",
+    ),
+    (
+        "trg_invoice_payments_no_delete",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_no_delete BEFORE DELETE ON invoice_payments BEGIN SELECT RAISE(ABORT, 'Recorded invoice payments cannot be deleted; reverse the payment voucher instead'); END",
+    ),
+];
+
+/// Part of schema version 13: the buyer's VAT number of a finalized invoice can't be changed. The
+/// reverse charge mark on its lines is protected by the triggers of version 4.
+pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
+    "trg_invoices_issued_vat_id_no_update",
+    "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
+);
+
 /// Returns whether `(name, sql)` matches one of `kirja`'s canonical schema triggers.
 pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
     let norm = normalize_trigger_sql(sql);
@@ -728,12 +763,14 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         .chain(INVOICE_V4_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&CAPTURE_GUARD_TRIGGER_DEF))
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
+        .chain(INVOICE_V12_TRIGGER_DEFS.iter())
+        .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
         .any(|&(expected_name, expected_sql)| {
             expected_name == name && norm == normalize_trigger_sql(expected_sql)
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 11;
+pub const LATEST_SCHEMA_VERSION: i64 = 13;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -965,6 +1002,48 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         [chrono::Utc::now().to_rfc3339()],
     )?;
 
+    conn.execute_batch(MIGRATION_V12)?;
+    for (_, sql) in INVOICE_V12_TRIGGER_DEFS {
+        conn.execute_batch(sql)?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (12, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+
+    // Schema version 13: VAT numbers of buyers, and which invoice lines have reverse charge.
+    // Invoices finalized before this have neither, and stay so.
+    // In a write transaction, so that two programs that upgrade at once don't add a column twice.
+    let tx = crate::store::begin_immediate(conn)?;
+    add_column_if_missing(&tx, "contacts", "vat_id", "TEXT")?;
+    add_column_if_missing(&tx, "invoices", "buyer_vat_id", "TEXT")?;
+    add_column_if_missing(
+        &tx,
+        "invoice_lines",
+        "reverse_charge",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (reverse_charge IN (0, 1))",
+    )?;
+    tx.execute_batch(INVOICE_V13_TRIGGER_DEF.1)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()?;
+
+    Ok(())
+}
+
+/// Refuse a ledger that a newer version of kirja has updated.
+pub fn refuse_newer_schema(conn: &Connection) -> Result<(), StorageError> {
+    // Without a readable version the file is old or damaged, which other checks report.
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    if version > LATEST_SCHEMA_VERSION {
+        return Err(StorageError::NewerLedger);
+    }
     Ok(())
 }
 

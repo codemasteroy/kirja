@@ -406,6 +406,90 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
 }
 
 #[test]
+fn csv_import_leaves_a_payment_that_needs_several_lines_to_invoicing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+    let mut store = kirja_storage::LedgerStore::open(&db).unwrap();
+    let date = |d: &str| d.parse::<chrono::NaiveDate>().unwrap();
+    let line = |rate: &str| kirja_core::InvoiceLineInput {
+        description: "Työ".into(),
+        quantity: "1".parse().unwrap(),
+        unit: "kpl".into(),
+        unit_price_net: "100".parse().unwrap(),
+        vat_code: None,
+        vat_rate: rate.parse().unwrap(),
+        account_code: "3000".into(),
+    };
+    let input = kirja_core::InvoiceInput {
+        fiscal_year_id: store.list_fiscal_years().unwrap()[0].id.clone(),
+        invoice_number: None,
+        kind: kirja_core::InvoiceKind::Invoice,
+        language: kirja_core::InvoiceLanguage::Fi,
+        credits_invoice_id: None,
+        contact_id: None,
+        buyer_name: "Asiakas Oy".into(),
+        buyer_business_id: None,
+        buyer_vat_id: None,
+        buyer_address: None,
+        buyer_postal_code: None,
+        buyer_city: None,
+        buyer_country: None,
+        buyer_email: None,
+        issue_date: date("2026-02-01"),
+        due_date: date("2026-02-15"),
+        delivery_date: None,
+        payment_terms_days: 14,
+        late_interest_pct: None,
+        our_reference: None,
+        your_reference: None,
+        reference_format: kirja_core::ReferenceFormat::Finnish,
+        reference_number: None,
+        receivable_account_code: "1701".into(),
+        notes: None,
+        lines: vec![line("25.5"), line("0")],
+    };
+    let id = store.create_invoice(&input).unwrap().id;
+    let invoice = store
+        .finalize_invoice(&id, kirja_core::InvoiceBookingMode::None, None)
+        .unwrap()
+        .invoice;
+    drop(store);
+
+    let csv = dir.path().join("tili.csv");
+    let row = |reference: &str| {
+        format!(
+            "Pvm;Summa;Saaja;Viite\n10.02.2026;225,50;Asiakas;{reference}\n11.02.2026;-5,00;Kahvila;\n"
+        )
+    };
+    std::fs::write(&csv, row(&invoice.reference_number)).unwrap();
+    let import = |extra: &[&str]| {
+        let args = ["import-csv", f, "--input", csv.to_str().unwrap()];
+        run(&[&args, extra].concat())
+    };
+    let preview = import(&[]);
+    assert_ok(&preview);
+    assert!(stdout(&preview).contains("[DRY-RUN] NOT BOOKED CSV row"));
+    let done = import(&["--commit"]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("NOT BOOKED CSV row"),
+        "{}",
+        stdout(&done)
+    );
+    assert_eq!(voucher_count(&db), 1);
+    // The place of a possible duplicate is right although an earlier row is left out.
+    let again = import(&["--commit", "--skip-duplicates"]);
+    assert_ok(&again);
+    assert_eq!(voucher_count(&db), 1);
+
+    let paid = run(&["invoice", "pay", f, "--id", &id, "--date", "2026-02-10"]);
+    assert_ok(&paid);
+    assert!(stdout(&paid).contains("(225,50 €)"), "{}", stdout(&paid));
+    assert_eq!(voucher_count(&db), 2);
+}
+
+#[test]
 fn cli_security_hardening_regression_checks() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_ledger(dir.path());
@@ -425,7 +509,7 @@ fn cli_security_hardening_regression_checks() {
         "--line",
         "Konsultointi:1:kpl:100.00:25.5:3000",
     ]);
-    assert_clean_failure(&out, &["payment terms"]);
+    assert_clean_failure(&out, &["Maksuehdon"]);
 
     // 2. export-audit refuses to overwrite the active ledger itself.
     let overwrite_self = run(&["export-audit", f, "--output", f]);

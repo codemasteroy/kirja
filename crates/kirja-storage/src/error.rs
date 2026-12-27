@@ -1,11 +1,12 @@
 use chrono::NaiveDate;
-use kirja_core::DomainError;
+use kirja_core::{format_fi_eur, DomainError, ReverseChargeIssue};
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 /// Storage, SQLite, and receipt vault errors.
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("domain validation failed: {0}")]
+    #[error(transparent)]
     Domain(#[from] DomainError),
 
     #[error("SQLite error: {0}")]
@@ -79,7 +80,91 @@ pub enum StorageError {
     #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
     InvoiceAlreadyFinalized(String),
 
-    #[error("invoice number {0} already exists")]
+    #[error("Laskuluonnos #{0} on muuttunut, eikä mitään tehty. Tarkista se ja yritä uudelleen.")]
+    InvoiceDraftChanged(i64),
+
+    #[error("{0}")]
+    BuyerVatId(DomainError),
+
+    /// Invalid details of the ledger's own organization.
+    #[error("{0}")]
+    BillingDetails(DomainError),
+
+    #[error("Asiakkaan tiedot: {0} Jos asiakas on ulkomainen, valitse oikea maa.")]
+    BuyerBusinessId(DomainError),
+
+    #[error("Laskua ei voi viimeistellä, koska yrityksen laskutustiedoissa on virhe. {0} Korjaa se kohdassa Laskutus → Laskutustiedot tai komennolla kirja org update.")]
+    SellerDetails(DomainError),
+
+    #[error("Laskua ei voi viimeistellä. EU-palvelumyynnissä (käännetty verovelvollisuus) {}", reverse_charge_advice(.0))]
+    ReverseCharge(ReverseChargeIssue),
+
+    #[error("Rivin {line_no} ALV-koodi {code} on ostoille. Valitse myynnin ALV-koodi.")]
+    PurchaseVatCode { line_no: i64, code: String },
+
+    #[error("Laskulla #{invoice_number} on ostojen ALV-koodi {code}, joten maksutositetta ei kirjattu. Hyvitä lasku ja tee uusi, tai merkitse se maksetuksi ilman tositetta.")]
+    PaymentWithPurchaseVatCode { invoice_number: i64, code: String },
+
+    #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
+    CreditsUnfinishedInvoice,
+
+    #[error("Lasku #{0} on jo hyvitetty kokonaan. Poista tämä hyvityslaskun luonnos.")]
+    InvoiceFullyCredited(i64),
+
+    #[error("Laskusta #{invoice_number} voi hyvittää enää {} €, mutta hyvityslaskun summa on {} € (sis. ALV). Muokkaa hyvityslaskun luonnosta.", format_fi_eur(*.left), format_fi_eur(*.credit))]
+    CreditExceedsInvoice {
+        invoice_number: i64,
+        credit: Decimal,
+        left: Decimal,
+    },
+
+    #[error("Laskusta #{invoice_number} voi hyvittää verokannalla {} % enää {} € + ALV {} €, mutta hyvityslaskulla on {} € + ALV {} €. Muokkaa hyvityslaskun luonnosta.", vat_rate.normalize().to_string().replace('.', ","), format_fi_eur(*.left_net), format_fi_eur(*.left_vat), format_fi_eur(*.credit_net), format_fi_eur(*.credit_vat))]
+    CreditExceedsVatRate {
+        invoice_number: i64,
+        vat_rate: Decimal,
+        credit_net: Decimal,
+        credit_vat: Decimal,
+        left_net: Decimal,
+        left_vat: Decimal,
+    },
+
+    #[error("Laskusta #{invoice_number} on avoinna {} €, ei {} €. Mitään ei kirjattu. Tarkista summa tai lue tiliote uudelleen.", format_fi_eur(*.open), format_fi_eur(*.expected))]
+    InvoiceOpenAmountChanged {
+        invoice_number: i64,
+        expected: Decimal,
+        open: Decimal,
+    },
+
+    #[error("Laskun #{0} tai sen hyvityslaskun kirjaus on muuttunut sen jälkeen, kun tiliote luettiin, joten maksun tiliöinti ei ole enää oikea. Mitään ei kirjattu. Lue tiliote uudelleen.")]
+    InvoicePostingsChanged(i64),
+
+    #[error("Tositteen {voucher} peruminen kirjaisi hyvityslaskun #{credit_note} kahteen kertaan, koska se on mukana myös laskun #{invoice_number} maksussa {payment}. Mitään ei kirjattu. Jos maksu {payment} on voimassa, peru ensin se. Kirjaa maksu sitten uudelleen Laskutuksessa (F9).")]
+    CreditBookedTwice {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+        payment: String,
+    },
+
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta sen hyvityslasku #{credit_note} ei ole enää kirjanpidossa. Mitään ei kirjattu. Palauta ensin hyvityslaskun tosite, tai kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
+    RestoredPaymentLacksCredit {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+    },
+
+    #[error("Tosite {voucher} kirjaa hyvityslaskun #{credit_note}, jonka jälkeen laskusta #{invoice_number} on maksettu loput tositteella {payment}. Mitään ei kirjattu. Peru ensin tosite {payment}. Kun hyvityslaskunkin tosite on peruttu, kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
+    PaymentNeedsCredit {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+        payment: String,
+    },
+
+    #[error("Kirjanpito on päivitetty uudemmalla kirja-versiolla. Päivitä kirja (sovellus, komentorivi ja MCP-palvelin), niin voit avata sen.")]
+    NewerLedger,
+
+    #[error("Laskun numero {0} on jo käytössä. Valitse toinen numero.")]
     DuplicateInvoiceNumber(i64),
 
     #[error("Tositteen {0} palkkavelka on jo maksettu tai muuttunut, maksupäivä on liian kaukana tositteesta tai vanhempi samansuuruinen palkkavelka on vielä avoinna. Yhtään tapahtumaa ei kirjattu. Lue tiliote uudelleen tai valitse maksun tili itse.")]
@@ -91,6 +176,13 @@ pub enum StorageError {
         reversed_by: String,
         /// `None` when there are several reversals and no single voucher is the one to correct.
         last_in_chain: Option<String>,
+    },
+
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} aiemman maksun, mutta lasku on jo maksettu uudelleen tositteella {payment}. Mitään ei kirjattu. Jos aiempi maksu on oikea, peru ensin tosite {payment}.")]
+    InvoicePaidAgain {
+        voucher: String,
+        invoice_number: i64,
+        payment: String,
     },
 
     #[error("Tositteen {voucher} peruu myös toinen luonnos ({other_draft}). Saman tositteen voi perua vain kerran, joten poista toinen luonnoksista.")]
@@ -137,13 +229,27 @@ pub enum StorageError {
     #[error("Tilinavauksessa ei ole enää erotusta, jonka tämä luonnos kirjaisi. Poista luonnos.")]
     OpeningDifferenceGone,
 
-    #[error("batch voucher #{index} ({label}) failed validation: {source}")]
+    #[error("Tositetta {index} ({label}) ei voi kirjata. {source}")]
     BatchVoucherValidation {
         index: usize,
         label: String,
         #[source]
         source: Box<StorageError>,
     },
+}
+
+fn reverse_charge_advice(issue: &ReverseChargeIssue) -> &'static str {
+    match issue {
+        ReverseChargeIssue::NoVatId => {
+            "laskulla on oltava ostajan ALV-tunnus. Lisää se laskuluonnokseen."
+        }
+        ReverseChargeIssue::VatIdNotFromOtherEuCountry => {
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille."
+        }
+        ReverseChargeIssue::BuyerCountry => {
+            "ostajan maa ei voi olla Suomi tai puuttua. Korjaa se laskuluonnokseen."
+        }
+    }
 }
 
 fn reversal_advice(last_in_chain: &Option<String>) -> String {

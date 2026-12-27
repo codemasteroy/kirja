@@ -49,7 +49,7 @@ impl TemplateKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Organization {
     pub name: String,
-    /// Finnish Business ID (*Y-tunnus*), e.g. `1234567-8`. Optional for unregistered associations.
+    /// Finnish Business ID (*Y-tunnus*), e.g. `1234567-1`. Optional for unregistered associations.
     pub business_id: Option<String>,
     /// Municipality of domicile (*Kotipaikka*).
     pub domicile: Option<String>,
@@ -76,7 +76,7 @@ pub struct Organization {
     /// When omitted, automatically detected from Finnish BIC/IBAN when recognized.
     #[serde(default)]
     pub bank_name: Option<String>,
-    /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345678`.
+    /// Finnish/EU VAT ID (*ALV-tunnus*), e.g. `FI12345671`.
     #[serde(default)]
     pub vat_id: Option<String>,
     /// Whether the organization is VAT-registered (*ALV-rekisterissä*).
@@ -91,7 +91,8 @@ pub struct Organization {
     /// Default invoice payment terms in days (*Maksuehto*), e.g. `14`.
     #[serde(default = "default_payment_terms_days")]
     pub default_payment_terms_days: i64,
-    /// Default late payment interest percentage (*Viivästyskorko %*), e.g. `"11.5"`.
+    /// Default late payment interest percentage (*Viivästyskorko %*) of new invoices, e.g.
+    /// `"10"`. `None` means the statutory interest; see [`crate::parse_late_interest`].
     #[serde(default)]
     pub default_late_interest_pct: Option<String>,
     /// Optional default footer note printed on invoices.
@@ -368,6 +369,12 @@ pub enum VatDirection {
 }
 
 impl VatDirection {
+    /// Whether a sales invoice can use the code. Reverse charge codes are for purchases on which
+    /// the buyer pays the VAT, and the VAT report counts them there.
+    pub fn is_for_sales(&self) -> bool {
+        matches!(self, Self::Sales | Self::Exempt)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Sales => "sales",

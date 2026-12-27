@@ -20,7 +20,7 @@ fn cli_full_end_to_end_lifecycle_and_typst_pdfs() {
             "--org",
             "Koodipaja Oy",
             "--business-id",
-            "2345678-9",
+            "2345678-0",
             "--domicile",
             "Helsinki",
             "--template",
@@ -505,7 +505,7 @@ fn cli_draft_commands_and_mcp_stdio_roundtrip() {
             "--org",
             "MCP E2E Oy",
             "--business-id",
-            "9876543-2",
+            "9876543-0",
             "--template",
             "liikekirjuri",
             "--fy-start",
@@ -828,7 +828,7 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
             "--org",
             "Laskutus Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--domicile",
             "Helsinki",
             "--template",
@@ -877,7 +877,7 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
             "--buyer",
             "Asiakas Oy",
             "--buyer-id",
-            "2345678-9",
+            "2345678-0",
             "--date",
             "2026-05-01",
             "--due",
@@ -901,6 +901,42 @@ fn e2e_invoice_barcode_reference_pdf_and_ledger_commit() {
         .and_then(|s| s.split(']').next())
         .expect("invoice id in output")
         .to_string();
+
+    // The delivery date is the invoice date unless given, and one in another year is noted.
+    let show = |id: &str| {
+        let out = kirja_bin()
+            .args(["invoice", "show", db.to_str().unwrap(), "--id", id])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(show(&inv_id).contains("Delivery:   2026-05-01"));
+    assert!(show(&inv_id).contains("Late int.:  statutory (Interest Act)"));
+    let late = kirja_bin()
+        .args([
+            "invoice",
+            "create",
+            db.to_str().unwrap(),
+            "--buyer",
+            "Asiakas Oy",
+            "--date",
+            "2026-01-05",
+            "--delivery-date",
+            "2025-12-15",
+            "--late-interest",
+            "10,5",
+            "--line",
+            "Konsultointi|1|h|100.00|ALV255|3000",
+        ])
+        .output()
+        .unwrap();
+    assert!(late.status.success());
+    assert!(String::from_utf8_lossy(&late.stderr).contains("Note: the delivery date 2025-12-15"));
+    let late_out = String::from_utf8_lossy(&late.stdout);
+    let late_id = late_out.split("[id=").nth(1).unwrap();
+    let late_shown = show(late_id.split(']').next().unwrap());
+    assert!(late_shown.contains("Delivery:   2025-12-15"));
+    assert!(late_shown.contains("Late int.:  10.5 %"));
 
     // 4. Finalize invoice -> commit MY voucher + export offline PDF with barcode
     let pdf_path = dir.path().join("lasku-1001.pdf");
@@ -965,7 +1001,7 @@ fn e2e_phase2_receivables_and_bank_csv_camt_auto_reconciliation() {
             "--org",
             "Täsmäytys Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--template",
             "liikekirjuri",
             "--fy-name",
@@ -1149,7 +1185,7 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
             "--org",
             "Koodipaja Oy",
             "--business-id",
-            "1234567-8",
+            "1234567-1",
             "--domicile",
             "Helsinki",
             "--template",
@@ -1201,7 +1237,7 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
             "--name",
             "Asiakas Oy",
             "--business-id",
-            "2345678-9",
+            "2345678-0",
             "--street",
             "Vanha tie 1",
             "--postal-code",
@@ -1287,6 +1323,30 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
         .to_string();
 
     let xml_path = dir.path().join("lasku-1001.xml");
+    // The e-invoice address is never made up: without it nothing is written.
+    let set_operator = |operator: &str| {
+        let args = ["contact", "update", db.to_str().unwrap(), "--id"];
+        assert!(kirja_bin()
+            .args(args)
+            .args([&contact_id, "--einvoice-operator", operator])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    set_operator("");
+    let refused = kirja_bin()
+        .args(["invoice", "finvoice", db.to_str().unwrap(), "--id", &inv_id])
+        .args(["--output", xml_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(error.contains("”Asiakas Oy”") && error.contains("välittäjätunnus"));
+    assert!(error.contains("kirja contact update") && !error.contains("kirja org update"));
+    assert!(!xml_path.exists());
+    set_operator("003723327487");
+
     let finvoice_out = kirja_bin()
         .args([
             "invoice",
@@ -1306,8 +1366,8 @@ fn e2e_phase3_contact_update_finvoice_xml_and_epc_sepa_qr() {
     );
     let xml = std::fs::read_to_string(&xml_path).unwrap();
     assert!(xml.contains("<Finvoice Version=\"3.0\""));
-    assert!(xml.contains("<FromIdentifier SchemeID=\"0037\">003712345678</FromIdentifier>"));
-    assert!(xml.contains("<ToIdentifier SchemeID=\"0037\">003723456789</ToIdentifier>"));
+    assert!(xml.contains("<FromIdentifier>003712345678</FromIdentifier>"));
+    assert!(xml.contains("<ToIdentifier>003723456789</ToIdentifier>"));
     assert!(xml.contains("<ToIntermediator>003723327487</ToIntermediator>"));
     assert!(xml.contains("<BuyerStreetName>Uusikatu 42</BuyerStreetName>"));
     assert!(xml.contains("<InvoiceTotalVatIncludedAmount AmountCurrencyIdentifier=\"EUR\">1255,00</InvoiceTotalVatIncludedAmount>"));
@@ -1613,7 +1673,7 @@ fn cli_refuses_new_fiscal_years_over_18_months_but_imports_old_ones() {
         ])
     };
     let (ok, _, err) = init("2028-01-01");
-    assert!(!ok && err.contains("2027-12-31"), "{err}");
+    assert!(!ok && err.contains("31.12.2027"), "{err}");
     assert!(!std::path::Path::new(&db).exists());
     let (ok, _, err) = init("2027-12-31");
     assert!(ok, "{err}");
@@ -1630,7 +1690,7 @@ fn cli_refuses_new_fiscal_years_over_18_months_but_imports_old_ones() {
         ])
     };
     let (ok, _, err) = new_period("2029-07-01");
-    assert!(!ok && err.contains("18 months"), "{err}");
+    assert!(!ok && err.contains("enintään 18 kuukautta"), "{err}");
     let (ok, _, err) = new_period("2029-06-30");
     assert!(ok, "{err}");
 
@@ -2109,4 +2169,266 @@ fn a_statement_is_not_booked_twice_without_a_flag() {
     assert_eq!(vouchers(), 7);
     assert!(import(&["--commit", "--force"]).0);
     assert_eq!(vouchers(), 8);
+}
+
+#[test]
+fn cli_reopens_an_invoice_when_its_payment_is_reversed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lasku.kirja");
+    let f = db.to_str().unwrap();
+    let ok = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    let id_of = |text: &str| {
+        let rest = &text[text.rfind("id=").unwrap() + 3..];
+        rest[..rest.find([')', ']']).unwrap()].to_string()
+    };
+    ok(&[
+        "init",
+        f,
+        "--org",
+        "Esimerkki Oy",
+        "--fy-name",
+        "2026",
+        "--fy-start",
+        "2026-01-01",
+        "--fy-end",
+        "2026-12-31",
+    ]);
+    let created = ok(&[
+        "invoice",
+        "create",
+        f,
+        "--buyer",
+        "Asiakas Oy",
+        "--date",
+        "2026-02-01",
+        "--line",
+        "Työ|1|kpl|100.00",
+    ]);
+    let invoice = id_of(&created);
+    ok(&[
+        "invoice",
+        "finalize",
+        f,
+        "--id",
+        &invoice,
+        "--booking",
+        "commit",
+    ]);
+    let pay = |date: &str| {
+        id_of(&ok(&[
+            "invoice",
+            "pay",
+            f,
+            "--id",
+            &invoice,
+            "--date",
+            date,
+            "--bank-account",
+            "1910",
+        ]))
+    };
+    let payment = pay("2026-02-10");
+    let reversed = ok(&[
+        "voucher",
+        "reverse",
+        f,
+        "--id",
+        &payment,
+        "--date",
+        "2026-02-11",
+    ]);
+    assert!(
+        reversed.contains("Invoice #1001 is open again."),
+        "{reversed}"
+    );
+    assert!(ok(&["invoice", "list", f, "--status", "issued"]).contains("Asiakas Oy"));
+    assert!(ok(&["invoice", "receivables", f]).contains("Asiakas Oy"));
+    let other_year = ok(&["invoice", "receivables", f, "--fy", "fy-other"]);
+    assert!(
+        other_year.contains("Not included: 1 open invoices of other fiscal years"),
+        "{other_year}"
+    );
+    pay("2026-02-12");
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["invoice", "show", f, "--id", &invoice, "--json"])).unwrap();
+    assert_eq!(json["status"], "paid");
+    assert_eq!(json["paid_at"], "2026-02-12");
+    assert_eq!(json["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(json["payments"][0]["is_cancelled"], true);
+}
+
+#[test]
+fn eu_service_invoice_needs_vat_id_and_gets_reverse_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("eu.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let id_of = |text: &str| {
+        let (_, rest) = text.split_once("[id=").expect("id in output");
+        rest.split_once(']').unwrap().0.to_string()
+    };
+    #[rustfmt::skip]
+    let (ok, _, err) = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&[
+        "contact", "add", db, "--name", "Kund AB", "--vat-id", "SE12",
+    ]);
+    assert!(!ok && err.contains("ALV-tunnus 'SE12'"), "{err}");
+    let (ok, contact, err) = run(&[
+        "contact",
+        "add",
+        db,
+        "--name",
+        "Kund AB",
+        "--country",
+        "Sweden",
+    ]);
+    assert!(ok, "{err}");
+    let contact = id_of(&contact);
+    #[rustfmt::skip]
+    let create = [
+        "invoice", "create", db, "--contact", &contact, "--date", "2026-05-01",
+        "--line", "Konsultointi|1|h|100.00|ALV0|3300",
+    ];
+    let (_, first, _) = run(&create);
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", &id_of(&first)]);
+    assert!(!ok && err.contains("ostajan ALV-tunnus"), "{err}");
+
+    let (ok, _, err) = run(&[
+        "contact",
+        "update",
+        db,
+        "--id",
+        &contact,
+        "--vat-id",
+        "SE5566778899-01",
+    ]);
+    assert!(ok, "{err}");
+    let (_, second, _) = run(&create);
+    let second = id_of(&second);
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", &second]);
+    assert!(ok, "{err}");
+    let (_, shown, _) = run(&["invoice", "show", db, "--id", &second]);
+    assert!(shown.contains("Buyer VAT:  SE556677889901"), "{shown}");
+    assert!(shown.contains("Country:    SE"), "{shown}");
+    assert!(shown.contains("reverse charge"), "{shown}");
+}
+
+#[test]
+fn invoice_create_refuses_a_purchase_vat_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("b.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| kirja_bin().args(args).output().unwrap();
+    #[rustfmt::skip]
+    let out = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(out.status.success());
+    #[rustfmt::skip]
+    let out = run(&[
+        "invoice", "create", db, "--buyer", "Bee", "--date", "2026-02-01",
+        "--line", "x|1|h|100|OSTO255|3000",
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("Rivin 1 ALV-koodi OSTO255 on ostoille"),
+        "{err}"
+    );
+}
+
+#[test]
+fn invalid_business_details_are_refused_and_old_ones_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("tiedot.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    let init = |id: &str| {
+        let years = ["--fy-start", "2026-01-01", "--fy-end", "2026-12-31"];
+        let org = ["init", db, "--org", "Esimerkki Oy", "--business-id", id];
+        run(&[&org[..], &years[..]].concat())
+    };
+    let (ok, _, err) = init("foo");
+    assert!(!ok && err.contains("Y-tunnus 'foo'"), "{err}");
+    assert!(!std::path::Path::new(db).exists());
+    let (ok, _, err) = init("1234567-1");
+    assert!(ok, "{err}");
+
+    for (flag, value, message) in [
+        ("--late-interest", "abc", "Viivästyskorko 'abc'"),
+        ("--bic", "??", "BIC-koodi '??'"),
+        ("--iban", "foo", "IBAN-tilinumero 'foo' ei kelpaa."),
+        ("--business-id", "1234567-8", "Y-tunnuksen '1234567-8'"),
+        ("--vat-id", "xx", "ALV-tunnus 'xx'"),
+    ] {
+        let (ok, _, err) = run(&["org", "update", db, flag, value]);
+        assert!(!ok && err.contains(message), "{err}");
+        // Only the message for the user, once.
+        assert!(!err.contains("validation"), "{err}");
+        assert_eq!(err.matches(message).count(), 1, "{err}");
+    }
+    let add = ["contact", "add", db, "--name", "Asiakas", "--business-id"];
+    let (ok, _, err) = run(&[&add[..], &["foo"]].concat());
+    assert!(!ok && err.contains("Y-tunnus 'foo'"), "{err}");
+    let (ok, _, err) = run(&[&add[..], &["HRB 123", "--country", "DE"]].concat());
+    assert!(ok, "{err}");
+
+    // As version 0.16 saved it.
+    let store = kirja_storage::LedgerStore::open(db).unwrap();
+    store
+        .connection()
+        .execute("UPDATE organization SET bic = '??'", [])
+        .unwrap();
+    drop(store);
+    // 0 days is a value like any other, and gives the invoice date as the due date.
+    let (ok, _, err) = run(&["org", "update", db, "--payment-terms", "0"]);
+    assert!(ok && err.contains("Note: BIC-koodi '??'"), "{err}");
+    let (ok, out, err) = run(&["org", "show", db]);
+    assert!(
+        ok && out.contains("0 days") && err.contains("'??'"),
+        "{err}"
+    );
+    let (ok, _, err) = run(&[
+        "invoice",
+        "create",
+        db,
+        "--buyer",
+        "Asiakas",
+        "--date",
+        "2026-03-31",
+        "--line",
+        "Työ|1|h|100",
+    ]);
+    assert!(ok, "{err}");
+    let (_, out, _) = run(&["invoice", "list", db, "--json"]);
+    let invoices: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(invoices[0]["due_date"], "2026-03-31");
+    let id = invoices[0]["id"].as_str().unwrap();
+    let (ok, _, err) = run(&["invoice", "finalize", db, "--id", id]);
+    assert!(
+        !ok && err.contains("'??'") && err.contains("Laskutustiedot"),
+        "{err}"
+    );
 }

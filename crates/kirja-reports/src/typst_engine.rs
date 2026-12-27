@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::sync::OnceLock;
 
-use chrono::{Datelike, Utc};
+use chrono::{Datelike, Local};
 use kirja_core::format_fi_eur;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
@@ -87,7 +87,7 @@ impl World for KirjaTypstWorld {
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        let now = Utc::now().date_naive();
+        let now = Local::now().date_naive();
         Datetime::from_ymd(now.year(), now.month() as u8, now.day() as u8)
     }
 }
@@ -709,7 +709,7 @@ fn format_localized_eur(
 
 /// Localized labels for Finnish (`fi`), English (`en`), and Swedish (`sv`) invoices
 /// and the official Finance Finland (Finanssiala ry / FKL) SEPA Credit Transfer form.
-struct InvoiceLabels {
+pub(crate) struct InvoiceLabels {
     typst_lang: &'static str,
     title_invoice: &'static str,
     title_credit_note: &'static str,
@@ -732,6 +732,7 @@ struct InvoiceLabels {
     our_reference: &'static str,
     your_reference: &'static str,
     late_interest: &'static str,
+    statutory_interest: &'static str,
     billing_address: &'static str,
     col_description: &'static str,
     col_qty: &'static str,
@@ -765,7 +766,7 @@ struct InvoiceLabels {
 }
 
 impl InvoiceLabels {
-    fn for_lang(lang: kirja_core::InvoiceLanguage) -> Self {
+    pub(crate) fn for_lang(lang: kirja_core::InvoiceLanguage) -> Self {
         match lang {
             kirja_core::InvoiceLanguage::Fi => Self {
                 typst_lang: "fi",
@@ -790,6 +791,7 @@ impl InvoiceLabels {
                 our_reference: "Viitteemme:",
                 your_reference: "Viitteenne:",
                 late_interest: "Viivästyskorko:",
+                statutory_interest: "korkolain mukainen",
                 billing_address: "LASKUTUSOSOITE",
                 col_description: "Kuvaus",
                 col_qty: "Määrä",
@@ -843,6 +845,7 @@ impl InvoiceLabels {
                 our_reference: "Our reference:",
                 your_reference: "Your reference:",
                 late_interest: "Late payment interest:",
+                statutory_interest: "under the Finnish Interest Act",
                 billing_address: "BILLING ADDRESS",
                 col_description: "Description",
                 col_qty: "Qty",
@@ -896,6 +899,7 @@ impl InvoiceLabels {
                 our_reference: "Vår referens:",
                 your_reference: "Er referens:",
                 late_interest: "Dröjsmålsränta:",
+                statutory_interest: "enligt räntelagen",
                 billing_address: "FAKTURERINGSADRESS",
                 col_description: "Beskrivning",
                 col_qty: "Antal",
@@ -928,6 +932,55 @@ impl InvoiceLabels {
             },
         }
     }
+
+    pub(crate) fn title(&self, kind: kirja_core::InvoiceKind) -> &'static str {
+        match kind {
+            kirja_core::InvoiceKind::Invoice => self.title_invoice,
+            kirja_core::InvoiceKind::CreditNote => self.title_credit_note,
+        }
+    }
+
+    pub(crate) fn payment_terms(&self, days: i64) -> String {
+        if days == 0 {
+            self.terms_immediate.to_string()
+        } else {
+            format!("{days} {}", self.terms_days_suffix)
+        }
+    }
+
+    /// Late payment interest with its label, as one text for a Finvoice file.
+    pub(crate) fn late_interest_text(&self, percent: &str) -> String {
+        format!("{} {percent}", self.late_interest.trim_end_matches(':'))
+    }
+}
+
+/// A percentage as on the invoice (`11,5 %`, in English `11.5%`).
+pub(crate) fn late_interest_percent(rate: &str, lang: kirja_core::InvoiceLanguage) -> String {
+    match lang {
+        kirja_core::InvoiceLanguage::En => format!("{}%", rate.replace(',', ".")),
+        kirja_core::InvoiceLanguage::Fi | kirja_core::InvoiceLanguage::Sv => {
+            format!("{} %", rate.replace('.', ","))
+        }
+    }
+}
+
+/// Late payment interest of an invoice without a rate, as one text for a Finvoice file.
+pub(crate) fn statutory_interest_text(language: kirja_core::InvoiceLanguage) -> &'static str {
+    match language {
+        kirja_core::InvoiceLanguage::Fi => "Korkolain mukainen viivästyskorko",
+        kirja_core::InvoiceLanguage::En => "Late payment interest under the Finnish Interest Act",
+        kirja_core::InvoiceLanguage::Sv => "Dröjsmålsränta enligt räntelagen",
+    }
+}
+
+/// The text that the law requires on an invoice when the buyer is liable for the VAT.
+/// Source: vero.fi, VAT invoice requirements, 5.1.12.
+pub(crate) fn reverse_charge_text(language: kirja_core::InvoiceLanguage) -> &'static str {
+    match language {
+        kirja_core::InvoiceLanguage::Fi => "Käännetty verovelvollisuus",
+        kirja_core::InvoiceLanguage::En => "Reverse charge",
+        kirja_core::InvoiceLanguage::Sv => "Omvänd betalningsskyldighet",
+    }
 }
 
 /// Convert integer hundredths of a millimeter (`0.01 mm`) into a millimeter string
@@ -954,8 +1007,8 @@ pub fn build_invoice_typst_source(
 ) -> Result<String, ReportError> {
     use kirja_core::{
         build_epc_sepa_qr_payload, build_virtual_barcode, derive_fi_vat_id, encode_code128c,
-        encode_qr_matrix, format_iban, resolve_bank_name, InvoiceKind, InvoiceLanguage,
-        InvoiceStatus,
+        encode_qr_matrix, find_country, format_iban, resolve_bank_name, InvoiceKind,
+        InvoiceLanguage, InvoiceStatus,
     };
 
     let lang = invoice.language;
@@ -969,11 +1022,7 @@ pub fn build_invoice_typst_source(
         }
     };
 
-    let doc_title = if is_credit {
-        l.title_credit_note
-    } else {
-        l.title_invoice
-    };
+    let doc_title = l.title(invoice.kind);
     let draft_badge = if invoice.status == InvoiceStatus::Draft {
         format!(
             " #box(fill: rgb(\"#fef3c7\"), inset: (x: 5pt, y: 2pt), radius: 2pt)[#text(size: 8pt, weight: \"bold\", fill: rgb(\"#92400e\"))[{}]]",
@@ -1035,6 +1084,9 @@ pub fn build_invoice_typst_source(
     if let Some(ref bid) = invoice.buyer_business_id {
         buyer_lines.push(format!("{}: {}", l.business_id, esc(bid)));
     }
+    if let Some(ref vat_id) = invoice.buyer_vat_id {
+        buyer_lines.push(format!("{}: {}", l.vat_id, esc(vat_id)));
+    }
     if let Some(ref addr) = invoice.buyer_address {
         buyer_lines.push(esc(addr));
         payer_slip_lines.push(esc(addr));
@@ -1050,17 +1102,20 @@ pub fn build_invoice_typst_source(
         payer_slip_lines.push(esc(pc_city));
     }
     if let Some(ref country) = invoice.buyer_country {
-        if !country.eq_ignore_ascii_case("suomi") && !country.eq_ignore_ascii_case("finland") {
-            buyer_lines.push(esc(country));
-            payer_slip_lines.push(esc(country));
+        // A code gets its name in the language of the invoice. Names saved by earlier versions are
+        // printed as they are.
+        let known = find_country(country);
+        let name = match known {
+            Some(c) if c.code == country => c.name(lang),
+            _ => country,
+        };
+        if known.is_none_or(|c| c.code != "FI") {
+            buyer_lines.push(esc(name));
+            payer_slip_lines.push(esc(name));
         }
     }
 
-    let payment_terms_label = if invoice.payment_terms_days == 0 {
-        l.terms_immediate.to_string()
-    } else {
-        format!("{} {}", invoice.payment_terms_days, l.terms_days_suffix)
-    };
+    let payment_terms_label = l.payment_terms(invoice.payment_terms_days);
     let formatted_ref = invoice.formatted_reference();
 
     // Compute or reuse virtual barcode for payable invoices
@@ -1143,24 +1198,12 @@ pub fn build_invoice_typst_source(
     if let Some(ref your_ref) = invoice.your_reference {
         let _ = writeln!(doc, "      [*{}*], [{}],", l.your_reference, esc(your_ref));
     }
-    if let Some(ref rate) = invoice.late_interest_pct {
-        if !is_credit {
-            let formatted_rate = match lang {
-                InvoiceLanguage::En => rate.replace(',', "."),
-                InvoiceLanguage::Fi | InvoiceLanguage::Sv => rate.replace('.', ","),
-            };
-            let pct_suffix = match lang {
-                InvoiceLanguage::En => "%",
-                InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
-            };
-            let _ = writeln!(
-                doc,
-                "      [*{}*], [{}{}],",
-                l.late_interest,
-                esc(&formatted_rate),
-                pct_suffix
-            );
-        }
+    if let Some(late) = invoice.late_interest().filter(|_| !is_credit) {
+        let text = match late {
+            kirja_core::LateInterest::Statutory => l.statutory_interest.to_string(),
+            kirja_core::LateInterest::Rate(rate) => late_interest_percent(rate, lang),
+        };
+        let _ = writeln!(doc, "      [*{}*], [{}],", l.late_interest, esc(&text));
     }
 
     let _ = writeln!(
@@ -1202,16 +1245,34 @@ pub fn build_invoice_typst_source(
         InvoiceLanguage::Fi | InvoiceLanguage::Sv => " %",
     };
 
+    // The VAT rate is not marked when the buyer is liable for the VAT (vero.fi, 5.1.9).
+    let rate_cell = |rate: rust_decimal::Decimal, reverse_charge: bool| {
+        if reverse_charge {
+            "–".to_string()
+        } else {
+            format!("{}{pct_suffix}", esc(&format_inv_number(rate, lang)))
+        }
+    };
+    // When other sales are on the same invoice, the lines tell which ones it concerns.
+    let is_mixed = invoice.has_reverse_charge() && !invoice.lines.iter().all(|l| l.reverse_charge);
+
     for line in &invoice.lines {
+        let mark = if is_mixed && line.reverse_charge {
+            format!(
+                " \\ #text(size: 7.5pt, fill: luma(80))[{}]",
+                reverse_charge_text(lang)
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             doc,
-            "  [{}], [{}], [{}], [{}], [{}{}], [{}], [{}],",
+            "  [{}{mark}], [{}], [{}], [{}], [{}], [{}], [{}],",
             esc(&line.description),
             esc(&format_inv_number(line.quantity, lang)),
             esc(&line.unit),
             esc(&format_localized_eur(line.unit_price_net, lang)),
-            esc(&format_inv_number(line.vat_rate, lang)),
-            pct_suffix,
+            rate_cell(line.vat_rate, line.reverse_charge),
             esc(&sign_amount(line.line_net)),
             esc(&sign_amount(line.line_gross)),
         );
@@ -1220,6 +1281,9 @@ pub fn build_invoice_typst_source(
     doc.push_str(")\n#v(10pt)\n");
 
     let mut notes_parts: Vec<String> = Vec::new();
+    if invoice.has_reverse_charge() {
+        notes_parts.push(format!("*{}*", reverse_charge_text(lang)));
+    }
     if let Some(ref n) = invoice.notes {
         notes_parts.push(format!("*{}* \\ {}", l.notes_heading, esc(n)));
     }
@@ -1234,7 +1298,7 @@ pub fn build_invoice_typst_source(
     }
 
     let breakdown = invoice
-        .vat_breakdown()
+        .vat_breakdown_by(|line| (line.vat_rate.normalize(), line.reverse_charge))
         .map_err(|_| ReportError::ArithmeticOverflow)?;
     let total_label = if is_credit {
         l.total_credit
@@ -1265,14 +1329,17 @@ pub fn build_invoice_typst_source(
         vc_gross = l.vat_col_gross,
     );
 
-    for row in &breakdown {
+    for ((_, reverse_charge), row) in &breakdown {
+        let vat_cell = if *reverse_charge {
+            "–".to_string()
+        } else {
+            esc(&sign_amount(row.vat_amount))
+        };
         let _ = writeln!(
             doc,
-            "      [{}{}], [{}], [{}], [{}],",
-            esc(&format_inv_number(row.vat_rate, lang)),
-            pct_suffix,
+            "      [{}], [{}], [{vat_cell}], [{}],",
+            rate_cell(row.vat_rate, *reverse_charge),
             esc(&sign_amount(row.net_amount)),
-            esc(&sign_amount(row.vat_amount)),
             esc(&sign_amount(row.gross_amount)),
         );
     }

@@ -360,7 +360,7 @@
       "name": "list_contacts"
     },
     {
-      "description": "List Finnish invoices and credit notes (laskut), optionally filtered by fiscal year or status.",
+      "description": "List Finnish invoices and credit notes (laskut) of all fiscal years, optionally filtered by fiscal year or status. Invoices of an earlier year can still be open, so leave out fiscal_year_id to find everything that is owed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -398,7 +398,7 @@
       "name": "get_invoice"
     },
     {
-      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic.",
+      "description": "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes. Covers all fiscal years unless fiscal_year_id is given; open invoices of other years are then only in excluded_open_count and excluded_open_gross.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -407,6 +407,7 @@
             "type": "string"
           },
           "fiscal_year_id": {
+            "description": "Only invoices of this fiscal year. Leave out for everything owed.",
             "type": "string"
           }
         },
@@ -492,6 +493,7 @@
           },
           "rules": {
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "account_code": {
                   "type": "string"
@@ -546,6 +548,7 @@
           },
           "rules": {
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "account_code": {
                   "type": "string"
@@ -909,6 +912,7 @@
             "type": "string"
           },
           "country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name; Finland (FI) if omitted from a new contact.",
             "type": "string"
           },
           "einvoice_address": {
@@ -939,6 +943,10 @@
           },
           "street_address": {
             "type": "string"
+          },
+          "vat_id": {
+            "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES.",
+            "type": "string"
           }
         },
         "required": [
@@ -964,6 +972,7 @@
             "type": "string"
           },
           "country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name.",
             "type": "string"
           },
           "einvoice_address": {
@@ -992,6 +1001,10 @@
           },
           "street_address": {
             "type": "string"
+          },
+          "vat_id": {
+            "description": "VAT number with its country code (e.g. SE556677889901). Only the format is checked, not VIES.",
+            "type": "string"
           }
         },
         "required": [
@@ -1016,6 +1029,7 @@
             "type": "string"
           },
           "buyer_country": {
+            "description": "ISO 3166-1 code (e.g. SE) or a country name.",
             "type": "string"
           },
           "buyer_email": {
@@ -1028,11 +1042,16 @@
           "buyer_postal_code": {
             "type": "string"
           },
+          "buyer_vat_id": {
+            "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES.",
+            "type": "string"
+          },
           "contact_id": {
             "description": "Optional saved contact ID to prefill buyer details.",
             "type": "string"
           },
           "delivery_date": {
+            "description": "YYYY-MM-DD, when the goods were delivered or the service was completed (defaults to issue_date). Shown on the invoice.",
             "type": "string"
           },
           "due_date": {
@@ -1060,6 +1079,7 @@
             "type": "string"
           },
           "late_interest_pct": {
+            "description": "Late payment interest in percent, 0-100 (e.g. \"10.5\"). \"0\": the invoice says 0 %, so none is charged. \"statutory\": the invoice says that the interest follows the Finnish Interest Act; saved as null in a draft. Defaults to the organization's rate, or statutory if it has none. Consumers can't be charged more than the statutory rate, and their invoice should state the rate in force.",
             "type": "string"
           },
           "lines": {
@@ -1086,7 +1106,7 @@
                   "type": "string"
                 },
                 "vat_code": {
-                  "description": "Optional Finnish VAT code (e.g. \"ALV255\", \"ALV135\", \"ALV0\").",
+                  "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused.",
                   "type": "string"
                 },
                 "vat_rate": {
@@ -1214,7 +1234,7 @@
       "name": "export_invoice_pdf"
     },
     {
-      "description": "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root.",
+      "description": "Export a Finnish invoice or credit note as an offline Finvoice 3.0 XML e-invoice file inside an --allow-dir root. Refused, with a list of what is missing, unless the organization has its address, IBAN, e-invoice address and operator, and the buyer is a saved contact with `einvoice_address` and `einvoice_operator` (see `update_contact`). Ask the user for them and never guess: an address derived from a business ID can be wrong.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1260,7 +1280,7 @@
       "name": "finalize_invoice"
     },
     {
-      "description": "Record full customer payment on an open issued invoice, optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+      "description": "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kirja_capture::{Capture, MAX_PACKAGE_BYTES};
 use kirja_core::{
@@ -12,9 +12,9 @@ use kirja_core::{
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
     format_rf_reference, parse_eur, Account, AccountType, ContactInput, FiscalYear,
     InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    InvoiceStatus, MatchConfidence, OrganizationBillingUpdate, PeriodStatus, PossibleDuplicate,
-    ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
+    InvoiceStatus, LateInterest, MatchConfidence, OrganizationBillingUpdate, PeriodStatus,
+    PossibleDuplicate, ReceiptMimeType, ReferenceFormat, ReportGroup, Side, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
@@ -24,15 +24,15 @@ use kirja_import::{
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
-    build_alv_laskelma, finalize_invoice_with_pdf, generate_audit_package_zip,
+    build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportKind,
+    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, ReportError, ReportKind,
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
-    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
-    RetainedEarningsAccount, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
-    TappioYearImport,
+    InvoiceToPay, LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    RetainedEarningsAccount, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
+    StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -107,7 +107,7 @@ enum Commands {
         /// Organization name
         #[arg(long)]
         org: String,
-        /// Finnish Business ID (Y-tunnus), e.g. 1234567-8
+        /// Finnish Business ID (Y-tunnus), e.g. 1234567-1
         #[arg(long)]
         business_id: Option<String>,
         /// Domicile (Kotipaikka), e.g. Helsinki
@@ -468,7 +468,11 @@ impl DuplicateArgs {
         } else {
             DuplicateAction::Ask
         };
-        DuplicateChoice { action, seen }
+        DuplicateChoice {
+            action,
+            left_out: seen.iter().map(|d| d.index).collect(),
+            seen,
+        }
     }
 }
 
@@ -739,6 +743,8 @@ struct OrgUpdateArgs {
     phone: Option<String>,
     #[arg(long)]
     payment_terms: Option<i64>,
+    /// Late payment interest of new invoices in percent. Empty ("") = the invoice says that the
+    /// interest follows the Interest Act; 0 = none is charged
     #[arg(long)]
     late_interest: Option<String>,
     #[arg(long)]
@@ -777,12 +783,16 @@ struct ContactAddArgs {
     name: String,
     #[arg(long)]
     business_id: Option<String>,
+    /// VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
+    #[arg(long)]
+    vat_id: Option<String>,
     #[arg(long)]
     street: Option<String>,
     #[arg(long)]
     postal_code: Option<String>,
     #[arg(long)]
     city: Option<String>,
+    /// Country as an ISO code (e.g. SE) or a name, default Finland
     #[arg(long)]
     country: Option<String>,
     #[arg(long)]
@@ -811,12 +821,16 @@ struct ContactUpdateArgs {
     name: Option<String>,
     #[arg(long)]
     business_id: Option<String>,
+    /// VAT number with its country code, e.g. SE556677889901. Only the format is checked, not VIES
+    #[arg(long)]
+    vat_id: Option<String>,
     #[arg(long)]
     street: Option<String>,
     #[arg(long)]
     postal_code: Option<String>,
     #[arg(long)]
     city: Option<String>,
+    /// Country as an ISO code (e.g. SE) or a name
     #[arg(long)]
     country: Option<String>,
     #[arg(long)]
@@ -866,12 +880,17 @@ struct InvoiceCreateArgs {
     buyer: Option<String>,
     #[arg(long)]
     buyer_id: Option<String>,
+    /// Buyer VAT number with its country code, e.g. SE556677889901. Needed before finalizing EU
+    /// service sales (reverse charge). Only the format is checked, not VIES
+    #[arg(long)]
+    buyer_vat_id: Option<String>,
     #[arg(long)]
     buyer_address: Option<String>,
     #[arg(long)]
     buyer_postal_code: Option<String>,
     #[arg(long)]
     buyer_city: Option<String>,
+    /// Buyer country as an ISO code (e.g. SE) or a name
     #[arg(long)]
     buyer_country: Option<String>,
     #[arg(long)]
@@ -882,9 +901,17 @@ struct InvoiceCreateArgs {
     /// Due date (YYYY-MM-DD, defaults to date + payment terms)
     #[arg(long)]
     due: Option<NaiveDate>,
+    /// Delivery or completion date (YYYY-MM-DD, defaults to the issue date)
+    #[arg(long)]
+    delivery_date: Option<NaiveDate>,
     /// Payment terms in days (defaults to organization default, e.g. 14)
     #[arg(long)]
     terms: Option<i64>,
+    /// Late payment interest in percent (defaults to organization default). "statutory" = the
+    /// invoice says that the interest follows the Interest Act; 0 = none is charged. Consumers
+    /// can't be charged more than the statutory rate, and their invoice should state the rate
+    #[arg(long)]
+    late_interest: Option<String>,
     /// Reference format: finnish (default, v4 barcode) or rf (ISO 11649, v5 barcode)
     #[arg(long, default_value = "finnish")]
     ref_format: String,
@@ -916,6 +943,7 @@ enum InvoiceCommands {
     /// List invoices (optionally filtered by fiscal year or status)
     List {
         file: PathBuf,
+        /// Only invoices of this fiscal year (default: all years)
         #[arg(long)]
         fy: Option<String>,
         /// Filter by status: draft, issued, paid, credited
@@ -955,6 +983,9 @@ enum InvoiceCommands {
         output: PathBuf,
     },
     /// Export an invoice or credit note as an offline Finvoice 3.0 XML e-invoice file
+    ///
+    /// Needs the address, IBAN, e-invoice address and operator of the organization, and the
+    /// e-invoice address and operator of the saved customer. Nothing is written if any is missing.
     Finvoice {
         file: PathBuf,
         #[arg(long)]
@@ -989,6 +1020,7 @@ enum InvoiceCommands {
     /// Show open accounts receivable (Myyntireskontra) with overdue aging buckets
     Receivables {
         file: PathBuf,
+        /// Only invoices of this fiscal year (default: everything owed, from all years)
         #[arg(long)]
         fy: Option<String>,
         /// Reference date for overdue calculation (YYYY-MM-DD, defaults to today)
@@ -1066,6 +1098,13 @@ fn first_fiscal_year(
     let end = end.map_or_else(|| day(12, 31), Ok)?;
     let name = name.unwrap_or_else(|| format!("Tilikausi {year}"));
     Ok((name, start, end))
+}
+
+/// Name the invalid billing details that an earlier version saved.
+fn warn_billing_issues(org: &kirja_core::Organization) {
+    for issue in org.billing_issues() {
+        eprintln!("Note: {issue}");
+    }
 }
 
 fn run_cli(cli: Cli) -> Result<()> {
@@ -1446,10 +1485,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .into_iter()
                     .map(|item| StatementVoucher {
                         draft: item.draft,
-                        invoice_id: item
+                        invoice: item
                             .matched_invoice
                             .filter(|m| m.confidence == MatchConfidence::Exact)
-                            .map(|m| m.invoice_id),
+                            .map(|m| InvoiceToPay {
+                                id: m.invoice_id,
+                                basis: m.payment_basis,
+                            }),
                         payroll: item.matched_payroll,
                         bank_row: item.statement_row,
                     })
@@ -1639,7 +1681,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
-            let bank_rows = csv_statement_rows(&events, &bank_account);
+            let mut bank_rows = csv_statement_rows(&events, &bank_account);
             let found = store.possible_duplicates(&bank_rows)?;
             let found_count = found.len();
             mark_csv_duplicates(&mut events, found.clone());
@@ -1677,7 +1719,43 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
             }
 
+            // Rows whose own postings would be wrong are never booked.
+            let to_invoicing: Vec<String> = events
+                .iter()
+                .filter(|ev| ev.settle_in_invoicing.is_some())
+                .map(|ev| {
+                    format!(
+                        "CSV row {} ({} €): {} Komentorivillä: kirja invoice pay.",
+                        ev.row_number,
+                        format_fi_eur(ev.gross_amount),
+                        ev.match_note.as_deref().unwrap_or_default()
+                    )
+                })
+                .collect();
+
             if commit {
+                let mut found = found;
+                let mut place = 0;
+                let places: Vec<Option<usize>> = events
+                    .iter()
+                    .map(|ev| {
+                        let is_booked = ev.settle_in_invoicing.is_none();
+                        place += usize::from(is_booked);
+                        is_booked.then(|| place - 1)
+                    })
+                    .collect();
+                found.retain_mut(|d| match places[d.index] {
+                    Some(place) => {
+                        d.index = place;
+                        true
+                    }
+                    None => false,
+                });
+                let mut booked = places.iter().map(Option::is_some).cycle();
+                events.retain(|_| booked.next() == Some(true));
+                drafts.retain(|_| booked.next() == Some(true));
+                bank_rows.retain(|_| booked.next() == Some(true));
+
                 let rows: Vec<usize> = events.iter().map(|ev| ev.row_number).collect();
                 let invoice_numbers: Vec<Option<i64>> = events
                     .iter()
@@ -1694,7 +1772,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .map(|((ev, draft), bank_row)| StatementVoucher {
                         bank_row: Some(bank_row),
                         draft,
-                        invoice_id: ev.matched_invoice_id,
+                        invoice: ev
+                            .matched_invoice_id
+                            .zip(ev.matched_invoice_basis)
+                            .map(|(id, basis)| InvoiceToPay { id, basis }),
                         payroll: ev.matched_payroll,
                     })
                     .collect();
@@ -1705,6 +1786,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     duplicates.choice(found),
                     |i| format!("CSV row {}", rows[i]),
                 )?;
+                for row in &to_invoicing {
+                    println!("  NOT BOOKED {row}");
+                }
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
                     let sum: rust_decimal::Decimal = d
@@ -1719,6 +1803,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .map(|n| format!(" [{n}]"))
                         .unwrap_or_default();
                     let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
+                    if ev.settle_in_invoicing.is_some() {
+                        continue;
+                    }
                     println!(
                         "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}",
                         ev.entry_date,
@@ -1733,6 +1820,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .unwrap_or_default(),
                         match_tag
                     );
+                }
+                for row in &to_invoicing {
+                    println!("  [DRY-RUN] NOT BOOKED {row}");
                 }
                 println!(
                     "Re-run with --commit to write these vouchers to '{}'.",
@@ -1819,7 +1909,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 desc,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let rev = store.reverse_voucher(&id, date, series.as_deref(), desc)?;
+                let (rev, invoices) =
+                    store.reverse_voucher_with_changes(&id, date, series.as_deref(), desc)?;
                 println!(
                     "Committed correcting voucher {} (id={}) reversing {} on {}",
                     rev.display_number(),
@@ -1827,6 +1918,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     rev.entry_date
                 );
+                print_invoice_changes(&invoices);
                 warn_if_carried_forward(&store, &[rev]);
             }
 
@@ -1942,7 +2034,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let store = LedgerStore::open(&file)?;
                 let existing = store
                     .get_account(code.trim())?
-                    .ok_or_else(|| anyhow!("unknown account code '{code}'"))?;
+                    .ok_or_else(|| kirja_core::DomainError::UnknownAccount(code.clone()))?;
                 let next_type = match account_type {
                     Some(t) => AccountType::parse(&t).ok_or_else(|| {
                         anyhow!(
@@ -2132,7 +2224,7 @@ fn run_cli(cli: Cli) -> Result<()> {
         }
 
         Commands::Check { file, json } => {
-            let store = LedgerStore::open_read_only(&file)?;
+            let store = LedgerStore::open_for_check(&file)?;
             let report = store.verify_integrity()?;
             // Damaged data is the integrity check's to report.
             let differences = store.opening_differences().unwrap_or_default();
@@ -2505,12 +2597,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(v.total_debit())
                         );
                     }
+                    print_invoice_changes(&result.invoices);
                     let vouchers: Vec<Voucher> =
                         result.committed.into_iter().map(|(_, v)| v).collect();
                     warn_if_carried_forward(&store, &vouchers);
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
-                    let v = store.commit_staged_voucher(&draft_id)?;
+                    let (v, invoices) =
+                        store.commit_staged_voucher_with_changes(&draft_id, None)?;
                     println!(
                         "Committed draft {} -> {} ({}) {} — {} € (id: {})",
                         draft_id,
@@ -2520,6 +2614,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(v.total_debit()),
                         v.id
                     );
+                    print_invoice_changes(&invoices);
                     warn_if_carried_forward(&store, &[v]);
                 }
             }
@@ -2612,8 +2707,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         }
                     );
                     println!("Terms:        {} days", org.default_payment_terms_days);
-                    if let Some(ref li) = org.default_late_interest_pct {
-                        println!("Late int.:    {li} %");
+                    match org.default_late_interest_pct {
+                        Some(ref li) => println!("Late int.:    {li} %"),
+                        None => println!("Late int.:    statutory (Interest Act)"),
                     }
                     if let Some(ref ea) = org.einvoice_address {
                         println!("E-invoice:    {ea}");
@@ -2621,6 +2717,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     if let Some(ref eo) = org.einvoice_operator {
                         println!("Operator:     {eo}");
                     }
+                    warn_billing_issues(&org);
                 }
             }
             OrgCommands::Update(args) => {
@@ -2679,6 +2776,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     updated.iban.as_deref().unwrap_or("—"),
                     updated.default_payment_terms_days
                 );
+                warn_billing_issues(&updated);
             }
         },
 
@@ -2707,6 +2805,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     file,
                     name,
                     business_id,
+                    vat_id,
                     street,
                     postal_code,
                     city,
@@ -2732,6 +2831,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     payment_terms_days: payment_terms,
                     einvoice_address,
                     einvoice_operator,
+                    vat_id,
                 })?;
                 println!("Created contact '{}' [id={}]", c.name, c.id);
             }
@@ -2741,6 +2841,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     name,
                     business_id,
+                    vat_id,
                     street,
                     postal_code,
                     city,
@@ -2769,9 +2870,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                         payment_terms_days: payment_terms.or(existing.payment_terms_days),
                         einvoice_address: einvoice_address.or(existing.einvoice_address),
                         einvoice_operator: einvoice_operator.or(existing.einvoice_operator),
+                        vat_id: vat_id.or(existing.vat_id),
                     },
                 )?;
                 println!("Updated contact '{}' [id={}]", c.name, c.id);
+                if let Some(issue) = c.business_id_issue() {
+                    eprintln!("Note: {issue}");
+                }
             }
             ContactCommands::Delete { file, id } => {
                 let mut store = LedgerStore::open(&file)?;
@@ -2802,13 +2907,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } else {
                     for inv in invoices {
                         println!(
-                            "#{:<5} [{:<8}] {} -> {}  {:<24} {:>11} EUR  ref={}  [id={}]",
+                            "#{:<5} [{:<8}] {} -> {}  {:<24} {:>11} EUR{}  ref={}  [id={}]",
                             inv.invoice_number,
                             inv.status.as_str(),
                             inv.issue_date,
                             inv.due_date,
                             inv.buyer_name,
                             format_fi_eur(inv.total_gross),
+                            invoice_tags(&inv),
                             inv.formatted_reference(),
                             inv.id
                         );
@@ -2820,32 +2926,49 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let store = LedgerStore::open(&file)?;
                 let inv = store.get_invoice(&id)?;
                 let org = store.organization()?;
-                let epc_qr =
-                    if inv.kind != InvoiceKind::CreditNote && inv.total_gross > Decimal::ZERO {
-                        org.iban.as_deref().and_then(|iban| {
-                            build_epc_sepa_qr_payload(
-                                &org.name,
-                                iban,
-                                org.bic.as_deref(),
-                                inv.total_gross,
-                                Some(&inv.reference_number),
-                                None,
-                            )
-                            .ok()
-                        })
-                    } else {
-                        None
-                    };
+                let epc_qr = if inv.kind != InvoiceKind::CreditNote
+                    && inv.payment_code_amount() > Decimal::ZERO
+                {
+                    org.iban.as_deref().and_then(|iban| {
+                        build_epc_sepa_qr_payload(
+                            &org.name,
+                            iban,
+                            org.bic.as_deref(),
+                            inv.payment_code_amount(),
+                            Some(&inv.reference_number),
+                            None,
+                        )
+                        .ok()
+                    })
+                } else {
+                    None
+                };
                 if json {
                     println!("{}", serde_json::to_string_pretty(&inv)?);
                 } else {
                     println!("{} [{}]", inv.display_title(), inv.status.as_str());
                     println!("ID:         {}", inv.id);
                     println!("Buyer:      {}", inv.buyer_name);
+                    if let Some(ref vat_id) = inv.buyer_vat_id {
+                        println!("Buyer VAT:  {vat_id}");
+                    }
+                    if let Some(ref country) = inv.buyer_country {
+                        println!("Country:    {country}");
+                    }
                     println!(
                         "Dates:      {} -> {} ({} d)",
                         inv.issue_date, inv.due_date, inv.payment_terms_days
                     );
+                    if let Some(date) = inv.delivery_date {
+                        println!("Delivery:   {date}");
+                    }
+                    match inv.late_interest() {
+                        Some(LateInterest::Statutory) => {
+                            println!("Late int.:  statutory (Interest Act)");
+                        }
+                        Some(LateInterest::Rate(rate)) => println!("Late int.:  {rate} %"),
+                        None => {}
+                    }
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
                         println!("Barcode:    {bc}");
@@ -2859,9 +2982,16 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(inv.total_vat),
                         format_fi_eur(inv.total_gross)
                     );
+                    if !inv.credited_gross.is_zero() {
+                        println!(
+                            "Credited:   {} EUR, open {} EUR",
+                            format_fi_eur(inv.credited_gross),
+                            format_fi_eur(inv.open_gross)
+                        );
+                    }
                     for l in &inv.lines {
                         println!(
-                            "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]",
+                            "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]{}",
                             l.line_no,
                             l.description,
                             l.quantity,
@@ -2869,7 +2999,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(l.unit_price_net),
                             l.vat_rate,
                             format_fi_eur(l.line_gross),
-                            l.account_code
+                            l.account_code,
+                            if l.reverse_charge {
+                                " reverse charge"
+                            } else {
+                                ""
+                            }
                         );
                     }
                 }
@@ -2882,6 +3017,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     contact,
                     buyer,
                     buyer_id,
+                    buyer_vat_id,
                     buyer_address,
                     buyer_postal_code,
                     buyer_city,
@@ -2889,7 +3025,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     buyer_email,
                     date,
                     due,
+                    delivery_date,
                     terms,
+                    late_interest,
                     ref_format,
                     language,
                     reference,
@@ -2916,11 +3054,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .or_else(|| loaded_contact.as_ref().and_then(|c| c.payment_terms_days))
                     .unwrap_or(org.default_payment_terms_days);
                 if !(0..=365).contains(&payment_terms_days) {
-                    bail!(
-                        "payment terms must be between 0 and 365 days (got {payment_terms_days})"
-                    );
+                    bail!("Maksuehdon on oltava 0–365 päivää.");
                 }
-                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
                 let due_date = match due {
                     Some(d) => d,
                     None => Duration::try_days(payment_terms_days)
@@ -2968,6 +3104,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     buyer_name,
                     buyer_business_id: buyer_id
                         .or_else(|| loaded_contact.as_ref().and_then(|c| c.business_id.clone())),
+                    buyer_vat_id: buyer_vat_id
+                        .or_else(|| loaded_contact.as_ref().and_then(|c| c.vat_id.clone())),
                     buyer_address: buyer_address.or_else(|| {
                         loaded_contact
                             .as_ref()
@@ -2983,9 +3121,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .or_else(|| loaded_contact.as_ref().and_then(|c| c.email.clone())),
                     issue_date,
                     due_date,
-                    delivery_date: Some(issue_date),
+                    delivery_date: Some(delivery_date.unwrap_or(issue_date)),
                     payment_terms_days,
-                    late_interest_pct: org.default_late_interest_pct.clone(),
+                    late_interest_pct: late_interest.or(org.default_late_interest_pct),
                     our_reference: our_ref,
                     your_reference: your_ref.or_else(|| {
                         loaded_contact
@@ -3006,6 +3144,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     inv.formatted_reference(),
                     inv.id
                 );
+                if let Some(note) = store.delivery_year_note(&inv)? {
+                    eprintln!("Note: {note}");
+                }
                 if let Some(ref bc) = inv.virtual_barcode {
                     println!("Virtual barcode: {bc}");
                 }
@@ -3024,7 +3165,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     validate_export_destination(&file, out_path)?;
                 }
                 let mut store = LedgerStore::open(&file)?;
-                let (fin, pdf_bytes) = finalize_invoice_with_pdf(&mut store, &id, mode)?;
+                let draft = store.get_invoice(&id)?;
+                if let Some(note) = store.delivery_year_note(&draft)? {
+                    eprintln!("Note: {note}");
+                }
+                let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;
                     println!(
@@ -3063,7 +3208,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             InvoiceCommands::Finvoice { file, id, output } => {
                 let store = LedgerStore::open(&file)?;
-                let xml = generate_invoice_finvoice_xml(&store, &id)?;
+                let xml = generate_invoice_finvoice_xml(&store, &id).map_err(finvoice_hint)?;
                 write_export_file(&file, &output, xml.as_bytes(), false)?;
                 println!(
                     "Wrote offline Finvoice 3.0 XML ({} bytes) -> {}",
@@ -3074,7 +3219,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             InvoiceCommands::MarkPaid { file, id, date } => {
                 let mut store = LedgerStore::open(&file)?;
-                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let paid_at = date.unwrap_or_else(|| Local::now().date_naive());
                 let inv = store.mark_invoice_paid(&id, paid_at)?;
                 println!("Marked {} paid on {}.", inv.display_title(), paid_at);
             }
@@ -3087,17 +3232,18 @@ fn run_cli(cli: Cli) -> Result<()> {
                 no_voucher,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let paid_at = date.unwrap_or_else(|| Utc::now().date_naive());
+                let paid_at = date.unwrap_or_else(|| Local::now().date_naive());
                 let settled = store.record_invoice_payment(
                     &id,
                     paid_at,
                     bank_account.as_deref(),
                     !no_voucher,
+                    None,
                 )?;
                 println!(
                     "Settled {} ({} €) on {}.",
                     settled.invoice.display_title(),
-                    format_fi_eur(settled.invoice.total_gross),
+                    format_fi_eur(settled.paid_amount),
                     paid_at
                 );
                 if let Some(ref v) = settled.payment_voucher {
@@ -3117,7 +3263,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 json,
             } => {
                 let store = LedgerStore::open(&file)?;
-                let date = as_of.unwrap_or_else(|| Utc::now().date_naive());
+                let date = as_of.unwrap_or_else(|| Local::now().date_naive());
                 let summary = store.receivables_summary(fy.as_deref(), date)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -3152,9 +3298,16 @@ fn run_cli(cli: Cli) -> Result<()> {
                             status_tag,
                             item.due_date,
                             item.buyer_name,
-                            format_fi_eur(item.total_gross),
+                            format_fi_eur(item.open_gross),
                             item.formatted_reference,
                             item.invoice_id
+                        );
+                    }
+                    if summary.excluded_open_count > 0 {
+                        println!(
+                            "  Not included: {} open invoices of other fiscal years ({} EUR). Leave out --fy to include them.",
+                            summary.excluded_open_count,
+                            format_fi_eur(summary.excluded_open_gross)
                         );
                     }
                 }
@@ -3167,8 +3320,22 @@ fn run_cli(cli: Cli) -> Result<()> {
                 notes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let issue_date = date.unwrap_or_else(|| Utc::now().date_naive());
+                let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
+                let existing = store
+                    .list_invoices(None, Some(InvoiceStatus::Draft))?
+                    .into_iter()
+                    .find(|i| {
+                        i.kind == InvoiceKind::CreditNote
+                            && i.credits_invoice_id.as_deref() == Some(id.as_str())
+                    });
                 let cn = store.create_credit_note_draft(&id, issue_date, notes)?;
+                if let Some(other) = existing {
+                    eprintln!(
+                        "Note: the invoice already has a draft {} [id={}]. Its credit notes cannot exceed its total.",
+                        other.display_title(),
+                        other.id
+                    );
+                }
                 println!(
                     "Created draft {} reversing '{}' [id={}]",
                     cn.display_title(),
@@ -3237,6 +3404,17 @@ fn describe_duplicate(d: &PossibleDuplicate) -> String {
     )
 }
 
+/// The invoices that a committed voucher opened again or made paid again.
+fn print_invoice_changes(changes: &[ReversalInvoiceChange]) {
+    for change in changes {
+        let status = match change.status {
+            InvoiceStatus::Issued => "open",
+            other => other.as_str(),
+        };
+        println!("Invoice #{} is {status} again.", change.invoice_number);
+    }
+}
+
 /// Book the vouchers of a bank statement, all or none. `entry` names one by its index.
 fn commit_statement(
     store: &mut LedgerStore,
@@ -3264,7 +3442,9 @@ fn commit_statement(
                 list.join("\n")
             )
         }
-        StatementOutcome::PossibleDuplicates(_) | StatementOutcome::DuplicatesGone => bail!(
+        StatementOutcome::PossibleDuplicates(_)
+        | StatementOutcome::DuplicatesGone
+        | StatementOutcome::SkippedWasMatched => bail!(
             "The ledger changed while the statement was being read, so other transactions may already be booked now. Nothing was committed. Run the command again."
         ),
     };
@@ -3408,6 +3588,37 @@ fn parse_line_spec(
     }
 
     Ok(line)
+}
+
+/// Adds the commands for what is missing to an error that names the views of the desktop app.
+fn finvoice_hint(e: ReportError) -> anyhow::Error {
+    let ReportError::FinvoiceMissing(missing) = &e else {
+        return e.into();
+    };
+    let mut hint = String::new();
+    if !missing.seller.is_empty() {
+        hint += "\nOmat tiedot: kirja org update <FILE> --street, --postal-code, --city, --iban, --bic, --einvoice-address, --einvoice-operator";
+    }
+    if missing.buyer.is_some() {
+        hint += "\nAsiakas: kirja contact update <FILE> --id <ID> (tai contact add) --einvoice-address, --einvoice-operator";
+    }
+    anyhow!("{e}{hint}")
+}
+
+/// What the credit notes of an invoice have credited, what is still open and whether its payment
+/// is booked more than once, for a list row.
+fn invoice_tags(inv: &kirja_core::Invoice) -> String {
+    let credited = match (inv.credited_gross.is_zero(), inv.status) {
+        (true, _) => String::new(),
+        (false, InvoiceStatus::Issued) => {
+            format!(" (open {} EUR)", format_fi_eur(inv.open_gross))
+        }
+        (false, _) => format!(" (credited {} EUR)", format_fi_eur(inv.credited_gross)),
+    };
+    match inv.booked_payment_count() {
+        0 | 1 => credited,
+        n => format!("{credited} (paid {n} times)"),
+    }
 }
 
 fn parse_invoice_line_arg(
@@ -3756,7 +3967,7 @@ mod tests {
             };
             let item = StatementVoucher {
                 draft: draft.clone(),
-                invoice_id: None,
+                invoice: None,
                 payroll: None,
                 bank_row: Some(row.clone()),
             };

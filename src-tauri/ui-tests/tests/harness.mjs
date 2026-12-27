@@ -57,8 +57,7 @@ function installFakeTauri({ snapshot, opts }) {
   const opposite = (side) => (side === "debit" ? "credit" : "debit");
   // Like the backend: a full reversal cancels the net amount of every account, however its lines
   // are split. Vouchers that change no balance are left out here.
-  const isReversed = (voucherId) => {
-    const { vouchers } = state.snapshot;
+  const isReversed = (voucherId, { vouchers } = state.snapshot) => {
     const net = (lines, sign) => {
       const sums = {};
       for (const l of lines) {
@@ -92,10 +91,12 @@ function installFakeTauri({ snapshot, opts }) {
       }
       return clone(state.snapshot);
     },
-    get_ledger_snapshot: () => {
+    get_ledger_snapshot: async () => {
       requireActive();
       if (state.failRefresh) throw state.failRefresh;
-      return clone(state.snapshot);
+      const read = clone(state.snapshot);
+      if (state.beforeSnapshotArrives) await state.beforeSnapshotArrives();
+      return read;
     },
     select_fiscal_year: () => {
       if (state.failSelectYear) throw state.failSelectYear;
@@ -142,6 +143,12 @@ function installFakeTauri({ snapshot, opts }) {
         ),
       };
     },
+    list_countries: () => [
+      { code: "AT", name: "Itävalta", is_eu: true },
+      { code: "FI", name: "Suomi", is_eu: true },
+      { code: "NO", name: "Norja", is_eu: false },
+      { code: "SE", name: "Ruotsi", is_eu: true },
+    ],
     get_app_info: () => ({
       version: "0.0.0-test",
       schema_version: 1,
@@ -292,6 +299,21 @@ function installFakeTauri({ snapshot, opts }) {
       filename: "kuitti.pdf",
       draft_version: clone(opts.draftVersion ?? { before: "x", after: "y" }),
     }),
+    // Like the backend: only the draft that the user saw is finalized.
+    finalize_invoice_cmd: async ({ invoice }) => {
+      if (state.finalizeGate) await state.finalizeGate;
+      if (state.failFinalize) throw state.failFinalize;
+      const draft = state.snapshot.invoices.find((i) => i.id === invoice.id);
+      if (JSON.stringify(draft) !== JSON.stringify(invoice)) {
+        throw `Laskuluonnos #${draft.invoice_number} on muuttunut, eikä sitä viimeistelty.`;
+      }
+      draft.status = "issued";
+      return clone({ invoice: draft, voucher_number: null, staged_voucher_id: null, snapshot: state.snapshot });
+    },
+    update_organization_billing: () => clone(state.snapshot),
+    check_invoice_finvoice_cmd: () => {
+      if (state.finvoiceMissing) throw state.finvoiceMissing;
+    },
     delete_invoice_draft: ({ ledgerPath, invoiceId }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. Laskuluonnosta ei poistettu, yritä uudelleen.";
@@ -320,17 +342,20 @@ function installFakeTauri({ snapshot, opts }) {
       if (isReversed(voucherId)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
-      const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null };
-      return clone(opts.reversalSuggestion ?? own);
+      const own = { date: vouchers.find((v) => v.id === voucherId).entry_date, reason: null, invoices: [] };
+      return clone({ ...own, ...opts.reversalSuggestion });
     },
     reverse_voucher: async ({ ledgerPath, voucherId, reversalDate }) => {
-      if (state.beforeReverse) await state.beforeReverse();
-      if (state.failReverse) throw state.failReverse;
-      if (ledgerPath !== state.snapshot.file_path) {
+      // Like the backend: the ledger is chosen at the start. Another one opened while the booking
+      // runs becomes the active one, and stays so.
+      const ledger = state.snapshot;
+      if (ledgerPath !== ledger.file_path) {
         throw "Kirjanpito vaihtui. Korjaustositetta ei kirjattu, yritä uudelleen.";
       }
-      const { vouchers } = state.snapshot;
-      if (isReversed(voucherId)) {
+      if (state.beforeReverse) await state.beforeReverse();
+      if (state.failReverse) throw state.failReverse;
+      const { vouchers } = ledger;
+      if (isReversed(voucherId, ledger)) {
         throw "Tosite on jo peruttu korjaustositteella.";
       }
       const original = vouchers.find((v) => v.id === voucherId);
@@ -340,7 +365,7 @@ function installFakeTauri({ snapshot, opts }) {
         id: `v-test-${state.nextNumber}`,
         voucher_number: state.nextNumber++,
         entry_date: reversalDate,
-        fiscal_year_id: state.snapshot.fiscal_years.find(
+        fiscal_year_id: ledger.fiscal_years.find(
           (f) => f.start_date <= reversalDate && reversalDate <= f.end_date,
         ).id,
         corrects_voucher_id: voucherId,
@@ -350,7 +375,7 @@ function installFakeTauri({ snapshot, opts }) {
     },
     // `state.refuseDrafts` maps a draft id to the error its approval gives.
     commit_all_staged_vouchers: ({ drafts }) => {
-      const result = { committed: [], refused: [] };
+      const result = { committed: [], refused: [], invoice_changes: clone(state.bulkInvoiceChanges ?? []) };
       state.snapshot.staged_vouchers = state.snapshot.staged_vouchers.filter(({ draft }) => {
         if (!drafts.some((d) => d.id === draft.id && d.updated_at === draft.updated_at)) return true;
         const error = state.refuseDrafts?.[draft.id];
@@ -361,7 +386,9 @@ function installFakeTauri({ snapshot, opts }) {
       });
       return result;
     },
+    // `state.approvedDraft` is the voucher an approval gives.
     commit_staged_voucher: () => {
+      if (state.approvedDraft) return clone(state.approvedDraft);
       throw "fake backend: approval refused";
     },
     commit_voucher: ({ draft }) => {
@@ -396,6 +423,11 @@ function installFakeTauri({ snapshot, opts }) {
         state.calls.push({ cmd, args: clone(args) });
         const handler = handlers[cmd];
         if (!handler) throw `fake backend: no handler for '${cmd}'`;
+        // Like the backend: a change is made only in the ledger that is on screen. The import of
+        // receipt packages has its own message.
+        if (state.active && cmd !== "import_captures" && args.ledgerPath && args.ledgerPath !== state.snapshot.file_path) {
+          throw "Kirjanpito vaihtui. Muutosta ei tehty, yritä uudelleen.";
+        }
         return handler(args);
       },
       convertFileSrc: (p, protocol) => `${protocol}://localhost/${p}`,
