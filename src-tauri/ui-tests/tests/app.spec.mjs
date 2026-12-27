@@ -2967,6 +2967,106 @@ test("a draft that reverses an invoice payment says what happens to the invoice"
   }
 });
 
+test("approving a draft tells what really happened to the invoice", async ({ app }) => {
+  const { page } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+  await page.evaluate(() => {
+    window.__kirjaTest.approvedDraft = {
+      series_code: "MU",
+      voucher_number: 7,
+      invoice_changes: [{ invoice_number: 1001, status: "issued" }],
+    };
+    window.__kirjaTest.bulkInvoiceChanges = [{ invoice_number: 1002, status: "paid" }];
+  });
+  await page.keyboard.press("F8");
+  await page.locator(".btn-commit-draft:enabled").first().click();
+  await expect(page.locator("#toast")).toHaveText(
+    "Luonnos hyväksytty ja kirjattu tositteeksi MU-0007. Lasku #1001 on taas avoinna."
+  );
+  await page.locator("#btn-commit-all-drafts").click();
+  await expect(page.locator("#toast")).toContainText("Lasku #1002 on taas maksettu.");
+});
+
+test.describe("a CSV payment that must be recorded in invoicing", () => {
+  const event = (over) => ({
+    row_number: 1,
+    transaction_label: "Asiakas Oy",
+    direction: "CRDT",
+    entry_date: "2026-02-10",
+    gross_amount: "225.50",
+    vat_rate: "0",
+    source_account: "2990",
+    target_account: "1910",
+    description: "Maksu",
+    ...over,
+  });
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";",
+        encoding: "UTF-8",
+        has_header: true,
+        headers: ["Pvm", "Summa"],
+        sample_rows: [["10.02.2026", "225,50"]],
+        total_rows: 2,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [
+          event({ settle_in_invoicing: 1001, match_note: "Maksaa laskun #1001 <b>x</b>" }),
+          event({
+            row_number: 2,
+            matched_invoice_id: "inv-2",
+            matched_invoice_number: 1002,
+            matched_invoice_basis: "booked:1701",
+          }),
+        ],
+        skipped_rows: [],
+        matched_invoice_count: 1,
+        matched_payroll_count: 0,
+      },
+    },
+  });
+
+  const preview = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+    const row = page.locator("#csv-events-tbody > .csv-event-row").first();
+    await expect(row).toContainText("Lasku #1001: kirjaa Laskutuksessa");
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Rivi 1 maksaa laskun #1001");
+    await expect(row.locator(".csv-ev-remove")).toBeFocused();
+    return row;
+  };
+
+  test("stops the booking until its row is removed", async ({ app }) => {
+    const row = await preview(app);
+    expect(await app.calls("commit_csv_events")).toHaveLength(0);
+    await row.locator(".csv-ev-remove").click();
+    await app.page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.row_number, e.matched_invoice_id, e.matched_invoice_basis])).toEqual([
+      [2, "inv-2", "booked:1701"],
+    ]);
+  });
+
+  test("is booked when the user chooses another account", async ({ app }) => {
+    const row = await preview(app);
+    await row.locator(".csv-ev-source").fill("3000");
+    await app.page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.source_account, e.settle_in_invoicing])).toEqual([
+      ["3000", null],
+      ["2990", null],
+    ]);
+  });
+});
+
 test("editing a correcting draft in F2 keeps the voucher it corrects", async ({ app }) => {
   const { page } = app;
   await page.evaluate(async () => {

@@ -22,4 +22,7 @@ pub enum ReportError {
 
     #[error("{0}")]
     FinvoiceMissing(FinvoiceMissing),
+
+    #[error("Finvoice-tiedostoa ei tehty, koska laskun ALV-prosentti {0} ei mahdu siihen (enintään 3 desimaalia). Lähetä lasku PDF-tiedostona, tai hyvitä se ja tee uusi lasku oikealla ALV-prosentilla.")]
+    FinvoiceVatRate(String),
 }

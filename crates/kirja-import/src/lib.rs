@@ -711,8 +711,53 @@ mod tests {
         let draft = camt_match(&credited, "100.00").draft;
         assert_eq!(draft.lines[0].amount, dec("100.00"));
         assert_eq!(draft.lines.last().unwrap().account_code, "1701");
+        assert_eq!(ev.settle_in_invoicing, Some(1001));
         credited.credit_notes[0].voucher_id = None;
-        assert!(csv_match(&credited, "100,00").matched_invoice_id.is_some());
+        let ev = csv_match(&credited, "100,00");
+        assert!(ev.matched_invoice_id.is_some());
+        assert_eq!(ev.matched_invoice_basis, Some(credited.payment_basis()));
+
+        // 5. Neither do those of a booked invoice with a credit note that is not booked.
+        credited.voucher_id = open_inv.voucher_id.clone();
+        let ev = csv_match(&credited, "100,00");
+        assert_eq!(
+            (ev.settle_in_invoicing, ev.matched_invoice_id),
+            (Some(1001), None)
+        );
+        let draft = camt_match(&credited, "100.00").draft;
+        assert_eq!(draft.lines[1].amount, dec("125.50"));
+        assert_eq!(draft.lines[2].vat_amount, Some(dec("-5.18")));
+
+        // 6. An unbooked invoice fits only if it has one account, VAT rate and VAT code.
+        let mut unbooked = open_inv.clone();
+        unbooked.voucher_id = None;
+        let mut second = unbooked.lines[0].clone();
+        unbooked.lines[0].line_net = dec("50.00");
+        unbooked.lines[0].line_vat = dec("12.75");
+        second.line_net = dec("50.00");
+        second.line_vat = dec("12.75");
+        unbooked.lines.push(second);
+        assert!(csv_match(&unbooked, "125,50").matched_invoice_id.is_some());
+        let change_line: [fn(&mut kirja_core::InvoiceLine); 3] = [
+            |l| l.vat_rate = Decimal::from(10),
+            |l| l.account_code = "3100".into(),
+            |l| l.vat_code = None,
+        ];
+        for change in change_line {
+            let mut mixed = unbooked.clone();
+            change(&mut mixed.lines[1]);
+            let ev = csv_match(&mixed, "125,50");
+            assert_eq!(
+                (ev.settle_in_invoicing, ev.matched_invoice_id),
+                (Some(1001), None)
+            );
+        }
+        // A row without VAT would lose the VAT code.
+        for l in &mut unbooked.lines {
+            l.vat_rate = Decimal::ZERO;
+            l.vat_code = Some("ALV0".into());
+        }
+        assert!(csv_match(&unbooked, "125,50").settle_in_invoicing.is_some());
     }
 
     #[test]

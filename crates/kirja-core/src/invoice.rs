@@ -2123,12 +2123,61 @@ impl Invoice {
             .any(|n| n.is_booked_credit() && n.total_gross > Decimal::ZERO)
     }
 
+    /// What the postings of a payment depend on, besides the open amount: whether the sale and each
+    /// credit note have been booked. If this changes, a payment voucher made earlier is wrong.
+    pub fn payment_basis(&self) -> String {
+        let sale = if self.is_accrual_booked() {
+            "booked"
+        } else {
+            "unbooked"
+        };
+        let mut notes: Vec<String> = self
+            .credit_notes
+            .iter()
+            .filter(|n| n.total_gross > Decimal::ZERO)
+            .map(|n| format!(";{}={}", n.id, n.is_booked_credit()))
+            .collect();
+        notes.sort_unstable();
+        format!("{sale}:{}{}", self.receivable_account_code, notes.concat())
+    }
+
+    /// Whether one contra account and one VAT rate are enough to book the payment. If not, only
+    /// [`Self::build_payment_voucher_draft`] gives the right postings.
+    pub fn payment_fits_one_row(&self) -> bool {
+        let mut notes = self
+            .credit_notes
+            .iter()
+            .filter(|n| n.total_gross > Decimal::ZERO);
+        if self.is_accrual_booked() {
+            return notes.all(|n| {
+                n.is_booked_credit() && n.receivable_account_code == self.receivable_account_code
+            });
+        }
+        if self.has_booked_credit() {
+            return false;
+        }
+        let mut sales = self
+            .lines
+            .iter()
+            .chain(notes.flat_map(|n| &n.lines))
+            .filter(|l| l.line_net > Decimal::ZERO)
+            .map(|l| (&l.account_code, l.vat_rate, &l.vat_code));
+        let Some(first) = sales.next() else {
+            return false;
+        };
+        // A row without VAT has no VAT code, so the sale would be missing from the VAT report.
+        let loses_code = first.1.is_zero() && first.2.is_some();
+        !loses_code && sales.all(|s| s == first)
+    }
+
     /// Build a balanced double-entry bank settlement voucher (`PA`) recording the payment of
     /// `open_gross`, what is left of this invoice after its credit notes.
     ///
     /// - **Accrual-booked invoice** (`voucher_id` or `staged_voucher_id` present, and `receivable_account_code != bank_account`):
     ///   Debits `bank_account` (`1910`) and credits `receivable_account_code` (`1701` *Myyntisaamiset*)
     ///   for `open_gross`, settling the receivable with zero double-counting of revenue or VAT.
+    ///   Credit notes that are not booked are booked here: their revenue and VAT are debited, and
+    ///   the receivable is credited with them too, so that nothing is left on it.
     /// - **Cash-basis (unbooked) invoice**:
     ///   Recognizes revenue and VAT on `paid_at` directly against `bank_account` (`Debit bank_account`,
     ///   `Credit revenue accounts` with VAT tags, `Credit VAT payable`). Credit notes that are not
@@ -2167,18 +2216,37 @@ impl Invoice {
                 self.display_title(),
                 self.buyer_name
             );
+            let mut receivable = self.open_gross;
+            let mut credited = Vec::new();
+            for note in &self.credit_notes {
+                let is_settled = note.is_booked_credit()
+                    && note.receivable_account_code == self.receivable_account_code;
+                if note.total_gross <= Decimal::ZERO || is_settled {
+                    continue;
+                }
+                receivable = receivable
+                    .checked_add(note.total_gross)
+                    .ok_or(DomainError::ArithmeticOverflow)?;
+                credited.extend(note.credit_lines(
+                    vat_codes,
+                    default_vat_payable_account,
+                    series_code,
+                )?);
+            }
+            let mut lines = vec![
+                VoucherLineDraft::debit(bank, self.open_gross).with_description(desc.clone()),
+                VoucherLineDraft::credit(&self.receivable_account_code, receivable)
+                    .with_description(desc.clone()),
+            ];
+            lines.extend(credited);
             return Ok(VoucherDraft {
                 fiscal_year_id: fiscal_year_id.to_string(),
                 series_code: series_code.to_string(),
                 entry_date: paid_at,
-                description: desc.clone(),
+                description: desc,
                 reference: Some(self.reference_number.clone()),
                 corrects_voucher_id: None,
-                lines: vec![
-                    VoucherLineDraft::debit(bank, self.open_gross).with_description(desc.clone()),
-                    VoucherLineDraft::credit(&self.receivable_account_code, self.open_gross)
-                        .with_description(desc),
-                ],
+                lines,
             });
         }
 
@@ -2198,19 +2266,11 @@ impl Invoice {
             if note.total_gross <= Decimal::ZERO {
                 continue;
             }
-            if note.is_booked_credit() {
-                draft.lines.push(
-                    VoucherLineDraft::debit(&note.receivable_account_code, note.total_gross)
-                        .with_description(note.display_title()),
-                );
-            } else {
-                let credit = note.build_sales_voucher_draft(
-                    vat_codes,
-                    default_vat_payable_account,
-                    series_code,
-                )?;
-                draft.lines.extend(credit.lines.into_iter().skip(1));
-            }
+            draft.lines.extend(note.credit_lines(
+                vat_codes,
+                default_vat_payable_account,
+                series_code,
+            )?);
         }
         draft.description = format!(
             "Maksusuoritus {} — {}",
@@ -2218,6 +2278,27 @@ impl Invoice {
             self.buyer_name
         );
         Ok(draft)
+    }
+
+    /// The debit lines that take this credit note into account in a payment of its invoice: the
+    /// receivable account if it has been booked there, otherwise its revenue and VAT.
+    fn credit_lines(
+        &self,
+        vat_codes: &HashMap<String, VatCode>,
+        default_vat_payable_account: &str,
+        series_code: &str,
+    ) -> Result<Vec<VoucherLineDraft>, DomainError> {
+        if self.is_booked_credit() {
+            return Ok(vec![VoucherLineDraft::debit(
+                &self.receivable_account_code,
+                self.total_gross,
+            )
+            .with_description(self.display_title())]);
+        }
+        let mut credit =
+            self.build_sales_voucher_draft(vat_codes, default_vat_payable_account, series_code)?;
+        // The first line credits the receivable.
+        Ok(credit.lines.split_off(1))
     }
 }
 
@@ -2322,6 +2403,9 @@ pub struct InvoicePaymentMatch {
     pub amount_difference: Decimal,
     pub receivable_account_code: String,
     pub is_accrual_booked: bool,
+    /// [`Invoice::payment_basis`] when the payment was matched.
+    #[serde(default)]
+    pub payment_basis: String,
     pub confidence: MatchConfidence,
 }
 
@@ -2362,6 +2446,7 @@ pub fn match_reference_to_open_invoice(
             amount_difference: diff,
             receivable_account_code: inv.receivable_account_code.clone(),
             is_accrual_booked: inv.is_accrual_booked(),
+            payment_basis: inv.payment_basis(),
             confidence,
         };
         if confidence == MatchConfidence::Exact {

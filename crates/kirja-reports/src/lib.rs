@@ -524,6 +524,7 @@ mod tests {
             store
                 .create_contact(&ContactInput {
                     city: business_id.is_none().then(|| "Stockholm".into()),
+                    country: business_id.is_none().then(|| "SE".into()),
                     ..finvoice_contact(name, business_id)
                 })
                 .unwrap();

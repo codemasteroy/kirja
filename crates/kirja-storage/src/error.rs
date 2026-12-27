@@ -135,6 +135,20 @@ pub enum StorageError {
         open: Decimal,
     },
 
+    #[error("Laskun #{0} tai sen hyvityslaskun kirjaus on muuttunut sen jälkeen, kun tiliote luettiin, joten maksun tiliöinti ei ole enää oikea. Mitään ei kirjattu. Lue tiliote uudelleen.")]
+    InvoicePostingsChanged(i64),
+
+    #[error("Tositteen {voucher} peruminen kirjaisi hyvityslaskun #{credit_note} kahteen kertaan, koska se on mukana myös laskun #{invoice_number} maksussa {payment}. Mitään ei kirjattu. Jos maksu {payment} on voimassa, peru ensin se. Kirjaa maksu sitten uudelleen Laskutuksessa (F9).")]
+    CreditBookedTwice {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+        payment: String,
+    },
+
+    #[error("Kirjanpito on päivitetty uudemmalla kirja-versiolla. Päivitä kirja (sovellus, komentorivi ja MCP-palvelin), niin voit avata sen.")]
+    NewerLedger,
+
     #[error("Laskun numero {0} on jo käytössä. Valitse toinen numero.")]
     DuplicateInvoiceNumber(i64),
 

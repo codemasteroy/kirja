@@ -961,7 +961,103 @@ fn rest_of_a_partly_credited_invoice_is_paid_over_ipc() {
         let mut items = snapshot["staged_vouchers"].as_array().unwrap().iter();
         let item = items.find(|i| i["draft"]["id"] == saved["id"]).unwrap();
         assert_eq!(item["invoice_changes"], changes, "{item}");
+        // Approval tells what really happened to the invoice.
+        let approved = h.ok("commit_staged_voucher", approval(&h, &item["draft"]));
+        assert_eq!(approved["invoice_changes"], changes, "{approved}");
+        assert!(approved["voucher_number"].is_u64());
     }
+
+    // Bulk approval tells it too, once per invoice.
+    let snapshot = h.ok("record_invoice_payment_cmd", pay("313.75"))["snapshot"].clone();
+    let vouchers = snapshot["vouchers"].as_array().unwrap();
+    let last = vouchers
+        .iter()
+        .max_by_key(|v| v["voucher_number"].as_u64())
+        .unwrap();
+    let mut reversal = draft(&fy, "2026-02-12", "Peruutus", "313.75");
+    reversal["corrects_voucher_id"] = last["id"].clone();
+    reversal["lines"][0]["account_code"] = json!("1701");
+    let saved = h.ok("save_staged_voucher", json!({ "input": reversal }));
+    let result = h.ok(
+        "commit_all_staged_vouchers",
+        json!({
+            "ledgerPath": snapshot["file_path"],
+            "drafts": [{ "id": saved["id"], "updated_at": saved["updated_at"] }]
+        }),
+    );
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["invoice_changes"],
+        json!([{ "invoice_number": 1001, "status": "issued" }])
+    );
+}
+
+#[test]
+fn a_csv_payment_that_needs_several_lines_is_left_to_invoicing_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let path = dir.path().join("ipc.kirja");
+    let fy = h.create_ledger(&path);
+    let line = |rate: &str| {
+        json!({
+            "description": "Työ", "quantity": "1", "unit": "kpl", "unit_price_net": "100.00",
+            "vat_code": null, "vat_rate": rate, "account_code": "3000"
+        })
+    };
+    let issue = |lines: Value| {
+        let saved = h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "invoice_id": null, "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "kind": "invoice", "credits_invoice_id": null, "issue_date": "2026-02-01",
+                "due_date": "2026-02-15", "payment_terms_days": 14, "reference_format": "fi",
+                "receivable_account_code": "1701", "lines": lines
+            } }),
+        );
+        let mut args = finalization(&h, &saved["invoice"]["id"]);
+        args["bookingMode"] = json!("none");
+        h.ok("finalize_invoice_cmd", args)["invoice"].clone()
+    };
+    let mixed = issue(json!([line("25.5"), line("0")]));
+    let plain = issue(json!([line("25.5")]));
+    let rows = format!(
+        "10.02.2026;225,50;Asiakas;{}\n11.02.2026;125,50;Asiakas;{}\n",
+        mixed["reference_number"].as_str().unwrap(),
+        plain["reference_number"].as_str().unwrap()
+    );
+    let preview = preview_csv(&h, &dir.path().join("tili.csv"), &rows);
+    assert_eq!(preview["matched_invoice_count"], 1);
+    let mut events = preview["events"].clone();
+    assert_eq!(events[0]["settle_in_invoicing"], mixed["invoice_number"]);
+    assert_eq!(events[0]["matched_invoice_id"], Value::Null);
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let commit = |events: &Value| {
+        json!({ "req": {
+            "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910", "events": events,
+            "duplicate_choice": { "ledger_path": ledger, "action": "ask", "seen": [] }
+        }})
+    };
+    let err = h.err("commit_csv_events", commit(&events));
+    assert!(err.contains("Laskutuksessa"), "{err}");
+    assert_eq!(voucher_count(&h), 0);
+
+    // An invoice match without the state it was made with can't be checked.
+    let mut alone = json!([events[1]]);
+    let basis = alone[0]["matched_invoice_basis"].take();
+    let err = h.err("commit_csv_events", commit(&alone));
+    assert!(err.contains("on muuttunut"), "{err}");
+    alone[0]["matched_invoice_basis"] = basis;
+    let booked = h.ok("commit_csv_events", commit(&alone));
+    assert_eq!(booked["invoices_reconciled"], 1);
+
+    // The user may still choose other postings for the row.
+    events[0]["settle_in_invoicing"] = Value::Null;
+    events[0]["source_account"] = json!("2990");
+    let chosen = json!([events[0]]);
+    assert_eq!(
+        h.ok("commit_csv_events", commit(&chosen))["vouchers_committed"],
+        1
+    );
 }
 
 #[test]

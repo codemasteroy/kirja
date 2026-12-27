@@ -30,9 +30,9 @@ use uuid::Uuid;
 
 use crate::migrations::{
     apply_migrations, configure_connection, configure_read_only_connection, ensure_latest_schema,
-    harden_connection, is_canonical_trigger, normalize_trigger_sql, CAPTURE_GUARD_TRIGGER_DEF,
-    INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS, INVOICE_V13_TRIGGER_DEF,
-    INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    harden_connection, is_canonical_trigger, normalize_trigger_sql, refuse_newer_schema,
+    CAPTURE_GUARD_TRIGGER_DEF, INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS,
+    INVOICE_V13_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
 };
 use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
@@ -84,6 +84,8 @@ pub struct CommittedDrafts {
     pub committed: Vec<(String, Voucher)>,
     /// Ids of phone receipt drafts without posting lines.
     pub skipped: Vec<String>,
+    /// The invoices that the drafts opened again or made paid again, with their final status.
+    pub invoices: Vec<ReversalInvoiceChange>,
 }
 
 /// The date to suggest for a correcting voucher, see [`LedgerStore::suggest_reversal_date`].
@@ -103,6 +105,16 @@ pub struct ReversalInvoiceChange {
     pub invoice_number: i64,
     /// The status after the reversal.
     pub status: InvoiceStatus,
+}
+
+impl ReversalInvoiceChange {
+    /// Add the changes of a later voucher to `all`. Only the last status of an invoice is kept.
+    pub fn merge(all: &mut Vec<Self>, later: Vec<Self>) {
+        for change in later {
+            all.retain(|c| c.invoice_number != change.invoice_number);
+            all.push(change);
+        }
+    }
 }
 
 /// How [`LedgerStore::open_new_fiscal_year`] gets the account for the previous year's result.
@@ -205,7 +217,10 @@ pub struct FinalizedInvoice {
 /// Result of recording a customer payment against an open issued invoice.
 #[derive(Debug, Clone)]
 pub struct SettledInvoice {
+    /// The invoice right after this payment.
     pub invoice: Invoice,
+    /// What this payment settled.
+    pub paid_amount: Decimal,
     pub payment_voucher: Option<Voucher>,
 }
 
@@ -427,6 +442,7 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        refuse_newer_schema(&conn)?;
         // Reject untrusted views or rogue/modified triggers before any write or migration runs:
         // SQLITE_DBCONFIG_TRUSTED_SCHEMA=OFF stops non-innocuous functions, not ordinary DML
         // triggers embedded in a hostile `.kirja` file.
@@ -440,7 +456,18 @@ impl LedgerStore {
 
     /// Open an existing `.kirja` file in strict SQLite read-only mode (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`).
     /// Never creates WAL sidecars or runs schema migrations.
+    ///
+    /// Refuses a ledger that a newer version has updated: this version could show its data wrong,
+    /// for example an old invoice status.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let store = Self::open_for_check(path)?;
+        refuse_newer_schema(&store.conn)?;
+        Ok(store)
+    }
+
+    /// Like [`Self::open_read_only`], but opens the ledger of a newer version too. Only for
+    /// [`Self::verify_integrity`].
+    pub fn open_for_check(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if !path.exists() {
             return Err(StorageError::NotFound(format!(
@@ -1852,7 +1879,7 @@ impl LedgerStore {
             .map(|i| {
                 (
                     i.draft,
-                    i.invoice_id.map(|id| (id, i.bank_row.map(|r| r.amount))),
+                    i.invoice.map(|inv| (inv, i.bank_row.map(|r| r.amount))),
                 )
             })
             .unzip();
@@ -1872,8 +1899,13 @@ impl LedgerStore {
         })?;
         for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
-            if let Some((id, paid)) = invoice {
-                settle_invoice_in_tx(&tx, &id, voucher.entry_date, Some(&voucher), paid)?;
+            if let Some((invoice, paid)) = invoice {
+                let before = load_invoice(&tx, &invoice.id)?;
+                let date = voucher.entry_date;
+                settle_invoice_in_tx(&tx, &invoice.id, date, Some(&voucher), paid)?;
+                if before.payment_basis() != invoice.basis {
+                    return Err(StorageError::InvoicePostingsChanged(before.invoice_number));
+                }
             }
             committed.push(voucher);
         }
@@ -3201,23 +3233,27 @@ impl LedgerStore {
     /// Atomically validate and promote a pending staging voucher draft (and all its staged receipts)
     /// into an immutable committed voucher (*tosite*) in the statutory ledger.
     pub fn commit_staged_voucher(&mut self, id: &str) -> Result<Voucher, StorageError> {
-        self.commit_staged_voucher_if_unchanged(id, None)
+        Ok(self.commit_staged_voucher_with_changes(id, None)?.0)
     }
 
-    /// Like [`Self::commit_staged_voucher`], but refused if the draft's `updated_at` is no longer
-    /// `seen_version`, so that a draft someone else changed is not booked unseen.
-    pub fn commit_staged_voucher_if_unchanged(
+    /// Like [`Self::commit_staged_voucher`], and tells which invoices the voucher opened again or
+    /// made paid again. They are looked up under the write lock, so another program can't change
+    /// them in between.
+    ///
+    /// Refused if the draft's `updated_at` is no longer `seen_version`, so that a draft someone else
+    /// changed is not booked unseen.
+    pub fn commit_staged_voucher_with_changes(
         &mut self,
         id: &str,
         seen_version: Option<DateTime<Utc>>,
-    ) -> Result<Voucher, StorageError> {
+    ) -> Result<(Voucher, Vec<ReversalInvoiceChange>), StorageError> {
         // Take the write lock before reading: a draft corrected by another process between the
         // read and the lock would otherwise be booked, permanently, as it was before.
         let tx = begin_immediate(&self.conn)?;
         self.check_draft_version(id, seen_version)?;
-        let voucher = self.commit_staged_voucher_in_tx(&tx, id)?;
+        let committed = self.commit_staged_voucher_in_tx(&tx, id)?;
         tx.commit()?;
-        Ok(voucher)
+        Ok(committed)
     }
 
     /// Call this inside the write transaction.
@@ -3248,7 +3284,10 @@ impl LedgerStore {
             self.list_staged_vouchers(Some(fiscal_year_id), Some(StagedVoucherStatus::Pending))?;
         for (idx, draft) in pending.into_iter().enumerate() {
             match self.commit_staged_voucher_in_tx(&tx, &draft.id) {
-                Ok(voucher) => result.committed.push((draft.id, voucher)),
+                Ok((voucher, invoices)) => {
+                    result.committed.push((draft.id, voucher));
+                    ReversalInvoiceChange::merge(&mut result.invoices, invoices);
+                }
                 // Checked before anything is written.
                 Err(StorageError::CaptureDraftWithoutLines(id)) => result.skipped.push(id),
                 Err(err) => {
@@ -3305,13 +3344,14 @@ impl LedgerStore {
         &self,
         tx: &Transaction<'_>,
         id: &str,
-    ) -> Result<Voucher, StorageError> {
+    ) -> Result<(Voucher, Vec<ReversalInvoiceChange>), StorageError> {
         let staged = self.get_staged_voucher(id)?;
         if staged.status == StagedVoucherStatus::Committed {
             return Err(StorageError::StagedVoucherAlreadyCommitted(id.to_string()));
         }
 
         let validated = self.validate_staged_voucher_internal(&staged)?;
+        let invoices = self.invoices_changed_by_draft(&staged)?;
 
         let staged_receipt_metas = self.list_staged_voucher_receipts(id)?;
         let mut staged_receipts = Vec::with_capacity(staged_receipt_metas.len());
@@ -3357,7 +3397,7 @@ impl LedgerStore {
             )?;
         }
 
-        Ok(voucher)
+        Ok((voucher, invoices))
     }
 
     /// Run a comprehensive Kirjanpitolaki integrity audit across SQLite, triggers, double-entry
@@ -5139,11 +5179,13 @@ impl LedgerStore {
             None => None,
         };
         settle_invoice_in_tx(&tx, id, paid_at, committed_voucher.as_ref(), expected_open)?;
+        // Read under the write lock: a credit note finalized after it is not part of this payment.
+        let updated = load_invoice(&tx, id)?;
         tx.commit()?;
 
-        let updated = self.get_invoice(id)?;
         Ok(SettledInvoice {
             invoice: updated,
+            paid_amount: inv.open_gross,
             payment_voucher: committed_voucher,
         })
     }
@@ -5493,6 +5535,68 @@ fn check_restored_payments(
             invoice_number: after.invoice_number,
             payment: voucher_label(&payment.0, payment.1, parse_date(&payment.2)?),
         });
+    }
+    Ok(())
+}
+
+/// Refuse a full reversal of `voucher_id` after which a credit note would be booked twice: by its
+/// own voucher and by a payment of the invoice. A payment books the credit notes that are not booked
+/// when it is recorded, see [`Invoice::build_payment_voucher_draft`].
+fn check_credits_booked_once(
+    conn: &Connection,
+    voucher_id: &str,
+    label: String,
+) -> Result<(), StorageError> {
+    if !has_column(conn, "invoices", "payment_voucher_id")? {
+        return Ok(());
+    }
+    let now = cancelled_vouchers(conn)?;
+    let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
+    let mut ids: std::collections::BTreeSet<String> = invoices_after_reversal(conn, voucher_id)?
+        .into_iter()
+        .map(|(_, after)| after.id)
+        .collect();
+    let mut credited = conn.prepare(
+        "SELECT credits_invoice_id FROM invoices
+         WHERE voucher_id = ?1 AND kind = 'credit_note' AND credits_invoice_id IS NOT NULL",
+    )?;
+    for restored in now.difference(&then) {
+        for id in credited.query_map([restored], |r| r.get::<_, String>(0))? {
+            ids.insert(id?);
+        }
+    }
+    let mut find_row = conn.prepare(
+        "SELECT rowid, series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+    )?;
+    for id in ids {
+        let invoice = load_invoice_after(conn, &id, Some(voucher_id))?;
+        for payment in invoice.payments.iter().filter(|p| p.is_booked()) {
+            let Some(payment_id) = payment.voucher_id.as_deref() else {
+                continue;
+            };
+            // Such a payment of a booked invoice only moves the money, so it has no credit notes.
+            if invoice.is_accrual_booked() && posting_lines(conn, payment_id)?.len() == 2 {
+                continue;
+            }
+            let (row, series, number, date): (i64, String, i64, String) = find_row
+                .query_row([payment_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+            let cancelled_then = cancelled_vouchers_among(conn, None, Some(row))?;
+            let twice = invoice.credit_notes.iter().find(|n| {
+                n.voucher_id
+                    .as_ref()
+                    .is_some_and(|v| !then.contains(v) && cancelled_then.contains(v))
+            });
+            if let Some(note) = twice {
+                return Err(StorageError::CreditBookedTwice {
+                    voucher: label,
+                    credit_note: note.invoice_number,
+                    invoice_number: invoice.invoice_number,
+                    payment: voucher_label(&series, number, parse_date(&date)?),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -6192,11 +6296,9 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
 
     let mut reversals = find_reversals(conn, orig_id, &original_lines)?;
     let Some(first) = reversals.first() else {
-        return check_restored_payments(
-            conn,
-            orig_id,
-            voucher_label(&series, number, voucher_date),
-        );
+        let label = voucher_label(&series, number, voucher_date);
+        check_restored_payments(conn, orig_id, label.clone())?;
+        return check_credits_booked_once(conn, orig_id, label);
     };
     let reversed_by = first.label.clone();
     // Name the last reversal in the chain: the earlier ones can't be reversed again either.
@@ -6363,12 +6465,22 @@ fn cancelled_vouchers_after(
     conn: &Connection,
     reversed: Option<&str>,
 ) -> Result<std::collections::HashSet<String>, StorageError> {
+    cancelled_vouchers_among(conn, reversed, None)
+}
+
+/// [`cancelled_vouchers_after`] with only the vouchers committed before the one in row `before`.
+fn cancelled_vouchers_among(
+    conn: &Connection,
+    reversed: Option<&str>,
+    before: Option<i64>,
+) -> Result<std::collections::HashSet<String>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, corrects_voucher_id FROM vouchers
-         WHERE corrects_voucher_id IS NOT NULL ORDER BY rowid DESC",
+         WHERE corrects_voucher_id IS NOT NULL AND (?1 IS NULL OR rowid < ?1)
+         ORDER BY rowid DESC",
     )?;
     let corrections = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<(String, String)>, _>>()?;
     let mut cancelled: std::collections::HashSet<String> =
         reversed.map(String::from).into_iter().collect();
@@ -7021,12 +7133,20 @@ fn resolve_retained_earnings_account(
     Ok(account.clone())
 }
 
+/// The invoice that a bank statement entry pays, as it was when `draft` was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceToPay {
+    pub id: String,
+    /// [`Invoice::payment_basis`]. Nothing is written if it is another one now.
+    pub basis: String,
+}
+
 /// A voucher made from one bank statement entry, and what the payment settles.
 #[derive(Debug, Clone)]
 pub struct StatementVoucher {
     pub draft: VoucherDraft,
     /// Open sales invoice to mark as paid.
-    pub invoice_id: Option<String>,
+    pub invoice: Option<InvoiceToPay>,
     /// Open payroll liabilities that `draft` debits.
     pub payroll: Option<PayrollPaymentMatch>,
     /// The bank transaction to look for among the committed vouchers.

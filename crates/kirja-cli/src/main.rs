@@ -30,9 +30,9 @@ use kirja_reports::{
 };
 use kirja_storage::{
     ledger_file_exists, CaptureImportOutcome, DuplicateAction, DuplicateChoice, InitLedgerParams,
-    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
-    RetainedEarningsAccount, StatementOutcome, StatementVoucher, StorageError, TappioImportOutcome,
-    TappioYearImport,
+    InvoiceToPay, LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    RetainedEarningsAccount, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
+    StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 
@@ -1485,10 +1485,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .into_iter()
                     .map(|item| StatementVoucher {
                         draft: item.draft,
-                        invoice_id: item
+                        invoice: item
                             .matched_invoice
                             .filter(|m| m.confidence == MatchConfidence::Exact)
-                            .map(|m| m.invoice_id),
+                            .map(|m| InvoiceToPay {
+                                id: m.invoice_id,
+                                basis: m.payment_basis,
+                            }),
                         payroll: item.matched_payroll,
                         bank_row: item.statement_row,
                     })
@@ -1678,7 +1681,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
-            let bank_rows = csv_statement_rows(&events, &bank_account);
+            let mut bank_rows = csv_statement_rows(&events, &bank_account);
             let found = store.possible_duplicates(&bank_rows)?;
             let found_count = found.len();
             mark_csv_duplicates(&mut events, found.clone());
@@ -1716,7 +1719,43 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
             }
 
+            // Rows whose own postings would be wrong are never booked.
+            let to_invoicing: Vec<String> = events
+                .iter()
+                .filter(|ev| ev.settle_in_invoicing.is_some())
+                .map(|ev| {
+                    format!(
+                        "CSV row {} ({} €): {} Komentorivillä: kirja invoice pay.",
+                        ev.row_number,
+                        format_fi_eur(ev.gross_amount),
+                        ev.match_note.as_deref().unwrap_or_default()
+                    )
+                })
+                .collect();
+
             if commit {
+                let mut found = found;
+                let mut place = 0;
+                let places: Vec<Option<usize>> = events
+                    .iter()
+                    .map(|ev| {
+                        let is_booked = ev.settle_in_invoicing.is_none();
+                        place += usize::from(is_booked);
+                        is_booked.then(|| place - 1)
+                    })
+                    .collect();
+                found.retain_mut(|d| match places[d.index] {
+                    Some(place) => {
+                        d.index = place;
+                        true
+                    }
+                    None => false,
+                });
+                let mut booked = places.iter().map(Option::is_some).cycle();
+                events.retain(|_| booked.next() == Some(true));
+                drafts.retain(|_| booked.next() == Some(true));
+                bank_rows.retain(|_| booked.next() == Some(true));
+
                 let rows: Vec<usize> = events.iter().map(|ev| ev.row_number).collect();
                 let invoice_numbers: Vec<Option<i64>> = events
                     .iter()
@@ -1733,7 +1772,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     .map(|((ev, draft), bank_row)| StatementVoucher {
                         bank_row: Some(bank_row),
                         draft,
-                        invoice_id: ev.matched_invoice_id,
+                        invoice: ev
+                            .matched_invoice_id
+                            .zip(ev.matched_invoice_basis)
+                            .map(|(id, basis)| InvoiceToPay { id, basis }),
                         payroll: ev.matched_payroll,
                     })
                     .collect();
@@ -1744,6 +1786,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     duplicates.choice(found),
                     |i| format!("CSV row {}", rows[i]),
                 )?;
+                for row in &to_invoicing {
+                    println!("  NOT BOOKED {row}");
+                }
             } else {
                 for (ev, d) in events.iter().zip(drafts.iter()) {
                     let sum: rust_decimal::Decimal = d
@@ -1758,6 +1803,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .map(|n| format!(" [{n}]"))
                         .unwrap_or_default();
                     let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
+                    if ev.settle_in_invoicing.is_some() {
+                        continue;
+                    }
                     println!(
                         "  [DRY-RUN] {} | {} | {} € | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}",
                         ev.entry_date,
@@ -1772,6 +1820,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             .unwrap_or_default(),
                         match_tag
                     );
+                }
+                for row in &to_invoicing {
+                    println!("  [DRY-RUN] NOT BOOKED {row}");
                 }
                 println!(
                     "Re-run with --commit to write these vouchers to '{}'.",
@@ -1867,13 +1918,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     id,
                     rev.entry_date
                 );
-                for change in invoices {
-                    let status = match change.status {
-                        InvoiceStatus::Issued => "open",
-                        other => other.as_str(),
-                    };
-                    println!("Invoice #{} is {status} again.", change.invoice_number);
-                }
+                print_invoice_changes(&invoices);
                 warn_if_carried_forward(&store, &[rev]);
             }
 
@@ -2179,7 +2224,7 @@ fn run_cli(cli: Cli) -> Result<()> {
         }
 
         Commands::Check { file, json } => {
-            let store = LedgerStore::open_read_only(&file)?;
+            let store = LedgerStore::open_for_check(&file)?;
             let report = store.verify_integrity()?;
             // Damaged data is the integrity check's to report.
             let differences = store.opening_differences().unwrap_or_default();
@@ -2552,12 +2597,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                             format_fi_eur(v.total_debit())
                         );
                     }
+                    print_invoice_changes(&result.invoices);
                     let vouchers: Vec<Voucher> =
                         result.committed.into_iter().map(|(_, v)| v).collect();
                     warn_if_carried_forward(&store, &vouchers);
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
-                    let v = store.commit_staged_voucher(&draft_id)?;
+                    let (v, invoices) =
+                        store.commit_staged_voucher_with_changes(&draft_id, None)?;
                     println!(
                         "Committed draft {} -> {} ({}) {} — {} € (id: {})",
                         draft_id,
@@ -2567,6 +2614,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         format_fi_eur(v.total_debit()),
                         v.id
                     );
+                    print_invoice_changes(&invoices);
                     warn_if_carried_forward(&store, &[v]);
                 }
             }
@@ -3195,12 +3243,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 println!(
                     "Settled {} ({} €) on {}.",
                     settled.invoice.display_title(),
-                    format_fi_eur(
-                        settled
-                            .invoice
-                            .total_gross
-                            .saturating_sub(settled.invoice.credited_gross)
-                    ),
+                    format_fi_eur(settled.paid_amount),
                     paid_at
                 );
                 if let Some(ref v) = settled.payment_voucher {
@@ -3359,6 +3402,17 @@ fn describe_duplicate(d: &PossibleDuplicate) -> String {
         d.voucher,
         d.voucher_description
     )
+}
+
+/// The invoices that a committed voucher opened again or made paid again.
+fn print_invoice_changes(changes: &[ReversalInvoiceChange]) {
+    for change in changes {
+        let status = match change.status {
+            InvoiceStatus::Issued => "open",
+            other => other.as_str(),
+        };
+        println!("Invoice #{} is {status} again.", change.invoice_number);
+    }
 }
 
 /// Book the vouchers of a bank statement, all or none. `entry` names one by its index.
@@ -3913,7 +3967,7 @@ mod tests {
             };
             let item = StatementVoucher {
                 draft: draft.clone(),
-                invoice_id: None,
+                invoice: None,
                 payroll: None,
                 bank_row: Some(row.clone()),
             };

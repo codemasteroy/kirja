@@ -1033,6 +1033,20 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Refuse a ledger that a newer version of kirja has updated.
+pub fn refuse_newer_schema(conn: &Connection) -> Result<(), StorageError> {
+    // Without a readable version the file is old or damaged, which other checks report.
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    if version > LATEST_SCHEMA_VERSION {
+        return Err(StorageError::NewerLedger);
+    }
+    Ok(())
+}
+
 /// Apply any pending incremental migrations (e.g. upgrading a v1 `.kirja` file to v2) without
 /// taking a write lock when the database is already on [`LATEST_SCHEMA_VERSION`].
 pub fn ensure_latest_schema(conn: &Connection) -> Result<(), StorageError> {

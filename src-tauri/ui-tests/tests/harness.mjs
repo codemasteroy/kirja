@@ -375,7 +375,7 @@ function installFakeTauri({ snapshot, opts }) {
     },
     // `state.refuseDrafts` maps a draft id to the error its approval gives.
     commit_all_staged_vouchers: ({ drafts }) => {
-      const result = { committed: [], refused: [] };
+      const result = { committed: [], refused: [], invoice_changes: clone(state.bulkInvoiceChanges ?? []) };
       state.snapshot.staged_vouchers = state.snapshot.staged_vouchers.filter(({ draft }) => {
         if (!drafts.some((d) => d.id === draft.id && d.updated_at === draft.updated_at)) return true;
         const error = state.refuseDrafts?.[draft.id];
@@ -386,7 +386,9 @@ function installFakeTauri({ snapshot, opts }) {
       });
       return result;
     },
+    // `state.approvedDraft` is the voucher an approval gives.
     commit_staged_voucher: () => {
+      if (state.approvedDraft) return clone(state.approvedDraft);
       throw "fake backend: approval refused";
     },
     commit_voucher: ({ draft }) => {

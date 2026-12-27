@@ -35,10 +35,10 @@ use kirja_reports::{
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
-    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, LedgerStore,
-    OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport, RetainedEarningsAccount,
-    ReversalDateSuggestion, ReversalInvoiceChange, StatementOutcome, StatementVoucher,
-    StorageError, TappioImportOutcome, TappioYearImport,
+    DraftVersionChange, DuplicateAction, DuplicateChoice, InitLedgerParams, InvoiceToPay,
+    LedgerStore, OpenNewFiscalYearParams, OpeningDifference, RepeatedTappioImport,
+    RetainedEarningsAccount, ReversalDateSuggestion, ReversalInvoiceChange, StatementOutcome,
+    StatementVoucher, StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -497,6 +497,12 @@ pub struct CsvCommitEventInput {
     pub reference: Option<String>,
     #[serde(default)]
     pub matched_invoice_id: Option<String>,
+    /// From the preview, sent back unchanged.
+    #[serde(default)]
+    pub matched_invoice_basis: Option<String>,
+    /// From the preview, if the user has not chosen other postings for the row.
+    #[serde(default)]
+    pub settle_in_invoicing: Option<i64>,
     /// The preview's match, sent back unchanged.
     #[serde(default)]
     pub matched_payroll: Option<PayrollPaymentMatch>,
@@ -1377,11 +1383,23 @@ fn commit_staged_voucher(
     ledger_path: String,
     staged_voucher_id: String,
     draft_version: DateTime<Utc>,
-) -> Result<Voucher, String> {
+) -> Result<ApprovedDraft, String> {
     let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei kirjattu")?;
-    store
-        .commit_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
-        .map_err(approval_error)
+    let (voucher, invoice_changes) = store
+        .commit_staged_voucher_with_changes(&staged_voucher_id, Some(draft_version))
+        .map_err(approval_error)?;
+    Ok(ApprovedDraft {
+        voucher,
+        invoice_changes,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApprovedDraft {
+    #[serde(flatten)]
+    pub voucher: Voucher,
+    /// The invoices that the voucher opened again or made paid again.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 fn approval_error(err: StorageError) -> String {
@@ -1413,6 +1431,8 @@ pub struct RefusedDraft {
 pub struct BulkCommitResult {
     pub committed: Vec<Voucher>,
     pub refused: Vec<RefusedDraft>,
+    /// The invoices that the vouchers opened again or made paid again, with their final status.
+    pub invoice_changes: Vec<ReversalInvoiceChange>,
 }
 
 /// Book the `approved` drafts. Each draft is booked or refused on its own. One can become invalid here although it was fine on
@@ -1435,8 +1455,11 @@ fn commit_staged_vouchers_in_store(
         let Some(seen) = seen_versions.get(draft.id.as_str()) else {
             continue;
         };
-        match store.commit_staged_voucher_if_unchanged(&draft.id, Some(*seen)) {
-            Ok(v) => result.committed.push(v),
+        match store.commit_staged_voucher_with_changes(&draft.id, Some(*seen)) {
+            Ok((voucher, invoices)) => {
+                result.committed.push(voucher);
+                ReversalInvoiceChange::merge(&mut result.invoice_changes, invoices);
+            }
             Err(e) => result.refused.push(RefusedDraft {
                 entry_date: draft.entry_date,
                 description: draft.description,
@@ -2255,15 +2278,18 @@ fn import_camt_into_store(
             .into_iter()
             .map(|item| StatementVoucher {
                 draft: item.draft,
-                invoice_id: item
+                invoice: item
                     .matched_invoice
                     .filter(|m| m.confidence == MatchConfidence::Exact)
-                    .map(|m| m.invoice_id),
+                    .map(|m| InvoiceToPay {
+                        id: m.invoice_id,
+                        basis: m.payment_basis,
+                    }),
                 payroll: item.matched_payroll,
                 bank_row: item.statement_row,
             })
             .collect();
-        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
         // The postings above were made with these marks.
         let mut choice = choice.cloned().unwrap_or(DuplicateChoice {
             action: DuplicateAction::Ask,
@@ -2420,6 +2446,8 @@ fn csv_event_draft(
         description: ev.description.clone(),
         reference: ev.reference.clone(),
         matched_invoice_id: ev.matched_invoice_id.clone(),
+        matched_invoice_basis: None,
+        settle_in_invoicing: None,
         matched_invoice_number: None,
         matched_invoice_buyer: None,
         matched_invoice_confidence: None,
@@ -2494,6 +2522,12 @@ fn commit_csv_events(
 
     let mut items = Vec::with_capacity(req.events.len());
     for ev in &req.events {
+        if let Some(number) = ev.settle_in_invoicing {
+            return Err(format!(
+                "Rivi {} maksaa laskun #{number}, eikä sen tiliöinti mahdu yhdelle riville. Yhtään tapahtumaa ei kirjattu. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.",
+                ev.row_number
+            ));
+        }
         let draft = csv_event_draft(ev, &req.fiscal_year_id, &req.series_code, &vat_codes)?;
         let bank_row = StatementRow::from_draft(
             &draft,
@@ -2503,13 +2537,17 @@ fn commit_csv_events(
         );
         items.push(StatementVoucher {
             draft,
-            invoice_id: ev.matched_invoice_id.clone(),
+            // Without a basis the postings can't be checked, so they are refused as changed.
+            invoice: ev.matched_invoice_id.clone().map(|id| InvoiceToPay {
+                id,
+                basis: ev.matched_invoice_basis.clone().unwrap_or_default(),
+            }),
             payroll: ev.matched_payroll.clone(),
             bank_row,
         });
     }
 
-    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice_id.is_some()).collect();
+    let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
     let outcome = store
         .commit_statement_vouchers(items, &choice)
         .map_err(|e| {

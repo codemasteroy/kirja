@@ -74,6 +74,12 @@ fn fmt_limited(val: Decimal, min_dp: u32, max_dp: u32, max_len: usize) -> Option
     (rounded == val && text.len() <= max_len).then_some(text)
 }
 
+/// A VAT rate, which can have at most 3 decimals. A rounded one would not give the VAT amount.
+fn fmt_vat_rate(rate: Decimal) -> Result<String, ReportError> {
+    fmt_limited(rate, 2, 3, 7)
+        .ok_or_else(|| ReportError::FinvoiceVatRate(fmt_finvoice_decimal(rate, 0)))
+}
+
 /// The text without illegal characters, or `None` if nothing is left.
 fn clean(raw: Option<&str>) -> Option<String> {
     let text: String = raw?.chars().filter(|c| !is_illegal(*c)).collect();
@@ -164,12 +170,27 @@ fn same_id(a: Option<&str>, b: Option<&str>) -> Option<bool> {
     Some(key(a)? == key(b)?)
 }
 
+/// The code of a country, or its text if it is not recognized. One that is missing is guessed from
+/// the VAT number, and without one it is Finland.
+fn country_or_guess(country: Option<&str>, vat_id: Option<&str>) -> String {
+    let given = country.map(str::trim).filter(|c| !c.is_empty());
+    let prefix = vat_id.and_then(|id| id.trim().get(..2));
+    let text = match (given, prefix) {
+        (Some(country), _) => country,
+        (None, Some("EL")) => "GR",
+        (None, Some("XI")) => "GB",
+        (None, Some(prefix)) => prefix,
+        (None, None) => "FI",
+    };
+    find_country(text).map_or_else(|| text.to_lowercase(), |c| c.code.to_string())
+}
+
 impl FinvoiceBuyer {
     /// Find the buyer among the saved customers. The buyer of a finalized invoice can't be changed,
     /// so a customer that was saved afterwards, or saved again after deleting, is found by its ID,
-    /// or by name and address if the ID is missing. A linked customer is not used if the invoice
-    /// was made out to someone else. One that is not linked and has the same business ID is not used
-    /// either if its VAT number, or its country when a VAT number is missing, is another one.
+    /// or by name, address and country if the ID is missing. A linked customer is not used if the
+    /// invoice was made out to someone else. One that is not linked and has the same business ID is
+    /// not used either if its VAT number, or its country when a VAT number is missing, is another one.
     pub fn find(invoice: &Invoice, contacts: &[Contact]) -> Self {
         let same_text = |a: Option<&str>, b: Option<&str>| {
             let key = |t: Option<&str>| t.unwrap_or("").trim().to_lowercase();
@@ -201,26 +222,27 @@ impl FinvoiceBuyer {
         if let Some(contact) = linked {
             return Self::Contact(Box::new(contact.clone()));
         }
-        // The same business ID in another country is another company.
-        let is_foreign_namesake = |c: &Contact| {
-            let id = same_id(
+        let buyer_country = country_or_guess(
+            invoice.buyer_country.as_deref(),
+            invoice.buyer_vat_id.as_deref(),
+        );
+        let same_country =
+            |c: &Contact| buyer_country == country_or_guess(Some(&c.country), c.vat_id.as_deref());
+        let is_buyer = |c: &Contact| {
+            let business_id = same_id(
                 invoice.buyer_business_id.as_deref(),
                 c.business_id.as_deref(),
             );
             let vat_id = same_id(invoice.buyer_vat_id.as_deref(), c.vat_id.as_deref());
-            let countries = (
-                invoice.buyer_country.as_deref().and_then(find_country),
-                find_country(&c.country),
-            );
-            id == Some(true)
-                && !vat_id
-                    .unwrap_or_else(|| !matches!(countries, (Some(a), Some(b)) if a.code != b.code))
+            match (business_id, vat_id) {
+                (Some(false), _) | (_, Some(false)) => false,
+                (_, Some(true)) => true,
+                // The same business ID in another country is another company.
+                (Some(true), None) => same_country(c),
+                (None, None) => same_name(c) && same_address(c) && same_country(c),
+            }
         };
-        let found: Vec<&Contact> = contacts
-            .iter()
-            .filter(|c| !is_foreign_namesake(c))
-            .filter(|c| by_id(c).unwrap_or_else(|| same_name(c) && same_address(c)))
-            .collect();
+        let found: Vec<&Contact> = contacts.iter().filter(|c| is_buyer(c)).collect();
         let route = |c: &Contact| {
             Some((
                 routing(c.einvoice_address.as_deref())?,
@@ -302,8 +324,12 @@ fn buyer_missing(invoice: &Invoice, buyer: &FinvoiceBuyer) -> Option<String> {
                 (None, Some(id)) => format!("ALV-tunnuksella {id}"),
                 (None, None) => "nimellä ja osoitteella kuin laskulla".into(),
             };
-            let country = invoice.buyer_country.as_deref().and_then(find_country);
-            let country = country.map_or_else(String::new, |c| format!(" (maa: {})", c.name_fi));
+            let country = country_or_guess(
+                invoice.buyer_country.as_deref(),
+                invoice.buyer_vat_id.as_deref(),
+            );
+            let country = find_country(&country)
+                .map_or_else(String::new, |c| format!(" (maa: {})", c.name_fi));
             Some(format!(
                 "Tallenna ”{name}” asiakkaaksi (Laskutus → Asiakkaat) samalla {same}{country} ja lisää: {ADDRESS}, {OPERATOR}."
             ))
@@ -805,7 +831,7 @@ pub fn generate_finvoice_xml(
         let _ = writeln!(
             xml,
             "      <VatRatePercent>{}</VatRatePercent>",
-            fmt_finvoice_decimal(row.vat_rate.round_dp(3), 2)
+            fmt_vat_rate(row.vat_rate)?
         );
         let _ = writeln!(xml, "      <VatCode>{cat}</VatCode>");
         let _ = writeln!(
@@ -918,7 +944,7 @@ pub fn generate_finvoice_xml(
         let _ = writeln!(
             xml,
             "    <RowVatRatePercent>{}</RowVatRatePercent>",
-            fmt_finvoice_decimal(line.vat_rate.round_dp(3), 2)
+            fmt_vat_rate(line.vat_rate)?
         );
         let _ = writeln!(xml, "    <RowVatCode>{cat}</RowVatCode>");
         let _ = writeln!(

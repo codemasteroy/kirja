@@ -466,7 +466,11 @@ fn minimal_and_full_invoices_in_every_language() {
 #[test]
 fn foreign_buyer_needs_the_bank_code() {
     let mut l = Ledger::new();
-    l.store.create_contact(&contact("Kunde GmbH")).unwrap();
+    let german = ContactInput {
+        country: Some("DE".into()),
+        ..contact("Kunde GmbH")
+    };
+    l.store.create_contact(&german).unwrap();
     let mut work = line("Beratung", "1", "500", "0");
     work.account_code = "3300".into();
     let input = InvoiceInput {
@@ -662,6 +666,64 @@ fn the_same_business_id_in_another_country_is_another_buyer() {
     let id = l.store.create_invoice(&input).unwrap().id;
     let xml = l.export("same-id-abroad", &id);
     assert_eq!(xml.all("ToIntermediator"), ["DEUTDEFF"]);
+}
+
+#[test]
+fn a_customer_with_the_same_name_in_another_country_is_another_buyer() {
+    let mut l = Ledger::new();
+    l.seller(OrganizationBillingUpdate {
+        bic: Some("NDEAFIHH".into()),
+        ..Default::default()
+    });
+    l.store.create_contact(&contact("Nordic AB")).unwrap();
+    // Without a country, the VAT number tells it, and without that the buyer is Finnish.
+    for (country, vat_id, is_found) in [
+        (Some("DE"), Some("DE123456789"), false),
+        (Some("DE"), None, false),
+        (None, Some("DE123456789"), false),
+        (Some("FI"), None, true),
+        (None, None, true),
+    ] {
+        let input = InvoiceInput {
+            buyer_vat_id: vat_id.map(Into::into),
+            buyer_country: country.map(Into::into),
+            ..l.input("Nordic AB", vec![line("Työ", "1", "10", "25.5")])
+        };
+        let id = l.store.create_invoice(&input).unwrap().id;
+        let made = generate_invoice_finvoice_xml(&l.store, &id);
+        assert_eq!(made.is_ok(), is_found, "{country:?} {vat_id:?}");
+        if !is_found {
+            let buyer = l.missing(&id).buyer.unwrap();
+            assert!(buyer.contains("(maa: Saksa)"), "{buyer}");
+        }
+    }
+}
+
+#[test]
+fn a_vat_rate_with_too_many_decimals_is_refused_and_not_rounded() {
+    let mut l = Ledger::new();
+    l.store.create_contact(&contact("Asiakas Oy")).unwrap();
+    for (rate, written) in [
+        ("25.5", Some("25,50")),
+        ("0.125", Some("0,125")),
+        ("0.0001", None),
+        ("25.4999", None),
+    ] {
+        let input = l.input("Asiakas Oy", vec![line("Työ", "1", "10000", rate)]);
+        let id = l.store.create_invoice(&input).unwrap().id;
+        match written {
+            Some(text) => {
+                let xml = l.export("vat-rate", &id);
+                assert_eq!(xml.all("VatRatePercent"), [text]);
+                assert_eq!(xml.all("RowVatRatePercent"), [text]);
+            }
+            None => {
+                let err = generate_invoice_finvoice_xml(&l.store, &id).unwrap_err();
+                assert!(matches!(err, ReportError::FinvoiceVatRate(_)), "{err}");
+                assert!(err.to_string().contains(&rate.replace('.', ",")), "{err}");
+            }
+        }
+    }
 }
 
 #[test]

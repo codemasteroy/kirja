@@ -12,10 +12,10 @@ pub use opening::{OpeningDifference, OpeningDifferenceRow};
 pub use store::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, CaptureImportOutcome,
     CommittedDrafts, DraftVersionChange, DuplicateAction, DuplicateChoice, EarlierTappioImport,
-    FinalizedInvoice, InitLedgerParams, LedgerStore, OpenNewFiscalYearParams, OpenedFiscalYear,
-    ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount, ReversalDateSuggestion,
-    ReversalInvoiceChange, SettledInvoice, StatementOutcome, StatementVoucher, TappioImportOutcome,
-    TappioYearImport,
+    FinalizedInvoice, InitLedgerParams, InvoiceToPay, LedgerStore, OpenNewFiscalYearParams,
+    OpenedFiscalYear, ProvisionalLedger, RepeatedTappioImport, RetainedEarningsAccount,
+    ReversalDateSuggestion, ReversalInvoiceChange, SettledInvoice, StatementOutcome,
+    StatementVoucher, TappioImportOutcome, TappioYearImport,
 };
 
 #[cfg(test)]
@@ -137,7 +137,7 @@ mod tests {
             lines.push(VoucherLineDraft::credit("1910", dec("100.00")));
             StatementVoucher {
                 draft: draft(&fy, date, lines),
-                invoice_id: None,
+                invoice: None,
                 payroll: Some(m.clone()),
                 bank_row: None,
             }
@@ -172,7 +172,7 @@ mod tests {
                     VoucherLineDraft::credit("1910", dec("50.00")),
                 ],
             ),
-            invoice_id: None,
+            invoice: None,
             payroll: None,
             bank_row: None,
         };
@@ -270,7 +270,7 @@ mod tests {
                 "2026-02-05",
                 &[("2921", "D", amount), ("1910", "C", amount)],
             ),
-            invoice_id: None,
+            invoice: None,
             payroll,
             bank_row: None,
         };
@@ -298,7 +298,7 @@ mod tests {
         StatementVoucher {
             bank_row: kirja_core::StatementRow::from_draft(&draft, "1910", incoming, text),
             draft,
-            invoice_id: None,
+            invoice: None,
             payroll: None,
         }
     }
@@ -554,7 +554,7 @@ mod tests {
             let old = Some(*old);
             assert!(changed(
                 store
-                    .commit_staged_voucher_if_unchanged(&draft.id, old)
+                    .commit_staged_voucher_with_changes(&draft.id, old)
                     .unwrap_err()
             ));
             assert!(changed(
@@ -571,7 +571,7 @@ mod tests {
         }
         assert_eq!(count(&store), 4);
         store
-            .commit_staged_voucher_if_unchanged(&draft.id, Some(saved.updated_at))
+            .commit_staged_voucher_with_changes(&draft.id, Some(saved.updated_at))
             .unwrap();
     }
 
@@ -708,7 +708,7 @@ mod tests {
                     "2026-02-12",
                     &[("2921", "D", "100"), ("1910", "C", "100")],
                 ),
-                invoice_id: None,
+                invoice: None,
                 payroll: Some(m),
                 bank_row: None,
             }
@@ -5068,6 +5068,8 @@ mod tests {
             (CommitVoucher, CommitVoucher),
             (CommitVoucher, StageVoucher),
             (StageVoucher, CommitVoucher),
+            (CommitVoucher, Unbooked),
+            (StageVoucher, Unbooked),
             (Unbooked, Unbooked),
             (Unbooked, CommitVoucher),
             (Unbooked, StageVoucher),
@@ -5163,6 +5165,57 @@ mod tests {
     }
 
     #[test]
+    fn a_credit_note_is_never_booked_both_by_its_own_voucher_and_by_a_payment() {
+        for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5"), line("50.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let day = "2026-04-01";
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "25.5")]]);
+            let credit = book(&mut store, &ids[0]).unwrap().voucher.unwrap();
+            let undo_credit = reverse(&mut store, &credit.id, day);
+
+            let first = pay(&mut store, &id, day);
+            assert_eq!(first.paid_amount, dec("150.40"));
+            let first = first.payment_voucher.unwrap();
+            let net_sale = expect(&[("1910", "150.40"), ("2939", "-20.40"), ("3000", "-130.00")]);
+            assert_eq!(posted(&store), net_sale, "{mode:?}");
+            assert!(matches!(
+                store.reverse_voucher(&undo_credit.id, date(day), None, None),
+                Err(StorageError::CreditBookedTwice { .. })
+            ));
+
+            // Without the payment the credit note can be booked again, and then not the payment.
+            let undo_payment = reverse(&mut store, &first.id, day);
+            reverse(&mut store, &undo_credit.id, day);
+            assert!(matches!(
+                store.reverse_voucher(&undo_payment.id, date(day), None, None),
+                Err(StorageError::CreditBookedTwice { .. })
+            ));
+            pay(&mut store, &id, day);
+            assert_eq!(posted(&store), net_sale, "{mode:?}");
+            assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn a_credit_note_booked_before_the_payment_can_be_reversed_and_restored() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let day = "2026-04-01";
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "0")]]);
+        let credit = book(&mut store, &ids[0]).unwrap().voucher.unwrap();
+        pay(&mut store, &inv.id, day);
+        let undo = reverse(&mut store, &credit.id, day);
+        reverse(&mut store, &undo.id, day);
+        assert_eq!(
+            posted(&store),
+            expect(&[("1910", "80.00"), ("3000", "-80.00")])
+        );
+    }
+
+    #[test]
     fn zero_credit_note_leaves_the_invoice_open() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("10.00", "25.5")]));
@@ -5182,7 +5235,7 @@ mod tests {
     fn statement_does_not_settle_an_invoice_with_another_amount() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("300.00", "25.5")]));
-        let payment = |amount: &str| {
+        let payment = |invoice: InvoiceToPay, amount: &str| {
             let draft = VoucherDraft {
                 fiscal_year_id: fy.clone(),
                 series_code: "PA".into(),
@@ -5198,13 +5251,13 @@ mod tests {
             let bank_row = kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu");
             vec![StatementVoucher {
                 draft,
-                invoice_id: Some(inv.id.clone()),
+                invoice: Some(invoice),
                 payroll: None,
                 bank_row,
             }]
         };
         // The statement was read before the credit note was finalized.
-        let stale = payment("376.50");
+        let stale = payment(to_pay(&store, &inv.id), "376.50");
         let ids = credit_drafts(&mut store, &inv, vec![vec![line("50.00", "25.5")]]);
         book(&mut store, &ids[0]).unwrap();
         let before = posted(&store);
@@ -5217,13 +5270,98 @@ mod tests {
             store.get_invoice(&inv.id).unwrap().status,
             InvoiceStatus::Issued
         );
-        store
-            .commit_statement_vouchers(payment("313.75"), &unasked())
-            .unwrap();
+        let fresh = payment(to_pay(&store, &inv.id), "313.75");
+        store.commit_statement_vouchers(fresh, &unasked()).unwrap();
         assert_eq!(
             store.get_invoice(&inv.id).unwrap().status,
             InvoiceStatus::Paid
         );
+    }
+
+    fn to_pay(store: &LedgerStore, id: &str) -> InvoiceToPay {
+        InvoiceToPay {
+            id: id.into(),
+            basis: store.get_invoice(id).unwrap().payment_basis(),
+        }
+    }
+
+    #[test]
+    fn statement_postings_are_refused_when_a_credit_note_was_booked_since() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "0")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let inv = store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .unwrap()
+            .invoice;
+        let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "0")]]);
+        let credit = book(&mut store, &ids[0]).unwrap().voucher.unwrap();
+        let day = "2026-04-01";
+        let undo = reverse(&mut store, &credit.id, day);
+        let draft = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_payment_voucher_draft(
+                &fy,
+                date(day),
+                "1910",
+                &std::collections::HashMap::new(),
+                "2939",
+                "PA",
+            )
+            .unwrap();
+        let bank_row = kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu");
+        let item = StatementVoucher {
+            draft,
+            invoice: Some(to_pay(&store, &id)),
+            payroll: None,
+            bank_row,
+        };
+        // The open amount stays the same, but the credit note is in the books again.
+        reverse(&mut store, &undo.id, day);
+        assert_eq!(store.get_invoice(&id).unwrap().open_gross, dec("80.00"));
+        let before = posted(&store);
+        assert!(matches!(
+            store.commit_statement_vouchers(vec![item], &unasked()),
+            Err(StorageError::InvoicePostingsChanged(_))
+        ));
+        assert_eq!(posted(&store), before);
+        assert_eq!(
+            store.get_invoice(&id).unwrap().status,
+            InvoiceStatus::Issued
+        );
+    }
+
+    #[test]
+    fn a_ledger_of_a_newer_version_opens_only_for_the_integrity_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uusi.kirja");
+        let store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            },
+        )
+        .unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (9999, '2030-01-01')",
+                [],
+            )
+            .unwrap();
+        drop(store);
+        for opened in [LedgerStore::open(&path), LedgerStore::open_read_only(&path)] {
+            assert!(matches!(opened, Err(StorageError::NewerLedger)));
+        }
+        let store = LedgerStore::open_for_check(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
     }
 
     #[test]
@@ -5605,6 +5743,7 @@ mod tests {
     fn a_statement_can_pay_a_reopened_invoice() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let invoice = to_pay(&store, &inv.id);
         let statement = |on: &str| {
             let draft = VoucherDraft {
                 fiscal_year_id: fy.clone(),
@@ -5621,7 +5760,7 @@ mod tests {
             let bank_row = kirja_core::StatementRow::from_draft(&draft, "1910", true, "Maksu");
             vec![StatementVoucher {
                 draft,
-                invoice_id: Some(inv.id.clone()),
+                invoice: Some(invoice.clone()),
                 payroll: None,
                 bank_row,
             }]

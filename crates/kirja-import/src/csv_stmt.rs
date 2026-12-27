@@ -179,6 +179,13 @@ pub struct CsvStagingEvent {
     /// Populated when an incoming credit row exactly matches an open (`Issued`) sales invoice.
     #[serde(default)]
     pub matched_invoice_id: Option<String>,
+    /// [`Invoice::payment_basis`] when the invoice was matched.
+    #[serde(default)]
+    pub matched_invoice_basis: Option<String>,
+    /// The number of the invoice this row pays, when the payment must be recorded in invoicing.
+    /// The row's own postings are wrong, so it must not be booked unless the user has chosen others.
+    #[serde(default)]
+    pub settle_in_invoicing: Option<i64>,
     /// Matched invoice number for UI/CLI display.
     #[serde(default)]
     pub matched_invoice_number: Option<i64>,
@@ -302,6 +309,8 @@ impl CsvStatement {
                     description,
                     reference: entry.reference_number.clone(),
                     matched_invoice_id: None,
+                    matched_invoice_basis: None,
+                    settle_in_invoicing: None,
                     matched_invoice_number: None,
                     matched_invoice_buyer: None,
                     matched_invoice_confidence: None,
@@ -406,20 +415,19 @@ pub fn annotate_csv_events_with_open_invoices(
         ev.matched_invoice_buyer = Some(m.buyer_name.clone());
         ev.matched_invoice_confidence = Some(m.confidence);
 
-        // The postings of an unbooked invoice with a booked credit note don't fit on one CSV row.
         if m.confidence == MatchConfidence::Exact
-            && !m.is_accrual_booked
             && remaining
                 .iter()
-                .any(|i| i.id == m.invoice_id && i.has_booked_credit())
+                .any(|i| i.id == m.invoice_id && !i.payment_fits_one_row())
         {
             ev.matched_invoice_number = None;
             ev.matched_invoice_buyer = None;
             ev.matched_invoice_confidence = None;
             ev.match_note = Some(format!(
-                "Maksaa laskun #{} ({}), jonka hyvityslasku on kirjattu mutta lasku ei. Jätä rivi pois ja kirjaa maksu Laskutuksessa (F9).",
+                "Maksaa laskun #{} ({}), jonka tiliöinti ei mahdu yhdelle riville (useita tilejä, ALV-koodeja tai hyvityslasku). Jätä rivi pois ja kirjaa maksu Laskutuksessa (F9).",
                 m.invoice_number, m.buyer_name
             ));
+            ev.settle_in_invoicing = Some(m.invoice_number);
             continue;
         }
 
@@ -428,6 +436,7 @@ pub fn annotate_csv_events_with_open_invoices(
                 consumed.insert(m.invoice_id.clone());
                 exact_matches += 1;
                 ev.matched_invoice_id = Some(m.invoice_id.clone());
+                ev.matched_invoice_basis = Some(m.payment_basis.clone());
                 ev.description = format!(
                     "Maksusuoritus Lasku #{} — {}",
                     m.invoice_number, m.buyer_name
@@ -442,19 +451,14 @@ pub fn annotate_csv_events_with_open_invoices(
                         m.invoice_number, m.buyer_name, m.receivable_account_code
                     ));
                 } else {
-                    // Cash-basis invoice: prefill revenue account & VAT if uniform single-rate invoice
+                    // Cash-basis invoice with one revenue account and VAT code
                     if let Some(inv) = open_invoices.iter().find(|i| i.id == m.invoice_id) {
-                        if let Some(first_line) = inv.lines.first() {
+                        if let Some(first_line) =
+                            inv.lines.iter().find(|l| l.line_net > Decimal::ZERO)
+                        {
                             ev.source_account = first_line.account_code.clone();
-                            let uniform_vat = inv
-                                .lines
-                                .iter()
-                                .chain(inv.credit_notes.iter().flat_map(|n| &n.lines))
-                                .all(|l| l.vat_rate == first_line.vat_rate);
-                            if uniform_vat {
-                                ev.vat_rate = first_line.vat_rate;
-                                ev.vat_code = first_line.vat_code.clone();
-                            }
+                            ev.vat_rate = first_line.vat_rate;
+                            ev.vat_code = first_line.vat_code.clone();
                         }
                     }
                     ev.match_note = Some(format!(

@@ -975,7 +975,7 @@ impl McpServer {
             "get_voucher" => self.tool_get_voucher(args),
             "get_report" => self.tool_get_report(args),
             "check_integrity" => {
-                let store = LedgerStore::open_read_only(&self.config.ledger_path)?;
+                let store = LedgerStore::open_for_check(&self.config.ledger_path)?;
                 let report = store.verify_integrity()?;
                 Ok(serde_json::to_value(report)?)
             }
@@ -1815,13 +1815,14 @@ impl McpServer {
     fn tool_commit_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        let voucher = store.commit_staged_voucher(id)?;
+        let (voucher, invoices) = store.commit_staged_voucher_with_changes(id, None)?;
         let receipts = store.list_voucher_receipts(&voucher.id)?;
         Ok(json!({
             "staged_voucher_id": id,
             "display_number": voucher.display_number(),
             "receipts": receipts,
             "voucher": voucher,
+            "invoices_changed": invoices,
         }))
     }
 
@@ -2303,6 +2304,7 @@ impl McpServer {
         )?;
         Ok(json!({
             "invoice": settled.invoice,
+            "paid_amount": settled.paid_amount.to_string(),
             "payment_voucher": settled.payment_voucher,
         }))
     }

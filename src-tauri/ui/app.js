@@ -1515,7 +1515,7 @@ async function submitVoucher(e) {
         ? ` + ${receiptPaths.length} kuittia liitetty`
         : "";
     showToast(
-      `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.`
+      `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.${invoiceChangesNote(committed.invoice_changes)}`
     );
     $("v-desc").value = "";
     $("v-ref").value = "";
@@ -2139,6 +2139,15 @@ function draftInvoiceNote(invoices) {
     .join(" ");
 }
 
+// What an approved voucher did to invoices, for a toast
+function invoiceChangesNote(changes) {
+  return (changes || [])
+    .map(({ invoice_number: number, status }) =>
+      status === "issued" ? ` Lasku #${number} on taas avoinna.` : ` Lasku #${number} on taas maksettu.`
+    )
+    .join("");
+}
+
 function showReversalDateNote(message) {
   $("reverse-date-note").textContent = message;
   $("reverse-date-note").classList.toggle("hidden", !message);
@@ -2420,7 +2429,7 @@ function renderDrafts() {
           draftVersion: d.updated_at,
         });
         showToast(
-          `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.`
+          `Luonnos hyväksytty ja kirjattu tositteeksi ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")}.${invoiceChangesNote(committed.invoice_changes)}`
         );
         applySnapshot(await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
       } catch (err) {
@@ -2673,7 +2682,7 @@ $("btn-commit-all-drafts").addEventListener("click", async () => {
     return;
   }
   const { committed, refused } = result;
-  const parts = [`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.`];
+  const parts = [`Hyväksyttiin ja kirjattiin ${committed.length} luonnosta pysyvästi.${invoiceChangesNote(result.invoice_changes)}`];
   if (refused.length) {
     // The list shows the reasons of the rest.
     const shown = refused
@@ -4861,6 +4870,18 @@ async function inspectCsvStatement() {
   }
 }
 
+// The postings a row got from the preview are wrong if its payment must be recorded in invoicing.
+// Another account, amount or lines are the user's own choice.
+const CSV_CHOICE_FIELDS = [".csv-ev-source", ".csv-ev-amount"];
+
+function csvRowBelongsToInvoicing(tr) {
+  return (
+    tr.settleInInvoicing != null &&
+    !tr.customLines &&
+    CSV_CHOICE_FIELDS.every((sel) => tr.querySelector(sel).value.trim() === tr.querySelector(sel).defaultValue)
+  );
+}
+
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
   return {
@@ -4884,6 +4905,8 @@ function csvEventPayload(tr) {
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
     statement_text: tr.statementText,
     matched_invoice_id: tr.dataset.matchedInvoiceId || null,
+    matched_invoice_basis: tr.matchedInvoiceBasis,
+    settle_in_invoicing: csvRowBelongsToInvoicing(tr) ? tr.settleInInvoicing : null,
     // Edited lines are booked as they are, without the match
     matched_payroll: custom ? null : tr.matchedPayroll || null,
     lines: custom ? filledLines(tr.lines) : null,
@@ -5013,6 +5036,8 @@ function appendCsvEventRow(ev) {
   tr.dataset.direction = ev.direction;
   tr.dataset.txLabel = ev.transaction_label;
   tr.dataset.matchedInvoiceId = ev.matched_invoice_id || "";
+  tr.matchedInvoiceBasis = ev.matched_invoice_basis || null;
+  tr.settleInInvoicing = ev.settle_in_invoicing ?? null;
   tr.statementText = ev.statement_text || null;
 
   const isIncoming = ev.direction === "CRDT";
@@ -5027,6 +5052,8 @@ function appendCsvEventRow(ev) {
   }
   if (ev.matched_payroll) {
     invMatchPill = `<span class="inv-badge inv-badge-paid csv-payroll-pill" title="${escapeHtml(ev.match_note || "")}">Palkka ${escapeHtml(ev.matched_payroll.voucher_number)}</span>`;
+  } else if (ev.settle_in_invoicing != null) {
+    invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note || "")}">Lasku #${escapeHtml(String(ev.settle_in_invoicing))}: kirjaa Laskutuksessa</span>`;
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
@@ -5272,6 +5299,16 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (!tr.editorRow) renderCsvLineEditor(tr);
     tr.editorRow.scrollIntoView({ block: "center" });
     return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
+  }
+
+  const toInvoicing = rows.find(csvRowBelongsToInvoicing);
+  if (toInvoicing) {
+    toInvoicing.scrollIntoView({ block: "center" });
+    toInvoicing.querySelector(".csv-ev-remove").focus();
+    return showToast(
+      `Rivi ${toInvoicing.dataset.rowNumber} maksaa laskun #${toInvoicing.settleInInvoicing}, eikä sen tiliöinti mahdu yhdelle riville. Poista rivi ja kirjaa maksu Laskutuksessa (F9), tai muuta rivin tiliöinti itse.`,
+      true
+    );
   }
 
   let events;
