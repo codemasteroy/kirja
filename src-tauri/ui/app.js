@@ -5744,14 +5744,16 @@ $("btn-csv-commit").addEventListener("click", async () => {
 $("btn-run-check").addEventListener("click", async () => {
   try {
     const rep = await invoke("check_integrity");
+    const list = (found) =>
+      `<ul style="margin: 6px 0 0 18px; padding: 0;">${found
+        .map((i) => `<li>${escapeHtml(i.message)}</li>`)
+        .join("")}</ul>`;
     $("audit-result").innerHTML = rep.ok
       ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta ja ${Number(rep.receipts_checked)} kuittia tarkistettu, ei poikkeamia.`
-      : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
+      : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong>${list(rep.issues)}<p>Tiedosto on voinut vioittua, tai sitä on muutettu muulla ohjelmalla. Palauta se varmuuskopiosta.</p>`;
     const warnings = rep.warnings || [];
     if (warnings.length) {
-      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
-        .map((w) => `<li>${escapeHtml(w.message)}</li>`)
-        .join("")}</ul></div>`;
+      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong>${list(warnings)}</div>`;
     }
   } catch (err) {
     showToast(String(err), true);

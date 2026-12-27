@@ -334,7 +334,10 @@ function installFakeTauri({ snapshot, opts }) {
       return null;
     },
     check_integrity: () => ({
-      ok: true, issues: [], warnings: clone(state.integrityWarnings ?? []), triggers_verified: 0,
+      ok: !state.integrityIssues?.length,
+      issues: clone(state.integrityIssues ?? []),
+      warnings: clone(state.integrityWarnings ?? []),
+      triggers_verified: 0,
     }),
     // Like the backend, but simplified: the rates of the date are not checked.
     entry_line_vat: async ({ line, useDefaultCode, entryDate }) => {

@@ -2461,7 +2461,7 @@ mod tests {
         assert!(rep
             .issues
             .iter()
-            .any(|i| i.check == "immutability_triggers" && i.message.contains("modified")));
+            .any(|i| i.check == "immutability_triggers" && i.message.contains("on muutettu")));
     }
 
     #[test]
@@ -4553,8 +4553,59 @@ mod tests {
             .collect();
         // The third one says that the rest was not checked.
         assert_eq!(schema_issues.len(), 3, "{:?}", report.issues);
-        for name in ["trg_evil", "v_evil"] {
-            assert!(schema_issues.iter().any(|i| i.message.contains(name)));
+        for message in [
+            "Tiedostossa on ylimääräinen näkymä 'v_evil'.",
+            "Tiedoston herätin 'trg_evil' on ylimääräinen, tai sitä on muutettu.",
+            "Muuta kirjanpitoa ei tarkistettu, koska sitä ei ole turvallista lukea.",
+        ] {
+            assert!(
+                schema_issues.iter().any(|i| i.message == message),
+                "{schema_issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_check_tells_problems_in_finnish() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let sale = book(&mut store, &id).unwrap().voucher.unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "DROP TRIGGER trg_voucher_lines_no_update;
+                 DROP TRIGGER trg_vouchers_no_update;
+                 UPDATE voucher_lines SET amount = '125.40' WHERE amount = '125.50';
+                 UPDATE vouchers SET entry_date = '2027-01-02';",
+            )
+            .unwrap();
+        let report = store.verify_integrity().unwrap();
+        let number = sale.display_number();
+        for (check, message) in [
+            (
+                "immutability_triggers",
+                "Kirjausten muuttamisen estävä suojaus 'trg_vouchers_no_update' puuttuu.".into(),
+            ),
+            (
+                "double_entry_zero_sum",
+                format!("Tosite {number} ei täsmää: debet on 125,40 € ja kredit 125,50 €."),
+            ),
+            (
+                "fiscal_year_bounds",
+                format!(
+                    "Tositteen {number} päivä 2.1.2027 ei ole tilikaudella 1.1.2026–31.12.2026."
+                ),
+            ),
+        ] {
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|i| i.check == check && i.message == message),
+                "{message}: {:?}",
+                report.issues
+            );
         }
     }
 

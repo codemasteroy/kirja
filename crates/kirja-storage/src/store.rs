@@ -3547,13 +3547,21 @@ impl LedgerStore {
     ) -> Result<IntegrityCheckReport, StorageError> {
         let mut messages: Vec<String> = unexpected
             .into_iter()
-            .map(|(name, kind)| format!("unexpected SQLite {kind} '{name}' present in database"))
+            .map(|(name, kind)| {
+                format!(
+                    "Tiedostossa on ylimääräinen {} '{name}'.",
+                    schema_object_fi(&kind)
+                )
+            })
             .collect();
         if let Err(e) = reject_untrusted_triggers(&self.conn) {
-            messages.push(e.to_string());
+            messages.push(match e {
+                StorageError::CorruptedData(reason) => reason,
+                e => e.to_string(),
+            });
         }
         messages
-            .push("the rest of the ledger was not checked, because it is not safe to read".into());
+            .push("Muuta kirjanpitoa ei tarkistettu, koska sitä ei ole turvallista lukea.".into());
         Ok(IntegrityCheckReport {
             ok: false,
             vouchers_checked: 0,
@@ -3586,7 +3594,7 @@ impl LedgerStore {
         if sqlite_ok != "ok" {
             issues.push(IntegrityIssue {
                 check: "sqlite_integrity".into(),
-                message: format!("PRAGMA integrity_check returned: {sqlite_ok}"),
+                message: format!("Tiedoston rakenne on vioittunut. SQLiten ilmoitus: {sqlite_ok}"),
             });
         }
 
@@ -3598,7 +3606,7 @@ impl LedgerStore {
             issues.push(IntegrityIssue {
                 check: "application_id".into(),
                 message: format!(
-                    "unexpected SQLite application_id 0x{app_id:08X} (expected 0x{KIRJA_APPLICATION_ID:08X})"
+                    "Tiedostoa ei ole merkitty kirjan tiedostoksi. Tunnus on 0x{app_id:08X}, vaikka sen pitäisi olla 0x{KIRJA_APPLICATION_ID:08X}."
                 ),
             });
         }
@@ -3611,13 +3619,15 @@ impl LedgerStore {
                     let table: String = r.get(0)?;
                     let rowid: i64 = r.get(1)?;
                     let parent: String = r.get(2)?;
-                    Ok(format!("{table}[rowid={rowid}] -> {parent}"))
+                    Ok(format!(
+                        "Taulun '{table}' rivi {rowid} viittaa taulun '{parent}' riviin, jota ei ole."
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             for v in fk_violations {
                 issues.push(IntegrityIssue {
                     check: "foreign_keys".into(),
-                    message: format!("foreign key violation: {v}"),
+                    message: v,
                 });
             }
         }
@@ -3642,7 +3652,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "immutability_triggers".into(),
                             message: format!(
-                                "SQLite trigger '{req_name}' definition has been modified from the canonical Kirjanpitolaki rule"
+                                "Kirjausten muuttamisen estävää suojausta '{req_name}' on muutettu."
                             ),
                         });
                     }
@@ -3650,7 +3660,9 @@ impl LedgerStore {
                 None => {
                     issues.push(IntegrityIssue {
                         check: "immutability_triggers".into(),
-                        message: format!("missing required SQLite trigger '{req_name}'"),
+                        message: format!(
+                            "Kirjausten muuttamisen estävä suojaus '{req_name}' puuttuu."
+                        ),
                     });
                 }
             }
@@ -3671,7 +3683,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "invoice_triggers".into(),
                                 message: format!(
-                                    "SQLite trigger '{req_name}' definition has been modified from the canonical invoice immutability rule"
+                                    "Laskujen muuttamisen estävää suojausta '{req_name}' on muutettu."
                                 ),
                             });
                         }
@@ -3679,7 +3691,9 @@ impl LedgerStore {
                     None => {
                         issues.push(IntegrityIssue {
                             check: "invoice_triggers".into(),
-                            message: format!("missing required SQLite trigger '{req_name}'"),
+                            message: format!(
+                                "Laskujen muuttamisen estävä suojaus '{req_name}' puuttuu."
+                            ),
                         });
                     }
                 }
@@ -3693,7 +3707,9 @@ impl LedgerStore {
         {
             issues.push(IntegrityIssue {
                 check: "draft_triggers".into(),
-                message: format!("SQLite trigger '{guard}' is missing or has been modified"),
+                message: format!(
+                    "Tositeluonnosten suojaus '{guard}' puuttuu tai sitä on muutettu."
+                ),
             });
         }
         let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
@@ -3705,7 +3721,7 @@ impl LedgerStore {
             issues.push(IntegrityIssue {
                 check: "invoice_triggers".into(),
                 message: format!(
-                    "SQLite trigger '{inv_v11_guard}' is missing or has been modified"
+                    "Laskujen muuttamisen estävä suojaus '{inv_v11_guard}' puuttuu tai sitä on muutettu."
                 ),
             });
         }
@@ -3722,7 +3738,7 @@ impl LedgerStore {
             {
                 issues.push(IntegrityIssue {
                     check: "invoice_triggers".into(),
-                    message: format!("SQLite trigger '{name}' is missing or has been modified"),
+                    message: format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
                 });
             }
         }
@@ -3748,7 +3764,7 @@ impl LedgerStore {
         for name in unexpected_triggers {
             issues.push(IntegrityIssue {
                 check: "unexpected_schema_objects".into(),
-                message: format!("unexpected SQLite trigger '{name}' present in database"),
+                message: format!("Tiedostossa on ylimääräinen herätin '{name}'."),
             });
         }
 
@@ -3772,8 +3788,10 @@ impl LedgerStore {
                 issues.push(IntegrityIssue {
                     check: "fiscal_year_dates".into(),
                     message: format!(
-                        "fiscal year '{}' starts {} after it ends {}",
-                        fy.name, fy.start_date, fy.end_date
+                        "Tilikausi '{}' alkaa {} eli vasta päättymisensä {} jälkeen.",
+                        fy.name,
+                        format_fi_date(fy.start_date),
+                        format_fi_date(fy.end_date)
                     ),
                 });
                 continue;
@@ -3782,13 +3800,13 @@ impl LedgerStore {
                 issues.push(IntegrityIssue {
                     check: "fiscal_year_overlap".into(),
                     message: format!(
-                        "fiscal year '{}' ({}..={}) overlaps fiscal year '{}' ({}..={})",
+                        "Tilikausi '{}' ({}–{}) on osittain samaan aikaan kuin tilikausi '{}' ({}–{}).",
                         fy.name,
-                        fy.start_date,
-                        fy.end_date,
+                        format_fi_date(fy.start_date),
+                        format_fi_date(fy.end_date),
                         prev.name,
-                        prev.start_date,
-                        prev.end_date
+                        format_fi_date(prev.start_date),
+                        format_fi_date(prev.end_date)
                     ),
                 });
             }
@@ -3814,7 +3832,7 @@ impl LedgerStore {
                     issues.push(IntegrityIssue {
                         check: "voucher_lines".into(),
                         message: format!(
-                            "voucher {} has 1 line (must be 0 lines or at least 2 lines)",
+                            "Tositteella {} on vain yksi rivi, vaikka rivejä pitää olla vähintään kaksi.",
                             v.display_number()
                         ),
                     });
@@ -3826,7 +3844,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "voucher_line_numbering".into(),
                             message: format!(
-                                "voucher {} expected line_no {expected_line_no}, found {}",
+                                "Tositteen {} rivinumerot eivät ole järjestyksessä: rivin {expected_line_no} numero on {}.",
                                 v.display_number(),
                                 line.line_no
                             ),
@@ -3836,10 +3854,10 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "line_positive".into(),
                             message: format!(
-                                "voucher {} line {} has non-positive amount {}",
+                                "Tositteen {} rivin {} summa on {} €, vaikka sen pitää olla suurempi kuin nolla.",
                                 v.display_number(),
                                 line.line_no,
-                                line.amount
+                                exact_fi(line.amount)
                             ),
                         });
                     }
@@ -3847,10 +3865,10 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "line_precision".into(),
                             message: format!(
-                                "voucher {} line {} amount {} exceeds 2 EUR decimal places",
+                                "Tositteen {} rivin {} summa {} € ei ole tasan sentteinä.",
                                 v.display_number(),
                                 line.line_no,
-                                line.amount
+                                exact_fi(line.amount)
                             ),
                         });
                     }
@@ -3859,7 +3877,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "line_account".into(),
                                 message: format!(
-                                    "voucher {} line {} posts to structural heading account '{}'",
+                                    "Tositteen {} rivi {} on kirjattu otsikkotilille '{}'.",
                                     v.display_number(),
                                     line.line_no,
                                     line.account_code
@@ -3870,7 +3888,7 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "line_account".into(),
                                 message: format!(
-                                    "voucher {} line {} references unknown account '{}'",
+                                    "Tositteen {} rivi {} on kirjattu tilille '{}', jota ei ole tilikartassa.",
                                     v.display_number(),
                                     line.line_no,
                                     line.account_code
@@ -3887,8 +3905,10 @@ impl LedgerStore {
                             issues.push(IntegrityIssue {
                                 check: "double_entry_zero_sum".into(),
                                 message: format!(
-                                    "voucher {} is unbalanced: debit={debit}, credit={credit}",
-                                    v.display_number()
+                                    "Tosite {} ei täsmää: debet on {} € ja kredit {} €.",
+                                    v.display_number(),
+                                    exact_fi(debit),
+                                    exact_fi(credit)
                                 ),
                             });
                         }
@@ -3897,7 +3917,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "double_entry_zero_sum".into(),
                             message: format!(
-                                "voucher {} arithmetic overflow while summing debit/credit lines",
+                                "Tositteen {} summat ovat liian suuria laskettaviksi.",
                                 v.display_number()
                             ),
                         });
@@ -3909,11 +3929,11 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "fiscal_year_bounds".into(),
                             message: format!(
-                                "voucher {} date {} outside fiscal year {}..={}",
+                                "Tositteen {} päivä {} ei ole tilikaudella {}–{}.",
                                 v.display_number(),
-                                v.entry_date,
-                                target_fy.start_date,
-                                target_fy.end_date
+                                format_fi_date(v.entry_date),
+                                format_fi_date(target_fy.start_date),
+                                format_fi_date(target_fy.end_date)
                             ),
                         });
                     }
@@ -3929,7 +3949,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "gapless_numbering".into(),
                             message: format!(
-                                "fiscal year '{}' series '{series}': expected voucher number {expected}, found {actual}",
+                                "Tilikauden '{}' sarjan {series} tositenumerot eivät ole aukottomia: numeron {expected} paikalla on {actual}.",
                                 fy.name
                             ),
                         });
@@ -3961,7 +3981,7 @@ impl LedgerStore {
             })),
             Err(e) => issues.push(IntegrityIssue {
                 check: "invoice_draft_deleted".into(),
-                message: format!("invoices without a voucher draft could not be read: {e}"),
+                message: format!("Laskuja, joiden tositeluonnos on poistettu, ei voitu lukea. {e}"),
             }),
         }
 
@@ -3984,8 +4004,9 @@ impl LedgerStore {
             if has_shadow_rowid {
                 issues.push(IntegrityIssue {
                     check: "receipt_schema".into(),
-                    message: "receipts table defines an explicit column shadowing SQLite's rowid"
-                        .into(),
+                    message:
+                        "Kuittien taulussa on ylimääräinen sarake, joten kuitteja ei tarkistettu."
+                            .into(),
                 });
             } else {
                 let mut stmt = self.conn.prepare(
@@ -4012,16 +4033,14 @@ impl LedgerStore {
                     if !seen_receipt_ids.insert(id.clone()) {
                         issues.push(IntegrityIssue {
                             check: "receipt_duplicate_id".into(),
-                            message: format!(
-                                "duplicate receipt id '{id}' encountered while verifying receipts"
-                            ),
+                            message: format!("Usealla kuitilla on sama tunnus '{id}'."),
                         });
                     }
                     if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
                         issues.push(IntegrityIssue {
                             check: "receipt_size".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) exceeds maximum allowed size ({actual_len} bytes > {MAX_RECEIPT_BYTES} bytes)"
+                                "Kuitti '{filename}' ({id}) on liian suuri: {actual_len} tavua, kun suurin sallittu koko on {MAX_RECEIPT_BYTES}."
                             ),
                         });
                         continue;
@@ -4035,7 +4054,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_schema".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) rowid lookup returned {} rows (expected 1)",
+                                "Kuitin '{filename}' ({id}) sisältöä ei voitu lukea: rivejä löytyi {}, vaikka niitä pitäisi olla yksi.",
                                 matches.len()
                             ),
                         });
@@ -4046,7 +4065,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_size".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) size mismatch: recorded {recorded_size}, actual {}",
+                                "Kuitin '{filename}' ({id}) koko on muuttunut: {} tavua, vaikka tallennettu koko on {recorded_size}.",
                                 content.len()
                             ),
                         });
@@ -4056,7 +4075,7 @@ impl LedgerStore {
                         issues.push(IntegrityIssue {
                             check: "receipt_sha256".into(),
                             message: format!(
-                                "receipt '{filename}' ({id}) SHA-256 mismatch: expected {recorded_hash}, actual {computed}"
+                                "Kuitti '{filename}' ({id}) on muuttunut tallentamisen jälkeen. SHA-256-tarkiste on {computed}, vaikka sen pitäisi olla {recorded_hash}."
                             ),
                         });
                     }
@@ -7671,9 +7690,30 @@ pub(crate) fn reject_unexpected_schema_objects(conn: &Connection) -> Result<(), 
     match unexpected_schema_objects(conn)?.first() {
         None => Ok(()),
         Some((name, kind)) => Err(StorageError::CorruptedData(format!(
-            "unexpected SQLite {kind} '{name}' in .kirja database"
+            "Tiedostossa on ylimääräinen {} '{name}'.",
+            schema_object_fi(kind)
         ))),
     }
+}
+
+/// The Finnish name of an SQLite object `type`.
+fn schema_object_fi(kind: &str) -> &str {
+    match kind {
+        "table" => "taulu",
+        "view" => "näkymä",
+        "index" => "indeksi",
+        "trigger" => "herätin",
+        other => other,
+    }
+}
+
+fn format_fi_date(date: NaiveDate) -> String {
+    date.format("%-d.%-m.%Y").to_string()
+}
+
+/// The amount as it is stored, so that a wrong one is not hidden by rounding.
+fn exact_fi(amount: Decimal) -> String {
+    amount.to_string().replace('.', ",")
 }
 
 fn reject_untrusted_triggers(conn: &Connection) -> Result<(), StorageError> {
@@ -7686,7 +7726,7 @@ fn reject_untrusted_triggers(conn: &Connection) -> Result<(), StorageError> {
     for (name, sql) in triggers {
         if !is_canonical_trigger(&name, &sql) {
             return Err(StorageError::CorruptedData(format!(
-                "unexpected or modified SQLite trigger '{name}' in .kirja database"
+                "Tiedoston herätin '{name}' on ylimääräinen, tai sitä on muutettu."
             )));
         }
     }
@@ -7714,14 +7754,14 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         match present.get(name) {
             None => {
                 return Err(StorageError::CorruptedData(format!(
-                    "required immutability trigger '{name}' is missing; inspect the ledger in read-only mode (`kirja check`)"
+                    "Muuttamisen estävä suojaus '{name}' puuttuu. Tarkista tiedosto komennolla `kirja check`."
                 )));
             }
             Some(actual_sql)
                 if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql) =>
             {
                 return Err(StorageError::CorruptedData(format!(
-                    "required immutability trigger '{name}' has been modified; inspect the ledger in read-only mode (`kirja check`)"
+                    "Muuttamisen estävää suojausta '{name}' on muutettu. Tarkista tiedosto komennolla `kirja check`."
                 )));
             }
             Some(_) => {}

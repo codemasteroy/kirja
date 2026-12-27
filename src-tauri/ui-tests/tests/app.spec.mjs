@@ -1073,6 +1073,28 @@ test.describe("VAT warnings", () => {
     await expect(page.locator("#audit-result")).toContainText("Eheystarkistus OK");
     await expect(page.locator("#audit-result li")).toHaveText(warning);
   });
+
+  test("the check in F7 lists the problems of a damaged ledger as text", async ({ app }) => {
+    const { page } = app;
+    const issues = [
+      "Tosite MU-0001 ei täsmää: debet on 10,00 € ja kredit 9,99 €.",
+      "Kuitti '<img src=x>.pdf' (r-1) on muuttunut tallentamisen jälkeen.",
+    ];
+    await page.evaluate(([issues, warning]) => {
+      window.__kirjaTest.integrityIssues = issues.map((message) => ({
+        check: "double_entry_zero_sum", message,
+      }));
+      window.__kirjaTest.integrityWarnings = [{ check: "vat_report", message: warning }];
+    }, [issues, warning]);
+    await page.keyboard.press("F7");
+    await page.locator("#btn-run-check").click();
+    const result = page.locator("#audit-result");
+    await expect(result).toContainText("Virheitä havaittu (2)");
+    await expect(result).toContainText("Palauta se varmuuskopiosta.");
+    await expect(result.locator("li")).toHaveText([...issues, warning]);
+    await expect(result).not.toContainText("double_entry_zero_sum");
+    await expect(result.locator("img, pre")).toHaveCount(0);
+  });
 });
 
 test.describe("correcting voucher", () => {
