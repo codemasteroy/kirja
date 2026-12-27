@@ -16,8 +16,8 @@ use kirja_core::{
     Organization, OrganizationBillingUpdate, PayrollPaymentMatch, PeriodLock, PeriodStatus,
     PossibleDuplicate, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat,
     ReportGroup, ReportTemplate, Side, StagedReceiptMeta, StagedVoucher, StagedVoucherInput,
-    StagedVoucherStatus, TemplateKind, VatCode, VatLine, Voucher, VoucherDraft, VoucherLineDraft,
-    VoucherSeries, MAX_RECEIPT_BYTES,
+    StagedVoucherStatus, TemplateKind, TravelCalculation, TravelClaimInput, VatCode, VatLine,
+    Voucher, VoucherDraft, VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -28,11 +28,12 @@ use kirja_import::{
     TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
-    build_own_report, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
-    generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
-    generate_report_text, generate_voucher_pdf, generate_vouchers_csv, render_own_report_csv,
-    render_own_report_pdf, render_own_report_text, AuditPackageSummary, OwnReport, OwnReportPeriod,
-    ReportError, ReportKind,
+    build_own_report, create_travel_claim_draft, finalize_seen_invoice_with_pdf,
+    generate_audit_package_zip, generate_invoice_finvoice_xml, generate_invoice_pdf,
+    generate_report_json, generate_report_pdf, generate_report_text, generate_voucher_pdf,
+    generate_vouchers_csv, import_capture, render_own_report_csv, render_own_report_pdf,
+    render_own_report_text, suggest_travel_accounts, AuditPackageSummary, OwnReport,
+    OwnReportPeriod, ReportError, ReportKind, TravelAccounts, TravelBooking,
 };
 use kirja_storage::{
     compute_sha256_hex, find_retained_earnings_account, ledger_file_exists, parse_report_template,
@@ -1572,6 +1573,58 @@ fn save_staged_voucher(
     }
 }
 
+/// The accounts to offer in the travel claim form.
+#[tauri::command]
+fn travel_claim_accounts(
+    state: State<'_, AppState>,
+    ledger_path: String,
+) -> Result<TravelAccounts, String> {
+    let store = open_confirmed(&state, &ledger_path, "Matkalaskua ei avattu")?;
+    suggest_travel_accounts(&store).map_err(|e| e.to_string())
+}
+
+/// The allowances of a travel claim that the user is still typing.
+#[tauri::command]
+fn calculate_travel_claim(claim: TravelClaimInput) -> Result<TravelCalculation, String> {
+    claim
+        .parse()
+        .and_then(|claim| claim.calculate())
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TravelBookingInput {
+    pub allowance_account: String,
+    pub cost_account: String,
+    pub payable_account: String,
+    /// For each cost of the claim.
+    pub cost_vat_codes: Vec<Option<String>>,
+}
+
+/// Create a voucher draft for a travel claim, with its PDF and the receipts attached.
+#[tauri::command]
+fn save_travel_claim(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    claim: TravelClaimInput,
+    booking: TravelBookingInput,
+    receipt_paths: Vec<String>,
+) -> Result<StagedVoucher, String> {
+    let claim = claim.parse().map_err(|e| e.to_string())?;
+    let receipts = receipt_paths
+        .iter()
+        .map(|path| read_receipt_input(&state, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut store = open_confirmed(&state, &ledger_path, "Matkalaskua ei tallennettu")?;
+    let booking = TravelBooking {
+        allowance_account: booking.allowance_account,
+        cost_account: booking.cost_account,
+        payable_account: booking.payable_account,
+        cost_vat_codes: booking.cost_vat_codes,
+    };
+    create_travel_claim_draft(&mut store, &claim, &booking, receipts).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn commit_staged_voucher(
     state: State<'_, AppState>,
@@ -1789,7 +1842,7 @@ fn import_captures(
     let mut summary = CaptureImportSummary::default();
     for path in &paths {
         let outcome = read_capture(&state, path)
-            .and_then(|capture| store.import_capture(&capture).map_err(|e| e.to_string()));
+            .and_then(|capture| import_capture(&mut store, &capture).map_err(|e| e.to_string()));
         match outcome {
             Ok(CaptureImportOutcome::Imported(draft)) => {
                 summary.imported += 1;
@@ -4007,6 +4060,9 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         check_csv_events_vat,
         commit_voucher,
         save_staged_voucher,
+        travel_claim_accounts,
+        calculate_travel_claim,
+        save_travel_claim,
         commit_staged_voucher,
         commit_all_staged_vouchers,
         draft_opening_difference,

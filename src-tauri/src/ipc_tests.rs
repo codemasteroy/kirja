@@ -1620,6 +1620,7 @@ fn receipt_packages_become_drafts_that_need_postings_before_approval() {
             amount: Some(rust_decimal::Decimal::new(3260, 2)),
             description: Some("Työkaluja".into()),
             note: None,
+            trip: None,
             receipts: vec![
                 kirja_capture::CapturedReceipt::new("a.pdf", b"%PDF-1.4".to_vec()).unwrap(),
             ],
@@ -3410,6 +3411,7 @@ fn os_opened_captures_are_queued_approved_and_imported() {
             amount: Some(rust_decimal::Decimal::new(1500, 2)),
             description: Some("Lounas".into()),
             note: None,
+            trip: None,
             receipts: vec![
                 kirja_capture::CapturedReceipt::new("kuitti.pdf", b"%PDF-1.4".to_vec()).unwrap(),
             ],
@@ -3757,3 +3759,119 @@ fn screenshot_backend() {
 
 const SCREENSHOT_HOME: &str = "/Users/matti/Documents/kirjanpito";
 const SCREENSHOT_EXE: &str = "/Applications/kirja.app/Contents/MacOS/kirja-desktop";
+
+fn travel_claim() -> Value {
+    json!({
+        "traveller": "Testi Matkaaja", "purpose": "Asiakastapaaminen",
+        "destination": "Esimerkkikatu 1, Tampere", "route": "", "transport": "Oma auto",
+        "start_date": "2026-03-03", "start_time": "8.00",
+        "end_date": "2026-03-04", "end_time": "12.00",
+        "kilometres": "120,5", "passengers": "1",
+        "per_diem": true, "free_meals": ["2", ""],
+        "costs": [{ "description": "Hotelli", "amount": "113,50" }]
+    })
+}
+
+#[test]
+fn a_travel_claim_becomes_a_draft_with_its_pdf_and_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    h.create_ledger(&dir.path().join("ipc.kirja"));
+    let accounts = h.ok(
+        "travel_claim_accounts",
+        json!({ "ledgerPath": h.ok("get_ledger_snapshot", json!({}))["file_path"] }),
+    );
+    assert_eq!(
+        accounts,
+        json!({ "allowances": "7810", "costs": "7800", "payable": "2960" })
+    );
+
+    let calculation = h.ok("calculate_travel_claim", json!({ "claim": travel_claim() }));
+    assert_eq!(calculation["car"]["amount"], "66.28");
+    assert_eq!(calculation["passengers"]["amount"], "4.82");
+    assert_eq!(calculation["days"][0]["kind"], "full");
+    assert_eq!(calculation["days"][0]["is_halved"], true);
+    assert_eq!(calculation["days"][1]["amount"], "25.00");
+    assert_eq!(calculation["total"], "236.60");
+    let mut unfinished = travel_claim();
+    unfinished["end_time"] = "".into();
+    assert_eq!(
+        h.err("calculate_travel_claim", json!({ "claim": unfinished })),
+        "Matkan loppu: kellonaika puuttuu."
+    );
+
+    let receipt = dir.path().join("hotelli.pdf");
+    std::fs::write(&receipt, b"%PDF-1.4").unwrap();
+    let body = json!({
+        "claim": travel_claim(),
+        "booking": {
+            "allowance_account": "7810", "cost_account": "7800", "payable_account": "2960",
+            "cost_vat_codes": ["OSTO135"]
+        },
+        "receiptPaths": [receipt]
+    });
+    // The file must come from the dialog, and nothing is saved without it.
+    h.err("save_travel_claim", body.clone());
+    h.approve_read(&receipt);
+    let mut other = body.clone();
+    other["ledgerPath"] = "/muu/kirjanpito.kirja".into();
+    h.err("save_travel_claim", other);
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["staged_vouchers"], json!([]));
+
+    let draft = h.ok("save_travel_claim", body);
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let item = &snap["staged_vouchers"][0];
+    assert_eq!(item["draft"]["id"], draft["id"]);
+    assert_eq!(item["validation_error"], Value::Null);
+    assert_eq!(item["vat_warnings"], json!([]));
+    assert_eq!(item["total_credit"], "236.60");
+    let receipts = &snap["staged_voucher_receipts"][draft["id"].as_str().unwrap()];
+    let mut names: Vec<&str> = receipts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["filename"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["hotelli.pdf", "matkalasku-2026-03-03.pdf"]);
+    h.ok("commit_staged_voucher", approval(&h, &item["draft"]));
+    assert_eq!(voucher_count(&h), 1);
+}
+
+#[test]
+fn a_trip_from_the_phone_becomes_a_travel_claim_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    h.create_ledger(&dir.path().join("ipc.kirja"));
+    let trip: kirja_core::TravelClaimInput = serde_json::from_value(travel_claim()).unwrap();
+    let capture = kirja_capture::Capture {
+        id: uuid::Uuid::new_v4(),
+        captured_at: chrono::DateTime::parse_from_rfc3339("2026-03-05T12:00:00+02:00").unwrap(),
+        date: None,
+        amount: None,
+        description: None,
+        note: None,
+        trip: Some(trip.parse().unwrap()),
+        receipts: vec![],
+    };
+    let path = dir.path().join("matka.kuitti");
+    std::fs::write(&path, capture.encode().unwrap()).unwrap();
+    h.approve_read(&path);
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let body = json!({ "ledgerPath": ledger, "paths": [path] });
+    assert_eq!(h.ok("import_captures", body.clone())["imported"], 1);
+    assert_eq!(h.ok("import_captures", body)["already_imported"], 1);
+
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let drafts = snap["staged_vouchers"].as_array().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0]["validation_error"], Value::Null);
+    assert_eq!(drafts[0]["total_credit"], "236.60");
+    let draft = &drafts[0]["draft"];
+    let description = draft["description"].as_str().unwrap();
+    assert!(description.starts_with("Matkalasku 3.3.2026"));
+    let receipts = &snap["staged_voucher_receipts"][draft["id"].as_str().unwrap()];
+    assert_eq!(receipts.as_array().unwrap().len(), 1);
+    assert_eq!(receipts[0]["filename"], "matkalasku-2026-03-03.pdf");
+}

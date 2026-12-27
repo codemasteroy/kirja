@@ -1,17 +1,19 @@
 //! Receipt packages (`.kuitti`): receipts captured on a phone, on their way to kirja.
 //!
 //! A package holds one purchase: 1–[`MAX_RECEIPTS`] receipt files plus the optional date,
-//! amount and texts the user typed. It never contains postings. Importing one creates a
+//! amount and texts the user typed. Or it holds the facts of one work trip, with or without
+//! receipts. It never contains postings, travel rates or allowances. Importing one creates a
 //! mutable draft that a person completes and approves. `docs/CAPTURE_FORMAT.md` specifies
 //! the bytes.
 //!
 //! Packages are untrusted input: [`Capture::decode`] applies every limit, and
 //! [`Capture::encode`] applies the same ones, so a package kirja writes can always be read.
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime};
+use kirja_core::travel::is_unsafe_char;
 use kirja_core::{
     format_fi_eur, parse_eur, Account, DomainError, ReceiptMimeType, Side, StagedVoucher,
-    StagedVoucherInput, VatCode, Voucher,
+    StagedVoucherInput, TravelClaim, TravelCost, VatCode, Voucher,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,10 @@ use uuid::Uuid;
 /// File extension without the dot.
 pub const FILE_EXTENSION: &str = "kuitti";
 pub const MAGIC: &[u8; 8] = b"KIRJACAP";
-pub const FORMAT_VERSION: u8 = 1;
+/// Purchases stay in version 1, so that an older kirja can still import them.
+pub const PURCHASE_VERSION: u8 = 1;
+/// Adds `trip`, which an older kirja must not ignore.
+pub const TRIP_VERSION: u8 = 2;
 
 /// Receipt files in one package.
 pub const MAX_RECEIPTS: usize = 10;
@@ -81,6 +86,7 @@ fn field_name(field: &str) -> &str {
         "amount" => "summa",
         "description" => "selite",
         "note" => "muistiinpano",
+        "trip" => "matka",
         other => other,
     }
 }
@@ -172,11 +178,6 @@ fn has_magic(mime: ReceiptMimeType, content: &[u8]) -> bool {
         .is_ok()
 }
 
-/// Control characters, and the bidirectional overrides that can disguise text.
-fn is_unsafe_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
 fn is_unsafe_filename_char(c: char) -> bool {
     is_unsafe_char(c) || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
 }
@@ -208,7 +209,7 @@ fn clean_filename(raw: &str) -> String {
     }
 }
 
-/// One captured purchase.
+/// One captured purchase or work trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capture {
     /// Chosen once on the phone. Importing the same id again does nothing, so sending a
@@ -222,6 +223,9 @@ pub struct Capture {
     pub amount: Option<Decimal>,
     pub description: Option<String>,
     pub note: Option<String>,
+    /// The facts of a work trip. They replace `date`, `amount` and `description`, and
+    /// `receipts` may then be empty.
+    pub trip: Option<TravelClaim>,
     pub receipts: Vec<CapturedReceipt>,
 }
 
@@ -239,7 +243,112 @@ struct Header {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+    /// Read as a [`TripHeader`] in version 2 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trip: Option<serde_json::Value>,
     receipts: Vec<ReceiptHeader>,
+}
+
+/// Local times without an offset: a travel day follows the clock of the traveller.
+const TRIP_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
+
+#[derive(Serialize, Deserialize)]
+struct TripHeader {
+    traveller: String,
+    purpose: String,
+    destination: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<String>,
+    transport: String,
+    start: String,
+    end: String,
+    /// Canonical `"120.5"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kilometres: Option<String>,
+    #[serde(default)]
+    passengers: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free_meals: Option<Vec<u32>>,
+    #[serde(default)]
+    costs: Vec<TripCostHeader>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TripCostHeader {
+    description: String,
+    amount: String,
+}
+
+impl From<&TravelClaim> for TripHeader {
+    fn from(trip: &TravelClaim) -> Self {
+        let time = |t: NaiveDateTime| t.format(TRIP_TIME_FORMAT).to_string();
+        Self {
+            traveller: trip.traveller.clone(),
+            purpose: trip.purpose.clone(),
+            destination: trip.destination.clone(),
+            route: trip.route.clone(),
+            transport: trip.transport.clone(),
+            start: time(trip.start),
+            end: time(trip.end),
+            kilometres: (!trip.kilometres.is_zero())
+                .then(|| trip.kilometres.normalize().to_string()),
+            passengers: trip.passengers,
+            free_meals: trip.free_meals.clone(),
+            costs: trip
+                .costs
+                .iter()
+                .map(|c| TripCostHeader {
+                    description: c.description.clone(),
+                    amount: canonical_amount(c.amount),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl TripHeader {
+    /// Only the notation is checked here: [`Capture::check`] checks the values.
+    fn parse(self) -> Result<TravelClaim, CaptureError> {
+        let invalid = |reason| CaptureError::InvalidField {
+            field: "trip",
+            reason,
+        };
+        let time = |raw: &str| {
+            NaiveDateTime::parse_from_str(raw, TRIP_TIME_FORMAT)
+                .ok()
+                .filter(|t| t.format(TRIP_TIME_FORMAT).to_string() == raw)
+                .ok_or(invalid("ajan on oltava muotoa 2026-03-31T08:30"))
+        };
+        Ok(TravelClaim {
+            start: time(&self.start)?,
+            end: time(&self.end)?,
+            traveller: self.traveller,
+            purpose: self.purpose,
+            destination: self.destination,
+            route: self.route,
+            transport: self.transport,
+            kilometres: match self.kilometres {
+                None => Decimal::ZERO,
+                Some(raw) => parse_eur(&raw)
+                    .ok()
+                    .map(|km| km.normalize())
+                    .filter(|km| km.to_string() == raw)
+                    .ok_or(invalid("kilometrien on oltava muotoa 120.5"))?,
+            },
+            passengers: self.passengers,
+            free_meals: self.free_meals,
+            costs: self
+                .costs
+                .into_iter()
+                .map(|c| {
+                    Ok(TravelCost {
+                        amount: parse_amount(&c.amount)?,
+                        description: c.description,
+                    })
+                })
+                .collect::<Result<_, CaptureError>>()?,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -260,6 +369,11 @@ impl Capture {
             amount: self.amount.map(canonical_amount),
             description: self.description.clone(),
             note: self.note.clone(),
+            trip: self
+                .trip
+                .as_ref()
+                .map(|t| serde_json::to_value(TripHeader::from(t)))
+                .transpose()?,
             receipts: self
                 .receipts
                 .iter()
@@ -277,7 +391,10 @@ impl Capture {
         let content_len: usize = self.receipts.iter().map(|r| r.content.len()).sum();
         let mut out = Vec::with_capacity(PREFIX_BYTES + header.len() + content_len);
         out.extend_from_slice(MAGIC);
-        out.push(FORMAT_VERSION);
+        out.push(match self.trip {
+            None => PURCHASE_VERSION,
+            Some(_) => TRIP_VERSION,
+        });
         out.extend_from_slice(&(header.len() as u32).to_be_bytes());
         out.extend_from_slice(&header);
         for r in &self.receipts {
@@ -293,7 +410,7 @@ impl Capture {
         let (&version, rest) = rest
             .split_first()
             .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
-        if version != FORMAT_VERSION {
+        if !matches!(version, PURCHASE_VERSION | TRIP_VERSION) {
             return Err(CaptureError::UnsupportedVersion(version));
         }
         if bytes.len() > MAX_PACKAGE_BYTES {
@@ -310,9 +427,16 @@ impl Capture {
             .split_at_checked(header_len)
             .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
         let header: Header = serde_json::from_slice(header)?;
-        if header.receipts.is_empty() || header.receipts.len() > MAX_RECEIPTS {
-            return Err(CaptureError::ReceiptCount(header.receipts.len()));
-        }
+        let trip = match header.trip {
+            Some(trip) if version == TRIP_VERSION => {
+                Some(serde_json::from_value::<TripHeader>(trip)?.parse()?)
+            }
+            None if version == TRIP_VERSION => {
+                return Err(CaptureError::Damaged("matkan tiedot puuttuvat"))
+            }
+            _ => None,
+        };
+        check_receipt_count(header.receipts.len(), trip.is_some())?;
 
         let mut receipts = Vec::with_capacity(header.receipts.len());
         for r in header.receipts {
@@ -352,6 +476,7 @@ impl Capture {
             amount: header.amount.as_deref().map(parse_amount).transpose()?,
             description: header.description,
             note: header.note,
+            trip,
             receipts,
         };
         capture.check()?;
@@ -359,9 +484,7 @@ impl Capture {
     }
 
     fn check(&self) -> Result<(), CaptureError> {
-        if self.receipts.is_empty() || self.receipts.len() > MAX_RECEIPTS {
-            return Err(CaptureError::ReceiptCount(self.receipts.len()));
-        }
+        check_receipt_count(self.receipts.len(), self.trip.is_some())?;
         let mut total = 0usize;
         for r in &self.receipts {
             r.check()?;
@@ -377,6 +500,15 @@ impl Capture {
                 reason: "aikavyöhykkeen on oltava tasaminuutteja",
             });
         }
+        if let Some(trip) = &self.trip {
+            trip.check()?;
+            if self.date.is_some() || self.amount.is_some() || self.description.is_some() {
+                return Err(CaptureError::InvalidField {
+                    field: "trip",
+                    reason: "samassa paketissa on myös ostoksen tietoja",
+                });
+            }
+        }
         if let Some(amount) = self.amount {
             check_amount(amount)?;
         }
@@ -389,13 +521,19 @@ impl Capture {
         check_text("note", self.note.as_deref(), MAX_NOTE_CHARS, true)
     }
 
-    /// Date for the draft: the one on the receipt, else the day it was captured.
+    /// Date for the draft: the last day of the trip, or the one on the receipt, else the day it
+    /// was captured.
     pub fn entry_date(&self) -> NaiveDate {
-        self.date.unwrap_or_else(|| self.captured_at.date_naive())
+        self.trip
+            .as_ref()
+            .map(TravelClaim::last_day)
+            .or(self.date)
+            .unwrap_or_else(|| self.captured_at.date_naive())
     }
 
     /// The draft this package becomes. It has no posting lines: the package only says what the
-    /// user typed on the phone, and accounts and VAT are for the bookkeeper to decide.
+    /// user typed on the phone, and accounts and VAT are for the bookkeeper to decide. For a trip,
+    /// `kirja-reports` adds the lines and the PDF.
     pub fn to_staged_input(&self, fiscal_year_id: &str, series_code: &str) -> StagedVoucherInput {
         let non_empty = |s: &Option<String>| {
             s.as_deref()
@@ -405,7 +543,9 @@ impl Capture {
         };
         let note = non_empty(&self.note);
         let mut notes = Vec::new();
-        if let Some(amount) = self.amount {
+        if let Some(trip) = &self.trip {
+            notes.push(trip.summary());
+        } else if let Some(amount) = self.amount {
             notes.push(format!(
                 "{TOTAL_PREFIX}{}{TOTAL_SUFFIX}",
                 format_fi_eur(amount)
@@ -419,7 +559,8 @@ impl Capture {
             fiscal_year_id: fiscal_year_id.to_string(),
             series_code: series_code.to_string(),
             entry_date: self.entry_date(),
-            description: non_empty(&self.description)
+            description: (self.trip.as_ref().map(TravelClaim::title))
+                .or_else(|| non_empty(&self.description))
                 .unwrap_or_else(|| DEFAULT_DESCRIPTION.to_string()),
             reference: None,
             corrects_voucher_id: None,
@@ -558,6 +699,13 @@ fn description_key(description: &str) -> String {
         .to_lowercase()
 }
 
+fn check_receipt_count(count: usize, is_trip: bool) -> Result<(), CaptureError> {
+    if count > MAX_RECEIPTS || (count == 0 && !is_trip) {
+        return Err(CaptureError::ReceiptCount(count));
+    }
+    Ok(())
+}
+
 fn check_text(
     field: &'static str,
     text: Option<&str>,
@@ -630,6 +778,7 @@ mod tests {
             amount: Some(Decimal::from_str("1234.50").unwrap()),
             description: Some("Työkaluja".into()),
             note: Some("Projekti Ä\nToinen rivi".into()),
+            trip: None,
             receipts: vec![
                 CapturedReceipt::new("kuitti.jpg", JPEG.to_vec()).unwrap(),
                 CapturedReceipt::new("takuu.pdf", PDF.to_vec()).unwrap(),
@@ -637,11 +786,41 @@ mod tests {
         }
     }
 
+    fn trip_sample() -> Capture {
+        let time = |t: &str| NaiveDateTime::parse_from_str(t, TRIP_TIME_FORMAT).unwrap();
+        Capture {
+            date: None,
+            amount: None,
+            description: None,
+            trip: Some(TravelClaim {
+                traveller: "Testi Matkaaja".into(),
+                purpose: "Asiakastapaaminen".into(),
+                destination: "Esimerkkikatu 1, Tampere".into(),
+                route: Some("Helsinki–Tampere–Helsinki".into()),
+                transport: "Oma auto".into(),
+                start: time("2026-03-03T08:00"),
+                end: time("2026-03-04T12:05"),
+                kilometres: Decimal::from_str("120.5").unwrap(),
+                passengers: 1,
+                free_meals: Some(vec![2, 0]),
+                costs: vec![TravelCost {
+                    description: "Hotelli".into(),
+                    amount: Decimal::from_str("113.50").unwrap(),
+                }],
+            }),
+            ..sample()
+        }
+    }
+
     /// A package with an arbitrary header, as an attacker could write it.
     fn package(header: &serde_json::Value, content: &[u8]) -> Vec<u8> {
+        versioned(PURCHASE_VERSION, header, content)
+    }
+
+    fn versioned(version: u8, header: &serde_json::Value, content: &[u8]) -> Vec<u8> {
         let header = header.to_string();
         let mut out = MAGIC.to_vec();
-        out.push(FORMAT_VERSION);
+        out.push(version);
         out.extend_from_slice(&(header.len() as u32).to_be_bytes());
         out.extend_from_slice(header.as_bytes());
         out.extend_from_slice(content);
@@ -661,8 +840,158 @@ mod tests {
 
     #[test]
     fn round_trips_every_field() {
-        let c = sample();
-        assert_eq!(Capture::decode(&c.encode().unwrap()).unwrap(), c);
+        for (c, version) in [(sample(), PURCHASE_VERSION), (trip_sample(), TRIP_VERSION)] {
+            let bytes = c.encode().unwrap();
+            assert_eq!(bytes[MAGIC.len()], version);
+            assert_eq!(Capture::decode(&bytes).unwrap(), c);
+        }
+        // Only what a trip needs, and no receipts.
+        let mut short = trip_sample();
+        short.receipts.clear();
+        short.note = None;
+        let trip = short.trip.as_mut().unwrap();
+        trip.route = None;
+        trip.kilometres = Decimal::ZERO;
+        trip.passengers = 0;
+        trip.free_meals = None;
+        assert_eq!(Capture::decode(&short.encode().unwrap()).unwrap(), short);
+    }
+
+    #[test]
+    fn a_trip_draft_has_the_last_day_and_every_fact() {
+        let d = trip_sample().to_staged_input("fy", "MU");
+        assert_eq!(d.entry_date, NaiveDate::from_ymd_opt(2026, 3, 4).unwrap());
+        assert_eq!(
+            d.description,
+            "Matkalasku 3.3.2026–4.3.2026, Testi Matkaaja, Esimerkkikatu 1, Tampere"
+        );
+        let notes = d.notes.unwrap();
+        for fact in [
+            "Matka päättyi: 4.3.2026 klo 12.05",
+            "120,5 km",
+            "matkavuorokausina: 2, 0",
+            "Kulu: Hotelli 113,50 €",
+            "Projekti Ä",
+        ] {
+            assert!(notes.contains(fact), "{notes}");
+        }
+    }
+
+    fn trip_header() -> serde_json::Value {
+        serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000007",
+            "captured_at": "2026-03-05T00:30:00+02:00",
+            "receipts": [],
+            "trip": {
+                "traveller": "Testi Matkaaja",
+                "purpose": "Asiakastapaaminen",
+                "destination": "Tampere",
+                "transport": "Oma auto",
+                "start": "2026-03-03T08:00",
+                "end": "2026-03-04T12:05",
+                "kilometres": "120.5",
+                "free_meals": [0, 0],
+                "costs": [{ "description": "Hotelli", "amount": "113.50" }]
+            }
+        })
+    }
+
+    #[test]
+    fn a_trip_is_read_only_from_version_2() {
+        let trip = trip_header();
+        assert!(Capture::decode(&versioned(TRIP_VERSION, &trip, &[])).is_ok());
+        // Unknown in version 1, so it is ignored, and then the receipts are missing.
+        assert!(matches!(
+            Capture::decode(&package(&trip, &[])),
+            Err(CaptureError::ReceiptCount(0))
+        ));
+        let mut purchase = header();
+        purchase["trip"] = "x".into();
+        assert_eq!(
+            Capture::decode(&package(&purchase, PDF)).unwrap().trip,
+            None
+        );
+        // A version 2 package without a trip.
+        assert!(matches!(
+            Capture::decode(&versioned(TRIP_VERSION, &header(), PDF)),
+            Err(CaptureError::Damaged(_))
+        ));
+        // Rates and allowances are not part of the format, so they change nothing.
+        let mut with_rate = trip_header();
+        with_rate["trip"]["rate"] = "99.00".into();
+        assert_eq!(
+            Capture::decode(&versioned(TRIP_VERSION, &with_rate, &[])).unwrap(),
+            Capture::decode(&versioned(TRIP_VERSION, &trip, &[])).unwrap()
+        );
+    }
+
+    #[test]
+    fn refuses_bad_trip_values_without_repeating_them() {
+        let long = |n: usize| serde_json::Value::from("ä".repeat(n));
+        let cost = serde_json::json!({ "description": "x", "amount": "1.00" });
+        for (field, value) in [
+            ("traveller", "".into()),
+            ("traveller", long(101)),
+            ("purpose", long(201)),
+            ("destination", "a\u{1b}[31m".into()),
+            ("route", "a\u{202E}b".into()),
+            ("transport", serde_json::Value::Null),
+            ("start", "2026-03-04T12:05".into()),
+            ("start", "2026-3-3T8:00".into()),
+            ("start", "2026-03-03T08:00:00".into()),
+            ("start", "2025-01-01T08:00".into()),
+            ("end", "+262142-12-31T23:59".into()),
+            ("end", "9999-12-31T23:59".into()),
+            ("end", "\u{1b}[31m".into()),
+            ("kilometres", serde_json::json!(120.5)),
+            ("kilometres", "120,5".into()),
+            ("kilometres", "120.50".into()),
+            ("kilometres", "120.55".into()),
+            ("kilometres", "-1".into()),
+            ("kilometres", "10000.1".into()),
+            ("kilometres", "9".repeat(5000).into()),
+            ("passengers", 9.into()),
+            ("passengers", (-1).into()),
+            ("passengers", u64::MAX.into()),
+            ("free_meals", serde_json::json!([0])),
+            ("free_meals", serde_json::json!([0, 10])),
+            ("free_meals", vec![0; 20_000].into()),
+            ("costs", vec![cost; 31].into()),
+            (
+                "costs",
+                serde_json::json!([{ "description": "", "amount": "1.00" }]),
+            ),
+            (
+                "costs",
+                serde_json::json!([{ "description": "x", "amount": "0.00" }]),
+            ),
+            (
+                "costs",
+                serde_json::json!([{ "description": "x", "amount": "1.5" }]),
+            ),
+        ] {
+            let mut h = trip_header();
+            h["trip"][field] = value.clone();
+            let error = Capture::decode(&versioned(TRIP_VERSION, &h, &[]))
+                .expect_err(&format!("accepted {field}={value}"))
+                .to_string();
+            assert!(!error.chars().any(is_unsafe_char), "{error}");
+        }
+        for (field, value) in [
+            ("date", "2026-03-04"),
+            ("amount", "1.00"),
+            ("description", "x"),
+        ] {
+            let mut h = trip_header();
+            h[field] = value.into();
+            assert!(Capture::decode(&versioned(TRIP_VERSION, &h, &[])).is_err());
+        }
+        // Nothing to claim.
+        let mut h = trip_header();
+        for field in ["kilometres", "free_meals", "costs"] {
+            h["trip"].as_object_mut().unwrap().remove(field);
+        }
+        assert!(Capture::decode(&versioned(TRIP_VERSION, &h, &[])).is_err());
     }
 
     #[test]
@@ -921,6 +1250,10 @@ mod tests {
 
     #[test]
     fn every_truncation_and_any_changed_receipt_byte_is_refused() {
+        let trip = trip_sample().encode().unwrap();
+        for end in 0..trip.len() {
+            assert!(Capture::decode(&trip[..end]).is_err(), "cut at {end}");
+        }
         let bytes = sample().encode().unwrap();
         for end in 0..bytes.len() {
             assert!(Capture::decode(&bytes[..end]).is_err(), "cut at {end}");
@@ -946,10 +1279,10 @@ mod tests {
             Err(CaptureError::NotACapture)
         ));
         let mut newer = sample().encode().unwrap();
-        newer[MAGIC.len()] = 2;
+        newer[MAGIC.len()] = 3;
         assert!(matches!(
             Capture::decode(&newer),
-            Err(CaptureError::UnsupportedVersion(2))
+            Err(CaptureError::UnsupportedVersion(3))
         ));
     }
 
@@ -1011,7 +1344,7 @@ mod tests {
         ));
         // A header length beyond the limit is refused before anything is parsed.
         let mut huge = MAGIC.to_vec();
-        huge.push(FORMAT_VERSION);
+        huge.push(PURCHASE_VERSION);
         huge.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(matches!(
             Capture::decode(&huge),

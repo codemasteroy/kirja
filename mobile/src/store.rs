@@ -1,4 +1,5 @@
-//! What the app keeps on the phone: the purchase being put together and the finished packages.
+//! What the app keeps on the phone: the purchase or trip being put together and the finished
+//! packages.
 //!
 //! ```text
 //! draft/id                 id of the package being saved, removed when the draft is empty
@@ -11,6 +12,7 @@
 //! Receipts go to disk as soon as they are added, because Android may close the app while
 //! the camera is open.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,10 +25,11 @@ use kirja_capture::{
     MAX_PACKAGE_BYTES, MAX_RECEIPTS, MAX_TOTAL_RECEIPT_BYTES,
 };
 
-const MAX_DRAFT_DETAILS_BYTES: usize = 16 * 1024;
-use kirja_core::{format_fi_eur, parse_eur, DomainError};
+use kirja_core::{format_fi_eur, parse_eur, DomainError, TravelClaim, TravelClaimInput};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+const MAX_DRAFT_DETAILS_BYTES: usize = 64 * 1024;
 
 /// What the user typed, exactly as typed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,12 @@ pub struct Details {
     pub amount: String,
     pub description: String,
     pub note: String,
+    /// Whether the package is a trip. What was typed for the other kind is kept until it is saved.
+    pub is_trip: bool,
+    pub trip: TravelClaimInput,
+    /// The free meals typed for each day. Unlike `trip.free_meals`, they stay with their day when
+    /// the draft is stored while the dates of the trip are being changed.
+    pub meals_by_day: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,9 +199,16 @@ impl Store {
     /// Turn the unfinished purchase into a package and start a new one.
     pub fn save_package(&self, details: &Details, now: DateTime<FixedOffset>) -> Result<Uuid> {
         let files = self.draft_files()?;
-        if files.is_empty() {
+        let trip = details.is_trip.then(|| read_trip(&details.trip));
+        let trip = trip.transpose()?;
+        if files.is_empty() && trip.is_none() {
             return Err("Lisää ensin vähintään yksi kuitti.".to_string());
         }
+        let purchase = |typed: &str| match typed.trim() {
+            _ if trip.is_some() => None,
+            "" => None,
+            typed => Some(typed.to_string()),
+        };
         let receipts = files
             .iter()
             .map(|(r, path)| {
@@ -203,16 +219,15 @@ impl Store {
         let capture = Capture {
             id: self.draft_id()?,
             captured_at: now,
-            date: match details.date.trim() {
-                "" => None,
-                d => Some(NaiveDate::from_str(d).map_err(|_| "Tarkista päivämäärä.".to_string())?),
-            },
-            amount: match details.amount.trim() {
-                "" => None,
-                a => Some(parse_eur(a).map_err(|_| BAD_AMOUNT.to_string())?),
-            },
-            description: clean_text(&details.description, false),
+            date: purchase(&details.date)
+                .map(|d| NaiveDate::from_str(&d).map_err(|_| "Tarkista päivämäärä.".to_string()))
+                .transpose()?,
+            amount: purchase(&details.amount)
+                .map(|a| parse_eur(&a).map_err(|_| BAD_AMOUNT.to_string()))
+                .transpose()?,
+            description: purchase(&details.description).and_then(|d| clean_text(&d, false)),
             note: clean_text(&details.note, true),
+            trip,
             receipts,
         };
         let bytes = capture.encode().map_err(message)?;
@@ -286,7 +301,10 @@ impl Store {
                 captured_at: capture.captured_at,
                 date: capture.entry_date(),
                 amount: capture.amount.map(format_fi_eur),
-                description: capture.description,
+                description: match &capture.trip {
+                    Some(trip) => Some(format!("Matka: {}", trip.destination)),
+                    None => capture.description,
+                },
                 receipt_count: capture.receipts.len(),
                 shared: self.shared_marker(capture.id).exists(),
             });
@@ -314,11 +332,13 @@ impl Store {
                     return Err(message(CaptureError::TooLarge));
                 }
                 let bytes = fs::read(&pkg_path).map_err(io_error)?;
-                let date = Capture::decode(&bytes).map_err(message)?.entry_date();
+                let capture = Capture::decode(&bytes).map_err(message)?;
+                let date = capture.entry_date();
+                let kind = capture.trip.map_or("kuitti", |_| "matka");
                 let short_id = &id.simple().to_string()[..8];
                 let pkg_dir = dir.join(id.to_string());
                 fs::create_dir_all(&pkg_dir).map_err(io_error)?;
-                let path = pkg_dir.join(format!("kuitti-{date}-{short_id}.{FILE_EXTENSION}"));
+                let path = pkg_dir.join(format!("{kind}-{date}-{short_id}.{FILE_EXTENSION}"));
                 write_atomically(&path, &bytes)?;
                 Ok(path)
             })
@@ -435,6 +455,21 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The facts of the trip. The package checks their limits.
+fn read_trip(typed: &TravelClaimInput) -> Result<TravelClaim> {
+    let mut trip = typed.parse().map_err(|e| e.to_string())?;
+    let clean = |text: &mut String| *text = clean_text(text, false).unwrap_or_default();
+    clean(&mut trip.traveller);
+    clean(&mut trip.purpose);
+    clean(&mut trip.destination);
+    clean(&mut trip.transport);
+    trip.route = trip.route.and_then(|r| clean_text(&r, false));
+    for cost in &mut trip.costs {
+        clean(&mut cost.description);
+    }
+    Ok(trip)
+}
+
 /// Pasted text may contain tabs and invisible characters, which the format refuses.
 fn clean_text(raw: &str, multiline: bool) -> Option<String> {
     let text: String = raw
@@ -513,6 +548,7 @@ mod tests {
                     amount: " 1 234,5 € ".into(),
                     description: " Kahvit\tja pulla ".into(),
                     note: "rivi 1\r\nrivi 2\u{202E}".into(),
+                    ..Details::default()
                 },
                 now(),
             )
@@ -533,6 +569,90 @@ mod tests {
         assert_eq!(c.receipts[1].content(), PDF);
         assert_eq!(c.receipts[1].filename(), "_lasku.pdf");
         assert!(store.draft_receipts().unwrap().is_empty());
+    }
+
+    fn typed_trip() -> Details {
+        Details {
+            // Typed before the user chose the trip.
+            amount: "abc".into(),
+            description: "Kahvi".into(),
+            note: "Muistiinpano".into(),
+            is_trip: true,
+            trip: TravelClaimInput {
+                traveller: "Testi Matkaaja".into(),
+                purpose: "Asiakas\ttapaaminen".into(),
+                destination: "Tampere".into(),
+                transport: "Oma auto".into(),
+                start_date: "2026-03-03".into(),
+                start_time: "08:00".into(),
+                end_date: "2026-03-04".into(),
+                end_time: "12:05".into(),
+                kilometres: "120,5".into(),
+                per_diem: true,
+                free_meals: vec!["2".into()],
+                ..TravelClaimInput::default()
+            },
+            meals_by_day: [("2026-03-03".to_string(), "2".to_string())].into(),
+            ..Details::default()
+        }
+    }
+
+    #[test]
+    fn a_trip_is_saved_without_receipts_or_with_them() {
+        let (dir, store) = store();
+        let id = store.save_package(&typed_trip(), now()).unwrap();
+        let files = store
+            .export_packages(&[id], &dir.path().join("share"))
+            .unwrap();
+        let name = files[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("matka-2026-03-04-"), "{name}");
+        let c = Capture::decode(&fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!((c.date, c.amount, c.description), (None, None, None));
+        assert_eq!(c.note.as_deref(), Some("Muistiinpano"));
+        assert!(c.receipts.is_empty());
+        let trip = c.trip.unwrap();
+        assert_eq!(trip.purpose, "Asiakas tapaaminen");
+        assert_eq!(trip.kilometres.to_string(), "120.5");
+        assert_eq!(trip.free_meals, Some(vec![2, 0]));
+        assert_eq!(store.draft_details().unwrap(), Details::default());
+
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        store.save_package(&typed_trip(), now()).unwrap();
+        let mut packages = store.packages().unwrap().packages;
+        packages.sort_by_key(|p| p.receipt_count);
+        let counts: Vec<_> = packages.iter().map(|p| p.receipt_count).collect();
+        assert_eq!(counts, [0, 1]);
+        assert_eq!(packages[0].description.as_deref(), Some("Matka: Tampere"));
+        assert_eq!(packages[0].date.to_string(), "2026-03-04");
+    }
+
+    #[test]
+    fn a_refused_trip_keeps_the_draft_and_its_receipts() {
+        let (_dir, store) = store();
+        store.add_draft_receipt("a.jpg", JPEG.to_vec()).unwrap();
+        let refused = |change: &dyn Fn(&mut TravelClaimInput), text: &str| {
+            let mut details = typed_trip();
+            change(&mut details.trip);
+            store.save_draft_details(&details).unwrap();
+            let error = store.save_package(&details, now()).unwrap_err();
+            assert!(error.contains(text), "{error}");
+            assert_eq!(store.draft_details().unwrap(), details);
+            assert_eq!(store.draft_receipts().unwrap().len(), 1);
+        };
+        refused(&|t| t.traveller.clear(), "Matkustajan nimi puuttuu");
+        refused(&|t| t.end_time.clear(), "Matkan loppu: kellonaika puuttuu");
+        refused(&|t| t.end_date = "2026-03-01".into(), "päätyttävä");
+        refused(&|t| t.kilometres = "x".into(), "Kilometrit eivät kelpaa");
+        assert!(store.packages().unwrap().packages.is_empty());
+    }
+
+    #[test]
+    fn details_from_an_earlier_version_still_open() {
+        let (dir, store) = store();
+        let json = br#"{"date":"","amount":"5","description":"Kahvi","note":""}"#;
+        fs::write(dir.path().join("draft/details.json"), json).unwrap();
+        let details = store.draft_details().unwrap();
+        assert_eq!((details.amount.as_str(), details.is_trip), ("5", false));
     }
 
     #[test]

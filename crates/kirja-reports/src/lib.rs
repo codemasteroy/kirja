@@ -7,6 +7,7 @@ pub mod export;
 pub mod finvoice;
 pub mod own;
 pub mod text;
+pub mod travel;
 pub mod typst_engine;
 
 use chrono::NaiveDate;
@@ -32,6 +33,10 @@ pub use own::{
 pub use text::{
     render_alv_text, render_paakirja_text, render_paivakirja_text, render_tase_text,
     render_tuloslaskelma_text,
+};
+pub use travel::{
+    create_travel_claim_draft, import_capture, render_travel_claim_pdf, suggest_travel_accounts,
+    ReceiptFile, TravelAccounts, TravelBooking,
 };
 pub use typst_engine::{
     build_invoice_typst_source, build_paivakirja_typst_source, compile_typst_to_pdf,

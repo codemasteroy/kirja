@@ -82,7 +82,10 @@ fn a_receipt_goes_from_the_page_to_a_package() {
     let args = json!({ "details": details });
     call(&window, "save_draft_details", args).unwrap();
     let saved = call(&window, "draft_details", json!({})).unwrap();
-    assert_eq!(saved, details);
+    for field in ["date", "amount", "description", "note"] {
+        assert_eq!(saved[field], details[field]);
+    }
+    assert_eq!(saved["is_trip"], false);
     let save = |offset: i32| {
         let args = json!({ "details": details, "utcOffsetMinutes": offset });
         call(&window, "save_package", args)
@@ -141,12 +144,12 @@ fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy()
     )
     .is_err());
 
-    // Draft details exceeding 16 KiB are rejected.
+    // Draft details exceeding 64 KiB are rejected.
     let huge_details = json!({
         "date": "",
         "amount": "",
         "description": "",
-        "note": "x".repeat(20_000)
+        "note": "x".repeat(70_000)
     });
     assert!(call(
         &window,
@@ -197,6 +200,54 @@ fn rejects_oversized_receipt_base64_and_draft_details_and_cleans_exported_copy()
     call(&window, "delete_package", json!({ "id": id_str })).unwrap();
     assert!(!exported[0].exists());
     assert!(!first_attempt.exists());
+}
+
+#[test]
+fn a_trip_goes_from_the_page_to_a_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = builder(mock_builder())
+        .manage(AppState::new(Store::open(dir.path()).unwrap()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let mut times = json!({
+        "startDate": "2026-03-03", "startTime": "08:00", "endDate": "2026-03-04", "endTime": "12:05"
+    });
+    assert_eq!(
+        call(&window, "travel_days", times.clone()).unwrap(),
+        json!([
+            ["2026-03-03T08:00:00", "2026-03-04T08:00:00"],
+            ["2026-03-04T08:00:00", "2026-03-04T12:05:00"]
+        ])
+    );
+    times["endTime"] = "".into();
+    assert_eq!(
+        call(&window, "travel_days", times).unwrap_err(),
+        "Matkan loppu: kellonaika puuttuu."
+    );
+
+    let details = json!({
+        "date": "", "amount": "", "description": "", "note": "", "is_trip": true,
+        "trip": {
+            "traveller": "Testi Matkaaja", "purpose": "Asiakastapaaminen",
+            "destination": "Tampere", "route": "", "transport": "Oma auto",
+            "start_date": "2026-03-03", "start_time": "08:00",
+            "end_date": "2026-03-04", "end_time": "12:05",
+            "kilometres": "120,5", "passengers": "", "per_diem": true, "free_meals": ["1"],
+            "costs": [{ "description": "Hotelli", "amount": "113,50" }]
+        },
+        "meals_by_day": { "2026-03-03": "1" }
+    });
+    call(&window, "save_draft_details", json!({ "details": details })).unwrap();
+    let saved = call(&window, "draft_details", json!({})).unwrap();
+    assert_eq!(saved, details);
+    let args = json!({ "details": details, "utcOffsetMinutes": 120 });
+    call(&window, "save_package", args).unwrap();
+    let package = &call(&window, "packages", json!({})).unwrap()["packages"][0];
+    assert_eq!(package["description"], "Matka: Tampere");
+    assert_eq!(package["receipt_count"], 0);
 }
 
 /// A misspelled command or argument fails only when the user taps the button.

@@ -208,4 +208,9 @@ pub enum DomainError {
     /// A whole sentence for the user.
     #[error("{0}")]
     InvalidReportTemplate(String),
+
+    /// A whole sentence for the user. Never repeats texts from the claim, which may come from a
+    /// receipt package.
+    #[error("{0}")]
+    InvalidTravelClaim(String),
 }

@@ -4924,3 +4924,302 @@ test.describe("own reports", () => {
     expect((await app.calls("delete_report_template"))[0].args).toEqual({ ledgerPath, templateId: "rt-imported" });
   });
 });
+
+test.describe("travel claim", () => {
+  const result = (page) => page.locator("#tr-result");
+
+  async function fillTrip(page) {
+    await page.locator("#tr-traveller").fill("Testi Matkaaja");
+    await page.locator("#tr-purpose").fill("Asiakastapaaminen");
+    await page.locator("#tr-destination").fill("Esimerkkikatu 1, Tampere");
+    await page.locator("#tr-transport").fill("Oma auto");
+    await page.locator("#tr-start-date").fill("3.3.2026");
+    await page.locator("#tr-start-time").fill("8");
+    await page.locator("#tr-end-date").fill("4.3.2026");
+    await page.locator("#tr-end-time").fill("9.00");
+  }
+
+  // If the form moved when the calculation adds rows, the click that caused it would miss.
+  test("stays in place when the calculated amounts appear", async ({ app }) => {
+    const { page } = app;
+    await page.setViewportSize({ width: 1400, height: 1150 });
+    await page.keyboard.press("F2");
+    await page.keyboard.press("Alt+m");
+    const before = await page.locator("#tr-per-diem").boundingBox();
+    await fillTrip(page);
+    await page.locator("#tr-km").fill("120,5");
+    await page.locator("#tr-passengers").fill("1");
+    await page.locator("#tr-per-diem").check();
+    await expect(result(page)).toContainText("Maksetaan");
+    expect((await page.locator("#tr-per-diem").boundingBox()).y).toBe(before.y);
+  });
+
+  test("is filled in with the keyboard and saved as a draft", async ({ app }) => {
+    const { page } = app;
+    await page.keyboard.press("F2");
+    await page.keyboard.press("Alt+m");
+    await expect(page.locator("#tr-traveller")).toBeFocused();
+    await expect(result(page)).toHaveText("Matkan alku: päivä puuttuu.");
+    await expect(page.locator("#tr-acc-allowances")).toHaveValue("7810");
+    await fillTrip(page);
+    await page.locator("#tr-km").fill("120,5");
+    await page.locator("#tr-passengers").fill("1");
+    await expect(result(page)).toContainText("Kilometrikorvaus: 120,5 km à 0,55 €66,28 €");
+    await expect(result(page)).toContainText("Matkustajan lisä × 1: 120,5 km à 0,04 €4,82 €");
+    await expect(page.locator("#tr-days")).toBeHidden();
+
+    await page.locator("#tr-per-diem").check();
+    const days = page.locator("#tr-days-body tr");
+    await expect(days).toHaveCount(2);
+    await expect(days.nth(0)).toContainText("1: 03.03.2026 klo 08.00 – 04.03.2026 klo 08.00");
+    await expect(days.nth(1)).toContainText("Ei päivärahaa");
+    await days.nth(0).locator(".tr-meals").fill("2");
+    await expect(days.nth(0)).toContainText("Kokopäiväraha, puolitettu27,00");
+    await expect(days.nth(0).locator(".tr-meals")).toBeFocused();
+
+    await page.locator("#btn-tr-add-cost").click();
+    await page.keyboard.type("Hotelli");
+    await page.locator(".tr-cost-amount").fill("113,50");
+    await expect(page.locator(".tr-cost-vat")).toHaveValue("OSTO135");
+    await expect(result(page)).toContainText("Maksetaan matkustajalle1\u00a0238,60 €");
+    await page.locator("#tr-submit").click();
+
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    await expect(page.locator("#view-drafts")).toHaveClass(/active/);
+    await expect(page.locator("#toast")).toContainText("Matkalasku tallennettu luonnokseksi");
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args).toMatchObject({
+      ledgerPath: app.snapshot.file_path,
+      claim: {
+        traveller: "Testi Matkaaja",
+        start_date: "2026-03-03",
+        start_time: "8",
+        end_date: "2026-03-04",
+        kilometres: "120,5",
+        passengers: "1",
+        per_diem: true,
+        free_meals: ["2", ""],
+        costs: [{ description: "Hotelli", amount: "113,50" }],
+      },
+      booking: {
+        allowance_account: "7810",
+        cost_account: "7800",
+        payable_account: "2960",
+        cost_vat_codes: ["OSTO135"],
+      },
+      receiptPaths: [],
+    });
+
+    // The next claim starts empty.
+    await page.keyboard.press("F2");
+    await page.locator("#btn-travel-claim").click();
+    await expect(page.locator("#tr-traveller")).toHaveValue("");
+    await expect(page.locator("#tr-costs-body tr")).toHaveCount(0);
+    await expect(page.locator("#tr-days-body tr")).toHaveCount(0);
+  });
+
+  test("a refused claim shows the reason and keeps the form, also after closing it", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => { window.__kirjaTest.failTravelClaim = "<b>Tili puuttuu.</b>"; });
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#tr-error")).toHaveText("<b>Tili puuttuu.</b>");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    await page.locator("#btn-travel-claim").click();
+    await expect(page.locator("#tr-purpose")).toHaveValue("Asiakastapaaminen");
+    await expect(page.locator("#tr-error")).toBeHidden();
+  });
+
+  test("a VAT code the user chose stays, and others follow the date", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    await page.locator("#btn-tr-add-cost").click();
+    const codes = page.locator(".tr-cost-vat");
+    await expect(codes.nth(1)).toHaveValue("OSTO135");
+    await codes.nth(0).selectOption("OSTO255");
+    await page.locator("#tr-end-date").fill("31.12.2025");
+    await page.locator("#tr-end-date").blur();
+    await expect(codes.nth(1)).toHaveValue("OSTO14");
+    await expect(codes.nth(0)).toHaveValue("OSTO255");
+    // A trip that ends at midnight is booked on the day before.
+    await page.locator("#tr-end-date").fill("1.1.2026");
+    await page.locator("#tr-end-date").blur();
+    await expect(codes.nth(1)).toHaveValue("OSTO135");
+    await page.locator("#tr-end-time").fill("0.00");
+    await page.locator("#tr-end-time").blur();
+    await expect(codes.nth(1)).toHaveValue("OSTO14");
+    // Only codes for purchases.
+    await expect(codes.nth(0).locator("option[value=ALV255]")).toHaveCount(0);
+  });
+
+  test("meals stay when an answer comes while the user types", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#tr-per-diem").check();
+    const meals = page.locator("#tr-days-body .tr-meals");
+    await expect(meals).toHaveCount(2);
+    await meals.nth(1).fill("2");
+    await page.evaluate(() => {
+      // The first answer has one day, and comes after the user has typed more.
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name !== "calculate_travel_claim" || args.claim.end_time !== "1") return res;
+        const end = document.getElementById("tr-end-time");
+        end.value = "10.00";
+        end.dispatchEvent(new Event("input", { bubbles: true }));
+        return { ...res, days: res.days.slice(0, 1) };
+      };
+    });
+    await page.locator("#tr-end-time").fill("1");
+    await expect.poll(async () => (await app.calls("calculate_travel_claim")).at(-1).args.claim.end_time).toBe("10.00");
+    expect((await app.calls("calculate_travel_claim")).at(-1).args.claim.free_meals).toEqual(["", "2"]);
+  });
+
+  test("saving waits for the VAT code, and nothing can be typed meanwhile", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    await expect(page.locator(".tr-cost-vat")).toHaveValue("OSTO135");
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.beforeLineVat = () => new Promise((r) => { t.releaseVat = r; });
+      t.beforeSaveTravel = () => new Promise((r) => { t.releaseSave = r; });
+      t.failTravelClaim = "Tili puuttuu.";
+    });
+    await page.locator("#tr-end-date").fill("31.12.2025");
+    await page.locator("#tr-submit").click();
+    await page.waitForFunction(() => window.__kirjaTest.releaseVat);
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+    await page.evaluate(() => window.__kirjaTest.releaseVat());
+    await page.waitForFunction(() => window.__kirjaTest.releaseSave);
+    await page.keyboard.type("x");
+    await page.evaluate(() => window.__kirjaTest.releaseSave());
+    await expect(page.locator("#tr-error")).toHaveText("Tili puuttuu.");
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.booking.cost_vat_codes).toEqual(["OSTO14"]);
+    await expect(page.locator("#tr-purpose")).toHaveValue("Asiakastapaaminen");
+    await page.locator("#tr-purpose").fill("Messut");
+    await expect(page.locator("#tr-submit")).toBeEnabled();
+  });
+
+  test("free meals stay with their day when the trip moves", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#tr-per-diem").check();
+    const meals = page.locator("#tr-days-body .tr-meals");
+    await expect(meals).toHaveCount(2);
+    await meals.nth(0).fill("2");
+    await meals.nth(1).fill("1");
+    await expect(page.locator("#tr-days-body")).toContainText("puolitettu");
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name !== "calculate_travel_claim" || args.claim.start_date !== "2026-03-04") return res;
+        const later = (iso) => iso.replace("03-04", "03-05").replace("03-03", "03-04");
+        return { ...res, days: res.days.map((d) => ({ ...d, start: later(d.start), end: later(d.end) })) };
+      };
+    });
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.releaseDays = [];
+      t.beforeTravelCalculation = () => new Promise((r) => { t.releaseDays.push(r); });
+    });
+    await page.locator("#tr-end-date").fill("5.3.2026");
+    await page.locator("#tr-start-date").fill("4.3.2026");
+    // Saved before the new days are shown.
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#tr-submit")).toBeDisabled();
+    await page.evaluate(() => new Promise((r) => { setTimeout(r, 100); }));
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.beforeTravelCalculation = null;
+      t.releaseDays.forEach((r) => r());
+    });
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.claim.free_meals).toEqual(["1", ""]);
+  });
+
+  test("does not follow to another ledger that a Tappio import opens", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    // As commit_tlk_review does it: the new ledger comes only as a snapshot.
+    await page.evaluate(() => applySnapshot({ ...snapshot, file_path: "/muu/toinen.kirja" }));
+    await expect(page.locator("#tr-traveller")).toHaveValue("");
+    await expect(page.locator("#tr-costs-body tr")).toHaveCount(0);
+  });
+
+  test("is not saved with an old VAT code when the code cannot be read", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    const code = page.locator(".tr-cost-vat");
+    await expect(code).toHaveValue("OSTO135");
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeLineVat = () => { throw "Levyvirhe."; };
+    });
+    await page.locator("#tr-end-date").fill("31.12.2025");
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#tr-error")).toHaveText("Levyvirhe.");
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+
+    // A code that the user chose needs no reading.
+    await code.selectOption("OSTO14");
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.booking.cost_vat_codes).toEqual(["OSTO14"]);
+  });
+
+  test("a late answer does not replace a newer one", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await expect(result(page)).toContainText("1\u00a0238,60");
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.beforeTravelCalculation = (claim) =>
+        claim.kilometres === "1" ? new Promise((r) => { t.releaseTravel = r; }) : undefined;
+    });
+    await page.locator("#tr-km").fill("1");
+    await page.waitForFunction(() => window.__kirjaTest.releaseTravel);
+    await page.locator("#tr-km").fill("");
+    await expect.poll(async () => (await app.calls("calculate_travel_claim")).at(-1).args.claim.kilometres).toBe("");
+    await page.evaluate(() => window.__kirjaTest.releaseTravel());
+    await expect(result(page)).not.toContainText("Kilometrikorvaus");
+  });
+
+  test.describe("with files", () => {
+    test.use({ backend: { pickedFiles: ["/kuitit/hotelli.pdf", "/kuitit/juna.jpg"] } });
+    test("receipts are attached and can be removed", async ({ app }) => {
+      const { page } = app;
+      await page.locator("#btn-travel-claim").click();
+      await fillTrip(page);
+      await page.locator("#btn-tr-add-receipt").click();
+      const chips = page.locator("#tr-receipt-chips .receipt-chip");
+      await expect(chips).toHaveText([/hotelli\.pdf/, /juna\.jpg/]);
+      await chips.nth(0).getByRole("button").click();
+      await page.locator("#tr-submit").click();
+      await expect(page.locator("#travel-dialog")).toBeHidden();
+      const [{ args }] = await app.calls("save_travel_claim");
+      expect(args.receiptPaths).toEqual(["/kuitit/juna.jpg"]);
+    });
+  });
+});

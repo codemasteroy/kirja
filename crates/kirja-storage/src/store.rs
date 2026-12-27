@@ -2749,9 +2749,22 @@ impl LedgerStore {
     /// The draft goes to the open fiscal year that contains its date and has no posting lines;
     /// [`Self::commit_staged_voucher`] refuses it until someone adds them. A package whose id is
     /// already in the ledger changes nothing.
+    ///
+    /// For a trip, use `kirja_reports::import_capture`, which adds the PDF and the lines.
     pub fn import_capture(
         &mut self,
         capture: &Capture,
+    ) -> Result<CaptureImportOutcome, StorageError> {
+        self.import_capture_as(capture, capture.to_staged_input("", ""), &[])
+    }
+
+    /// Like [`Self::import_capture`], but with the draft that the caller made from the package, and
+    /// `files` attached before the receipts. The fiscal year and the series are chosen here.
+    pub fn import_capture_as(
+        &mut self,
+        capture: &Capture,
+        mut input: StagedVoucherInput,
+        files: &[(String, ReceiptMimeType, Vec<u8>)],
     ) -> Result<CaptureImportOutcome, StorageError> {
         let capture_id = capture.id.to_string();
         // Everything is read under the write lock, so no other process can import the package or
@@ -2762,15 +2775,19 @@ impl LedgerStore {
             return Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id });
         }
 
-        let date = capture.entry_date();
+        let date = input.entry_date;
         let fy = self
             .list_fiscal_years()?
             .into_iter()
             .find(|f| f.status == PeriodStatus::Open && f.start_date <= date && date <= f.end_date)
             .ok_or(StorageError::NoOpenFiscalYear(date))?;
-        let series = self.default_series("MU")?;
-        let normalized = normalize_staged_input(self, capture.to_staged_input(&fy.id, &series))?;
+        input.fiscal_year_id = fy.id;
+        input.series_code = self.default_series("MU")?;
+        let normalized = normalize_staged_input(self, input)?;
         let draft = insert_staged_voucher_in_tx(&tx, normalized)?;
+        for (filename, mime, bytes) in files {
+            insert_staged_receipt_in_tx(&tx, &draft.id, filename, *mime, bytes)?;
+        }
         for r in &capture.receipts {
             insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;
         }

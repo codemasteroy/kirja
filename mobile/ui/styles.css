@@ -69,6 +69,8 @@ html, body {
 
 body {
   margin: 0;
+  /* Not in the scrolling part, or its content would show behind the status bar. */
+  padding-top: env(safe-area-inset-top);
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -84,8 +86,7 @@ main {
   width: 100%;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 20px)
-    28px calc(env(safe-area-inset-left) + 20px);
+  padding: 20px calc(env(safe-area-inset-right) + 20px) 28px calc(env(safe-area-inset-left) + 20px);
 }
 
 main > section {
@@ -214,6 +215,27 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 @media (prefers-reduced-motion: reduce) {
   .reading::before { animation: none; border-color: var(--accent); }
 }
+
+.kind { display: flex; min-width: 0; margin: 0 0 16px; padding: 0; border: 1px solid var(--input-border); border-radius: var(--radius); overflow: hidden; }
+.kind label { position: relative; flex: 1; }
+.kind input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+.kind span { display: flex; align-items: center; justify-content: center; min-height: 44px; background: var(--surface); font-weight: 600; }
+.kind input:checked + span { background: var(--accent-soft); color: var(--accent); }
+.kind input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: -3px; }
+
+#trip .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 359px) { #trip .row { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+#trip h2 { margin: 24px 0 12px; font-size: 18px; }
+#trip #passengers-hint { margin-top: -8px; }
+#details .check { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 0; }
+#details .check input { flex: none; width: 24px; min-height: 24px; height: 24px; margin: 0; padding: 0; -webkit-appearance: auto; appearance: auto; accent-color: var(--accent); }
+#details .day { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 400; }
+#details .day input { flex: none; width: 72px; margin: 0; }
+.costs li { margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.cost-sum { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
+#details .cost-sum label { flex: 1; margin: 0; }
+.cost-sum .btn { flex: none; }
+#trip + label { margin-top: 24px; }
 
 .packages { border-top: 1px solid var(--border); margin: 16px 0; }
 .packages:empty { display: none; }

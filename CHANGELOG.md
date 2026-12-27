@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-27
+
+### Added
+- **Travel Claims (*Matkalasku*):** *Matkalasku…* in *Tositesyöttö* (`F2`, `Alt+M`) makes a travel claim for a work trip in Finland. You enter the trip, the kilometres driven with your own car, the free meals and what the traveller paid. kirja calculates the kilometre allowance, the addition for passengers and the per diems with the tax-exempt amounts that the Tax Administration has decided for 2026 and 2027, and shows them while you type. Saving makes a draft (`F8`) with the claim as a PDF and the receipts attached, and you approve it as usual.
+  - The allowances go to 7810, tickets, accommodation and other costs to 7800 with its VAT code, and the debt to the traveller to 2960. You can change the accounts and VAT codes. The other charts don't have these accounts, so choose the accounts there.
+  - You choose whether to claim per diems. kirja does not measure distances or decide if an allowance is tax-exempt.
+  - Trips over the New Year need two claims for the kilometres. The per diem of a travel day that is in both years is not calculated, because the decisions don't say which year's amount it has.
+- **Trips on the Phone:** *Kirja Kuitti* now records work trips too. Choose *Matka* and enter the trip, the kilometres, the free meals and what you paid, with photos of the receipts if there are any. The phone shows no euro amounts for the allowances: kirja calculates them when you import the package in *Luonnokset* (`F8`) or with `kirja draft import-capture`. The trip becomes the same draft as *Matkalasku…* makes, with the PDF, the receipts and the posting lines. Check the VAT codes of the costs against the receipts. If kirja can't calculate or book something, the draft tells why in its notes, keeps the receipts, and can't be approved until you add the lines. Receipt packages with a trip have format version 2, which earlier versions of kirja refuse, so update kirja on the computer first. Packages with a purchase are as before.
+
+### Fixed
+- **Phone Pages Stay Below the Clock:** When you scroll a page in *Kirja Kuitti*, its text no longer shows behind the clock and icons of the status bar.
+
 ## [0.21.0] - 2026-12-27
 
 ### Added

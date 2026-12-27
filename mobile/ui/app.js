@@ -67,7 +67,7 @@ function show(view) {
   window.scrollTo(0, 0);
 }
 
-// --- New receipt
+// --- New receipt or trip
 
 const thumbnails = new Map();
 let useNativeCamera = false;
@@ -206,7 +206,12 @@ async function renderReceipts(receipts) {
   }
   $("receipts").replaceChildren(...items);
   $("receipts-empty").hidden = items.length > 0;
-  $("btn-save").disabled = items.length === 0;
+  updateSaveButton();
+}
+
+/** Only a trip can be without receipts. */
+function updateSaveButton() {
+  $("btn-save").disabled = !$("kind-trip").checked && $("receipts").children.length === 0;
 }
 
 /**
@@ -330,8 +335,131 @@ async function takeNativePhoto() {
   if (captured) await attachCameraPhotos();
 }
 
+const PURCHASE_FIELDS = ["date", "amount", "description", "note"];
+const TRIP_FIELDS = [
+  "traveller", "purpose", "destination", "route", "transport",
+  "start_date", "start_time", "end_date", "end_time", "kilometres", "passengers",
+];
+const TRIP_TIMES = ["start_date", "start_time", "end_date", "end_time"];
+
+const EMPTY_TEXTS = {
+  purchase: "Kuvaa kuitti tai valitse tiedosto. Saman ostoksen sivut ja liitteet tulevat samaan pakettiin.",
+  trip: "Kuvaa matkan kuitit, jos niitä on, esimerkiksi majoituksesta ja pysäköinnistä.",
+};
+
+/** The free meals as typed, also of days that the trip does not have now. */
+const mealsByDay = new Map();
+/** The days of the trip, when they were last known. */
+let mealDays = [];
+
+/** Meals belong to a calendar day, so they stay with it when the times of the trip are corrected.
+    Two travel days can start on the same day only when the clocks change in October. */
+function mealDayKeys(starts) {
+  const dates = starts.map((start) => start.slice(0, 10));
+  return dates.map((date, i) => (date === dates[i - 1] ? `${date}+` : date));
+}
+
+/** Everything as typed, also what is in the hidden part of the form. */
 function details() {
-  return Object.fromEntries(new FormData($("details")));
+  const purchase = PURCHASE_FIELDS.map((name) => [name, $("details").elements.namedItem(name).value]);
+  const trip = TRIP_FIELDS.map((name) => [name, $(`trip-${name}`).value]);
+  return {
+    ...Object.fromEntries(purchase),
+    is_trip: $("kind-trip").checked,
+    trip: {
+      ...Object.fromEntries(trip),
+      per_diem: $("trip-per_diem").checked,
+      free_meals: mealDays.map((day) => mealsByDay.get(day) ?? ""),
+      costs: [...$("costs").children].map((li) => ({
+        description: li.querySelector(".cost-description").value,
+        amount: li.querySelector(".cost-amount").value,
+      })),
+    },
+    meals_by_day: Object.fromEntries(mealsByDay),
+  };
+}
+
+function showDetails({ is_trip, trip, meals_by_day, ...purchase }) {
+  for (const name of PURCHASE_FIELDS) $("details").elements.namedItem(name).value = purchase[name];
+  for (const name of TRIP_FIELDS) $(`trip-${name}`).value = trip[name];
+  $("trip-per_diem").checked = trip.per_diem;
+  mealDays = [];
+  mealsByDay.clear();
+  for (const [day, meals] of Object.entries(meals_by_day)) mealsByDay.set(day, meals);
+  $("days").replaceChildren();
+  $("costs").replaceChildren(...trip.costs.map(costRow));
+  $(is_trip ? "kind-trip" : "kind-purchase").checked = true;
+  showKind();
+  daysShown = updateDays();
+}
+
+function showKind() {
+  const isTrip = $("kind-trip").checked;
+  $("title-new").textContent = isTrip ? "Uusi matka" : "Uusi kuitti";
+  $("receipts-empty").textContent = isTrip ? EMPTY_TEXTS.trip : EMPTY_TEXTS.purchase;
+  $("purchase").hidden = isTrip;
+  $("trip").hidden = !isTrip;
+  updateSaveButton();
+}
+
+function setFieldsDisabled(disabled) {
+  $("details-fields").disabled = disabled;
+  $("kind").disabled = disabled;
+}
+
+/** Rust counts the travel days. Only the answer to the latest question is shown. */
+let daysQuestion = 0;
+let daysShown = Promise.resolve();
+async function updateDays() {
+  const question = ++daysQuestion;
+  $("meals").hidden = !$("trip-per_diem").checked;
+  if ($("meals").hidden) return;
+  const [startDate, startTime, endDate, endTime] = TRIP_TIMES.map((name) => $(`trip-${name}`).value);
+  let days = [];
+  let missing = "";
+  try {
+    days = await invoke("travel_days", { startDate, startTime, endDate, endTime });
+  } catch (e) {
+    missing = String(e);
+  }
+  if (question !== daysQuestion) return;
+  if (days.length) mealDays = mealDayKeys(days.map(([start]) => start));
+  $("days-missing").textContent = missing;
+  $("days-missing").hidden = missing === "";
+  $("days").replaceChildren(...days.map(([start, end], i) => {
+    const input = el("input", {
+      type: "text", inputMode: "numeric", placeholder: "0", maxLength: 1, className: "money", value: mealsByDay.get(mealDays[i]) ?? "",
+    });
+    const day = mealDays[i];
+    input.addEventListener("input", () => mealsByDay.set(day, input.value));
+    return el("label", { className: "day" }, el("span", {}, `${formatMoment(start)} – ${formatMoment(end)}`), input);
+  }));
+}
+
+/** `2026-03-03T08:00:00` → `3.3. klo 8.00` */
+function formatMoment(iso) {
+  const [date, time] = iso.split("T");
+  const [, month, day] = date.split("-").map(Number);
+  const [hours, minutes] = time.split(":");
+  return `${day}.${month}. klo ${Number(hours)}.${minutes}`;
+}
+
+function costRow({ description = "", amount = "" } = {}) {
+  const remove = el("button", { type: "button", className: "btn", textContent: "Poista", ariaLabel: "Poista kulu" });
+  const row = el("li", {},
+    el("label", {}, "Kulu", el("input", {
+      type: "text", className: "cost-description", maxLength: 200, placeholder: "Esim. junalippu", value: description,
+    })),
+    el("div", { className: "cost-sum" },
+      el("label", {}, "Summa sis. ALV, €", el("input", {
+        type: "text", inputMode: "decimal", className: "cost-amount money", maxLength: 20, placeholder: "0,00", value: amount,
+      })),
+      remove));
+  remove.addEventListener("click", () => {
+    row.remove();
+    storeDetailsInBackground();
+  });
+  return row;
 }
 
 let detailsTimer = null;
@@ -356,10 +484,8 @@ function storeDetailsInBackground() {
 
 /** The fields stay disabled if this fails, so that an empty form can't replace what is stored. */
 async function restoreDetails() {
-  for (const [name, value] of Object.entries(await invoke("draft_details"))) {
-    $("details").elements.namedItem(name).value = value;
-  }
-  $("details-fields").disabled = false;
+  showDetails(await invoke("draft_details"));
+  setFieldsDisabled(false);
   showSuggestions();
 }
 
@@ -369,15 +495,19 @@ async function save() {
     toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
     return;
   }
-  // Read before disabling: a disabled field is left out of the form data.
+  // The meals go into the package in the order of the days. The dates can change during the wait.
+  for (let shown; shown !== daysShown;) {
+    shown = daysShown;
+    await shown;
+  }
   const values = details();
   // Whatever was typed while saving would end up in neither package.
-  $("details-fields").disabled = true;
+  setFieldsDisabled(true);
   updateReadingStatus();
   try {
     await storeDetails(values);
   } catch (e) {
-    $("details-fields").disabled = false;
+    setFieldsDisabled(false);
     updateReadingStatus();
     throw e;
   }
@@ -424,7 +554,8 @@ async function loadPackages() {
     const head = el("div", { className: "head" }, el("span", {}, p.description || "Kuitti"));
     if (p.amount) head.append(el("span", { className: "amount" }, `${p.amount} €`));
 
-    const count = p.receipt_count === 1 ? "1 kuitti" : `${p.receipt_count} kuittia`;
+    const counts = ["ei kuitteja", "1 kuitti"];
+    const count = counts[p.receipt_count] ?? `${p.receipt_count} kuittia`;
     const status = p.shared
       ? el("span", {}, "Jaettu")
       : el("span", { className: "new" }, "Jakamatta");
@@ -437,7 +568,7 @@ async function loadPackages() {
       if (running || $("confirm").open) return;
       const text = p.shared
         ? "Poistetaanko paketti puhelimesta? Varmista ensin, että se on tuotu kirjaan."
-        : "Pakettia ei ole jaettu. Jos poistat sen, kuitit katoavat pysyvästi. Poistetaanko?";
+        : "Pakettia ei ole jaettu. Jos poistat sen, tiedot ja kuitit katoavat pysyvästi. Poistetaanko?";
       if (!(await confirmDelete(text))) return;
       await run(async () => {
         await invoke("delete_package", { id: p.id });
@@ -492,6 +623,20 @@ $("details").addEventListener("input", () => {
   updateReadingStatus();
   clearTimeout(detailsTimer);
   detailsTimer = setTimeout(storeDetailsInBackground, 300);
+});
+for (const id of ["kind-purchase", "kind-trip"]) {
+  $(id).addEventListener("change", () => {
+    showKind();
+    storeDetailsInBackground();
+  });
+}
+for (const name of [...TRIP_TIMES, "per_diem"]) {
+  $(`trip-${name}`).addEventListener("input", () => { daysShown = updateDays(); });
+}
+$("btn-add-cost").addEventListener("click", () => {
+  const row = costRow();
+  $("costs").append(row);
+  row.querySelector("input").focus();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && detailsTimer !== null) storeDetailsInBackground();

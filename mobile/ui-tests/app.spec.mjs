@@ -36,7 +36,12 @@ async function open(page, {
     window.backend = state;
     const list = () => state.receipts.map(({ content, ...r }) => r);
     // Unlike the rest, the details survive a reload, as they do on the phone's disk.
-    const noDetails = { date: "", amount: "", description: "", note: "" };
+    const noTrip = {
+      traveller: "", purpose: "", destination: "", route: "", transport: "",
+      start_date: "", start_time: "", end_date: "", end_time: "", kilometres: "", passengers: "",
+      per_diem: false, free_meals: [], costs: [],
+    };
+    const noDetails = { date: "", amount: "", description: "", note: "", is_trip: false, trip: noTrip, meals_by_day: {} };
     const commands = {
       app_version: () => "0.15.1",
       native_camera: () => nativeCamera,
@@ -62,9 +67,14 @@ async function open(page, {
       draft_receipts: list,
       draft_details() {
         if (window.detailsError) throw window.detailsError;
-        return JSON.parse(localStorage.getItem("details")) || noDetails;
+        return ({ ...noDetails, ...JSON.parse(localStorage.getItem("details")) });
       },
       save_draft_details({ details }) { localStorage.setItem("details", JSON.stringify(details)); },
+      travel_days({ startDate, startTime, endDate, endTime }) {
+        if (!startDate || !startTime || !endDate || !endTime) throw "Matkan loppu: kellonaika puuttuu.";
+        const middle = `${endDate}T${startTime}:00`;
+        return [[`${startDate}T${startTime}:00`, middle], [middle, `${endDate}T${endTime}:00`]];
+      },
       add_draft_receipt({ filename, content }) {
         const mime_type = atob(content).startsWith("%PDF") ? "application/pdf" : "image/jpeg";
         state.receipts.push({ id: state.nextId++, filename, mime_type, content });
@@ -81,7 +91,8 @@ async function open(page, {
         if (saveError) throw saveError;
         state.packages.unshift({
           id: "new", date: details.date || "2026-12-24", amount: details.amount || null,
-          description: details.description || null, receipt_count: state.receipts.length, shared: false,
+          description: details.is_trip ? `Matka: ${details.trip.destination}` : details.description || null,
+          receipt_count: state.receipts.length, shared: false,
         });
         state.receipts = [];
         localStorage.removeItem("details");
@@ -102,6 +113,7 @@ async function open(page, {
     window.__TAURI__ = { core: { async invoke(name, args) {
       state.calls.push({ name, args });
       await state.hold?.[name];
+      if (name === "travel_days") await window.beforeDays?.();
       return structuredClone(commands[name](args));
     } } };
   }, { packages, chooseTarget, saveError, shareError, nativeCamera, cameraCapture, pendingCameraPhotos, capturing });
@@ -136,9 +148,9 @@ test("a photo and a PDF become one package", async ({ page }) => {
   await expect(page.locator("#packages li")).toContainText("2 kuittia");
 
   const [{ details, utcOffsetMinutes }] = await calls(page, "save_package");
-  expect(details).toEqual({ date: "", amount: "12,50", description: "Kahvi", note: "" });
+  expect(details).toMatchObject({ date: "", amount: "12,50", description: "Kahvi", note: "", is_trip: false });
   expect([120, 180]).toContain(utcOffsetMinutes);
-  await page.getByRole("button", { name: "Uusi kuitti" }).click();
+  await page.getByRole("button", { name: "Uusi" }).click();
   await expect(page.getByLabel("Selite")).toHaveValue("");
 });
 
@@ -343,7 +355,7 @@ test("a slow description holds back neither the total nor saving", async ({ page
   await expect(page.locator("#reading-status")).toBeHidden();
   await release(page);
   // It must not land in the next purchase.
-  await page.getByRole("button", { name: "Uusi kuitti" }).click();
+  await page.getByRole("button", { name: "Uusi" }).click();
   await expect(page.getByLabel("Selite")).toHaveValue("");
 });
 
@@ -650,4 +662,166 @@ test("tapping the camera before native detection settles blocks the web picker",
   await expect.poll(async () => (await calls(page, "native_camera")).length).toBe(1);
   await page.getByText("Kuvaa kuitti", { exact: true }).click();
   await expect(page.locator("#receipts li")).toHaveCount(1);
+});
+
+async function fillTrip(page) {
+  await page.getByRole("radio", { name: "Matka" }).check();
+  await page.getByLabel("Matkustajan nimi").fill("Testi Matkaaja");
+  await page.getByLabel("Matkan tarkoitus").fill("Asiakastapaaminen");
+  await page.getByLabel("Kohteen osoite").fill("Tampere");
+  await page.getByLabel("Kulkuneuvo").fill("Oma auto");
+  await page.getByLabel("Lähtöpäivä").fill("2026-03-03");
+  await page.getByLabel("Lähtöaika").fill("08:00");
+  await page.getByLabel("Paluupäivä").fill("2026-03-04");
+}
+
+test("a trip is saved without receipts and shows no allowances", async ({ page }) => {
+  await open(page);
+  const save = page.getByRole("button", { name: "Tallenna paketti" });
+  await expect(save).toBeDisabled();
+  await fillTrip(page);
+  await expect(page.getByRole("heading", { name: "Uusi matka" })).toBeVisible();
+  await expect(page.getByLabel("Kuitin päivä")).toBeHidden();
+  await expect(save).toBeEnabled();
+  await page.getByLabel("Omalla autolla, km").fill("120,5");
+  await page.getByLabel("Matkustajia mukana").fill("1");
+
+  // The days are known only when both times are.
+  await page.getByLabel("Hae päivärahat").check();
+  await expect(page.locator("#days-missing")).toHaveText("Matkan loppu: kellonaika puuttuu.");
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Paluuaika").blur();
+  await expect(page.locator("#days-missing")).toBeHidden();
+  await expect(page.locator("#days label")).toHaveText([
+    "3.3. klo 8.00 – 4.3. klo 8.00", "4.3. klo 8.00 – 4.3. klo 12.05",
+  ]);
+  await page.getByLabel("4.3. klo 12.05").fill("1");
+
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  await page.keyboard.type("Hotelli");
+  await page.getByLabel("Summa sis. ALV, €").fill("113,50");
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  await page.getByRole("button", { name: "Poista kulu" }).nth(1).click();
+  await expect(page.locator("#costs li")).toHaveCount(1);
+  await save.click();
+
+  await expect(page.locator("#packages li")).toContainText("Matka: Tampere");
+  await expect(page.locator("#packages li")).toContainText("ei kuitteja");
+  const [{ details }] = await calls(page, "save_package");
+  expect(details.is_trip).toBe(true);
+  expect(details.trip).toEqual({
+    traveller: "Testi Matkaaja", purpose: "Asiakastapaaminen", destination: "Tampere", route: "",
+    transport: "Oma auto", start_date: "2026-03-03", start_time: "08:00", end_date: "2026-03-04",
+    end_time: "12:05", kilometres: "120,5", passengers: "1", per_diem: true, free_meals: ["", "1"],
+    costs: [{ description: "Hotelli", amount: "113,50" }],
+  });
+  // The next one starts empty, and as a receipt.
+  await page.getByRole("button", { name: "Uusi" }).click();
+  await expect(page.getByRole("heading", { name: "Uusi kuitti" })).toBeVisible();
+  await expect(page.getByLabel("Matkustajan nimi")).toHaveValue("");
+  await expect(save).toBeDisabled();
+});
+
+test("an unfinished trip survives a restart, and so does what was typed for a receipt", async ({ page }) => {
+  await open(page, { saveError: "Matkustajan nimi puuttuu." });
+  await page.getByLabel("Selite").fill("Kahvi");
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  await page.getByLabel("3.3. klo 8.00").fill("2");
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  await page.keyboard.type("Juna");
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.locator("#toast")).toHaveText("Matkustajan nimi puuttuu.");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Uusi matka" })).toBeVisible();
+  await expect(page.getByLabel("Kohteen osoite")).toHaveValue("Tampere");
+  await expect(page.getByLabel("3.3. klo 8.00")).toHaveValue("2");
+  await expect(page.locator(".cost-description")).toHaveValue("Juna");
+  await page.getByRole("radio", { name: "Kuitti" }).check();
+  await expect(page.getByLabel("Selite")).toHaveValue("Kahvi");
+  await expect.poll(async () => (await calls(page, "save_draft_details")).at(-1)?.details.is_trip).toBe(false);
+});
+
+test("free meals stay with their day when the times of the trip change", async ({ page }) => {
+  await open(page);
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  const meals = page.locator("#days input");
+  await meals.nth(0).fill("2");
+  await meals.nth(1).fill("1");
+  await page.getByLabel("Lähtöaika").fill("09:00");
+  await page.getByLabel("Lähtöaika").blur();
+  await expect(page.locator("#days label").first()).toHaveText("3.3. klo 9.00 – 4.3. klo 9.00");
+  await expect(meals.nth(0)).toHaveValue("2");
+  await expect(meals.nth(1)).toHaveValue("1");
+
+  // The trip starts a day later, and is saved at once.
+  await page.locator("#trip-end_date").fill("2026-03-05");
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  const [{ details }] = await calls(page, "save_package");
+  expect(details.trip.free_meals).toEqual(["1", ""]);
+});
+
+test("meals stay with their day over a restart, also when the days are not known", async ({ page }) => {
+  await open(page);
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  const meals = page.locator("#days input");
+  await meals.nth(0).fill("2");
+  await meals.nth(1).fill("1");
+  const stored = async () => (await calls(page, "save_draft_details")).at(-1)?.details.trip.start_date;
+
+  // The app closes before the days of the new dates are known.
+  const slowDays = () => page.evaluate(() => {
+    window.beforeDays = () => new Promise((r) => { (window.releaseDays ??= []).push(r); });
+  });
+  await slowDays();
+  await page.locator("#trip-end_date").fill("2026-03-05");
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await expect.poll(stored).toBe("2026-03-04");
+  await page.reload();
+  await expect(page.getByLabel("4.3. klo 8.00")).toHaveValue("1");
+  await expect(meals.nth(1)).toHaveValue("");
+
+  // And when a date is missing.
+  await page.locator("#trip-start_date").fill("");
+  await expect.poll(stored).toBe("");
+  await page.reload();
+  await expect(page.locator("#days-missing")).toBeVisible();
+  await page.locator("#trip-start_date").fill("2026-03-03");
+  await expect(meals.nth(0)).toHaveValue("2");
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await expect(meals.nth(0)).toHaveValue("1");
+
+  await slowDays();
+  // The date changes again while saving waits for the days.
+  await page.locator("#trip-start_date").fill("2026-03-03");
+  await page.locator("#trip-start_date").blur();
+  await page.getByRole("button", { name: "Tallenna paketti" }).click();
+  await page.locator("#trip-start_date").fill("2026-03-04");
+  await page.locator("#trip-start_date").blur();
+  await expect.poll(() => page.evaluate(() => window.releaseDays.length)).toBe(2);
+  await page.evaluate(() => window.releaseDays.shift()());
+  await page.evaluate(() => new Promise((r) => { setTimeout(r, 100); }));
+  expect(await calls(page, "save_package")).toEqual([]);
+  await page.evaluate(() => window.releaseDays.shift()());
+  await expect(page.locator("#packages li")).toHaveCount(1);
+  const [{ details }] = await calls(page, "save_package");
+  expect(details.trip.free_meals).toEqual(["1", ""]);
+});
+
+test("the trip form fits a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page);
+  await fillTrip(page);
+  await page.getByLabel("Paluuaika").fill("12:05");
+  await page.getByLabel("Hae päivärahat").check();
+  await expect(page.locator("#days label")).toHaveCount(2);
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  expect(await page.evaluate(() => document.querySelector("main").scrollWidth)).toBeLessThanOrEqual(320);
 });
