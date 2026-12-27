@@ -1035,9 +1035,8 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 
 .inv-badge.csv-duplicate-pill { white-space: normal; width: fit-content; }
-.duplicate-notice { margin: 12px 0 0; }
 .duplicates-list { max-height: 40vh; overflow-y: auto; font-size: 13px; line-height: 1.45; }
-.duplicates-list ul, .duplicate-notice ul { margin: 0; padding-left: 18px; }
+.duplicates-list ul { margin: 0; padding-left: 18px; }
 .duplicates-list li + li { margin-top: 6px; }
 
 .journal-toolbar { align-items: center; }

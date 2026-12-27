@@ -2838,8 +2838,8 @@ test.describe("payroll payments in a CSV statement", () => {
     });
 
     for (const [button, action, toast] of [
-      ["#duplicates-skip", "skip", "Kirjattiin 1 CSV-tapahtumaa · 1 ohitettiin"],
-      ["#duplicates-book", "book", "Kirjattiin 2 CSV-tapahtumaa."],
+      ["#duplicates-skip", "skip", "Kirjattiin 1 tiliotetapahtumaa · 1 ohitettiin"],
+      ["#duplicates-book", "book", "Kirjattiin 2 tiliotetapahtumaa."],
     ]) {
       test(`are booked only after the choice '${action}'`, async ({ app }) => {
         const { page, snapshot } = app;
@@ -2939,37 +2939,16 @@ test.describe("payroll payments in a CSV statement", () => {
       await expect(app.page.locator(".csv-duplicate-pill")).toHaveCSS("white-space", "normal");
     });
 
-    test("a CAMT choice without a preview holds for the statement it was asked about", async ({ app }) => {
+    test("are marked and asked about in a CAMT statement too", async ({ app }) => {
       const { page } = app;
-      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
-      await page.keyboard.press("F6");
-      await page.locator('[data-import-tab="camt"]').click();
-      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-      await page.locator("#btn-camt-commit").click();
+      await previewCamt(app);
+      await expect(page.locator(".csv-duplicate-pill")).toHaveText("Ehkä jo kirjattu: MU-0004 (12.2.2026)");
+      await page.locator("#btn-csv-commit").click();
       await page.locator("#duplicates-skip").click();
-      await expect(page.locator("#toast")).toContainText("1 ohitettiin");
-      const plans = (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
-      expect(plans).toEqual([null, "plan-1"]);
-    });
-
-    test("are listed in the CAMT preview and asked about", async ({ app }) => {
-      const { page } = app;
-      await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
-      await page.keyboard.press("F6");
-      await page.locator('[data-import-tab="camt"]').click();
-      await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-      await page.locator("#btn-camt-preview").click();
-      await expect(page.locator("#camt-duplicates")).toContainText("Tosite MU-0004 (12.2.2026): <i>Verot</i>");
-      expect(await app.calls("import_camt_file")).toHaveLength(1);
-      await page.locator("#btn-camt-commit").click();
-      await page.locator("#duplicates-skip").click();
-      await expect(page.locator("#toast")).toContainText("1 ohitettiin, koska ne on ehkä jo kirjattu");
-      const choices = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice?.action ?? null);
-      expect(choices).toEqual([null, "ask", "skip"]);
-      const [, first] = (await app.calls("import_camt_file")).map((c) => c.args.duplicateChoice);
-      expect(first).toEqual({ ledger_path: app.snapshot.file_path, action: "ask", seen: [duplicate] });
-      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
-      await expect(page.locator("#camt-duplicates")).toBeHidden();
+      await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa · 1 ohitettiin");
+      const reqs = (await app.calls("commit_csv_events")).map((c) => c.args.req);
+      expect(reqs.map((r) => r.duplicate_choice.action)).toEqual(["ask", "skip"]);
+      expect(reqs.map((r) => r.camt.plan_sha256)).toEqual(["plan-1", "plan-1"]);
     });
   });
 
@@ -3002,33 +2981,56 @@ test.describe("payroll payments in a CSV statement", () => {
 
     await page.locator('[data-import-tab="camt"]').click();
     await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-    for (const button of ["#btn-camt-preview", "#btn-camt-commit"]) {
-      await refused("#imp-camt-bank", button, "Pankkitili puuttuu.");
-      await refused("#imp-camt-contra", button, "Vastatili puuttuu.");
-    }
-    expect(await app.calls("import_camt_file")).toHaveLength(0);
+    await refused("#imp-camt-bank", "#btn-camt-preview", "Pankkitili puuttuu.");
+    await refused("#imp-camt-contra", "#btn-camt-preview", "Vastatili puuttuu.");
+    expect(await app.calls("preview_camt_statement")).toHaveLength(0);
   });
 
-  test("a CAMT statement is booked only as previewed", async ({ app }) => {
-    const { page } = app;
-    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+  const previewCamt = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
     await page.keyboard.press("F6");
     await page.locator('[data-import-tab="camt"]').click();
     await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
-    const plans = async () => (await app.calls("import_camt_file")).map((c) => c.args.expectedPlan);
     await page.locator("#btn-camt-preview").click();
-    await expect.poll(plans).toEqual([null]);
-    await expect(page.locator("#import-output")).toContainText("plan-1");
-    // Another account would give other postings than the ones on the screen
-    const contra = page.locator("#imp-camt-contra");
-    const account = await contra.inputValue();
-    await contra.fill("4000");
-    await page.locator("#btn-camt-commit").click();
-    await expect(page.getByText("Esikatsele tiliote uudelleen")).toBeVisible();
-    expect(await plans()).toEqual([null]);
-    await contra.fill(account);
-    await page.locator("#btn-camt-commit").click();
-    await expect.poll(plans).toEqual([null, "plan-1"]);
+    await expect(page.locator(".csv-event-row")).toHaveCount(2);
+  };
+
+  test("a CAMT statement is reviewed in the same table and booked as previewed", async ({ app }) => {
+    const { page } = app;
+    await previewCamt(app);
+    await expect(page.locator("#csv-staging-step")).toBeHidden();
+    // Fields changed after the preview belong to the next one.
+    await page.locator("#imp-camt-contra").fill("4000");
+    const row = page.locator(".csv-event-row").nth(1);
+    await row.locator(".csv-ev-target").fill("4000");
+    await row.locator(".csv-ev-desc").fill("Tarvikkeita");
+    // Removing a row with the keyboard keeps the focus in the table.
+    await page.locator(".csv-ev-remove").first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".csv-event-row")).toHaveCount(1);
+    await expect(page.locator(".csv-ev-remove")).toBeFocused();
+    await page.locator("#btn-csv-commit").click();
+    await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.camt).toEqual({
+      request: { xml_path: "/demo/a.xml", bank_account: "1910", default_contra: "2990", rules: [] },
+      plan_sha256: "plan-1",
+    });
+    expect(args.req.series_code).toBeNull();
+    expect(args.req.bank_account).toBe("1910");
+    expect(args.req.events.map((e) => [e.target_account, e.description])).toEqual([["4000", "Tarvikkeita"]]);
+    await expect(page.locator("#csv-staging-section")).toBeHidden();
+    // The result is a message, not raw data.
+    await expect(page.locator("#view-import")).not.toContainText("vouchers_committed");
+  });
+
+  test("the review table fits a window that is 1280 px wide", async ({ app }) => {
+    const { page } = app;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await previewCamt(app);
+    const scroll = page.locator("#csv-staging-section .table-scroll");
+    const [content, visible] = await scroll.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(content).toBeLessThanOrEqual(visible);
   });
 
   test("a one-cent difference is found in very large amounts", async ({ app }) => {

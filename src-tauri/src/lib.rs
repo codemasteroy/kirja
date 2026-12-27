@@ -23,9 +23,9 @@ use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
     csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053, parse_csv_amount,
     parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
-    CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping, CsvImportDefaults,
-    CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions, TlkReviewAction,
-    TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
+    CamtMappingRule, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
+    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
+    TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_audit_package_zip, generate_invoice_finvoice_xml,
@@ -442,20 +442,27 @@ pub struct CommitTlkReviewResponse {
     pub repeat: Option<TlkRepeat>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CamtPreviewRequest {
+    pub xml_path: String,
+    pub bank_account: String,
+    pub default_contra: String,
+    #[serde(default)]
+    pub rules: Vec<CamtMappingRule>,
+}
+
 #[derive(Debug, Serialize)]
-pub struct CamtPreviewSummary {
-    pub statement: CamtStatement,
-    /// Entries left out of the import (foreign currency, invalid amount, not booked, no date).
-    pub skipped_entries: Vec<CamtSkippedEntry>,
-    pub vouchers_committed: usize,
-    pub invoices_matched: usize,
-    pub invoices_reconciled: usize,
-    pub payroll_matches: Vec<PayrollPaymentMatch>,
-    /// Entries that may already be booked. When booking, nothing was booked if there are any: the
-    /// user must first decide what to do with them.
-    pub possible_duplicates: Vec<PossibleDuplicate>,
-    pub duplicates_skipped: usize,
-    /// Identifies the postings of this preview, to be sent back when they are booked.
+pub struct CamtPreviewResponse {
+    #[serde(flatten)]
+    pub preview: StatementPreview,
+    /// Identifies the file and the postings of this preview, to be sent back when they are booked.
+    pub plan_sha256: String,
+}
+
+/// The CAMT.053 file that the events of a request were previewed from.
+#[derive(Debug, Deserialize)]
+pub struct PreviewedCamtFile {
+    pub request: CamtPreviewRequest,
     pub plan_sha256: String,
 }
 
@@ -477,6 +484,13 @@ pub struct CsvPreviewRequest {
 pub struct CsvPreviewResponse {
     pub encoding: String,
     pub delimiter: char,
+    #[serde(flatten)]
+    pub preview: StatementPreview,
+}
+
+/// The transactions of a CSV or CAMT.053 statement, for the user to review and edit.
+#[derive(Debug, Serialize)]
+pub struct StatementPreview {
     pub events: Vec<CsvStagingEvent>,
     pub skipped_rows: Vec<CsvSkippedRow>,
     pub matched_invoice_count: usize,
@@ -534,8 +548,13 @@ pub struct CsvLineInput {
 #[derive(Debug, Deserialize)]
 pub struct CommitCsvEventsRequest {
     pub fiscal_year_id: String,
-    pub series_code: String,
+    /// The ledger's default series if missing.
+    #[serde(default)]
+    pub series_code: Option<String>,
     pub events: Vec<CsvCommitEventInput>,
+    /// Missing for a CSV statement.
+    #[serde(default)]
+    pub camt: Option<PreviewedCamtFile>,
     /// The bank account the statement was previewed for.
     #[serde(default)]
     pub bank_account: Option<String>,
@@ -545,17 +564,16 @@ pub struct CommitCsvEventsRequest {
 
 /// What the user decided about the transactions that may already be booked. With `Ask`, nothing yet:
 /// they have only seen the marks of the preview.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ConfirmedDuplicateChoice {
     /// The ledger of the preview or the question.
     pub ledger_path: String,
     pub action: DuplicateAction,
-    /// The transactions the user was shown, sent back as they were. In a CSV request, `index` is the
-    /// place among its events, and rows whose date, amount, bank account or reference was edited
+    /// The transactions the user was shown, sent back as they were. `index` is the place
+    /// among the events of the request, and rows whose date, amount, bank account or reference was edited
     /// after the preview are left out: the mark was not about them.
     pub seen: Vec<PossibleDuplicate>,
-    /// The places of the events that were marked in the preview, also those edited since. A
-    /// CAMT.053 file is matched again for each request, so there it is not used.
+    /// The places of the events that were marked in the preview, also those edited since.
     #[serde(default)]
     pub left_out: Vec<usize>,
 }
@@ -2316,170 +2334,107 @@ fn import_tlk_file(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-fn import_camt_file(
+fn preview_camt_statement(
     state: State<'_, AppState>,
-    xml_path: String,
-    fiscal_year_id: String,
-    bank_account: String,
-    default_contra: String,
-    rules: Vec<CamtMappingRule>,
-    commit: bool,
-    expected_plan: Option<String>,
-    duplicate_choice: Option<ConfirmedDuplicateChoice>,
-) -> Result<CamtPreviewSummary, String> {
-    // There is no choice without a preview, or when making one.
-    let (mut store, choice) = match duplicate_choice {
-        Some(choice) => {
-            open_for_statement(&state, choice).map(|(store, choice)| (store, Some(choice)))?
-        }
-        None => (open_active(&state)?.1, None),
-    };
-    let xml_pb = require_approved_read_path(&state, &xml_path)?;
-    let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
-    let xml = String::from_utf8(raw)
-        .map_err(|e| format!("CAMT.053-tiedosto ei ole kelvollista UTF-8:aa: {e}"))?;
-    import_camt_into_store(
-        &mut store,
-        &xml,
-        &fiscal_year_id,
-        &bank_account,
-        &default_contra,
-        &rules,
-        commit,
-        expected_plan.as_deref(),
-        choice.as_ref(),
-    )
+    req: CamtPreviewRequest,
+) -> Result<CamtPreviewResponse, String> {
+    let (_path, store) = open_active(&state)?;
+    let xml = read_camt_file(&state, &req.xml_path)?;
+    preview_camt(&store, &xml, &req)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn import_camt_into_store(
-    store: &mut LedgerStore,
+fn read_camt_file(state: &State<'_, AppState>, xml_path: &str) -> Result<String, String> {
+    let xml_pb = require_approved_read_path(state, xml_path)?;
+    let raw = read_bounded_file(&xml_pb, MAX_IMPORT_BYTES, "CAMT.053-tiedoston")?;
+    String::from_utf8(raw)
+        .map_err(|e| format!("CAMT.053-tiedosto ei ole kelvollista UTF-8:aa: {e}"))
+}
+
+fn preview_camt(
+    store: &LedgerStore,
     xml: &str,
-    fiscal_year_id: &str,
-    bank_account: &str,
-    default_contra: &str,
-    rules: &[CamtMappingRule],
-    commit: bool,
-    expected_plan: Option<&str>,
-    choice: Option<&DuplicateChoice>,
-) -> Result<CamtPreviewSummary, String> {
+    req: &CamtPreviewRequest,
+) -> Result<CamtPreviewResponse, String> {
     let stmt = parse_camt053(xml).map_err(|e| e.to_string())?;
-
-    let series = store.default_series("PA").map_err(|e| e.to_string())?;
-    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
-    let mut events = stmt.to_staging_events(bank_account, default_contra, rules);
-    let matches = match_statement(store, &mut events, bank_account)?;
-    let mut possible_duplicates = matches.duplicates;
-    let items = events
-        .iter()
-        .map(|ev| ev.to_statement_voucher(fiscal_year_id, &series, &vat_codes, bank_account))
-        .collect::<Result<Vec<_>, _>>()
+    let events = stmt.to_staging_events(&req.bank_account, &req.default_contra, &req.rules);
+    let skipped_rows = stmt
+        .skipped_entries()
+        .into_iter()
+        .map(|s| CsvSkippedRow {
+            row_number: s.index + 1,
+            reason: s.reason,
+            raw_preview: s.entry_reference.unwrap_or_default(),
+        })
+        .collect();
+    let preview = preview_statement(store, events, skipped_rows, &req.bank_account)?;
+    // Everything that the ledger and the settings have added to the file. The marks of possible
+    // duplicates have their own check.
+    let mut plan = preview.events.clone();
+    for ev in &mut plan {
+        ev.possible_duplicate = None;
+    }
+    let plan = serde_json::to_vec(&(compute_sha256_hex(xml.as_bytes()), plan))
         .map_err(|e| e.to_string())?;
-    let plan: Vec<_> = events
-        .iter()
-        .zip(&items)
-        .map(|(ev, item)| (&item.draft, &ev.invoice_match, &ev.matched_payroll))
-        .collect();
-    let plan_sha256 = compute_sha256_hex(&serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
-    // The file is read again for each call, so a choice holds only for the postings it was made for.
-    let is_expected = match expected_plan {
-        Some(expected) => expected == plan_sha256,
-        None => choice.is_none(),
-    };
-    if commit && !is_expected {
-        return Err(
-            "Tiliote tai sen täsmäytys laskuihin tai palkkavelkoihin on muuttunut esikatselun tai \
-             kysymyksen jälkeen. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
-                .into(),
-        );
-    }
-    let payroll_matches: Vec<PayrollPaymentMatch> = events
-        .iter()
-        .filter_map(|ev| ev.matched_payroll.clone())
-        .collect();
-
-    let mut vouchers_committed = 0usize;
-    let mut invoices_reconciled = 0usize;
-    let mut duplicates_skipped = 0usize;
-    if commit {
-        let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
-        // The postings above were made with these marks.
-        let mut choice = choice.cloned().unwrap_or(DuplicateChoice {
-            action: DuplicateAction::Ask,
-            seen: possible_duplicates.clone(),
-            left_out: Vec::new(),
-        });
-        choice.left_out = possible_duplicates.iter().map(|d| d.index).collect();
-        let outcome = store
-            .commit_statement_vouchers(items, &choice)
-            .map_err(|e| {
-                statement_error(e, |i| {
-                    let date = events
-                        .get(i)
-                        .map(|ev| format!(" ({})", ev.entry_date))
-                        .unwrap_or_default();
-                    format!("Tiliotetapahtuma {}{date}", i + 1)
-                })
-            })?;
-        match outcome {
-            StatementOutcome::PossibleDuplicates(found) => possible_duplicates = found,
-            StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
-            StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
-            StatementOutcome::Committed { vouchers, skipped } => {
-                invoices_reconciled = count_reconciled(&invoice_rows, &skipped);
-                vouchers_committed = vouchers.len();
-                duplicates_skipped = skipped.len();
-                possible_duplicates.clear();
-            }
-        }
-    }
-
-    Ok(CamtPreviewSummary {
-        skipped_entries: stmt.skipped_entries(),
-        statement: stmt,
-        vouchers_committed,
-        invoices_matched: matches.invoices,
-        invoices_reconciled,
-        payroll_matches,
-        possible_duplicates,
-        duplicates_skipped,
-        plan_sha256,
+    Ok(CamtPreviewResponse {
+        preview,
+        plan_sha256: compute_sha256_hex(&plan),
     })
 }
 
-/// What the transactions of a bank statement were matched with.
-struct StatementMatches {
-    duplicates: Vec<PossibleDuplicate>,
-    invoices: usize,
-    payroll: usize,
-}
-
-/// Mark the events that may already be booked, and match the others with open invoices and payroll.
-fn match_statement(
+/// Match `events` with the ledger.
+fn preview_statement(
     store: &LedgerStore,
-    events: &mut [CsvStagingEvent],
+    mut events: Vec<CsvStagingEvent>,
+    skipped_rows: Vec<CsvSkippedRow>,
     bank_account: &str,
-) -> Result<StatementMatches, String> {
+) -> Result<StatementPreview, String> {
     let mut find = || {
-        let duplicates = store.possible_duplicates(&csv_statement_rows(events, bank_account))?;
-        mark_csv_duplicates(events, duplicates.clone());
-        let invoices = annotate_csv_events_with_open_invoices(
-            events,
+        let duplicates = store.possible_duplicates(&csv_statement_rows(&events, bank_account))?;
+        let possible_duplicate_count = duplicates.len();
+        mark_csv_duplicates(&mut events, duplicates);
+        let matched_invoice_count = annotate_csv_events_with_open_invoices(
+            &mut events,
             &store.list_open_invoices(None)?,
             &store.list_vat_codes()?,
             &store
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string()),
         );
-        let payroll = annotate_csv_events_with_payroll(events, &mut store.payroll_payables()?);
-        Ok(StatementMatches {
-            duplicates,
-            invoices,
-            payroll,
-        })
+        let matched_payroll_count =
+            annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
+        Ok((
+            matched_invoice_count,
+            matched_payroll_count,
+            possible_duplicate_count,
+        ))
     };
-    find().map_err(|e: StorageError| e.to_string())
+    let (matched_invoice_count, matched_payroll_count, possible_duplicate_count) =
+        find().map_err(|e: StorageError| e.to_string())?;
+    Ok(StatementPreview {
+        events,
+        skipped_rows,
+        matched_invoice_count,
+        matched_payroll_count,
+        possible_duplicate_count,
+    })
+}
+
+/// Refuse to book a CAMT.053 statement if its file, or what it was matched with, has changed since
+/// the preview. The rows themselves can differ from the file: the user may edit and remove them.
+fn check_camt_preview(
+    store: &LedgerStore,
+    xml: &str,
+    previewed: &PreviewedCamtFile,
+) -> Result<(), String> {
+    let now = preview_camt(store, xml, &previewed.request)?;
+    if now.plan_sha256 != previewed.plan_sha256 {
+        return Err(
+            "Tiliote tai sen täsmäytys laskuihin tai palkkavelkoihin on muuttunut esikatselun \
+             jälkeen. Yhtään tapahtumaa ei kirjattu. Esikatsele tiliote uudelleen."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// How many of the rows with an invoice to settle were booked.
@@ -2531,19 +2486,14 @@ fn preview_csv_statement(
         default_vat_rate,
         rules: req.rules,
     };
-    let mut events = stmt.to_staging_events(&defaults);
+    let events = stmt.to_staging_events(&defaults);
     let (_path, store) = open_active(&state)?;
     let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
     check_csv_vat_rates(&events, &vat_codes).map_err(|e| e.to_string())?;
-    let matches = match_statement(&store, &mut events, &bank_account)?;
     Ok(CsvPreviewResponse {
         encoding: stmt.encoding,
         delimiter: stmt.delimiter,
-        events,
-        skipped_rows: stmt.skipped_rows,
-        matched_invoice_count: matches.invoices,
-        matched_payroll_count: matches.payroll,
-        possible_duplicate_count: matches.duplicates.len(),
+        preview: preview_statement(&store, events, stmt.skipped_rows, &bank_account)?,
     })
 }
 
@@ -2681,27 +2631,35 @@ fn commit_csv_events(
     if req.events.is_empty() {
         return Err("Ei kirjattavia tapahtumia.".into());
     }
-    let (mut store, choice) = open_for_statement(&state, req.duplicate_choice)?;
+    let (mut store, choice) = open_for_statement(&state, req.duplicate_choice.clone())?;
+    if let Some(previewed) = &req.camt {
+        let xml = read_camt_file(&state, &previewed.request.xml_path)?;
+        check_camt_preview(&store, &xml, previewed)?;
+    }
+    commit_events_into_store(&mut store, &req, &choice)
+}
+
+fn commit_events_into_store(
+    store: &mut LedgerStore,
+    req: &CommitCsvEventsRequest,
+    choice: &DuplicateChoice,
+) -> Result<CommitCsvEventsResponse, String> {
+    let series = match &req.series_code {
+        Some(series) => series.clone(),
+        None => store.default_series("PA").map_err(|e| e.to_string())?,
+    };
     let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
     let bank_account = req.bank_account.as_deref().unwrap_or_default().trim();
 
     let items = req
         .events
         .iter()
-        .map(|ev| {
-            csv_event_voucher(
-                ev,
-                &req.fiscal_year_id,
-                &req.series_code,
-                &vat_codes,
-                bank_account,
-            )
-        })
+        .map(|ev| csv_event_voucher(ev, &req.fiscal_year_id, &series, &vat_codes, bank_account))
         .collect::<Result<Vec<_>, _>>()?;
 
     let invoice_rows: Vec<bool> = items.iter().map(|i| i.invoice.is_some()).collect();
     let outcome = store
-        .commit_statement_vouchers(items, &choice)
+        .commit_statement_vouchers(items, choice)
         .map_err(|e| {
             statement_error(e, |i| {
                 let row = req.events.get(i).map_or(i + 1, |ev| ev.row_number);
@@ -3874,7 +3832,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         preview_tlk_file,
         commit_tlk_review,
         import_tlk_file,
-        import_camt_file,
+        preview_camt_statement,
         inspect_csv_statement,
         preview_csv_statement,
         get_csv_event_lines,
@@ -3984,9 +3942,10 @@ mod tests {
 
     use super::{
         arg_to_path, arg_to_path_in, build_account_ledger, build_receipt_protocol_response,
-        collect_os_open_paths, commit_staged_vouchers_in_store, compute_account_summaries,
-        import_camt_into_store, parse_receipt_protocol_path, reverse_voucher_in_store,
-        sanitize_disposition_filename, OsOpenRequest, ReceiptProtocolTarget, SeenDraft,
+        collect_os_open_paths, commit_events_into_store, commit_staged_vouchers_in_store,
+        compute_account_summaries, parse_receipt_protocol_path, preview_camt,
+        reverse_voucher_in_store, sanitize_disposition_filename, CamtPreviewRequest,
+        DuplicateAction, DuplicateChoice, OsOpenRequest, ReceiptProtocolTarget, SeenDraft,
     };
 
     fn make_test_store() -> (LedgerStore, String) {
@@ -4072,18 +4031,25 @@ mod tests {
                 })
                 .unwrap();
 
-            let summary = import_camt_into_store(
-                &mut store,
-                CAMT_SAMPLE,
-                &fy_id,
-                "1910",
-                "2990",
-                &[],
-                true,
-                None,
-                None,
-            )
-            .expect("CAMT.053 import");
+            let request = CamtPreviewRequest {
+                xml_path: String::new(),
+                bank_account: "1910".into(),
+                default_contra: "2990".into(),
+                rules: Vec::new(),
+            };
+            let preview = preview_camt(&store, CAMT_SAMPLE, &request).unwrap();
+            let request = serde_json::from_value(serde_json::json!({
+                "fiscal_year_id": fy_id, "bank_account": "1910", "events": preview.preview.events,
+                "duplicate_choice": { "ledger_path": "", "action": "ask", "seen": [] }
+            }))
+            .unwrap();
+            let choice = DuplicateChoice {
+                action: DuplicateAction::Ask,
+                seen: Vec::new(),
+                left_out: Vec::new(),
+            };
+            let summary =
+                commit_events_into_store(&mut store, &request, &choice).expect("CAMT.053 import");
             assert_eq!(summary.vouchers_committed, 1);
             let imported = store.list_vouchers(&fy_id, None, None).unwrap().remove(0);
             assert_eq!(imported.display_number(), expected_camt);

@@ -2169,6 +2169,20 @@ fn a_mark_that_is_gone_before_the_first_csv_booking_needs_a_new_preview() {
     assert_eq!(res["vouchers_committed"], 2);
 }
 
+fn camt_request(xml: &Path) -> Value {
+    json!({ "xml_path": xml.display().to_string(), "bank_account": "1910",
+            "default_contra": "2990", "rules": [] })
+}
+
+fn camt_booking(h: &Harness, fy: &str, request: &Value, preview: &Value, events: &Value) -> Value {
+    let ledger = &h.ok("get_ledger_snapshot", json!({}))["file_path"];
+    json!({ "req": {
+        "fiscal_year_id": fy, "bank_account": "1910", "events": events,
+        "duplicate_choice": { "ledger_path": ledger, "action": "ask", "seen": [] },
+        "camt": { "request": request, "plan_sha256": preview["plan_sha256"] }
+    }})
+}
+
 #[test]
 fn a_mark_that_is_gone_before_the_first_camt_booking_needs_a_new_preview() {
     let dir = tempfile::tempdir().unwrap();
@@ -2195,22 +2209,18 @@ fn a_mark_that_is_gone_before_the_first_camt_booking_needs_a_new_preview() {
         )
         .unwrap();
         h.approve_read(&xml);
-        let args = |commit: bool, plan: &Value, choice: Value| {
-            json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
-                    "defaultContra": "2990", "rules": [], "commit": commit, "expectedPlan": plan,
-                    "duplicateChoice": choice })
-        };
-        let preview = h.ok("import_camt_file", args(false, &Value::Null, Value::Null));
-        let seen = &preview["possible_duplicates"];
-        assert_eq!(seen.as_array().unwrap().len(), 1, "{preview}");
+        let request = camt_request(&xml);
+        let preview = h.ok("preview_camt_statement", json!({ "req": request }));
+        let mark = &preview["events"][0]["possible_duplicate"];
+        assert!(mark.is_object(), "{preview}");
+        let seen = json!([mark]);
         reverse(&h, voucher);
         let before = voucher_count(&h);
         for action in ["ask", "skip", "book"] {
-            let choice = json!({ "ledger_path": ledger, "action": action, "seen": seen });
-            let e = h.err(
-                "import_camt_file",
-                args(true, &preview["plan_sha256"], choice),
-            );
+            let mut body = camt_booking(&h, &fy, &request, &preview, &preview["events"]);
+            body["req"]["duplicate_choice"] =
+                json!({ "ledger_path": ledger, "action": action, "seen": seen, "left_out": [0] });
+            let e = h.err("commit_csv_events", body);
             assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
         }
         assert_eq!(voucher_count(&h), before);
@@ -2460,70 +2470,115 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     )
     .unwrap();
     h.approve_read(&xml);
-    let args = |commit: bool, plan: Value| {
-        json!({ "xmlPath": xml.display().to_string(), "fiscalYearId": fy, "bankAccount": "1910",
-                "defaultContra": "2990", "rules": [], "commit": commit, "expectedPlan": plan })
-    };
-    let import = |commit: bool| h.ok("import_camt_file", args(commit, Value::Null));
+    let request = camt_request(&xml);
+    let preview = || h.ok("preview_camt_statement", json!({ "req": request }));
     // An account from a keyword rule is not replaced, unless the match debits it
     for (account, matches) in [("4000", 0), ("2990", 0), ("2921", 1)] {
-        let mut by_rule = args(false, Value::Null);
+        let mut by_rule = request.clone();
         by_rule["rules"] = json!([{ "keyword": "pankkitapahtuma", "contra_account": account }]);
-        let res = h.ok("import_camt_file", by_rule);
-        assert_eq!(res["payroll_matches"].as_array().unwrap().len(), matches);
+        let res = h.ok("preview_camt_statement", json!({ "req": by_rule }));
+        assert_eq!(res["matched_payroll_count"], matches);
     }
-    let plan = import(false)["plan_sha256"].clone();
-    // The postings are no longer those of the preview
-    let e = h.err("import_camt_file", args(true, json!("0".repeat(64))));
-    assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
+    let first = preview();
     assert_eq!(voucher_count(&h), 1);
-    let res = h.ok("import_camt_file", args(true, plan.clone()));
-    assert_eq!(
-        res["payroll_matches"][0]["lines"][1]["account_code"],
-        "2922"
-    );
+    let booking = |shown: &Value| camt_booking(&h, &fy, &request, shown, &shown["events"]);
+    let refused = |body: Value| {
+        let before = voucher_count(&h);
+        let e = h.err("commit_csv_events", body);
+        assert!(e.contains("Esikatsele tiliote uudelleen"), "{e}");
+        assert_eq!(voucher_count(&h), before);
+    };
+    // The postings are no longer those of the preview
+    let mut stale = booking(&first);
+    stale["req"]["camt"]["plan_sha256"] = json!("0".repeat(64));
+    refused(stale);
+    // A file that wasn't chosen in the dialog is not read
+    let mut other = booking(&first);
+    other["req"]["camt"]["request"]["xml_path"] = json!("/etc/hostname");
+    h.err("commit_csv_events", other);
+    let res = h.ok("commit_csv_events", booking(&first));
+    assert_eq!(res["vouchers_committed"], 1);
+    assert_eq!(res["first_voucher"], "MU-0002");
     let snap = h.ok("get_ledger_snapshot", json!({}));
     assert_eq!(snap["account_summaries"]["2921"]["balance"], "0.00");
     assert_eq!(snap["account_summaries"]["2922"]["balance"], "0.00");
-    assert_eq!(import(false)["payroll_matches"], json!([]));
     // The liability has been settled since that preview, so it is not booked to 2990 instead
-    h.err("import_camt_file", args(true, plan));
-    assert_eq!(voucher_count(&h), 2);
+    refused(booking(&first));
 
     // A new preview marks the payment, and booking it again needs a choice.
-    let marked = import(false)["possible_duplicates"].clone();
-    assert_eq!(marked[0]["voucher"], "MU-0002 (12.2.2026)");
-    let res = import(true);
-    assert_eq!(res["possible_duplicates"], marked);
+    let marked = preview();
+    assert_eq!(marked["matched_payroll_count"], 0);
+    let seen = json!([marked["events"][0]["possible_duplicate"]]);
+    assert_eq!(seen[0]["voucher"], "MU-0002 (12.2.2026)");
+    let res = h.ok("commit_csv_events", booking(&marked));
+    assert_eq!(res["possible_duplicates"], seen);
     assert_eq!(res["vouchers_committed"], 0);
-    let asked_plan = res["plan_sha256"].clone();
     let choose = |action: &str| {
-        let mut body = args(true, asked_plan.clone());
-        body["duplicateChoice"] =
-            json!({ "ledger_path": snap["file_path"], "action": action, "seen": marked });
-        h.ok("import_camt_file", body)
+        let mut body = booking(&marked);
+        body["req"]["duplicate_choice"] = json!({ "ledger_path": snap["file_path"], "action": action, "seen": seen, "left_out": [0] });
+        body
     };
     // The choice holds only for the statement it was asked about, and the file has a new entry.
     let original = std::fs::read_to_string(&xml).unwrap();
     let entry = r#"<Ntry><Amt Ccy="EUR">7.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
 <BookgDt><Dt>2026-02-13</Dt></BookgDt></Ntry></Stmt>"#;
     std::fs::write(&xml, original.replace("</Stmt>", entry)).unwrap();
-    for plan in [asked_plan.clone(), Value::Null] {
-        let mut body = args(true, plan);
-        body["duplicateChoice"] =
-            json!({ "ledger_path": snap["file_path"], "action": "skip", "seen": marked });
-        let e = h.err("import_camt_file", body);
-        assert!(e.contains("Yhtään tapahtumaa ei kirjattu"), "{e}");
-    }
-    assert_eq!(voucher_count(&h), 2);
+    refused(choose("skip"));
     std::fs::write(&xml, original).unwrap();
-    let res = choose("skip");
+    let res = h.ok("commit_csv_events", choose("skip"));
     assert_eq!(res["vouchers_committed"], 0);
     assert_eq!(res["duplicates_skipped"], 1);
     assert_eq!(res["possible_duplicates"], json!([]));
     assert_eq!(voucher_count(&h), 2);
-    assert_eq!(choose("book")["vouchers_committed"], 1);
+    let res = h.ok("commit_csv_events", choose("book"));
+    assert_eq!(res["vouchers_committed"], 1);
     assert_eq!(voucher_count(&h), 3);
+}
+
+#[test]
+fn rows_of_a_camt_statement_can_be_edited_and_removed_before_booking() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let xml = dir.path().join("tiliote.xml");
+    let entry = |amount: &str, currency: &str, day: &str| {
+        format!(
+            r#"<Ntry><Amt Ccy="{currency}">{amount}</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-{day}</Dt></BookgDt></Ntry>"#
+        )
+    };
+    std::fs::write(
+        &xml,
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+{}{}{}</Stmt></BkToCstmrStmt></Document>"#,
+            entry("10.00", "EUR", "10"),
+            entry("20.00", "EUR", "11"),
+            entry("30.00", "USD", "12"),
+        ),
+    )
+    .unwrap();
+    let request = camt_request(&xml);
+    h.err("preview_camt_statement", json!({ "req": request }));
+    h.approve_read(&xml);
+    let preview = h.ok("preview_camt_statement", json!({ "req": request }));
+    let events = preview["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["target_account"], "2990");
+    assert_eq!(preview["skipped_rows"][0]["row_number"], 3);
+    let mut edited = events[1].clone();
+    edited["target_account"] = json!("4000");
+    edited["description"] = json!("Tarvikkeita");
+    let res = h.ok(
+        "commit_csv_events",
+        camt_booking(&h, &fy, &request, &preview, &json!([edited])),
+    );
+    assert_eq!(res["vouchers_committed"], 1);
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let booked = &snap["vouchers"][0];
+    assert_eq!(booked["description"], "Tarvikkeita");
+    assert_eq!(booked["lines"][0]["account_code"], "4000");
+    assert_eq!(booked["lines"][0]["amount"], "20.00");
 }
 
 #[test]

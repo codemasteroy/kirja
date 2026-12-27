@@ -195,22 +195,7 @@ function installFakeTauri({ snapshot, opts }) {
       if (event.vat_rate !== "0") Object.assign(debits[0], { vat_rate: event.vat_rate, vat_amount: "2.01" });
       return [...debits, line(event.source_account, "credit", amount)];
     },
-    import_camt_file: ({ commit, duplicateChoice, expectedPlan }) => {
-      if (commit && duplicateChoice && expectedPlan !== "plan-1") throw "fake backend: no plan";
-      const entries = [{}, {}];
-      const { found, asks, skipped } = duplicateAnswer(duplicateChoice);
-      return {
-      statement: { entries },
-      possible_duplicates: !commit || asks ? found : [],
-      duplicates_skipped: skipped,
-      vouchers_committed: !commit || asks ? 0 : entries.length - skipped,
-      invoices_matched: 0,
-      invoices_reconciled: 0,
-      payroll_matches: [],
-      skipped_entries: [],
-      plan_sha256: "plan-1",
-      };
-    },
+    preview_camt_statement: () => ({ ...clone(opts.csvPreview), plan_sha256: "plan-1" }),
     commit_csv_events: ({ req }) => {
       const choice = req.duplicate_choice;
       if (choice && choice.action !== "ask" && state.failDuplicateChoice) throw state.failDuplicateChoice;
