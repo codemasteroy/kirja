@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rust_decimal::Decimal;
 
 use crate::{
@@ -647,9 +647,10 @@ impl VatChecker {
     /// `invoice` the invoice whose sale it books.
     ///
     /// A voucher without any VAT code or VAT amount gives a warning only if it books a sale or
-    /// purchase with VAT, also of machinery or stock, as in [`Self::report_differences`]. VAT
-    /// settlements, opening balances and vouchers imported from Tappio give none. A correction is
-    /// right if it makes the VAT of `corrected` right, so reversing a wrong voucher gives no warning.
+    /// purchase with VAT, also of machinery or stock, or a refund, as in
+    /// [`Self::report_differences`]. VAT settlements, opening balances and vouchers imported from
+    /// Tappio give none. A correction is right if it makes the VAT of `corrected` right, so reversing
+    /// a wrong voucher gives no warning.
     ///
     /// The date of the voucher decides which rates were in force. The delivery date of `invoice`
     /// decides instead, and a correction can use the rates of `corrected`.
@@ -899,12 +900,15 @@ impl VatChecker {
         vouchers: impl IntoIterator<Item = &'a Voucher>,
     ) -> HashMap<&'a str, Decimal> {
         let mut vouchers: Vec<&Voucher> = vouchers.into_iter().collect();
-        vouchers.sort_by_key(|v| (v.committed_at, v.voucher_number));
-        let starts = chain_starts(&vouchers);
+        let places = chain_places(&vouchers);
+        vouchers.sort_by_key(|v| {
+            let place = &places[v.id.as_str()];
+            (place.time, place.depth, v.voucher_number)
+        });
         let mut chains: HashMap<&str, VatTotals> = HashMap::new();
         let mut deductions = HashMap::new();
         for v in vouchers {
-            let chain = chains.entry(starts[v.id.as_str()]).or_default();
+            let chain = chains.entry(places[v.id.as_str()].start).or_default();
             let before = chain.deducted_reverse_charge();
             chain.add(&self.totals(v.lines.iter().map(Into::into)));
             let change = chain.deducted_reverse_charge().saturating_sub(before);
@@ -917,16 +921,16 @@ impl VatChecker {
 
     /// Where the VAT report and the VAT accounts differ, by month.
     ///
-    /// Vouchers without VAT codes count only if they book a sale or purchase with VAT. Settlements
-    /// and opening balances don't, and neither do vouchers from Tappio, which has no VAT codes: their
-    /// VAT was reported before the import. A voucher whose difference has been corrected is left out
-    /// together with its corrections.
+    /// Vouchers without VAT codes count only if they book a sale, a purchase or a refund with VAT.
+    /// Settlements and opening balances don't, and neither do vouchers from Tappio, which has no VAT
+    /// codes: their VAT was reported before the import. A voucher whose difference has been corrected
+    /// is left out together with its corrections.
     pub fn report_differences<'a>(
         &self,
         vouchers: impl IntoIterator<Item = &'a Voucher>,
     ) -> Vec<VatReportDifference> {
         let vouchers: Vec<&Voucher> = vouchers.into_iter().collect();
-        let starts = chain_starts(&vouchers);
+        let places = chain_places(&vouchers);
         let deductions = self.reverse_charge_deductions(vouchers.iter().copied());
         let totals_of = |v: &Voucher| {
             let deducted = deductions.get(v.id.as_str()).copied().unwrap_or_default();
@@ -936,13 +940,13 @@ impl VatChecker {
         let mut by_chain: HashMap<&str, VatTotals> = HashMap::new();
         for v in &vouchers {
             if self.counts_in_report(v, &totals_of(v)) {
-                by_chain.entry(starts[v.id.as_str()]).or_default();
+                by_chain.entry(places[v.id.as_str()].start).or_default();
             }
         }
         let mut wrong = Vec::new();
         for v in &vouchers {
             let totals = totals_of(v);
-            let first = starts[v.id.as_str()];
+            let first = places[v.id.as_str()].start;
             let Some(chain) = by_chain.get_mut(first) else {
                 continue;
             };
@@ -983,8 +987,8 @@ impl VatChecker {
             )
     }
 
-    /// Whether a voucher without VAT codes books a sale or purchase with VAT. A correction without
-    /// VAT codes counts only if the voucher it corrects does.
+    /// Whether a voucher without VAT codes books a sale, a purchase or a refund with VAT. A
+    /// correction without VAT codes counts only if the voucher it corrects does.
     fn books_vat_without_code<'a>(
         &self,
         corrects_voucher_id: Option<&str>,
@@ -996,13 +1000,26 @@ impl VatChecker {
         if corrects_voucher_id.is_some() || reference.is_some_and(|r| r.starts_with("TLK-")) {
             return false;
         }
-        // A settlement empties the VAT accounts, but may round a cent to an income account.
         let adds_input = totals.posted_input > Decimal::ZERO;
         let adds_output = totals.posted_output > Decimal::ZERO;
-        if !adds_input && !adds_output {
-            return false;
-        }
         let lines: Vec<VatLine<'_>> = lines.collect();
+        if !adds_input && !adds_output {
+            // A refund takes back more income or cost than VAT. A settlement also empties the VAT
+            // accounts, but rounds only a cent to an income account.
+            return [
+                (totals.posted_input, Side::Credit),
+                (totals.posted_output, Side::Debit),
+            ]
+            .into_iter()
+            .any(|(vat, side)| {
+                vat < Decimal::ZERO
+                    && lines.iter().any(|l| {
+                        l.side == side
+                            && l.amount > -vat
+                            && self.result_accounts.contains(l.account_code)
+                    })
+            });
+        }
         if lines
             .iter()
             .any(|l| self.result_accounts.contains(l.account_code))
@@ -1083,30 +1100,58 @@ fn is_opening_balance(description: &str) -> bool {
         })
 }
 
-/// The voucher that the chain of corrections of each voucher began with, by voucher ID.
-fn chain_starts<'a>(vouchers: &[&'a Voucher]) -> HashMap<&'a str, &'a str> {
-    let corrects: HashMap<&str, &str> = vouchers
-        .iter()
-        .filter_map(|v| Some((v.id.as_str(), v.corrects_voucher_id.as_deref()?)))
-        .collect();
-    let mut starts: HashMap<&str, &str> = HashMap::new();
+/// Where a voucher is in its chain of corrections.
+#[derive(Clone, Copy)]
+struct ChainPlace<'a> {
+    /// The voucher that the chain began with.
+    start: &'a str,
+    depth: usize,
+    /// When the voucher was committed, but never before the voucher it corrects: the clock of the
+    /// computer can have been set back. `None` if the voucher is not in the list.
+    time: Option<DateTime<Utc>>,
+}
+
+/// The place of each voucher in its chain of corrections, by voucher ID.
+fn chain_places<'a>(vouchers: &[&'a Voucher]) -> HashMap<&'a str, ChainPlace<'a>> {
+    let by_id: HashMap<&str, &Voucher> = vouchers.iter().map(|v| (v.id.as_str(), *v)).collect();
+    let mut places: HashMap<&str, ChainPlace> = HashMap::new();
     for v in vouchers {
         let mut path = vec![v.id.as_str()];
         // A damaged file may have a loop.
         let mut seen = HashSet::from([v.id.as_str()]);
-        let start = loop {
+        let mut corrected = loop {
             let last = path[path.len() - 1];
-            if let Some(start) = starts.get(last) {
-                break *start;
+            if let Some(place) = places.get(last) {
+                path.pop();
+                break Some(*place);
             }
-            match corrects.get(last) {
+            match by_id
+                .get(last)
+                .and_then(|v| v.corrects_voucher_id.as_deref())
+            {
                 Some(next) if seen.insert(next) => path.push(next),
-                _ => break last,
+                _ => break None,
             }
         };
-        starts.extend(path.into_iter().map(|id| (id, start)));
+        for id in path.into_iter().rev() {
+            let own_time = by_id.get(id).map(|v| v.committed_at);
+            let place = match corrected {
+                Some(c) => ChainPlace {
+                    start: c.start,
+                    depth: c.depth + 1,
+                    time: own_time.max(c.time),
+                },
+                None => ChainPlace {
+                    start: id,
+                    depth: 0,
+                    time: own_time,
+                },
+            };
+            places.insert(id, place);
+            corrected = Some(place);
+        }
     }
-    starts
+    places
 }
 
 /// The line has a VAT code, or VAT that has no code and so is missing from the report.
@@ -1475,6 +1520,7 @@ mod tests {
             // Without codes: settlement, with a rounded cent too, opening balances and payment.
             &["2939:D:100", "1763:C:40.01", "2940:C:60", "3000:D:0.01"],
             &["2939:D:100", "1763:C:40", "2940:C:60"],
+            &["2939:D:100", "1763:C:39.99", "2940:C:60", "3000:C:0.01"],
             &["1910:D:100", "1763:D:40", "2939:C:140"],
             &["1910:D:125.50", "1701:C:125.50"],
             // A VAT account that no code names.
@@ -1489,7 +1535,13 @@ mod tests {
     fn vat_posted_without_any_code_is_warned_about() {
         let sale = ["1910:D:125.50", "3000:C:100", "2939:C:25.50"];
         let expected = "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia.";
-        for lines in [&sale, &["7600:D:100", "1763:D:25.50", "1910:C:125.50"]] {
+        for lines in [
+            &sale,
+            &["7600:D:100", "1763:D:25.50", "1910:C:125.50"],
+            // Their refunds.
+            &["1910:C:125.50", "3000:D:100", "2939:D:25.50"],
+            &["7600:C:100", "1763:C:25.50", "1910:D:125.50"],
+        ] {
             let found = warnings(lines);
             assert!(
                 found.len() == 1 && found[0].starts_with(expected),
@@ -2068,6 +2120,43 @@ mod tests {
             assert_eq!([of("1"), of("2")], changes.map(dec), "{correction:?}");
             assert_eq!(differences(&vouchers), [""; 0], "{correction:?}");
         }
+        // The clock can have been set back, or two vouchers have the same time. A correction still
+        // counts after the voucher it corrects.
+        let full: &[&str] = &[
+            "4110:D:100:EU-PALV255:25.50",
+            "1910:C:100",
+            "1763:D:25.50",
+            "2939:C:25.50",
+        ];
+        let half: &[&str] = &["1763:C:12.75", "4110:D:12.75"];
+        for seconds in [[0, 0, 0], [20, 10, 0], [20, 0, 10], [0, 20, 10]] {
+            // The numbers say nothing either, when the series differ.
+            let mut vouchers = chain(&[
+                ("3", "", "2026-01-31", full),
+                ("2", "3", "2026-02-01", half),
+                ("1", "2", "2026-03-01", half),
+            ]);
+            let start = vouchers[0].committed_at;
+            for (v, s) in vouchers.iter_mut().zip(seconds) {
+                v.committed_at = start + chrono::Duration::seconds(s);
+            }
+            for _ in 0..2 {
+                let found = checker().reverse_charge_deductions(&vouchers);
+                assert_eq!(
+                    ["3", "2", "1"].map(|id| found.get(id).copied().unwrap_or_default()),
+                    ["25.50", "-12.75", "-12.75"].map(dec),
+                    "{seconds:?}"
+                );
+                vouchers.reverse();
+            }
+        }
+        // A damaged file may have a loop.
+        let looped = chain(&[
+            ("1", "2", "2026-01-31", full),
+            ("2", "1", "2026-02-01", half),
+        ]);
+        let found = checker().reverse_charge_deductions(&looped);
+        assert_eq!(found.values().sum::<Decimal>(), dec("12.75"));
         // A long chain is followed only once.
         let ids: Vec<String> = (1..=20_000).map(|n| n.to_string()).collect();
         let long: Vec<_> = (0..ids.len())
