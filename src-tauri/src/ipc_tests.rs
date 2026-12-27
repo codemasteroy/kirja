@@ -1554,15 +1554,17 @@ fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
     // Another ledger was opened after the user chose the action: nothing is changed.
     let other = "/muu/kopio.kirja";
     let unsaved = dir.path().join("vaihtui");
+    let mut renamed = template.clone();
+    renamed["name"] = json!("Uusi nimi");
     h.approve_read(&file);
     for (command, args) in [
         (
             "save_report_template",
-            json!({ "ledgerPath": other, "templateId": id, "template": bad }),
+            json!({ "ledgerPath": other, "templateId": id, "template": renamed }),
         ),
         (
             "save_report_template",
-            json!({ "ledgerPath": other, "template": template }),
+            json!({ "ledgerPath": other, "template": renamed }),
         ),
         (
             "delete_report_template",
@@ -1583,10 +1585,7 @@ fn own_reports_are_saved_made_and_moved_to_another_ledger_over_ipc() {
     ] {
         h.approve_write(&unsaved);
         let e = h.err(command, args);
-        assert!(
-            e.contains("Kirjanpito vaihtui") || command == "save_report_template",
-            "{e}"
-        );
+        assert!(e.contains("Kirjanpito vaihtui"), "{command}: {e}");
     }
     assert!(!unsaved.exists());
     assert_eq!(h.ok("get_ledger_snapshot", json!({})), snapshot);

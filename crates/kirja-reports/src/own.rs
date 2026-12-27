@@ -50,6 +50,15 @@ pub fn build_own_report(
     template: &CheckedTemplate,
     period: OwnReportPeriod<'_>,
 ) -> Result<OwnReport, ReportError> {
+    // Both periods from the same state of the ledger.
+    store.read_snapshot(|| build_from_snapshot(store, template, period))
+}
+
+fn build_from_snapshot(
+    store: &LedgerStore,
+    template: &CheckedTemplate,
+    period: OwnReportPeriod<'_>,
+) -> Result<OwnReport, ReportError> {
     let accounts = store.list_accounts()?;
     let vat_codes = store.list_vat_codes()?;
     let fy = store.get_fiscal_year(period.fiscal_year_id)?;

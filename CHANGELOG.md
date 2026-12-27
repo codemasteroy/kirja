@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - MCP: `list_report_templates` and `run_report_template` work in every mode. `save_report_template` needs a mode that can make drafts, and `export_report_template` also `--allow-dir`.
   - Templates only read the bookkeeping, and the statutory reports are as before. The ledger file is upgraded (schema v16) when it is opened, and earlier versions of kirja can't open it after that.
 
+### Fixed
+- **No More -0,00 in the Opening Balances:** *Tilinavauksen erotus* in *Tarkistus* (`F7`) showed the opened balance of an asset account as `-0,00` when the account had no opening balance.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added
