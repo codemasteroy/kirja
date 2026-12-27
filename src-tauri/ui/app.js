@@ -729,15 +729,15 @@ function optionalDateInputIso(el, label = "päivämäärä") {
   return iso;
 }
 
-// A missing account is never replaced by a default: the voucher would go to an account that the user
-// did not choose, and a committed voucher can't be changed.
-function requireAccountInput(el, label) {
-  const code = el.value.trim();
-  if (!code) {
+// A missing account, price or quantity is never replaced by a default: the user did not choose it,
+// and a committed voucher or a finalized invoice can't be changed.
+function requireInput(el, label) {
+  const value = el.value.trim();
+  if (!value) {
     el.focus();
     throw new Error(`${label} puuttuu.`);
   }
-  return code;
+  return value;
 }
 
 function requireDateInputIso(el, label = "päivämäärä") {
@@ -5020,8 +5020,8 @@ async function runCamtImport(commit) {
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Syötä CAMT.053 XML -polku.", true);
   try {
-    const bankAccount = requireAccountInput($("imp-camt-bank"), "Pankkitili");
-    const defaultContra = requireAccountInput($("imp-camt-contra"), "Vastatili");
+    const bankAccount = requireInput($("imp-camt-bank"), "Pankkitili");
+    const defaultContra = requireInput($("imp-camt-contra"), "Vastatili");
     const key = JSON.stringify([snapshot.file_path, xmlPath, fy.id, bankAccount, defaultContra]);
     // Refuse to book anything else than what was previewed
     if (commit && camtPreview && camtPreview.key !== key) {
@@ -5573,13 +5573,13 @@ $("btn-csv-preview").addEventListener("click", async () => {
   };
 
   try {
-    const bankAccount = requireAccountInput($("csv-bank-acct"), "Pankkitili");
-    const creditAccount = requireAccountInput($("csv-credit-acct"), "Kredit (tulotili)");
-    const debitAccount = requireAccountInput($("csv-debit-acct"), "Debet (menotili)");
+    const bankAccount = requireInput($("csv-bank-acct"), "Pankkitili");
+    const creditAccount = requireInput($("csv-credit-acct"), "Kredit (tulotili)");
+    const debitAccount = requireInput($("csv-debit-acct"), "Debet (menotili)");
     const defaultVat = $("csv-default-vat").value.trim() || "0";
     // The VAT accounts are used only with a default VAT rate.
     const vatAccount = (id, label) =>
-      /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireAccountInput($(id), label);
+      /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireInput($(id), label);
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
@@ -6167,12 +6167,12 @@ function collectInvoiceLinesFromDom() {
     const vatRate = opt ? (opt.dataset.rate || "0") : "0";
     return {
       description: tr.querySelector(".inv-l-desc").value.trim(),
-      quantity: tr.querySelector(".inv-l-qty").value.trim() || "1",
+      quantity: requireInput(tr.querySelector(".inv-l-qty"), "Laskurivin määrä"),
       unit: tr.querySelector(".inv-l-unit").value.trim() || "kpl",
-      unit_price_net: tr.querySelector(".inv-l-price").value.trim() || "0",
+      unit_price_net: requireInput(tr.querySelector(".inv-l-price"), "Laskurivin hinta"),
       vat_code: vatSel && vatSel.value ? vatSel.value : null,
       vat_rate: vatRate,
-      account_code: requireAccountInput(tr.querySelector(".inv-l-acc"), "Laskurivin tili"),
+      account_code: requireInput(tr.querySelector(".inv-l-acc"), "Laskurivin tili"),
     };
   });
 }
@@ -7029,7 +7029,7 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   const createVoucher = $("pay-inv-create-voucher").checked;
   let bankAccount;
   try {
-    bankAccount = createVoucher ? requireAccountInput($("pay-inv-bank"), "Pankkitili") : null;
+    bankAccount = createVoucher ? requireInput($("pay-inv-bank"), "Pankkitili") : null;
   } catch (err) {
     showError(err.message);
     return;
@@ -7135,7 +7135,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
   let deliveryIso, receivableAccount, lines;
   try {
     deliveryIso = optionalDateInputIso($("inv-delivery-date"), "toimituspäivä");
-    receivableAccount = requireAccountInput($("inv-receivable-acc"), "Saamistili");
+    receivableAccount = requireInput($("inv-receivable-acc"), "Saamistili");
     lines = collectInvoiceLinesFromDom();
   } catch (err) {
     showToast(err.message, true);

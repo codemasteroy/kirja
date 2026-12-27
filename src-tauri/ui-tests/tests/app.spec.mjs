@@ -1711,6 +1711,7 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
   await expect(delivery).toHaveValue(await issue.inputValue());
   await page.locator("#inv-buyer-name").fill("Asiakas Oy");
   await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
   await setDate(issue, "05.01.2026");
   await expect(delivery).toHaveValue("05.01.2026");
   await setDate(delivery, "15.12.2025");
@@ -1722,19 +1723,6 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
   await expect(page.locator("#toast")).toContainText("Virheellinen toimituspäivä");
   expect(await app.calls("save_invoice_draft")).toHaveLength(1);
   await setDate(delivery, "");
-  // A blank account is not replaced by a default
-  for (const [field, message] of [
-    ["#inv-receivable-acc", "Saamistili puuttuu."],
-    [".inv-l-acc", "Laskurivin tili puuttuu."],
-  ]) {
-    const account = await page.locator(field).inputValue();
-    await page.locator(field).fill(" ");
-    await page.locator("#invoice-editor-card button[type=submit]").click();
-    await expect(page.locator("#toast")).toHaveText(message);
-    await expect(page.locator(field)).toBeFocused();
-    await page.locator(field).fill(account);
-  }
-  expect(await app.calls("save_invoice_draft")).toHaveLength(1);
   expect((await saved(2)).delivery_date).toBeNull();
 
   // Drafts and credit notes keep what was saved, also when the invoice date changes.
@@ -1753,6 +1741,36 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
     else await expect(note).toBeHidden();
     await page.locator("#fin-inv-cancel").click();
   }
+});
+
+test("a blank field of an invoice is not replaced by a default", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F9");
+  await page.locator("#btn-new-invoice").click();
+  await page.locator("#inv-buyer-name").fill("Asiakas Oy");
+  await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
+  for (const [field, message] of [
+    [".inv-l-qty", "Laskurivin määrä puuttuu."],
+    [".inv-l-price", "Laskurivin hinta puuttuu."],
+    ["#inv-receivable-acc", "Saamistili puuttuu."],
+    [".inv-l-acc", "Laskurivin tili puuttuu."],
+  ]) {
+    const account = await page.locator(field).inputValue();
+    await page.locator(field).fill(" ");
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect(page.locator("#toast")).toHaveText(message);
+    await expect(page.locator(field)).toBeFocused();
+    await page.locator(field).fill(account);
+  }
+  expect(await app.calls("save_invoice_draft")).toHaveLength(0);
+  // The unit is the exception: it changes no amount
+  await page.locator(".inv-l-unit").fill("");
+  await page.locator("#invoice-editor-card button[type=submit]").click();
+  await expect.poll(async () => (await app.calls("save_invoice_draft")).length).toBe(1);
+  const [{ args }] = await app.calls("save_invoice_draft");
+  expect(args.req.lines[0]).toMatchObject({ quantity: "1", unit: "kpl", unit_price_net: "10,00" });
 });
 
 test("the buyer's country and VAT number are kept on customers and invoices", async ({ app }) => {
@@ -1798,6 +1816,7 @@ test("the buyer's country and VAT number are kept on customers and invoices", as
   await country.selectOption("NO");
   await vatId.fill("NO123456789MVA");
   await page.locator(".inv-l-desc").fill("Työ");
+  await page.locator(".inv-l-price").fill("10,00");
   expect(await saved(1)).toMatchObject({ buyer_country: "NO", buyer_vat_id: "NO123456789MVA" });
 
   // A missing country is shown as missing and doesn't become Finland.
@@ -1969,6 +1988,7 @@ test("late interest is set per invoice and may be empty", async ({ app }) => {
     await page.locator("#btn-new-invoice").click();
     await page.locator("#inv-buyer-name").fill("Asiakas Oy");
     await page.locator(".inv-l-desc").fill("Työ");
+    await page.locator(".inv-l-price").fill("10,00");
   };
 
   // Billing details don't suggest a rate.

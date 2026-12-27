@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **An Unknown Fiscal Year Is Refused:** Every command of `kirja` that takes `--fy`, and `new-period --from-fy`, now gives an error if there is no such fiscal year, and lists the years with their IDs. Before, `kirja voucher list`, `draft list` and `invoice list` showed an empty list, and `draft commit --all` said that there were no drafts. **Scripts:** these commands, and `invoice receivables`, now fail with an unknown or empty `--fy`.
 - **The MCP Server Refuses an Impossible Period for Vouchers:** `list_vouchers` gives an error if the period ends before it starts or is not within the fiscal year, as reports do. Before, the list was empty, and an assistant could say that there are no vouchers.
 - **No Old Report After an Error:** If a report can't be shown in *Raportit* (`F5`), for example because of its dates, the previous report is cleared from the screen, so it can't be taken for the new one. A slow answer to an earlier request no longer replaces a newer report either.
+- **A Blank Price or Quantity on an Invoice Line:** *Laskutus* (`F9`) now says which one is missing when you save the invoice. Before, a blank price was saved as 0 € and a blank quantity as 1.
 
 ## [0.18.0] - 2026-12-27
 
