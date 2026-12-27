@@ -3007,8 +3007,6 @@ let travelReceiptPaths = [];
 // Only the answer to the latest question is shown: the user may have typed more meanwhile.
 let travelQuestion = 0;
 let travelTimer = null;
-// The latest suggestion of VAT codes for the costs. Saving waits for it.
-let travelVat = Promise.resolve();
 
 // What the user has typed stays in the form until it is saved or another ledger is opened, so that
 // Esc loses nothing.
@@ -3164,7 +3162,7 @@ function addTravelCost() {
   $("tr-costs-body").appendChild(tr);
   $("tr-costs").classList.remove("hidden");
   tr.querySelector(".tr-cost-desc").focus();
-  travelVat = suggestTravelVat();
+  suggestTravelVat().catch(() => {}); // Asked again when the claim is saved.
 }
 
 // The day the claim is booked on. A trip that ends at midnight does not reach the next day.
@@ -3178,17 +3176,12 @@ async function suggestTravelVat() {
   const ledgerPath = snapshot.file_path;
   const account = $("tr-acc-costs").value.trim();
   const entryDate = travelLastDay();
-  let code;
-  try {
-    ({ vat_code: code } = await invoke("entry_line_vat", {
-      ledgerPath,
-      line: { account_code: account, side: "debit", amount: "", vat_code: null, vat_amount: null },
-      useDefaultCode: true,
-      entryDate,
-    }));
-  } catch {
-    return; // The user can still choose the code.
-  }
+  const { vat_code: code } = await invoke("entry_line_vat", {
+    ledgerPath,
+    line: { account_code: account, side: "debit", amount: "", vat_code: null, vat_amount: null },
+    useDefaultCode: true,
+    entryDate,
+  });
   if (snapshot.file_path !== ledgerPath) return;
   if (account !== $("tr-acc-costs").value.trim() || entryDate !== travelLastDay()) return;
   for (const tr of $("tr-costs-body").children) {
@@ -3242,7 +3235,7 @@ $("travel-form").addEventListener("input", () => {
 // The date picker gives only this event.
 $("travel-form").addEventListener("change", (e) => {
   refreshTravelCalculation();
-  if (["tr-end-date", "tr-end-time", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) travelVat = suggestTravelVat();
+  if (["tr-end-date", "tr-end-time", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) suggestTravelVat().catch(() => {});
 });
 $("travel-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -3254,7 +3247,8 @@ $("travel-form").addEventListener("submit", async (e) => {
   $("travel-form").inert = true; // What is typed now would not be saved.
   showTravelError("");
   try {
-    await travelVat;
+    // The codes on the form may be for an earlier date or account.
+    if ([...$("tr-costs-body").children].some((tr) => !tr.vatCodeChosen)) await suggestTravelVat();
     if (snapshot.file_path !== ledgerPath) return;
     const draft = await invoke("save_travel_claim", {
       ledgerPath,

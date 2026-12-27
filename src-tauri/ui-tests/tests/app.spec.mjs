@@ -5110,6 +5110,29 @@ test.describe("travel claim", () => {
     await expect(page.locator("#tr-submit")).toBeEnabled();
   });
 
+  test("is not saved with an old VAT code when the code cannot be read", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    const code = page.locator(".tr-cost-vat");
+    await expect(code).toHaveValue("OSTO135");
+    await page.evaluate(() => {
+      window.__kirjaTest.beforeLineVat = () => { throw "Levyvirhe."; };
+    });
+    await page.locator("#tr-end-date").fill("31.12.2025");
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#tr-error")).toHaveText("Levyvirhe.");
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+
+    // A code that the user chose needs no reading.
+    await code.selectOption("OSTO14");
+    await page.locator("#tr-submit").click();
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    const [{ args }] = await app.calls("save_travel_claim");
+    expect(args.booking.cost_vat_codes).toEqual(["OSTO14"]);
+  });
+
   test("a late answer does not replace a newer one", async ({ app }) => {
     const { page } = app;
     await page.locator("#btn-travel-claim").click();
