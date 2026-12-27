@@ -10,6 +10,7 @@ pub mod payroll;
 pub mod qr;
 pub mod report_template;
 pub mod statement;
+pub mod travel;
 pub mod validation;
 mod vat;
 
@@ -54,6 +55,10 @@ pub use report_template::{
 pub use statement::{
     find_possible_duplicates, looks_like_payment_reference, BookedTransaction, InvoiceToPay,
     PossibleDuplicate, StatementRow, StatementVoucher,
+};
+pub use travel::{
+    is_unsafe_char, MileageLine, PerDiemKind, TravelCalculation, TravelClaim, TravelClaimInput,
+    TravelCost, TravelCostInput, TravelDay,
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
 pub use vat::{
