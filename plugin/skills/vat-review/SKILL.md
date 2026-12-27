@@ -42,7 +42,7 @@ If the period is locked, say so: corrections then go into an open period.
    - `EU-PALV` codes are for services under the general rule. The tax on other EU services with the place of supply in Finland (real estate, passenger transport, event admission) belongs to domestic sales, and the purchases are not reported: the `ULKO-PALV` codes do that. Construction services on real estate in Finland have `RAK255`.
    - Imports (`TUONTI` codes): compare the base with the customs decision, and check that the voucher is dated by its customs date.
    - Sales with reverse charge (`RAK0`, `ROMU0`): check that the buyer is a business that qualifies.
-   - The deductible VAT of all reverse charge codes is counted in full. If a purchase is not for deductible use, tell the user how much to leave out.
+   - Reverse charge tax is deducted as the voucher posts it: what is debited to the VAT receivable account. If the voucher posts no VAT lines at all, the report deducts all of it. `notes` tells how much is not deducted. Check that this fits the use of each purchase: exempt activity, entertainment and private use give no deduction. kirja 0.17 and earlier always deduct all of it, so tell the user how much to leave out.
    - Not in the report: the small business relief (*alarajahuojennus*) and the question on cash-based VAT (*maksuperusteinen*), which OmaVero has only for periods or fiscal years that began before 2025.
    - `notes` in the report say when either old code needs checking. Older versions have neither `vat_return` nor `notes`.
    Source: https://www.vero.fi/yritykset-ja-yhteisot/verot-ja-maksut/arvonlisaverotus/ilmoitus-ja-maksuohjeet/

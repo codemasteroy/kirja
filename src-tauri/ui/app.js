@@ -1216,7 +1216,8 @@ function buildVatOptions() {
   return opts.join("");
 }
 
-/// `after` is the row that the new one follows; without it, the row goes last.
+/// `after` is the row that the new one follows; without it, the row goes last. A `vatLine` is made by
+/// *Lisää ALV*: moved to a cost account, it is still tax and gets no VAT code of its own.
 function addEntryLine(prefill = {}, after = null) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
@@ -1258,6 +1259,7 @@ function addEntryLine(prefill = {}, after = null) {
     lineVatChanged(tr);
   });
   accInput.addEventListener("input", () => {
+    if (prefill.vatLine) return;
     if (!accInput.value.trim() || followsNextAccount) tr.vatCodeChosen = false;
     followsNextAccount = false;
     if (!tr.vatCodeChosen) lineVatChanged(tr);
@@ -1448,13 +1450,18 @@ async function postEntryVat(includesVat) {
     tr.vatAmountGiven = true;
     let last = tr;
     tr.vatRows = posting.vat_lines.map((l) => {
-      last = addEntryLine({ account: l.account_code, [l.side]: formatAmountInput(l.amount) }, last);
+      last = addEntryLine({ account: l.account_code, [l.side]: formatAmountInput(l.amount), vatLine: true }, last);
       return last;
     });
     tr.vatPostedFor = JSON.stringify(entryLineInput(tr));
     updateLineVatField(tr);
     recalcBalance();
     if (!posting.vat_lines.length) showToast("ALV on 0,00 €, joten ALV-riviä ei tarvita.");
+    // Reverse charge has the deduction first, then the tax.
+    if (posting.vat_lines.length > 1) {
+      const deduction = posting.vat_lines[0].account_code;
+      showToast(`Jos veroa ei saa vähentää, vaihda rivin ${deduction} tiliksi oston kulutili. Jos siitä saa vähentää osan, jaa rivi.`);
+    }
   } catch (err) {
     showToast(String(err), true);
   } finally {

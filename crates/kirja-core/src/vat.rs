@@ -366,7 +366,11 @@ pub fn reported_vat(vat_code: &VatCode, line: VatLine<'_>) -> Decimal {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VatTotals {
     pub reported_output: Decimal,
+    /// The VAT of purchase codes. That of reverse charge is in `reverse_charge`.
     pub reported_input: Decimal,
+    /// The tax of reverse charge purchases, which is also in `reported_output`. How much of it is
+    /// deducted depends on the postings, see [`Self::deducted_reverse_charge`].
+    pub reverse_charge: Decimal,
     pub posted_output: Decimal,
     pub posted_input: Decimal,
     /// Net credit on VAT accounts that no VAT code names, so it can be either kind.
@@ -381,6 +385,7 @@ impl VatTotals {
         for (sum, amount) in [
             (&mut self.reported_output, other.reported_output),
             (&mut self.reported_input, other.reported_input),
+            (&mut self.reverse_charge, other.reverse_charge),
             (&mut self.posted_output, other.posted_output),
             (&mut self.posted_input, other.posted_input),
             (&mut self.posted_other, other.posted_other),
@@ -391,20 +396,69 @@ impl VatTotals {
         self.vat_lines = self.vat_lines.saturating_add(other.vat_lines);
     }
 
+    /// A receipt rounds its VAT once and the lines each on their own: a cent for every line.
+    fn tolerance(&self) -> Decimal {
+        Decimal::new(self.vat_lines.max(1).into(), 2)
+    }
+
+    /// The net credit on all VAT accounts.
+    fn posted_net(&self) -> Decimal {
+        self.posted_output
+            .saturating_sub(self.posted_input)
+            .saturating_add(self.posted_other)
+    }
+
+    /// How much of the reverse charge tax the VAT report deducts: what is posted as deductible. The
+    /// codes only tell the tax, but a purchase for exempt sales, entertainment or private use gives
+    /// no deduction, or a part of it.
+    ///
+    /// All of it is deducted if the tax itself isn't posted. The voucher then tells nothing about
+    /// the deduction, for example when it has only VAT codes.
+    pub fn deducted_reverse_charge(&self) -> Decimal {
+        let full = self.reverse_charge;
+        let not_deducted = if self.uses_other_account {
+            let if_deducted = self
+                .reported_output
+                .saturating_sub(self.reported_input)
+                .saturating_sub(full);
+            self.posted_net().saturating_sub(if_deducted)
+        } else {
+            let unposted = self.reported_output.saturating_sub(self.posted_output);
+            if unposted.abs() > self.tolerance() {
+                return full;
+            }
+            self.reported_input
+                .saturating_add(full)
+                .saturating_sub(self.posted_input)
+        };
+        if not_deducted.abs() <= self.tolerance() {
+            return full;
+        }
+        full.saturating_sub(not_deducted)
+            .clamp(full.min(Decimal::ZERO), full.max(Decimal::ZERO))
+    }
+
+    /// The same totals with `deducted` as the deduction of the reverse charge tax.
+    fn with_deduction(mut self, deducted: Decimal) -> Self {
+        self.reported_input = self.reported_input.saturating_add(deducted);
+        self.reverse_charge = Decimal::ZERO;
+        self
+    }
+
     /// Where the codes and the VAT accounts differ. A receipt rounds its VAT once and the lines each
     /// on their own, so a cent for every line is allowed.
     ///
-    /// Output and input VAT are compared separately, so that a reverse charge purchase needs both.
+    /// Output and input VAT are compared separately.
     /// If some of the VAT is on an account that no code names, only the net amount can be compared.
     pub fn differences(&self) -> Vec<VatDifference> {
+        let reported_input = self
+            .reported_input
+            .saturating_add(self.deducted_reverse_charge());
         let candidates = if self.uses_other_account {
             vec![VatDifference {
                 kind: VatKind::Net,
-                reported: self.reported_output.saturating_sub(self.reported_input),
-                posted: self
-                    .posted_output
-                    .saturating_sub(self.posted_input)
-                    .saturating_add(self.posted_other),
+                reported: self.reported_output.saturating_sub(reported_input),
+                posted: self.posted_net(),
             }]
         } else {
             vec![
@@ -415,15 +469,14 @@ impl VatTotals {
                 },
                 VatDifference {
                     kind: VatKind::Input,
-                    reported: self.reported_input,
+                    reported: reported_input,
                     posted: self.posted_input,
                 },
             ]
         };
-        let tolerance = Decimal::new(self.vat_lines.max(1).into(), 2);
         candidates
             .into_iter()
-            .filter(|d| d.reported.saturating_sub(d.posted).abs() > tolerance)
+            .filter(|d| d.reported.saturating_sub(d.posted).abs() > self.tolerance())
             .collect()
     }
 }
@@ -466,6 +519,11 @@ pub enum VatWarning {
         expected: Decimal,
     },
     NotAsPosted(VatDifference),
+    /// The tax of a reverse charge purchase is posted, but its deduction isn't, or only in part.
+    ReverseChargeNotDeducted {
+        vat: Decimal,
+        deducted: Decimal,
+    },
     /// VAT of a sale or purchase is posted, but no line has a VAT code, so the report has none of it.
     PostedWithoutCode,
     /// The rate changed, and `in_force` was the right one on `date`.
@@ -499,6 +557,12 @@ impl fmt::Display for VatWarning {
                 d.kind,
                 format_fi_eur(d.reported),
                 format_fi_eur(d.posted)
+            ),
+            Self::ReverseChargeNotDeducted { vat, deducted } => write!(
+                f,
+                "Käännetyn verovelvollisuuden vero on {} €, ja siitä vähennetään {} €. Jos osto oikeuttaa vähennykseen kokonaan, kirjaa koko vero myös vähennettäväksi ALV-saamisiin.",
+                format_fi_eur(*vat),
+                format_fi_eur(*deducted)
             ),
             Self::PostedWithoutCode => f.write_str(
                 "ALV-tilille on kirjattu veroa, mutta millään rivillä ei ole ALV-koodia. Tosite jää silloin pois ALV-laskelmasta. Valitse ALV-koodi myynti- tai kuluriville.",
@@ -656,12 +720,12 @@ impl VatChecker {
                 both.differences().is_empty()
             });
             if !is_corrected {
-                warnings.extend(
-                    totals
-                        .differences()
-                        .into_iter()
-                        .map(VatWarning::NotAsPosted),
-                );
+                let differences = totals.differences();
+                let (vat, deducted) = (totals.reverse_charge, totals.deducted_reverse_charge());
+                if differences.is_empty() && deducted != vat {
+                    warnings.push(VatWarning::ReverseChargeNotDeducted { vat, deducted });
+                }
+                warnings.extend(differences.into_iter().map(VatWarning::NotAsPosted));
             }
         } else if self.books_vat_without_code(
             draft.corrects_voucher_id.as_deref(),
@@ -679,7 +743,8 @@ impl VatChecker {
     /// rate.
     ///
     /// In reverse charge the seller has charged no VAT, so the amount is always the net amount, and
-    /// the tax and its deduction are both posted.
+    /// the tax and its deduction are both posted. If the purchase gives no right to deduct, the user
+    /// moves the deduction, or a part of it, to the account of the cost.
     pub fn post_vat(
         &self,
         line: VatLine<'_>,
@@ -781,21 +846,19 @@ impl VatChecker {
         for line in lines {
             if let Some(code) = line.vat_code.and_then(|c| self.vat_codes.get(c)) {
                 let vat = reported_vat(code, line);
-                let (is_output, is_input) = match code.direction {
-                    VatDirection::Sales => (true, false),
-                    VatDirection::Purchase => (false, true),
-                    VatDirection::ReverseCharge => (true, true),
-                    VatDirection::Exempt => (false, false),
+                let sums = match code.direction {
+                    VatDirection::Sales => vec![&mut totals.reported_output],
+                    VatDirection::Purchase => vec![&mut totals.reported_input],
+                    VatDirection::ReverseCharge => {
+                        vec![&mut totals.reported_output, &mut totals.reverse_charge]
+                    }
+                    VatDirection::Exempt => Vec::new(),
                 };
-                if is_output {
-                    totals.reported_output = totals.reported_output.saturating_add(vat);
+                let has_vat = !sums.is_empty();
+                for sum in sums {
+                    *sum = sum.saturating_add(vat);
                 }
-                if is_input {
-                    totals.reported_input = totals.reported_input.saturating_add(vat);
-                }
-                totals.vat_lines = totals
-                    .vat_lines
-                    .saturating_add((is_output || is_input).into());
+                totals.vat_lines = totals.vat_lines.saturating_add(has_vat.into());
             }
             let credit = match line.side {
                 Side::Credit => line.amount,
@@ -813,6 +876,34 @@ impl VatChecker {
         totals
     }
 
+    /// How much each voucher adds to the deducted reverse charge tax, by voucher ID. Vouchers that
+    /// change nothing are left out.
+    ///
+    /// A voucher and its corrections decide the deduction together, and each one counts what it
+    /// changed when it was committed. So a correction without VAT codes can add or remove a deduction,
+    /// and it does so on its own date: the report of an earlier period, which may be locked, stays.
+    /// `vouchers` must have the whole chain of every correction, in any order.
+    pub fn reverse_charge_deductions<'a>(
+        &self,
+        vouchers: impl IntoIterator<Item = &'a Voucher>,
+    ) -> HashMap<&'a str, Decimal> {
+        let mut vouchers: Vec<&Voucher> = vouchers.into_iter().collect();
+        vouchers.sort_by_key(|v| (v.committed_at, v.voucher_number));
+        let starts = chain_starts(&vouchers);
+        let mut chains: HashMap<&str, VatTotals> = HashMap::new();
+        let mut deductions = HashMap::new();
+        for v in vouchers {
+            let chain = chains.entry(starts[v.id.as_str()]).or_default();
+            let before = chain.deducted_reverse_charge();
+            chain.add(&self.totals(v.lines.iter().map(Into::into)));
+            let change = chain.deducted_reverse_charge().saturating_sub(before);
+            if !change.is_zero() {
+                deductions.insert(v.id.as_str(), change);
+            }
+        }
+        deductions
+    }
+
     /// Where the VAT report and the VAT accounts differ, by month.
     ///
     /// Vouchers without VAT codes count only if they book a sale or purchase with VAT. Settlements
@@ -824,31 +915,23 @@ impl VatChecker {
         vouchers: impl IntoIterator<Item = &'a Voucher>,
     ) -> Vec<VatReportDifference> {
         let vouchers: Vec<&Voucher> = vouchers.into_iter().collect();
-        let corrects: HashMap<&str, &str> = vouchers
-            .iter()
-            .filter_map(|v| Some((v.id.as_str(), v.corrects_voucher_id.as_deref()?)))
-            .collect();
-        // A damaged file may have a loop.
-        let first_of_chain = |id: &'a str| {
-            let mut first = id;
-            let mut seen = HashSet::from([id]);
-            while let Some(next) = corrects.get(first).copied().filter(|n| seen.insert(n)) {
-                first = next;
-            }
-            first
+        let starts = chain_starts(&vouchers);
+        let deductions = self.reverse_charge_deductions(vouchers.iter().copied());
+        let totals_of = |v: &Voucher| {
+            let deducted = deductions.get(v.id.as_str()).copied().unwrap_or_default();
+            self.totals(v.lines.iter().map(Into::into))
+                .with_deduction(deducted)
         };
-
-        let totals_of = |v: &Voucher| self.totals(v.lines.iter().map(Into::into));
         let mut by_chain: HashMap<&str, VatTotals> = HashMap::new();
         for v in &vouchers {
             if self.counts_in_report(v, &totals_of(v)) {
-                by_chain.entry(first_of_chain(&v.id)).or_default();
+                by_chain.entry(starts[v.id.as_str()]).or_default();
             }
         }
         let mut wrong = Vec::new();
         for v in &vouchers {
             let totals = totals_of(v);
-            let first = first_of_chain(&v.id);
+            let first = starts[v.id.as_str()];
             let Some(chain) = by_chain.get_mut(first) else {
                 continue;
             };
@@ -946,6 +1029,32 @@ impl fmt::Display for VatReportDifference {
         }
         Ok(())
     }
+}
+
+/// The voucher that the chain of corrections of each voucher began with, by voucher ID.
+fn chain_starts<'a>(vouchers: &[&'a Voucher]) -> HashMap<&'a str, &'a str> {
+    let corrects: HashMap<&str, &str> = vouchers
+        .iter()
+        .filter_map(|v| Some((v.id.as_str(), v.corrects_voucher_id.as_deref()?)))
+        .collect();
+    let mut starts: HashMap<&str, &str> = HashMap::new();
+    for v in vouchers {
+        let mut path = vec![v.id.as_str()];
+        // A damaged file may have a loop.
+        let mut seen = HashSet::from([v.id.as_str()]);
+        let start = loop {
+            let last = path[path.len() - 1];
+            if let Some(start) = starts.get(last) {
+                break *start;
+            }
+            match corrects.get(last) {
+                Some(next) if seen.insert(next) => path.push(next),
+                _ => break last,
+            }
+        };
+        starts.extend(path.into_iter().map(|id| (id, start)));
+    }
+    starts
 }
 
 /// The line has a VAT code, or VAT that has no code and so is missing from the report.
@@ -1596,7 +1705,7 @@ mod tests {
                 &["1910:D:125.50", "3000:C:100:ALV255:25.50", "1763:C:25.50"],
                 2,
             ),
-            // The deduction of a reverse charge purchase is missing.
+            // The deduction of a reverse charge purchase may be missing.
             (
                 &[
                     "4100:D:100:EU-OSTO255:25.50",
@@ -1675,6 +1784,186 @@ mod tests {
             &["1910:D:125.50", "3000:C:100:ALV255:25.50", "2939:C:25.50"],
         );
         assert_eq!(check(&fix, &correct), 1);
+    }
+
+    const NOT_DEDUCTED: [&str; 4] = [
+        "4110:D:100:EU-PALV255:25.50",
+        "4110:D:25.50",
+        "1910:C:100",
+        "2939:C:25.50",
+    ];
+
+    #[test]
+    fn reverse_charge_tax_is_deducted_as_posted() {
+        for (lines, deducted) in [
+            (&NOT_DEDUCTED[..], "0"),
+            // Half of it.
+            (
+                &[
+                    "4110:D:100:EU-PALV255:25.50",
+                    "4110:D:12.75",
+                    "1763:D:12.75",
+                    "1910:C:100",
+                    "2939:C:25.50",
+                ],
+                "12.75",
+            ),
+            // The refund of a purchase without a deduction.
+            (
+                &[
+                    "4110:C:100:EU-PALV255:-25.50",
+                    "4110:C:25.50",
+                    "1910:D:100",
+                    "2939:D:25.50",
+                ],
+                "0",
+            ),
+            // Together with a sale and a deductible purchase.
+            (
+                &[
+                    "4110:D:100:EU-PALV255:25.50",
+                    "7600:D:100:OSTO255:25.50",
+                    "3000:C:100:ALV255:25.50",
+                    "1763:D:25.50",
+                    "2939:C:51",
+                    "1910:C:74.50",
+                ],
+                "0",
+            ),
+            // One account for all VAT.
+            (
+                &[
+                    "4110:D:100:EU-PALV255:25.50",
+                    "4110:D:25.50",
+                    "1910:C:100",
+                    "29391:C:25.50",
+                ],
+                "0",
+            ),
+            // All of it: also when the tax isn't posted, so the voucher doesn't tell.
+            (
+                &[
+                    "4110:D:100:EU-PALV255:25.50",
+                    "1763:D:25.49",
+                    "2939:C:25.49",
+                ],
+                "25.50",
+            ),
+            (
+                &[
+                    "4110:D:100:EU-PALV255:25.50",
+                    "29391:D:25.50",
+                    "29391:C:25.50",
+                ],
+                "25.50",
+            ),
+            (&["4110:D:100:EU-PALV255:25.50", "1910:C:100"], "25.50"),
+            (
+                &["4110:D:100:EU-PALV255:25.50", "1763:D:25.50", "1910:C:100"],
+                "25.50",
+            ),
+            (
+                &["4110:D:100:EU-PALV255:25.50", "1910:C:100", "2939:C:10"],
+                "25.50",
+            ),
+        ] {
+            let v = voucher("1", "2026-02-01", lines);
+            let totals = checker().totals(v.lines.iter().map(Into::into));
+            assert_eq!(totals.deducted_reverse_charge(), dec(deducted), "{lines:?}");
+        }
+        assert_eq!(
+            warnings(&NOT_DEDUCTED),
+            ["Käännetyn verovelvollisuuden vero on 25,50 €, ja siitä vähennetään 0,00 €. Jos osto oikeuttaa vähennykseen kokonaan, kirjaa koko vero myös vähennettäväksi ALV-saamisiin."]
+        );
+        // The VAT help doesn't add the lines again.
+        assert_eq!(
+            post(&NOT_DEDUCTED, false),
+            Err(DomainError::VatAlreadyPosted)
+        );
+    }
+
+    /// Vouchers in the order they were committed, as `(ID, corrected ID, date, lines)`.
+    fn chain(vouchers: &[(&str, &str, &str, &[&str])]) -> Vec<Voucher> {
+        let start = chrono::Utc::now();
+        (0..)
+            .zip(vouchers)
+            .map(|(i, (id, corrects, day, lines))| {
+                let mut v = voucher(id, day, lines);
+                v.corrects_voucher_id = (!corrects.is_empty()).then(|| corrects.to_string());
+                v.committed_at = start + chrono::Duration::seconds(i);
+                v
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_correction_changes_the_deduction_on_its_own_date() {
+        let deducted = [
+            "4110:D:100:EU-PALV255:25.50",
+            "1910:C:100",
+            "1763:D:25.50",
+            "2939:C:25.50",
+        ];
+        let only_code = ["4110:D:100:EU-PALV255:25.50", "1910:C:100"];
+        let reversal = [
+            "4110:C:100:EU-PALV255:-25.50",
+            "4110:C:25.50",
+            "1910:D:100",
+            "2939:D:25.50",
+        ];
+        for (first, correction, changes) in [
+            // The deduction is added later, or half of it is taken back.
+            (
+                &NOT_DEDUCTED[..],
+                &["1763:D:25.50", "4110:C:25.50"][..],
+                ["0", "25.50"],
+            ),
+            (
+                &deducted,
+                &["1763:C:12.75", "4110:D:12.75"],
+                ["25.50", "-12.75"],
+            ),
+            // The VAT lines are added later, with and without the deduction.
+            (
+                &only_code,
+                &["1763:D:25.50", "2939:C:25.50"],
+                ["25.50", "0"],
+            ),
+            (
+                &only_code,
+                &["4110:D:25.50", "2939:C:25.50"],
+                ["25.50", "-25.50"],
+            ),
+            (&NOT_DEDUCTED, &reversal, ["0", "0"]),
+            (
+                &only_code,
+                &["4110:C:100:EU-PALV255:-25.50", "1910:D:100"],
+                ["25.50", "-25.50"],
+            ),
+        ] {
+            let mut vouchers = chain(&[
+                ("1", "", "2026-01-31", first),
+                ("2", "1", "2026-02-01", correction),
+            ]);
+            // The order of the list doesn't matter.
+            vouchers.reverse();
+            let found = checker().reverse_charge_deductions(&vouchers);
+            let of = |id| found.get(id).copied().unwrap_or_default();
+            assert_eq!([of("1"), of("2")], changes.map(dec), "{correction:?}");
+            assert_eq!(differences(&vouchers), [""; 0], "{correction:?}");
+        }
+        // A long chain is followed only once.
+        let ids: Vec<String> = (1..=20_000).map(|n| n.to_string()).collect();
+        let long: Vec<_> = (0..ids.len())
+            .map(|i| {
+                let corrects = if i == 0 { "" } else { ids[i - 1].as_str() };
+                (ids[i].as_str(), corrects, "2026-01-31", &NOT_DEDUCTED[..])
+            })
+            .collect();
+        assert_eq!(checker().reverse_charge_deductions(&chain(&long)).len(), 0);
+        // A purchase without a deduction is right as it is.
+        let alone = chain(&[("1", "", "2026-01-31", &NOT_DEDUCTED)]);
+        assert_eq!(differences(&alone), [""; 0]);
     }
 
     fn differences(vouchers: &[Voucher]) -> Vec<String> {

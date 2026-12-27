@@ -1160,6 +1160,129 @@ mod tests {
         assert!(render_alv_pdf(&alv).unwrap().starts_with(b"%PDF-"));
     }
 
+    /// An association or a business with exempt sales owes the tax of an EU service, but can't
+    /// deduct it.
+    #[test]
+    fn reverse_charge_tax_is_deducted_only_as_far_as_it_is_posted() {
+        use Side::{Credit, Debit};
+        let (mut store, fy_id) = seeded_ledger();
+        let book = |store: &mut LedgerStore, day: &str, corrects: Option<&str>, lines: &[_]| {
+            let mut draft = VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: day.parse().unwrap(),
+                description: "Koulutus".into(),
+                reference: None,
+                corrects_voucher_id: corrects.map(Into::into),
+                lines: Vec::new(),
+            };
+            for &(account, side, amount) in lines {
+                draft.lines.push(VoucherLineDraft {
+                    side,
+                    vat_code: (account == "4110" && amount == "100").then(|| "EU-PALV255".into()),
+                    ..VoucherLineDraft::debit(account, dec(amount))
+                });
+            }
+            store.commit_voucher(draft).unwrap().id
+        };
+        let report = |store: &LedgerStore, month: u32| {
+            let day = |m| NaiveDate::from_ymd_opt(2026, m, 1).unwrap();
+            let end = day(month + 1).pred_opt().unwrap();
+            let alv = build_alv_laskelma(store, &fy_id, Some(day(month)), Some(end)).unwrap();
+            let sums = [
+                alv.total_reverse_charge_vat,
+                alv.total_deductible_vat,
+                alv.net_vat_payable,
+            ];
+            (sums, alv.notes)
+        };
+        let not_deducted = book(
+            &mut store,
+            "2026-05-10",
+            None,
+            &[
+                ("4110", Debit, "100"),
+                ("4110", Debit, "25.50"),
+                ("1910", Credit, "100"),
+                ("2939", Credit, "25.50"),
+            ],
+        );
+        let (sums, notes) = report(&store, 5);
+        assert_eq!(sums, [dec("25.50"), dec("0"), dec("25.50")]);
+        assert!(notes[0].starts_with("Käännetyn verovelvollisuuden verosta 25,50 € ei ole"));
+        let alv = build_alv_laskelma(&store, &fy_id, None, None).unwrap();
+        assert_eq!(alv.net_vat_payable, dec("229.50"));
+        let field = |field| alv.vat_return.iter().find(|r| r.field == field).unwrap();
+        assert_eq!(field(VatReturnField::DeductibleVat).amount, dec("51"));
+        assert_eq!(field(VatReturnField::EuServicePurchases).amount, dec("100"));
+
+        // Only the VAT code: the whole tax is deducted, as before.
+        let only_code = book(
+            &mut store,
+            "2026-06-10",
+            None,
+            &[("4110", Debit, "100"), ("1910", Credit, "100")],
+        );
+        assert_eq!(report(&store, 6).0, [dec("25.50"), dec("25.50"), dec("0")]);
+
+        // Later corrections don't change the report or the saved amount of a locked period.
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for (start, end, payable) in [
+            ("2026-05-01", "2026-05-31", "25.50"),
+            ("2026-06-01", "2026-06-30", "0"),
+        ] {
+            let lock = lock_vat_period(&store, &fy_id, day(start), day(end), None).unwrap();
+            assert_eq!(lock.net_vat_payable, Some(dec(payable)));
+        }
+        let before = [report(&store, 5), report(&store, 6)];
+        assert_eq!(before[0].1.len(), 1);
+        book(
+            &mut store,
+            "2026-07-10",
+            Some(&not_deducted),
+            &[("1763", Debit, "10"), ("4110", Credit, "10")],
+        );
+        book(
+            &mut store,
+            "2026-08-10",
+            Some(&only_code),
+            &[("4110", Debit, "25.50"), ("2939", Credit, "25.50")],
+        );
+        assert_eq!([report(&store, 5), report(&store, 6)], before);
+        assert_eq!(report(&store, 7).0, [dec("0"), dec("10"), dec("-10")]);
+        assert_eq!(report(&store, 8).0, [dec("0"), dec("-25.50"), dec("25.50")]);
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+        assert_eq!(store.list_vat_periods(&fy_id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_locked_period_tells_if_the_report_no_longer_gives_the_saved_amount() {
+        let (store, fy_id) = seeded_ledger();
+        let (start, end) = (
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+        );
+        // As if an earlier version had calculated it in another way.
+        store
+            .lock_vat_period_with::<kirja_storage::StorageError>(&fy_id, start, end, |_| {
+                Ok(Some(dec("1.00")))
+            })
+            .unwrap();
+        let notes = |end| {
+            build_alv_laskelma(&store, &fy_id, Some(start), Some(end))
+                .unwrap()
+                .notes
+        };
+        let note = &notes(end)[0];
+        assert!(note.contains("maksettava vero oli 1,00 €"), "{note}");
+        // Only the report of the same period can be compared.
+        assert!(notes(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()).is_empty());
+        assert_eq!(
+            store.list_vat_periods(&fy_id).unwrap()[0].net_vat_payable,
+            Some(dec("1.00"))
+        );
+    }
+
     #[test]
     fn reverse_charge_and_buyer_country_on_pdf_and_finvoice() {
         use kirja_core::{

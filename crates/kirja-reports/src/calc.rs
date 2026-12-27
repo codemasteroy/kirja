@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::NaiveDate;
 use kirja_core::{
     is_eu_service_sales_account, Account, AccountType, FiscalYear, Organization, PeriodLock,
-    ReportGroup, Side, VatCode, VatDirection, VatReturnGroup, Voucher,
+    PeriodStatus, ReportGroup, Side, VatChecker, VatCode, VatDirection, VatReturnGroup, Voucher,
 };
 use kirja_storage::LedgerStore;
 use rust_decimal::Decimal;
@@ -800,10 +800,32 @@ pub fn build_alv_laskelma(
         }
     }
 
+    let checker = VatChecker::new(accounts.into_values(), vat_codes.values().cloned());
+    // A correction can add or remove a deduction, which depends on all vouchers of its chain. Those
+    // can have other dates.
+    let mut all_vouchers = Vec::new();
+    if vouchers.iter().any(|v| v.corrects_voucher_id.is_some()) {
+        for fy in store.list_fiscal_years()? {
+            all_vouchers.extend(store.list_vouchers(&fy.id, None, None)?);
+        }
+    }
+    let deductions = checker.reverse_charge_deductions(if all_vouchers.is_empty() {
+        &vouchers
+    } else {
+        &all_vouchers
+    });
+    let mut deducted_reverse_charge = Decimal::ZERO;
+    for v in &vouchers {
+        if let Some(change) = deductions.get(v.id.as_str()) {
+            deducted_reverse_charge = checked_add(deducted_reverse_charge, *change)?;
+        }
+    }
+    let mut not_deducted = -deducted_reverse_charge;
+
     let mut rows = Vec::new();
     let mut total_sales_vat = Decimal::ZERO;
     let mut total_reverse_charge_vat = Decimal::ZERO;
-    let mut total_deductible_vat = Decimal::ZERO;
+    let mut total_deductible_vat = deducted_reverse_charge;
 
     // By field, and by rate where OmaVero wants the rates apart, the highest first.
     let mut fields: BTreeMap<(VatReturnField, Reverse<Option<Decimal>>), Decimal> = BTreeMap::new();
@@ -868,13 +890,13 @@ pub fn build_alv_laskelma(
                     total_deductible_vat = checked_add(total_deductible_vat, vat)?
                 }
                 VatDirection::ReverseCharge => {
-                    // Reverse charge adds both output VAT and (normally) deductible input VAT
+                    // The deduction comes from what is posted, see `deductions`.
                     if group == VatReturnGroup::NonEuServicePurchases {
                         total_sales_vat = checked_add(total_sales_vat, vat)?;
                     } else {
                         total_reverse_charge_vat = checked_add(total_reverse_charge_vat, vat)?;
                     }
-                    total_deductible_vat = checked_add(total_deductible_vat, vat)?;
+                    not_deducted = checked_add(not_deducted, vat)?;
                 }
                 VatDirection::Exempt => {}
             }
@@ -925,6 +947,29 @@ pub fn build_alv_laskelma(
             "Jos koodilla ALV0 on tavaroiden tai palvelujen myyntiä yrityksille muihin EU-maihin, siirrä se OmaVerossa omaan kenttäänsä. Uusille myynneille on koodit {} ja {}.",
             kirja_core::EU_GOODS_SALES_CODE,
             kirja_core::EU_SERVICE_SALES_CODE
+        ));
+    }
+
+    if not_deducted > Decimal::ZERO {
+        notes.push(format!(
+            "Käännetyn verovelvollisuuden verosta {} € ei ole mukana vähennettävässä verossa, koska tositteilla sitä ei ole kirjattu vähennettäväksi. Jos veron saa vähentää, lisää vähennys korjaustositteella.",
+            kirja_core::format_fi_eur(not_deducted)
+        ));
+    }
+    // What was filed for a locked period may differ from what kirja now calculates.
+    let locked_with = store
+        .list_vat_periods(fiscal_year_id)?
+        .into_iter()
+        .find(|p| {
+            p.status == PeriodStatus::Locked && p.start_date == p_start && p.end_date == p_end
+        })
+        .and_then(|p| p.net_vat_payable)
+        .filter(|saved| *saved != net_vat_payable);
+    if let Some(saved) = locked_with {
+        notes.push(format!(
+            "Kun kausi lukittiin, maksettava vero oli {} €. Nyt laskelmassa on {} €. Vertaa laskelmaa OmaVerossa ilmoitettuihin lukuihin.",
+            kirja_core::format_fi_eur(saved),
+            kirja_core::format_fi_eur(net_vat_payable)
         ));
     }
 

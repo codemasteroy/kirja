@@ -3377,6 +3377,19 @@ test.describe("VAT in voucher entry", () => {
       "2939||25,50||",
       "||||",
     ]);
+    // Without a right to deduct, the tax is a cost. It gets no VAT code from the cost account.
+    await expect(page.locator("#toast")).toContainText("vaihda rivin 1763 tiliksi");
+    await rowsOf(page).nth(1).locator(".line-account").fill("");
+    await rowsOf(page).nth(1).locator(".line-account").fill("4110");
+    await rowsOf(page).nth(3).locator(".line-account").fill("1910");
+    await rowsOf(page).nth(3).locator(".line-credit").fill("100,00");
+    await expect(page.locator("#balance-pill")).toHaveClass(/ balanced/);
+    expect(await values(page)).toEqual([
+      "4110|100,00||EU-PALV255|25,50",
+      "4110|25,50|||",
+      "2939||25,50||",
+      "1910||100,00||",
+    ]);
   });
 
   test("the code follows the account until the user chooses one", async ({ app }) => {

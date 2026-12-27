@@ -90,6 +90,8 @@ Use `TUONTI135` or `TUONTI10` for the other rates, one line per rate. For a tax-
 
 Non-deductible VAT: the full gross goes to the expense account with no VAT code.
 
+Non-deductible reverse charge: the tax must still be reported, so keep the reverse charge code. Use the lines above, but debit the 51.00 to the expense account **without a VAT code** instead of VAT receivable. If half is deductible, debit 25.50 to each. The report deducts what is on VAT receivable, and `vat_warnings` says how much that is, so explain it in `notes`. kirja 0.17 and earlier deduct all of it in the report: tell the user.
+
 Credit note (*hyvityslasku*): swap all sides, and set a **negative** `vat_amount` on the line with the VAT code (`"-25.50"`). Always set it explicitly: kirja 0.4.5 and earlier fill in a positive value, and their VAT report then adds the VAT instead of subtracting it.
 
 Several rates on one receipt: one net line per rate.
