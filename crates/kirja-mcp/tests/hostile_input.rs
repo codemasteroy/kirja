@@ -814,3 +814,36 @@ fn receipt_content_that_is_not_base64_is_refused() {
     }
     assert_eq!(committed_count(&mut server), 0);
 }
+
+#[test]
+fn ledgers_are_not_read_as_statements_under_any_name() {
+    let fx = Fixture::new();
+    std::fs::copy(&fx.ledger, fx.allowed.join("other.kirja")).unwrap();
+    std::fs::copy(&fx.ledger, fx.allowed.join("other.csv")).unwrap();
+    std::fs::hard_link(&fx.ledger, fx.allowed.join("same.csv")).unwrap();
+    let mut log = vec![0x37, 0x7F, 0x06, 0x82];
+    log.extend(b";a;b\n");
+    std::fs::write(fx.allowed.join("log.csv"), log).unwrap();
+    let mut server = fx.server(Mode::StagingAllowDir);
+    for name in ["other.kirja", "other.csv", "same.csv", "log.csv"] {
+        let path = fx.allowed.join(name).display().to_string();
+        for (tool, key) in [
+            ("inspect_csv_statement", "csv_path"),
+            ("preview_csv_statement", "csv_path"),
+            ("preview_camt053", "xml_path"),
+            ("attach_staged_receipt", "file_path"),
+        ] {
+            let mut args = json!({ key: path });
+            if key == "file_path" {
+                args["staged_voucher_id"] = json!("x");
+            }
+            let r = call(&mut server, tool, args);
+            assert_eq!(r["isError"], true, "{tool} {name}");
+            assert!(
+                text(&r).contains("access denied"),
+                "{tool} {name}: {}",
+                text(&r)
+            );
+        }
+    }
+}

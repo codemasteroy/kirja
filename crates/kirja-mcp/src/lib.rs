@@ -1252,6 +1252,13 @@ impl McpServer {
                 canon.display()
             );
         }
+        // Any ledger, also under another name or as another name of the active one.
+        if is_database(&bytes) {
+            bail!(
+                "access denied: '{}' is a ledger or another database, not a statement or receipt",
+                canon.display()
+            );
+        }
         Ok((canon, bytes))
     }
 
@@ -2673,6 +2680,18 @@ impl McpServer {
             "reconciled_entries": reconciled,
         }))
     }
+}
+
+/// Whether `bytes` are those of an SQLite database, its write-ahead log or its rollback journal.
+fn is_database(bytes: &[u8]) -> bool {
+    [
+        &b"SQLite format 3\0"[..],
+        &[0x37, 0x7F, 0x06, 0x82],
+        &[0x37, 0x7F, 0x06, 0x83],
+        &[0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7],
+    ]
+    .iter()
+    .any(|start| bytes.starts_with(start))
 }
 
 /// How many transactions of a bank statement were matched, and how many may already be booked.
