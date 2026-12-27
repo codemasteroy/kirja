@@ -5589,14 +5589,12 @@ function showStatementReview(res, pathInputId, statement) {
 }
 
 $("btn-camt-preview").addEventListener("click", async () => {
-  const fy = activeFiscalYear();
-  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  if (!activeFiscalYear()) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Valitse CAMT.053 XML -tiedosto ensin.", true);
   try {
     const request = {
       xml_path: xmlPath,
-      fiscal_year_id: fy.id,
       bank_account: requireInput($("imp-camt-bank"), "Pankkitili"),
       default_contra: requireInput($("imp-camt-contra"), "Vastatili"),
       rules: [],
@@ -5611,8 +5609,7 @@ $("btn-camt-preview").addEventListener("click", async () => {
 });
 
 $("btn-csv-preview").addEventListener("click", async () => {
-  const fy = activeFiscalYear();
-  if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  if (!activeFiscalYear()) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
   const csvPath = $("imp-csv-path").value.trim();
   if (!csvPath || !csvInspection) {
     return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
@@ -5650,7 +5647,6 @@ $("btn-csv-preview").addEventListener("click", async () => {
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
-        fiscal_year_id: fy.id,
         series_code: $("csv-series").value || null,
         mapping,
         bank_account: bankAccount,
@@ -5676,8 +5672,7 @@ $("btn-csv-reset").addEventListener("click", () => {
 });
 
 $("btn-csv-commit").addEventListener("click", async () => {
-  const fy = activeFiscalYear();
-  if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  if (!activeFiscalYear()) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
 
   const rows = csvEventRows();
   if (!rows.length) return showToast("Ei kirjattavia tapahtumia.", true);
@@ -5706,7 +5701,6 @@ $("btn-csv-commit").addEventListener("click", async () => {
 
   try {
     const req = {
-      fiscal_year_id: fy.id,
       series_code: reviewedStatement.camt ? null : $("csv-series").value || "PA",
       events,
       ...reviewedStatement,

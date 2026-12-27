@@ -479,6 +479,28 @@ fn statement_previews_mark_what_may_already_be_booked() {
     );
     let csv = &res["structuredContent"];
     assert_eq!(csv["events"][0]["blocked"], reason, "{}", text(&res));
+
+    // An entry belongs to the fiscal year of its date, also when a later one is open.
+    let day = |year, month, day| chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    LedgerStore::open(&fx.ledger)
+        .unwrap()
+        .create_fiscal_year("Tilikausi 2027", day(2027, 1, 1), day(2027, 12, 31))
+        .unwrap();
+    for (tool, args) in [
+        ("preview_camt053", json!({ "xml_path": path("a.xml") })),
+        (
+            "preview_csv_statement",
+            json!({ "csv_path": path("a.csv") }),
+        ),
+    ] {
+        let res = call(&mut server, tool, args);
+        assert_eq!(
+            res["structuredContent"]["blocked_count"],
+            0,
+            "{}",
+            text(&res)
+        );
+    }
 }
 
 #[test]

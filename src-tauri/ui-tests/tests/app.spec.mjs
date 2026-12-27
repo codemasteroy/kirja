@@ -3013,7 +3013,7 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
     const [{ args }] = await app.calls("commit_csv_events");
     expect(args.req.camt).toEqual({
-      request: { xml_path: "/demo/a.xml", fiscal_year_id: app.snapshot.fiscal_years[0].id, bank_account: "1910", default_contra: "2990", rules: [] },
+      request: { xml_path: "/demo/a.xml", bank_account: "1910", default_contra: "2990", rules: [] },
       plan_sha256: "plan-1",
     });
     expect(args.req.series_code).toBeNull();

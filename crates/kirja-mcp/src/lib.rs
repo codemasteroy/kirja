@@ -2425,19 +2425,14 @@ impl McpServer {
         let store = self.open_store()?;
         let matches = match_statement(&store, &mut events, &defaults.bank_account)?;
         let vat_codes = store.list_vat_codes()?;
-        let fys = store.list_fiscal_years()?;
-        let default_fy = resolve_default_fy(&fys, None)?;
         let series = store.default_series("PA")?;
         let items: Vec<_> = events
             .iter()
             .map(|ev| {
-                let fy = fys
-                    .iter()
-                    .find(|fy| (fy.start_date..=fy.end_date).contains(&ev.entry_date));
-                let fy_id = fy.map_or(&default_fy, |fy| &fy.id);
-                ev.to_statement_voucher(fy_id, &series, &vat_codes, &defaults.bank_account)
+                let fy_id = store.fiscal_year_for_entry(ev.entry_date, None)?;
+                Ok(ev.to_statement_voucher(&fy_id, &series, &vat_codes, &defaults.bank_account))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let blocked_count = mark_blocked(&store, &mut events, &items)?;
         let vat_warnings = store.statement_vat_warnings(events.iter().filter_map(|ev| {
             // The row may still miss something that the user adds.
@@ -2466,8 +2461,6 @@ impl McpServer {
             .with_context(|| format!("CAMT.053 XML '{}' is not valid UTF-8", canon.display()))?;
         let stmt = parse_camt053(&xml)?;
         let store = self.open_store()?;
-        let fys = store.list_fiscal_years()?;
-        let fy_id = resolve_default_fy(&fys, None)?;
         let bank_account = opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into());
         let default_contra = opt_account(args, "default_contra")?.unwrap_or_else(|| "2990".into());
         let series_code = match opt_str(args, "series_code") {
@@ -2480,8 +2473,11 @@ impl McpServer {
         let vat_codes = store.list_vat_codes()?;
         let items: Vec<_> = events
             .iter()
-            .map(|ev| ev.to_statement_voucher(&fy_id, &series_code, &vat_codes, &bank_account))
-            .collect();
+            .map(|ev| {
+                let fy_id = store.fiscal_year_for_entry(ev.entry_date, None)?;
+                Ok(ev.to_statement_voucher(&fy_id, &series_code, &vat_codes, &bank_account))
+            })
+            .collect::<Result<_>>()?;
         let blocked_count = mark_blocked(&store, &mut events, &items)?;
         let reconciled: Vec<Value> = events
             .iter()

@@ -1035,7 +1035,7 @@ fn csv_payments_of_invoices_are_booked_with_the_lines_of_invoicing_over_ipc() {
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     let commit = |events: Value| {
         json!({ "req": {
-            "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910", "events": events,
+            "series_code": "MU", "bank_account": "1910", "events": events,
             "duplicate_choice": { "ledger_path": ledger, "action": "ask", "seen": [] }
         }})
     };
@@ -1869,10 +1869,6 @@ fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Valu
     h.ok("preview_csv_statement", request)
 }
 
-fn first_fy(h: &Harness) -> Value {
-    h.ok("get_ledger_snapshot", json!({}))["fiscal_years"][0]["id"].clone()
-}
-
 fn payroll_csv_request(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
     let csv = dir.join("tiliote.csv");
     std::fs::write(
@@ -1887,8 +1883,7 @@ fn payroll_csv_request(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) ->
         json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
     );
     json!({ "req": {
-            "csv_path": path, "fiscal_year_id": first_fy(h),
-            "mapping": info["suggested_mapping"], "bank_account": "1910",
+            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
             "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
     }})
@@ -1928,7 +1923,7 @@ fn csv_payments_settle_a_typed_payroll_voucher_once() {
     let preview = preview_payroll_csv(&h, dir.path());
     assert_eq!(preview["matched_payroll_count"], 2);
     let events = preview["events"].clone();
-    let commit = json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": events,
+    let commit = json!({ "req": { "series_code": "MU", "events": events,
         "duplicate_choice": unasked(&h, &events) } });
 
     // Lines that do not add up to the payment are refused before anything is booked.
@@ -1987,8 +1982,7 @@ fn preview_csv(h: &Harness, csv: &Path, rows: &str) -> Value {
     h.ok(
         "preview_csv_statement",
         json!({ "req": {
-            "csv_path": path, "fiscal_year_id": first_fy(h),
-            "mapping": info["suggested_mapping"], "bank_account": "1910",
+            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
             "vat_credit_account": "2939", "default_vat_rate": "0", "rules": []
         }}),
@@ -1999,7 +1993,7 @@ fn preview_csv(h: &Harness, csv: &Path, rows: &str) -> Value {
 fn csv_rows_that_look_booked_need_a_choice() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
-    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    h.create_ledger(&dir.path().join("a.kirja"));
     let csv = dir.path().join("tiliote.csv");
     let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
     let commit = |events: &Value, choice: Value| {
@@ -2011,7 +2005,7 @@ fn csv_rows_that_look_booked_need_a_choice() {
         h.ok(
             "commit_csv_events",
             json!({ "req": {
-                "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+                "series_code": "MU", "bank_account": "1910",
                 "events": events, "duplicate_choice": choice
             }}),
         )
@@ -2062,8 +2056,7 @@ fn csv_rows_that_look_booked_need_a_choice() {
     other["ledger_path"] = json!("/muu/kopio.kirja");
     let e = h.err(
         "commit_csv_events",
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU",
-                         "events": preview["events"], "duplicate_choice": other }}),
+        json!({ "req": { "series_code": "MU", "events": preview["events"], "duplicate_choice": other }}),
     );
     assert!(e.contains("Kirjanpito vaihtui"), "{e}");
 
@@ -2073,10 +2066,7 @@ fn csv_rows_that_look_booked_need_a_choice() {
     assert_eq!(voucher_count(&h), 3);
 
     // The marked vouchers are reversed after the question: the rows left out are not booked.
-    let req = |events: &Value, choice: Value| {
-        json!({ "req": { "fiscal_year_id": fy,
-        "series_code": "MU", "bank_account": "1910", "events": events, "duplicate_choice": choice }})
-    };
+    let req = |events: &Value, choice: Value| json!({ "req": { "series_code": "MU", "bank_account": "1910", "events": events, "duplicate_choice": choice }});
     let coffee = preview_csv(&h, &csv, "05.04.2026;-3,00;Kahvila;\n")["events"].clone();
     assert_eq!(commit(&coffee, Value::Null)["vouchers_committed"], 1);
     let asked = commit(&coffee, Value::Null)["possible_duplicates"].clone();
@@ -2136,14 +2126,14 @@ fn reverse(h: &Harness, voucher: &Value) {
 fn a_mark_that_is_gone_before_the_first_csv_booking_needs_a_new_preview() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
-    let (fy, paid) = payment_before_payroll(&h, &dir.path().join("a.kirja"));
+    let (_, paid) = payment_before_payroll(&h, &dir.path().join("a.kirja"));
     let csv = dir.path().join("tiliote.csv");
     let preview = || {
         let rows = "12.02.2026;-438,20;Verohallinto;\n13.02.2026;-5,00;Kahvila;\n";
         preview_csv(&h, &csv, rows)["events"].clone()
     };
     let req = |events: &Value, choice: Value| {
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+        json!({ "req": { "series_code": "MU", "bank_account": "1910",
                          "events": events, "duplicate_choice": choice }})
     };
     let events = preview();
@@ -2175,15 +2165,15 @@ fn a_mark_that_is_gone_before_the_first_csv_booking_needs_a_new_preview() {
     assert_eq!(res["vouchers_committed"], 2);
 }
 
-fn camt_request(h: &Harness, xml: &Path) -> Value {
-    json!({ "xml_path": xml.display().to_string(), "fiscal_year_id": first_fy(h), "bank_account": "1910",
+fn camt_request(xml: &Path) -> Value {
+    json!({ "xml_path": xml.display().to_string(), "bank_account": "1910",
             "default_contra": "2990", "rules": [] })
 }
 
-fn camt_booking(h: &Harness, fy: &str, request: &Value, preview: &Value, events: &Value) -> Value {
+fn camt_booking(h: &Harness, request: &Value, preview: &Value, events: &Value) -> Value {
     let ledger = &h.ok("get_ledger_snapshot", json!({}))["file_path"];
     json!({ "req": {
-        "fiscal_year_id": fy, "bank_account": "1910", "events": events,
+        "bank_account": "1910", "events": events,
         "duplicate_choice": { "ledger_path": ledger, "action": "ask", "seen": [] },
         "camt": { "request": request, "plan_sha256": preview["plan_sha256"] }
     }})
@@ -2215,7 +2205,7 @@ fn a_mark_that_is_gone_before_the_first_camt_booking_needs_a_new_preview() {
         )
         .unwrap();
         h.approve_read(&xml);
-        let request = camt_request(&h, &xml);
+        let request = camt_request(&xml);
         let preview = h.ok("preview_camt_statement", json!({ "req": request }));
         let mark = &preview["events"][0]["possible_duplicate"];
         assert!(mark.is_object(), "{preview}");
@@ -2223,7 +2213,7 @@ fn a_mark_that_is_gone_before_the_first_camt_booking_needs_a_new_preview() {
         reverse(&h, voucher);
         let before = voucher_count(&h);
         for action in ["ask", "skip", "book"] {
-            let mut body = camt_booking(&h, &fy, &request, &preview, &preview["events"]);
+            let mut body = camt_booking(&h, &request, &preview, &preview["events"]);
             body["req"]["duplicate_choice"] =
                 json!({ "ledger_path": ledger, "action": action, "seen": seen, "left_out": [0] });
             let e = h.err("commit_csv_events", body);
@@ -2315,7 +2305,7 @@ fn a_booked_payment_does_not_take_the_payroll_match_of_a_new_one() {
     events.as_array_mut().unwrap().truncate(1);
     h.ok(
         "commit_csv_events",
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": events,
+        json!({ "req": { "series_code": "MU", "events": events,
                          "duplicate_choice": unasked(&h, &events) }}),
     );
     h.ok(
@@ -2343,7 +2333,7 @@ fn skipping_a_payment_that_was_booked_after_the_preview_needs_a_new_preview() {
     assert!(events[0]["matched_payroll"].is_object(), "{events}");
     assert!(events[1]["matched_payroll"].is_null());
     let req = |events: &Value, choice: &Value| {
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+        json!({ "req": { "series_code": "MU", "bank_account": "1910",
                          "events": events, "duplicate_choice": choice }})
     };
 
@@ -2382,7 +2372,7 @@ fn csv_event_lines_can_be_edited_before_booking() {
     let events = preview_payroll_csv(&h, dir.path())["events"].clone();
     let lines_of = |event: &Value| h.ok("get_csv_event_lines", json!({ "event": event }));
     let commit = |event: &Value| {
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": [event],
+        json!({ "req": { "series_code": "MU", "events": [event],
                          "duplicate_choice": unasked(&h, &json!([event])) } })
     };
 
@@ -2476,7 +2466,7 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     )
     .unwrap();
     h.approve_read(&xml);
-    let request = camt_request(&h, &xml);
+    let request = camt_request(&xml);
     let preview = || h.ok("preview_camt_statement", json!({ "req": request }));
     // An account from a keyword rule is not replaced, unless the match debits it
     for (account, matches) in [("4000", 0), ("2990", 0), ("2921", 1)] {
@@ -2487,7 +2477,7 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     }
     let first = preview();
     assert_eq!(voucher_count(&h), 1);
-    let booking = |shown: &Value| camt_booking(&h, &fy, &request, shown, &shown["events"]);
+    let booking = |shown: &Value| camt_booking(&h, &request, shown, &shown["events"]);
     let refused = |body: Value| {
         let before = voucher_count(&h);
         let e = h.err("commit_csv_events", body);
@@ -2542,6 +2532,84 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
 }
 
 #[test]
+fn statement_rows_go_to_the_fiscal_year_of_their_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let first = h.create_ledger(&dir.path().join("a.kirja"));
+    let opened = h.ok(
+        "start_new_fiscal_year",
+        json!({ "req": {
+            "name": "Tilikausi 2027", "start_date": "2027-01-01", "end_date": "2027-12-31",
+            "carry_forward_from_fy_id": null, "opening_series_code": null
+        } }),
+    );
+    let years = opened["snapshot"]["fiscal_years"].as_array().unwrap();
+    let second = years.iter().find(|y| y["id"] != first).unwrap()["id"].clone();
+    let xml = dir.path().join("tiliote.xml");
+    let entry = |day: &str| {
+        format!(
+            r#"<Ntry><Amt Ccy="EUR">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>{day}</Dt></BookgDt></Ntry>"#
+        )
+    };
+    std::fs::write(
+        &xml,
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>{}{}</Stmt></BkToCstmrStmt></Document>"#,
+            entry("2026-12-30"),
+            entry("2027-01-02")
+        ),
+    )
+    .unwrap();
+    h.approve_read(&xml);
+    let request = camt_request(&xml);
+    let csv = "31.12.2026;-6,00;Kauppa;\n03.01.2027;-6,00;Kauppa;\n";
+    let csv = preview_csv(&h, &dir.path().join("tiliote.csv"), csv)["events"].clone();
+    let camt = h.ok("preview_camt_statement", json!({ "req": request }));
+    for body in [
+        camt_booking(&h, &request, &camt, &camt["events"]),
+        json!({ "req": { "series_code": "MU", "bank_account": "1910", "events": csv,
+                         "duplicate_choice": unasked(&h, &csv) }}),
+    ] {
+        let events = &body["req"]["events"];
+        assert!(
+            events[0]["blocked"].is_null() && events[1]["blocked"].is_null(),
+            "{events}"
+        );
+        let res = h.ok("commit_csv_events", body);
+        assert_eq!(res["vouchers_committed"], 2);
+        // Each year has its own numbers, so there is no range to show.
+        assert!(res["first_voucher"].is_null(), "{res}");
+    }
+    let count = |id: &Value| {
+        let snap = h.ok("select_fiscal_year", json!({ "fiscalYearId": id }));
+        snap["vouchers"].as_array().unwrap().len()
+    };
+    assert_eq!((count(&json!(first)), count(&second)), (2, 2));
+
+    // A row of a locked year is marked, and nothing of the statement is booked.
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    h.ok(
+        "lock_fiscal_year",
+        json!({ "ledgerPath": ledger, "fiscalYearId": first }),
+    );
+    let rows = "29.12.2026;-7,00;Kauppa;\n04.01.2027;-7,00;Kauppa;\n01.02.2028;-7,00;Kauppa;\n";
+    let events = preview_csv(&h, &dir.path().join("tiliote.csv"), rows)["events"].clone();
+    assert!(
+        events[0]["blocked"].as_str().unwrap().contains("lukittu"),
+        "{events}"
+    );
+    assert!(events[1]["blocked"].is_null(), "{events}");
+    assert!(events[2]["blocked"].is_string(), "{events}");
+    let body = |events: &Value| {
+        json!({ "req": { "series_code": "MU", "bank_account": "1910", "events": events,
+                         "duplicate_choice": unasked(&h, events) }})
+    };
+    h.err("commit_csv_events", body(&events));
+    assert_eq!(count(&second), 2);
+    h.ok("commit_csv_events", body(&json!([events[1]])));
+}
+
+#[test]
 fn a_partial_payment_of_a_reversed_sale_is_marked_and_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
@@ -2568,7 +2636,7 @@ fn a_partial_payment_of_a_reversed_sale_is_marked_and_refused() {
         preview_csv(&h, &csv, &rows)["events"].clone()
     };
     let commit = |events: &Value| {
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+        json!({ "req": { "series_code": "MU", "bank_account": "1910",
                          "events": events, "duplicate_choice": unasked(&h, events) }})
     };
     // Part of the payment is booked against the receivable, and the invoice stays open.
@@ -2612,7 +2680,7 @@ fn a_preview_marks_the_rows_that_booking_refuses() {
     let events = preview["events"].as_array().unwrap();
     assert!(events[0]["blocked"].is_null(), "{preview}");
     let commit = |events: &Value| {
-        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "bank_account": "1910",
+        json!({ "req": { "series_code": "MU", "bank_account": "1910",
                          "events": events, "duplicate_choice": unasked(&h, events) }})
     };
     // Booking refuses the same rows for the same reason, also if only one of them is there.
@@ -2633,7 +2701,7 @@ fn a_preview_marks_the_rows_that_booking_refuses() {
     )
     .unwrap();
     h.approve_read(&xml);
-    let mut request = camt_request(&h, &xml);
+    let mut request = camt_request(&xml);
     request["default_contra"] = json!("9999");
     let preview = h.ok("preview_camt_statement", json!({ "req": request }));
     let reason = preview["events"][0]["blocked"].as_str().unwrap();
@@ -2643,7 +2711,7 @@ fn a_preview_marks_the_rows_that_booking_refuses() {
     event["target_account"] = json!("4000");
     h.ok(
         "commit_csv_events",
-        camt_booking(&h, &fy, &request, &preview, &json!([event])),
+        camt_booking(&h, &request, &preview, &json!([event])),
     );
 }
 
@@ -2651,7 +2719,7 @@ fn a_preview_marks_the_rows_that_booking_refuses() {
 fn rows_of_a_camt_statement_can_be_edited_and_removed_before_booking() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();
-    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    h.create_ledger(&dir.path().join("a.kirja"));
     let xml = dir.path().join("tiliote.xml");
     let entry = |amount: &str, currency: &str, day: &str| {
         format!(
@@ -2670,7 +2738,7 @@ fn rows_of_a_camt_statement_can_be_edited_and_removed_before_booking() {
         ),
     )
     .unwrap();
-    let request = camt_request(&h, &xml);
+    let request = camt_request(&xml);
     h.err("preview_camt_statement", json!({ "req": request }));
     h.approve_read(&xml);
     let preview = h.ok("preview_camt_statement", json!({ "req": request }));
@@ -2683,7 +2751,7 @@ fn rows_of_a_camt_statement_can_be_edited_and_removed_before_booking() {
     edited["description"] = json!("Tarvikkeita");
     let res = h.ok(
         "commit_csv_events",
-        camt_booking(&h, &fy, &request, &preview, &json!([edited])),
+        camt_booking(&h, &request, &preview, &json!([edited])),
     );
     assert_eq!(res["vouchers_committed"], 1);
     let snap = h.ok("get_ledger_snapshot", json!({}));

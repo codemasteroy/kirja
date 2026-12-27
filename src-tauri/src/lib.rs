@@ -445,7 +445,6 @@ pub struct CommitTlkReviewResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CamtPreviewRequest {
     pub xml_path: String,
-    pub fiscal_year_id: String,
     pub bank_account: String,
     pub default_contra: String,
     #[serde(default)]
@@ -470,8 +469,7 @@ pub struct PreviewedCamtFile {
 #[derive(Debug, Deserialize)]
 pub struct CsvPreviewRequest {
     pub csv_path: String,
-    /// The fiscal year and series the rows are to be booked in. The default series if missing.
-    pub fiscal_year_id: String,
+    /// The ledger's default series if missing.
     #[serde(default)]
     pub series_code: Option<String>,
     pub mapping: CsvColumnMapping,
@@ -554,7 +552,6 @@ pub struct CsvLineInput {
 
 #[derive(Debug, Deserialize)]
 pub struct CommitCsvEventsRequest {
-    pub fiscal_year_id: String,
     /// The ledger's default series if missing.
     #[serde(default)]
     pub series_code: Option<String>,
@@ -2373,14 +2370,7 @@ fn preview_camt(
             raw_preview: s.entry_reference.unwrap_or_default(),
         })
         .collect();
-    let preview = preview_statement(
-        store,
-        events,
-        skipped_rows,
-        &req.bank_account,
-        &req.fiscal_year_id,
-        None,
-    )?;
+    let preview = preview_statement(store, events, skipped_rows, &req.bank_account, None)?;
     // Everything that the ledger and the settings have added to the file. The marks of possible
     // duplicates and of rows that can't be booked have their own checks.
     let mut plan = preview.events.clone();
@@ -2402,7 +2392,6 @@ fn preview_statement(
     mut events: Vec<CsvStagingEvent>,
     skipped_rows: Vec<CsvSkippedRow>,
     bank_account: &str,
-    fiscal_year_id: &str,
     series_code: Option<&str>,
 ) -> Result<StatementPreview, String> {
     let mut find = || {
@@ -2426,8 +2415,11 @@ fn preview_statement(
         };
         let items: Vec<_> = events
             .iter()
-            .map(|ev| ev.to_statement_voucher(fiscal_year_id, &series, &vat_codes, bank_account))
-            .collect();
+            .map(|ev| {
+                let fy_id = store.fiscal_year_for_entry(ev.entry_date, None)?;
+                Ok(ev.to_statement_voucher(&fy_id, &series, &vat_codes, bank_account))
+            })
+            .collect::<Result<_, StorageError>>()?;
         for (ev, issue) in events.iter_mut().zip(store.statement_issues(&items)?) {
             ev.blocked = issue;
         }
@@ -2527,7 +2519,6 @@ fn preview_csv_statement(
             events,
             stmt.skipped_rows,
             &bank_account,
-            &req.fiscal_year_id,
             req.series_code.as_deref(),
         )?,
     })
@@ -2692,7 +2683,12 @@ fn commit_events_into_store(
     let items = req
         .events
         .iter()
-        .map(|ev| csv_event_voucher(ev, &req.fiscal_year_id, &series, &vat_codes, bank_account))
+        .map(|ev| {
+            let fy_id = store
+                .fiscal_year_for_entry(ev.entry_date, None)
+                .map_err(|e| e.to_string())?;
+            csv_event_voucher(ev, &fy_id, &series, &vat_codes, bank_account)
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     let invoice_rows: Vec<bool> = items
@@ -2718,14 +2714,20 @@ fn commit_events_into_store(
         },
         StatementOutcome::DuplicatesGone => return Err(DUPLICATES_GONE.into()),
         StatementOutcome::SkippedWasMatched => return Err(SKIPPED_WAS_MATCHED.into()),
-        StatementOutcome::Committed { vouchers, skipped } => CommitCsvEventsResponse {
-            possible_duplicates: Vec::new(),
-            duplicates_skipped: skipped.len(),
-            vouchers_committed: vouchers.len(),
-            invoices_reconciled: count_reconciled(&invoice_rows, &skipped),
-            first_voucher: vouchers.first().map(|v| v.display_number()),
-            last_voucher: vouchers.last().map(|v| v.display_number()),
-        },
+        StatementOutcome::Committed { vouchers, skipped } => {
+            // Each fiscal year has its own numbers, so vouchers of two years make no range.
+            let years: std::collections::HashSet<&str> =
+                vouchers.iter().map(|v| v.fiscal_year_id.as_str()).collect();
+            let range = if years.len() == 1 { &vouchers[..] } else { &[] };
+            CommitCsvEventsResponse {
+                possible_duplicates: Vec::new(),
+                duplicates_skipped: skipped.len(),
+                vouchers_committed: vouchers.len(),
+                invoices_reconciled: count_reconciled(&invoice_rows, &skipped),
+                first_voucher: range.first().map(|v| v.display_number()),
+                last_voucher: range.last().map(|v| v.display_number()),
+            }
+        }
     })
 }
 
@@ -4074,14 +4076,13 @@ mod tests {
 
             let request = CamtPreviewRequest {
                 xml_path: String::new(),
-                fiscal_year_id: fy_id.clone(),
                 bank_account: "1910".into(),
                 default_contra: "2990".into(),
                 rules: Vec::new(),
             };
             let preview = preview_camt(&store, CAMT_SAMPLE, &request).unwrap();
             let request = serde_json::from_value(serde_json::json!({
-                "fiscal_year_id": fy_id, "bank_account": "1910", "events": preview.preview.events,
+                "bank_account": "1910", "events": preview.preview.events,
                 "duplicate_choice": { "ledger_path": "", "action": "ask", "seen": [] }
             }))
             .unwrap();

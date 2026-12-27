@@ -169,7 +169,7 @@ enum Commands {
         /// Source CAMT.053 XML file path
         #[arg(long)]
         input: PathBuf,
-        /// Target fiscal year ID (defaults to latest open fiscal year)
+        /// Fiscal year ID (defaults to the fiscal year of each transaction)
         #[arg(long)]
         fy: Option<String>,
         /// Bank account code in the chart of accounts
@@ -415,7 +415,7 @@ struct ImportCsvArgs {
     /// Reference number column (header name or 0-based index, e.g. Viite)
     #[arg(long)]
     ref_col: Option<String>,
-    /// Target fiscal year ID (defaults to latest open fiscal year)
+    /// Fiscal year ID (defaults to the fiscal year of each transaction)
     #[arg(long)]
     fy: Option<String>,
     /// Voucher series code (default: the ledger's single series, else PA)
@@ -1422,7 +1422,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             })?;
             let stmt = parse_camt053(&xml)?;
             let mut store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy = known_fy(&store, fy.as_deref())?;
             let series = match series {
                 Some(s) => s,
                 None => store.default_series("PA")?,
@@ -1443,7 +1443,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             let mut events = stmt.to_staging_events(&bank_account, &default_contra, &parsed_rules);
             let matches = match_statement(&store, &mut events, &bank_account)?;
-            let vouchers = statement_vouchers(&store, &mut events, &fy_id, &series, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, fy, &series, &bank_account)?;
 
             println!(
                 "CAMT.053 Statement {} | IBAN: {} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
@@ -1654,7 +1654,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let mut events = stmt.to_staging_events(&defaults);
 
             let mut store = LedgerStore::open(&file)?;
-            let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+            let fy = known_fy(&store, fy.as_deref())?;
             let series = match series {
                 Some(s) => s,
                 None => store.default_series("PA")?,
@@ -1662,7 +1662,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let vat_codes = store.list_vat_codes()?;
             check_csv_vat_rates(&events, &vat_codes)?;
             let matches = match_statement(&store, &mut events, &bank_account)?;
-            let vouchers = statement_vouchers(&store, &mut events, &fy_id, &series, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, fy, &series, &bank_account)?;
 
             println!(
                 "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
@@ -3465,19 +3465,26 @@ fn match_statement(
     })
 }
 
-/// The vouchers of `events`, in the same order. The events that can't be booked are marked.
+/// The vouchers of `events`, in the same order, each in the fiscal year of its own date if none is
+/// `chosen`. The events that can't be booked are marked.
 fn statement_vouchers(
     store: &LedgerStore,
     events: &mut [CsvStagingEvent],
-    fiscal_year_id: &str,
+    chosen: Option<&str>,
     series: &str,
     bank_account: &str,
 ) -> Result<Vec<Option<StatementVoucher>>> {
     let vat_codes = store.list_vat_codes()?;
     let items: Vec<_> = events
         .iter()
-        .map(|ev| ev.to_statement_voucher(fiscal_year_id, series, &vat_codes, bank_account))
-        .collect();
+        .map(|ev| {
+            let fy_id = match chosen {
+                Some(id) => id.to_string(),
+                None => store.fiscal_year_for_entry(ev.entry_date, None)?,
+            };
+            Ok(ev.to_statement_voucher(&fy_id, series, &vat_codes, bank_account))
+        })
+        .collect::<Result<_>>()?;
     for (ev, issue) in events.iter_mut().zip(store.statement_issues(&items)?) {
         ev.blocked = issue;
     }

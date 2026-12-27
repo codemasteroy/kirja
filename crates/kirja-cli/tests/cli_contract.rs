@@ -406,6 +406,55 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
 }
 
 #[test]
+fn statement_rows_go_to_the_fiscal_year_of_their_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+    let years = || {
+        let store = kirja_storage::LedgerStore::open(&db).unwrap();
+        let mut years = store.list_fiscal_years().unwrap();
+        years.sort_by_key(|y| y.start_date);
+        let count = |id: &str| store.list_vouchers(id, None, None).unwrap().len();
+        years
+            .into_iter()
+            .map(|y| (count(&y.id), y.id))
+            .collect::<Vec<_>>()
+    };
+    assert_ok(&run(&[
+        "new-period",
+        f,
+        "--name",
+        "2027",
+        "--start",
+        "2027-01-01",
+        "--end",
+        "2027-12-31",
+    ]));
+    let csv = dir.path().join("tili.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n30.12.2026;-5,00;Kahvila\n02.01.2027;-6,00;Kauppa\n",
+    )
+    .unwrap();
+    let import = |extra: &[&str]| {
+        let args = [
+            "import-csv",
+            f,
+            "--input",
+            csv.to_str().unwrap(),
+            "--commit",
+        ];
+        run(&[&args, extra].concat())
+    };
+    // A chosen year is the only one.
+    let last = &years()[1].1;
+    assert_clean_failure(&import(&["--fy", last]), &["CSV row 2: "]);
+    assert_ok(&import(&[]));
+    let counts: Vec<usize> = years().iter().map(|y| y.0).collect();
+    assert_eq!(counts, [1, 1]);
+}
+
+#[test]
 fn a_dry_run_marks_the_transactions_that_commit_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_ledger(dir.path());
