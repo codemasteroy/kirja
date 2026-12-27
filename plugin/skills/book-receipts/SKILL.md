@@ -57,7 +57,8 @@ The rate follows the date of delivery or completion (for advances, the date of p
 - Foreign sellers charging 0%: possibly reverse charge. Choose the code by where the seller is established and what was bought, because OmaVero asks for them separately:
   - Services from another EU country: `EU-PALV255`, `EU-PALV135` or `EU-PALV10`, by the Finnish rate of the service
   - Goods from another EU country: `EU-TAV255`, `EU-TAV135` or `EU-TAV10`. If the goods are tax-exempt in Finland: `EU-TAVOSTO0`
-  - Services from outside the EU: `ULKO-PALV255`, `ULKO-PALV135` or `ULKO-PALV10`. Use these also for EU services whose place of supply is Finland by a special rule (such as services on real estate in Finland, except construction, passenger transport and event admission), and for goods bought in Finland from a foreign seller who is not registered for VAT here: OmaVero wants their tax in the same field
+  - Services from outside the EU: `ULKO-PALV255`, `ULKO-PALV135` or `ULKO-PALV10`. Use these also for EU services whose place of supply is Finland by a special rule (such as services on real estate in Finland, except construction), and for goods bought in Finland from a foreign seller who is not registered for VAT here: OmaVero wants their tax in the same field
+  - Passenger transport in Finland and admission to events in Finland have no reverse charge (AVL 9 §), wherever the seller is from: the foreign seller must register and charge Finnish VAT. If the receipt has no Finnish VAT, don't use an `ULKO-PALV` or `EU-PALV` code: ask the user about the seller's VAT. Source: https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/48679/
   - Goods from outside the EU: see *Imports* below
   - `EU-OSTO255` is the old code for EU services and goods together. Use it only if the ledger has no newer codes (kirja 0.17 and earlier); then say in `notes` whether it was goods or services, and flag services from outside the EU, which it doesn't cover.
   Source: https://www.vero.fi/yritykset-ja-yhteisot/verot-ja-maksut/arvonlisaverotus/ilmoitus-ja-maksuohjeet/
@@ -81,7 +82,7 @@ Domestic purchase, 125.50 gross at 25.5% (codes are examples from the default ch
 
 Reverse charge, 200.00: expense debit 200.00 with the reverse charge code, such as `EU-PALV255`; VAT receivable debit 51.00; VAT payable credit 51.00; payment credit 200.00.
 
-Imports of goods from outside the EU: the tax base comes from the customs decision (*tullauspäätös*), not from the seller's invoice. It is the customs value plus duties and freight to the first destination in Finland. Book two vouchers:
+Imports of goods from outside the EU: the tax base comes from the customs decision (*tullauspäätös*), not from the seller's invoice. It is the customs value plus duties, and transport and other import costs that are not already in the customs value, to the first destination in Finland. If a second destination in Finland or elsewhere in the EU and the costs to it are known at customs clearance, the costs up to it are included too (AVL 91 §). Book two vouchers:
 
 1. The seller's invoice, duties and freight as costs with no `TUONTI` code (4140 in the default chart).
 2. The VAT, dated by the customs date (*tullauspäivä*) of the decision. For a base of 1150.00 at 25.5%: 4150 debit 1150.00 with `TUONTI255`; 4160 credit 1150.00 without a code; VAT receivable debit 293.25; VAT payable credit 293.25.
