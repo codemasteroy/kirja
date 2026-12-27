@@ -5094,9 +5094,9 @@ impl LedgerStore {
                 };
                 let mut draft =
                     inv.build_sales_voucher_draft(&vat_codes, &default_vat_acc, &series)?;
-                if let Some((year, date)) = delivery_booking {
-                    draft.fiscal_year_id = year;
-                    draft.entry_date = date;
+                if let Some((year, date)) = &delivery_booking {
+                    draft.fiscal_year_id = year.clone();
+                    draft.entry_date = *date;
                 }
                 if booking_mode == InvoiceBookingMode::CommitVoucher {
                     let validated = self.validate_voucher_draft_internal(&draft)?;
@@ -5121,6 +5121,19 @@ impl LedgerStore {
         }
         if current != draft {
             return Err(StorageError::InvoiceDraftChanged(inv.invoice_number));
+        }
+        // The same goes for the period of the delivery date. A draft in a locked one can't be approved.
+        if let Some((year, date)) = &delivery_booking {
+            let is_open: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fiscal_years WHERE id = ?1 AND status = 'open')
+                    AND NOT EXISTS(SELECT 1 FROM vat_periods WHERE fiscal_year_id = ?1
+                                   AND status = 'locked' AND ?2 BETWEEN start_date AND end_date)",
+                params![year, date.format("%Y-%m-%d").to_string()],
+                |r| r.get(0),
+            )?;
+            if !is_open {
+                return Err(StorageError::DeliveryDateNotForVoucher(inv.invoice_number));
+            }
         }
         for (line, saved) in inv.lines.iter().zip(&draft.lines) {
             if line.vat_code != saved.vat_code {
