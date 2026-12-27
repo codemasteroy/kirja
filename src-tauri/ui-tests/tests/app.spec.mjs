@@ -3408,7 +3408,9 @@ test.describe("VAT in voucher entry", () => {
     await row.locator(".line-account").fill("1910");
     await expect(code).toHaveValue("");
     await expect(vat).toBeDisabled();
-    // A daily allowance has no VAT.
+    // Allowances have their own account, and no VAT.
+    await row.locator(".line-account").fill("7810");
+    await expect(code).toHaveValue("");
     await row.locator(".line-account").fill("7800");
     await expect(code).toHaveValue("OSTO14");
     await code.selectOption("");

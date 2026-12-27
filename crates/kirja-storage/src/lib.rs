@@ -3118,7 +3118,9 @@ mod tests {
         DELETE FROM accounts
             WHERE code IN ('3310', '3320', '4110', '4120', '4130', '4140', '4150', '4160', '4170');
         UPDATE accounts SET default_vat_code = 'ALV0' WHERE code = '3300';
-        UPDATE accounts SET default_vat_code = 'OSTO10' WHERE code = '7800';
+        DELETE FROM accounts WHERE code = '7810';
+        UPDATE accounts SET default_vat_code = 'OSTO10', name = 'Matkakulut ja päivärahat'
+            WHERE code = '7800';
         INSERT INTO accounts SELECT '4100', 'EU-palvelu- ja tavaraostot (käännetty ALV)', account_type,
             parent_code, 0, 'EU-OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
         DELETE FROM vat_codes
@@ -3182,7 +3184,12 @@ mod tests {
         assert_eq!(store.list_vat_codes().unwrap(), codes);
         let mut upgraded = store.list_accounts().unwrap();
         upgraded.retain(|a| a.code != "4100");
-        assert_eq!(upgraded, accounts);
+        // Only new ledgers have two accounts for travel.
+        let mut expected = accounts.clone();
+        expected.retain(|a| a.code != "7810");
+        let travel = expected.iter_mut().find(|a| a.code == "7800").unwrap();
+        travel.name = "Matkakulut ja päivärahat".into();
+        assert_eq!(upgraded, expected);
         assert_eq!(store.get_account("4100").unwrap(), old_account);
         assert_eq!(store.list_vouchers(&fy, None, None).unwrap(), vouchers);
         // The old code and account still work.
@@ -3199,7 +3206,7 @@ mod tests {
         travel.default_vat_code = Some("OSTO10".into());
         store.update_account(&travel).unwrap();
         crate::migrations::apply_migrations(store.connection()).unwrap();
-        assert_eq!(store.list_accounts().unwrap().len(), accounts.len() + 1);
+        assert_eq!(store.list_accounts().unwrap().len(), expected.len() + 1);
         assert_eq!(store.get_account("7800").unwrap(), Some(travel));
         assert_eq!(store.get_account("4120").unwrap(), Some(account));
     }

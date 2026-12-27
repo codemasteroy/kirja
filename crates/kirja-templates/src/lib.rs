@@ -363,6 +363,36 @@ mod tests {
         }
     }
 
+    /// One default code can't suit both: allowances have no VAT to deduct.
+    #[test]
+    fn travel_tickets_and_allowances_have_their_own_accounts() {
+        for kind in [
+            TemplateKind::Liikekirjuri,
+            TemplateKind::Yhdistys,
+            TemplateKind::AsuntoOy,
+            TemplateKind::Vuokraustoiminta,
+        ] {
+            for account in accounts_for_template(kind) {
+                let name = account.name.to_lowercase();
+                let is_allowance = ["päiväraha", "kilometrikorvau", "matkakorvau"]
+                    .iter()
+                    .any(|w| name.contains(w));
+                let has_vat = account
+                    .default_vat_code
+                    .as_deref()
+                    .is_some_and(|c| c != "VEROTON");
+                assert!(!(is_allowance && has_vat), "{name} in {kind:?}");
+            }
+        }
+        let accounts = accounts_for_template(TemplateKind::Liikekirjuri);
+        let code_of = |code: &str| {
+            let account = accounts.iter().find(|a| a.code == code).unwrap();
+            account.default_vat_code.as_deref()
+        };
+        assert_eq!(code_of("7800"), Some("OSTO135"));
+        assert_eq!(code_of("7810"), None);
+    }
+
     #[test]
     fn all_templates_have_unique_codes_and_valid_parents_and_vat_codes() {
         let vat_codes: HashSet<String> = default_vat_codes().into_iter().map(|v| v.code).collect();
