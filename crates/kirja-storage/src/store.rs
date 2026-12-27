@@ -252,8 +252,8 @@ impl ProvisionalLedger {
             .conn
             .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("delete") {
-            return Err(StorageError::CorruptedData(format!(
-                "could not finish writing the new ledger (journal mode '{mode}')"
+            return Err(StorageError::LedgerNotCreated(format!(
+                "Tiedoston kirjoittaminen jäi kesken (journal mode '{mode}')."
             )));
         }
         store.conn.close().map_err(|(_, e)| e)?;
@@ -272,8 +272,8 @@ impl ProvisionalLedger {
             std::io::ErrorKind::AlreadyExists => {
                 StorageError::AlreadyExists(self.target.display().to_string())
             }
-            _ => StorageError::CorruptedData(format!(
-                "failed to create '{}': {e}",
+            _ => StorageError::LedgerNotCreated(format!(
+                "Tiedostoa '{}' ei voitu tallentaa: {e}",
                 self.target.display()
             )),
         })
@@ -377,8 +377,8 @@ impl LedgerStore {
     pub(crate) fn open_created(path: &Path, fiscal_year_id: &str) -> Result<Self, StorageError> {
         Self::open_checked(path, |conn| {
             if first_fiscal_year_id(conn)? != fiscal_year_id {
-                return Err(StorageError::CorruptedData(format!(
-                    "'{}' was replaced by another ledger while it was being created",
+                return Err(StorageError::LedgerNotCreated(format!(
+                    "Tiedostoon '{}' tallennettiin samaan aikaan toinen kirjanpito.",
                     path.display()
                 )));
             }
@@ -422,10 +422,7 @@ impl LedgerStore {
         check: impl FnOnce(&Connection) -> Result<(), StorageError>,
     ) -> Result<Self, StorageError> {
         if !path.exists() {
-            return Err(StorageError::NotFound(format!(
-                "ledger file not found: {}",
-                path.display()
-            )));
+            return Err(StorageError::LedgerFileNotFound(path.display().to_string()));
         }
         // Without the create flag, so that a file removed since the check is not replaced.
         let conn = Connection::open_with_flags(
@@ -440,9 +437,7 @@ impl LedgerStore {
             |r| r.get(0),
         )?;
         if !has_org {
-            return Err(StorageError::CorruptedData(
-                "file is not a valid .kirja database".into(),
-            ));
+            return Err(StorageError::NotALedger);
         }
         reject_unexpected_schema_objects(&conn)?;
         refuse_newer_schema(&conn)?;
@@ -474,10 +469,7 @@ impl LedgerStore {
     pub fn open_for_check(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if !path.exists() {
-            return Err(StorageError::NotFound(format!(
-                "ledger file not found: {}",
-                path.display()
-            )));
+            return Err(StorageError::LedgerFileNotFound(path.display().to_string()));
         }
         let conn = Connection::open_with_flags(
             path,
@@ -490,9 +482,7 @@ impl LedgerStore {
             |r| r.get(0),
         )?;
         if !has_org {
-            return Err(StorageError::CorruptedData(
-                "file is not a valid .kirja database".into(),
-            ));
+            return Err(StorageError::NotALedger);
         }
         Ok(Self { conn })
     }
@@ -1498,7 +1488,7 @@ impl LedgerStore {
             Some((id, name, s, e, status_s, locked_s)) => {
                 parse_fiscal_year(id, name, &s, &e, &status_s, locked_s.as_deref())
             }
-            None => Err(StorageError::NotFound(format!("fiscal year '{id}'"))),
+            None => Err(StorageError::NotFound(format!("Tilikautta '{id}'"))),
         }
     }
 
@@ -1511,7 +1501,7 @@ impl LedgerStore {
         )?;
         if updated == 0 {
             return Err(StorageError::NotFound(format!(
-                "fiscal year '{fiscal_year_id}'"
+                "Tilikautta '{fiscal_year_id}'"
             )));
         }
         self.get_fiscal_year(fiscal_year_id)
@@ -1690,8 +1680,8 @@ impl LedgerStore {
                 && end_date >= p.start_date
             {
                 return Err(StorageError::OverlappingVatPeriod {
-                    start: p.start_date.to_string(),
-                    end: p.end_date.to_string(),
+                    start: p.start_date,
+                    end: p.end_date,
                 });
             }
         }
@@ -2363,7 +2353,7 @@ impl LedgerStore {
             committed_at_s,
         )) = row
         else {
-            return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
+            return Err(StorageError::NotFound(format!("Tositetta '{voucher_id}'")));
         };
 
         let lines = self.load_voucher_lines(&id)?;
@@ -2651,7 +2641,7 @@ impl LedgerStore {
         let Some((id, filename, mime_type, sha256_hex, byte_size, actual_len, uploaded_s)) =
             meta_row
         else {
-            return Err(StorageError::NotFound(format!("receipt '{receipt_id}'")));
+            return Err(StorageError::NotFound(format!("Kuittia '{receipt_id}'")));
         };
 
         if actual_len < 0 || actual_len as usize > MAX_RECEIPT_BYTES {
@@ -2974,7 +2964,7 @@ impl LedgerStore {
             updated_at_s,
         )) = row
         else {
-            return Err(StorageError::NotFound(format!("staged voucher '{id}'")));
+            return Err(StorageError::NotFound(format!("Luonnosta '{id}'")));
         };
 
         let status = StagedVoucherStatus::parse(&status_s).ok_or_else(|| {
@@ -3297,7 +3287,7 @@ impl LedgerStore {
         )) = meta_row
         else {
             return Err(StorageError::NotFound(format!(
-                "staged receipt '{staged_receipt_id}'"
+                "Luonnoksen kuittia '{staged_receipt_id}'"
             )));
         };
 
@@ -3351,7 +3341,7 @@ impl LedgerStore {
             )
             .optional()?
             .ok_or_else(|| {
-                StorageError::NotFound(format!("staged receipt '{staged_receipt_id}'"))
+                StorageError::NotFound(format!("Luonnoksen kuittia '{staged_receipt_id}'"))
             })?;
         let version = change_draft_version(&tx, &draft_id)?;
         tx.execute(
@@ -4116,7 +4106,7 @@ impl LedgerStore {
             .conn
             .query_row(&sql, [id], map_contact_row)
             .optional()?
-            .ok_or_else(|| StorageError::NotFound(format!("contact '{id}'")))?;
+            .ok_or_else(|| StorageError::NotFound(format!("Asiakasta '{id}'")))?;
         row
     }
 
@@ -4238,7 +4228,7 @@ impl LedgerStore {
             .conn
             .execute("DELETE FROM contacts WHERE id = ?1", [id])?;
         if changed == 0 {
-            return Err(StorageError::NotFound(format!("contact '{id}'")));
+            return Err(StorageError::NotFound(format!("Asiakasta '{id}'")));
         }
         Ok(())
     }
@@ -4273,7 +4263,7 @@ impl LedgerStore {
             .into_iter()
             .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Asset)
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active asset account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("omaisuustiliä"))
     }
 
     /// Pick a sensible default sales revenue account (`3000` -> `3010` -> first active revenue account).
@@ -4291,7 +4281,7 @@ impl LedgerStore {
             .into_iter()
             .find(|a| a.is_active && !a.is_heading && a.account_type == AccountType::Revenue)
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active revenue account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("tuottotiliä"))
     }
 
     /// Pick a sensible default VAT payable liability account (`2939` -> first matching liability account).
@@ -4314,7 +4304,7 @@ impl LedgerStore {
                     && kirja_core::is_vat_account_name(&a.name)
             })
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active VAT payable account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("ALV-velkatiliä"))
     }
 
     /// List invoices optionally filtered by fiscal year and/or status (newest invoice number first).
@@ -5241,7 +5231,7 @@ impl LedgerStore {
                     && a.report_group == ReportGroup::CashAndBank
             })
             .map(|a| a.code)
-            .ok_or_else(|| StorageError::NotFound("no active bank account found".into()))
+            .ok_or_else(|| StorageError::NoSuitableAccount("pankkitiliä"))
     }
 
     /// Compute open receivables & aging (*Myyntireskontra*) as of `as_of`. `fiscal_year_id` limits
@@ -6284,7 +6274,7 @@ fn load_invoice_after(
     load_payments(conn, &mut found, reversed)?;
     let mut inv = found
         .pop()
-        .ok_or_else(|| StorageError::NotFound(format!("invoice '{id}'")))?;
+        .ok_or_else(|| StorageError::NotFound(format!("Laskua '{id}'")))?;
     if inv.kind == InvoiceKind::Invoice && inv.status != InvoiceStatus::Draft {
         let notes = query_credit_notes(
             conn,
@@ -7032,7 +7022,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
         .optional()?;
     let Some((series, number, entry_date)) = original else {
         return Err(StorageError::NotFound(format!(
-            "corrects_voucher_id '{orig_id}'"
+            "Korjattavaa tositetta '{orig_id}'"
         )));
     };
 
@@ -7415,7 +7405,7 @@ fn store_and_attach_receipt_in_tx(
         |r| r.get(0),
     )?;
     if !voucher_exists {
-        return Err(StorageError::NotFound(format!("voucher '{voucher_id}'")));
+        return Err(StorageError::NotFound(format!("Tositetta '{voucher_id}'")));
     }
 
     let existing: Option<(String, String, String, i64, String)> = tx
@@ -7601,7 +7591,7 @@ fn prepare_new_ledger_path(path: &Path) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                StorageError::CorruptedData(format!("failed to create directory: {e}"))
+                StorageError::LedgerNotCreated(format!("Kansiota ei voitu luoda: {e}"))
             })?;
         }
     }
@@ -7671,7 +7661,7 @@ pub(crate) fn normalize_staged_input(
         )?;
         if !orig_exists {
             return Err(StorageError::NotFound(format!(
-                "corrects_voucher_id '{orig_id}'"
+                "Korjattavaa tositetta '{orig_id}'"
             )));
         }
     }
@@ -7800,7 +7790,7 @@ fn change_draft_version(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
-        .ok_or_else(|| StorageError::NotFound(format!("staged voucher '{draft_id}'")))?;
+        .ok_or_else(|| StorageError::NotFound(format!("Luonnosta '{draft_id}'")))?;
     if status != "pending" {
         return Err(StorageError::StagedVoucherAlreadyCommitted(
             draft_id.to_string(),

@@ -205,13 +205,16 @@ fn approve_write_path(state: &State<'_, AppState>, path: &Path, extensions: Opti
     }
 }
 
+/// A panic while the state was locked.
+const STATE_LOST: &str = "Sovelluksessa tapahtui virhe. Käynnistä kirja uudelleen.";
+
 fn require_approved_read_path(state: &State<'_, AppState>, raw: &str) -> Result<PathBuf, String> {
     let pb = PathBuf::from(raw);
     let norm = normalize_dialog_path(&pb);
     let guard = state
         .approved_read_paths
         .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
+        .map_err(|_| STATE_LOST.to_string())?;
     if !guard.contains(&pb) && !guard.contains(&norm) {
         return Err(
             "Tiedostopolku täytyy valita sovelluksen Selaa…-tiedostovalitsimella.".to_string(),
@@ -225,7 +228,7 @@ fn require_approved_write_path(state: &State<'_, AppState>, raw: &str) -> Result
     let guard = state
         .approved_write_paths
         .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
+        .map_err(|_| STATE_LOST.to_string())?;
     if !guard.contains(&pb) {
         return Err(
             "Tallennuspolku täytyy valita sovelluksen Selaa…-tallennusvalitsimella.".to_string(),
@@ -675,7 +678,7 @@ fn open_active(state: &State<'_, AppState>) -> Result<(PathBuf, LedgerStore), St
     let guard = state
         .active_path
         .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
+        .map_err(|_| STATE_LOST.to_string())?;
     let Some(ref path) = *guard else {
         return Err(
             "Ei avointa .kirja-tiedostoa. Luo uusi tai avaa olemassa oleva kirjanpito.".into(),
@@ -1055,7 +1058,7 @@ fn create_ledger(
         let mut guard = state
             .active_path
             .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
+            .map_err(|_| STATE_LOST.to_string())?;
         *guard = Some(path.clone());
     }
     let snap = build_snapshot(&path, &store, None)?;
@@ -1074,7 +1077,7 @@ fn open_ledger(state: State<'_, AppState>, path: String) -> Result<LedgerSnapsho
         let mut guard = state
             .active_path
             .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
+            .map_err(|_| STATE_LOST.to_string())?;
         *guard = Some(pb);
     }
     set_current_fy_id(&state, snap.active_fiscal_year_id.clone());
@@ -1290,7 +1293,7 @@ fn build_receipt_protocol_response(
 
     let store = match LedgerStore::open_read_only(path) {
         Ok(store) => store,
-        Err(StorageError::NotFound(_)) => {
+        Err(StorageError::LedgerFileNotFound(_)) => {
             return receipt_protocol_error_response(
                 tauri::http::StatusCode::NOT_FOUND,
                 "Ledger not found",
@@ -1771,15 +1774,8 @@ fn import_captures(
     let active_fy = current_fy_id(&state);
     let mut summary = CaptureImportSummary::default();
     for path in &paths {
-        let outcome = read_capture(&state, path).and_then(|capture| {
-            store.import_capture(&capture).map_err(|e| match e {
-                StorageError::NoOpenFiscalYear(date) => format!(
-                    "päivälle {} ei ole avointa tilikautta",
-                    date.format("%-d.%-m.%Y")
-                ),
-                e => e.to_string(),
-            })
-        });
+        let outcome = read_capture(&state, path)
+            .and_then(|capture| store.import_capture(&capture).map_err(|e| e.to_string()));
         match outcome {
             Ok(CaptureImportOutcome::Imported(draft)) => {
                 summary.imported += 1;
@@ -1991,7 +1987,7 @@ fn activate_tlk_target(state: &State<'_, AppState>, path: &Path) -> Result<(), S
     let mut guard = state
         .active_path
         .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
+        .map_err(|_| STATE_LOST.to_string())?;
     *guard = Some(path.to_path_buf());
     Ok(())
 }

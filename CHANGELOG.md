@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A Blank Price or Quantity on an Invoice Line:** *Laskutus* (`F9`) now says which one is missing when you save the invoice. Before, a blank price was saved as 0 € and a blank quantity as 1.
 - **CSV Payments Keep the VAT Code of the Invoice:** In the desktop app, a CSV row that paid an invoice got its VAT code from the VAT rate, which could be another code than on the invoice, or be refused if two codes had the same rate. The code of the invoice is now kept unless you change the rate.
 - **Partial Payment of a Reversed Sale:** When a bank transaction has the reference of an invoice but another amount, it was booked against receivables also if the sales voucher of the invoice had been reversed. The preview now marks such a payment and booking refuses it, as for a payment of the right amount. Restore the sale first, or choose another account.
+- **Ledger Errors in Finnish:** Errors about the ledger file, such as a missing fiscal year, an unknown voucher series, a finalized invoice or a changed draft, are now in Finnish and say what to do, like validation errors. The same goes for damaged receipt packages (`.kuitti`) and failed reports. The desktop app, the CLI and the MCP server show the same texts. Exit statuses and the names in JSON output are as before, but a script that looks for the English texts must be changed.
 
 ## [0.18.0] - 2026-12-27
 

@@ -1469,7 +1469,7 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             LedgerStore::open_created(&path, &other_id),
-            Err(StorageError::CorruptedData(_))
+            Err(StorageError::LedgerNotCreated(_))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(LedgerStore::open_created(&path, &id).is_ok());
@@ -3381,7 +3381,7 @@ mod tests {
                 simple_draft(&fy_id, "PA", 4),
             ])
             .unwrap_err();
-        assert!(batch_err.to_string().contains("single voucher series 'MU'"));
+        assert!(batch_err.to_string().contains("vain tositesarja 'MU'"));
         // The failed batch left the ledger untouched (atomic).
         assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
 

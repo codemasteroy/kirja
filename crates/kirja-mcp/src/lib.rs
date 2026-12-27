@@ -4534,7 +4534,7 @@ mod tests {
             draft_args(Some("PA")),
         );
         assert_eq!(rejected["isError"], true);
-        assert!(rejected.to_string().contains("single voucher series"));
+        assert!(rejected.to_string().contains("vain tositesarja"));
         let defaulted = call_tool(&mut server, 41, "create_staged_voucher", draft_args(None));
         assert_eq!(defaulted["isError"], false, "{defaulted}");
         assert_eq!(

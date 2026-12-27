@@ -480,7 +480,7 @@ fn message(e: CaptureError) -> String {
         CaptureError::InvalidField { field: "note", .. } => {
             format!("Muistiinpano on liian pitkä (enintään {MAX_NOTE_CHARS} merkkiä).")
         }
-        e => format!("Kuittipaketti ei kelpaa: {e}"),
+        e => e.to_string(),
     }
 }
 

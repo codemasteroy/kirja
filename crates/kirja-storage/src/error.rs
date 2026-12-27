@@ -4,18 +4,22 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 /// Storage, SQLite, and receipt vault errors.
+///
+/// The desktop app, the CLI and the MCP server show the texts to the user as they are, so they are
+/// in Finnish and say what to do.
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error(transparent)]
     Domain(#[from] DomainError),
 
-    #[error("SQLite error: {0}")]
+    #[error("{}", sqlite_error_text(.0))]
     Sqlite(#[from] rusqlite::Error),
 
-    #[error("database already exists at '{0}'")]
+    #[error("Tiedosto '{0}' on jo olemassa. Valitse toinen nimi.")]
     AlreadyExists(String),
 
-    #[error("record not found: {0}")]
+    /// What was looked for, in the partitive, such as "Tositetta 'v-1'".
+    #[error("{0} ei löydy. Se on ehkä poistettu, tai tunnus on väärä.")]
     NotFound(String),
 
     #[error("'{given}' could mean several vouchers, so give the whole ID of the right one. Nothing was done:\n{}", .matches.join("\n"))]
@@ -24,26 +28,41 @@ pub enum StorageError {
     #[error("Pankkitili puuttuu. Mitään ei kirjattu.")]
     BankAccountMissing,
 
-    #[error("unknown voucher series '{0}'")]
+    #[error("Kirjanpidon tiedostoa '{0}' ei löydy. Se on ehkä siirretty tai poistettu.")]
+    LedgerFileNotFound(String),
+
+    #[error("Tiedosto ei ole kirjan kirjanpito (.kirja). Valitse toinen tiedosto.")]
+    NotALedger,
+
+    /// Why, as a whole sentence.
+    #[error("Kirjanpitoa ei voitu luoda. {0}")]
+    LedgerNotCreated(String),
+
+    /// What kind of account is missing, in the partitive.
+    #[error("Tilikartassa ei ole {0}, joka on käytössä. Lisää sellainen.")]
+    NoSuitableAccount(&'static str),
+
+    #[error("Tositesarjaa '{0}' ei ole tässä kirjanpidossa. Valitse toinen sarja.")]
     UnknownSeries(String),
 
-    #[error("this ledger uses a single voucher series '{required}'; voucher requested series '{requested}' (omit the series or use '{required}', or switch the ledger to multi-series mode)")]
+    #[error("Tässä kirjanpidossa on vain tositesarja '{required}', joten sarjaa '{requested}' ei voi käyttää. Käytä sarjaa '{required}', tai ota kirjanpidon asetuksissa käyttöön useita sarjoja.")]
     SeriesNotAllowed { requested: String, required: String },
 
-    #[error("corrupted stored data: {0}")]
+    #[error("Kirjanpidon tiedosto on vioittunut, tai sitä on muutettu muulla ohjelmalla. Palauta se varmuuskopiosta. Tekninen syy: {0}")]
     CorruptedData(String),
 
-    #[error("receipt integrity failure for '{receipt_id}': expected SHA-256 {expected}, computed {actual}")]
+    #[error("Kuitti '{receipt_id}' on muuttunut tallentamisen jälkeen, joten sitä ei voi käyttää. Palauta kirjanpito varmuuskopiosta. SHA-256-tarkiste on {actual}, vaikka sen pitäisi olla {expected}.")]
     ReceiptHashMismatch {
         receipt_id: String,
         expected: String,
         actual: String,
     },
 
-    #[error("VAT period {start}..={end} overlaps an existing locked VAT period")]
-    OverlappingVatPeriod { start: String, end: String },
+    /// The dates are those of the locked period.
+    #[error("ALV-kautta ei lukittu, koska se menee päällekkäin lukitun ALV-kauden {}–{} kanssa. Tarkista päivät.", start.format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"))]
+    OverlappingVatPeriod { start: NaiveDate, end: NaiveDate },
 
-    #[error("fiscal year {start}..={end} overlaps the existing fiscal year '{existing_name}' ({existing_start}..={existing_end})")]
+    #[error("Tilikausi {}–{} menee päällekkäin tilikauden '{existing_name}' ({}–{}) kanssa. Tarkista päivät.", start.format("%-d.%-m.%Y"), end.format("%-d.%-m.%Y"), existing_start.format("%-d.%-m.%Y"), existing_end.format("%-d.%-m.%Y"))]
     OverlappingFiscalYear {
         start: NaiveDate,
         end: NaiveDate,
@@ -52,41 +71,37 @@ pub enum StorageError {
         existing_end: NaiveDate,
     },
 
-    #[error("no retained earnings account found for the previous year's result; choose the equity account that receives it")]
+    #[error("Edellisen tilikauden tulokselle ei löytynyt tiliä. Valitse oman pääoman tili, jolle tulos kirjataan.")]
     NoRetainedEarningsAccount,
 
-    #[error(
-        "account '{0}' is not an equity account, so it cannot receive the previous year's result"
-    )]
+    #[error("Tili '{0}' ei ole oman pääoman tili, joten edellisen tilikauden tulosta ei voi kirjata sille. Valitse toinen tili.")]
     RetainedEarningsNotEquity(String),
 
-    #[error("account '{0}' has been renamed since it was chosen for the previous year's result")]
+    #[error("Tilin '{0}' nimi on muuttunut sen jälkeen, kun valitsit sen edellisen tilikauden tulokselle. Tarkista tili ja valitse se uudelleen.")]
     RetainedEarningsRenamed(String),
 
-    #[error(
-        "draft '{0}' was created by a Tappio import and cannot be moved to another fiscal year"
-    )]
+    #[error("Tappiosta tuotua luonnosta ei voi siirtää toiselle tilikaudelle. Käytä luonnoksen tilikautta, tai poista luonnos ja kirjaa tapahtuma uudelleen oikealle tilikaudelle.")]
     ImportedDraftYear(String),
 
-    #[error("draft source '{0}' is reserved for kirja itself")]
+    #[error("Luonnoksen lähde '{0}' on varattu kirjan omaan käyttöön. Anna toinen lähde.")]
     ReservedDraftSource(String),
 
-    #[error("staged voucher '{0}' has already been committed and cannot be modified or deleted")]
+    #[error("Luonnos on jo kirjattu, joten sitä ei voi muuttaa tai poistaa. Jos tositteessa on virhe, tee korjaustosite.")]
     StagedVoucherAlreadyCommitted(String),
 
-    #[error("staged voucher '{0}' has been changed since it was opened")]
+    #[error("Luonnosta on muutettu muualla sen jälkeen, kun avasit sen. Avaa se uudelleen ja tarkista muutokset.")]
     StagedVoucherChanged(String),
 
     #[error("the pending drafts have changed since they were checked; check them again")]
     StagedVouchersChanged,
 
-    #[error("no open fiscal year contains the date {0}")]
+    #[error("Päivälle {} ei ole avointa tilikautta. Tarkista päivä tai avaa uusi tilikausi.", .0.format("%-d.%-m.%Y"))]
     NoOpenFiscalYear(NaiveDate),
 
-    #[error("draft '{0}' was created from a phone receipt and has no posting lines yet; add them before approving")]
+    #[error("Luonnos on tehty puhelimen kuitista, eikä siinä ole vielä tiliöintiä. Lisää viennit ennen hyväksymistä.")]
     CaptureDraftWithoutLines(String),
 
-    #[error("invoice '{0}' has already been finalized and cannot be modified or deleted; create a credit note instead")]
+    #[error("Lasku on jo viimeistelty, joten sitä ei voi muuttaa tai poistaa. Jos siinä on virhe, tee hyvityslasku.")]
     InvoiceAlreadyFinalized(String),
 
     #[error("Laskuluonnos #{0} on muuttunut, eikä mitään tehty. Tarkista se ja yritä uudelleen.")]
@@ -291,6 +306,18 @@ pub enum StorageError {
     },
 }
 
+fn sqlite_error_text(error: &rusqlite::Error) -> String {
+    use rusqlite::ErrorCode;
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+            "Toinen ohjelma käyttää kirjanpitoa juuri nyt. Yritä hetken kuluttua uudelleen.".into()
+        }
+        Some(ErrorCode::NotADatabase) => StorageError::NotALedger.to_string(),
+        Some(ErrorCode::DiskFull) => "Levy on täynnä. Vapauta tilaa ja yritä uudelleen.".into(),
+        _ => format!("Kirjanpidon tiedoston käsittely epäonnistui. Tekninen syy: {error}"),
+    }
+}
+
 fn buyer_vat_id_advice(reason: &VatReason, issue: &BuyerVatIdIssue) -> String {
     let sale = match reason {
         VatReason::EuService => "EU-palvelumyynnissä (käännetty verovelvollisuus)",
@@ -330,5 +357,40 @@ fn reversal_advice(last_in_chain: &Option<String>) -> String {
         None => {
             "Peruutuksia on useita. Tarkista ne kaikki ennen kuin kirjaat uusia korjauksia.".into()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_in_finnish_and_say_what_to_do() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for (error, expected) in [
+            (
+                StorageError::NoOpenFiscalYear(day("2030-01-01")),
+                "Päivälle 1.1.2030 ei ole avointa tilikautta. Tarkista päivä tai avaa uusi tilikausi.",
+            ),
+            (
+                StorageError::OverlappingFiscalYear {
+                    start: day("2026-07-01"),
+                    end: day("2027-06-30"),
+                    existing_name: "2026".into(),
+                    existing_start: day("2026-01-01"),
+                    existing_end: day("2026-12-31"),
+                },
+                "Tilikausi 1.7.2026–30.6.2027 menee päällekkäin tilikauden '2026' (1.1.2026–31.12.2026) kanssa. Tarkista päivät.",
+            ),
+            (
+                StorageError::NotFound("Tositetta 'v-1'".into()),
+                "Tositetta 'v-1' ei löydy. Se on ehkä poistettu, tai tunnus on väärä.",
+            ),
+        ] {
+            assert_eq!(error.to_string(), expected);
+        }
+        let busy = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+        let busy = StorageError::from(rusqlite::Error::SqliteFailure(busy, None));
+        assert!(busy.to_string().starts_with("Toinen ohjelma käyttää"));
     }
 }

@@ -1498,7 +1498,7 @@ fn cli_new_ledgers_use_single_series_and_reject_other_series() {
     };
     let rejected = add(Some("PA"));
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("single voucher series 'MU'"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("vain tositesarja 'MU'"));
     let ok = add(None);
     assert!(
         ok.status.success(),
@@ -1568,7 +1568,7 @@ fn cli_imports_receipt_packages_as_drafts_and_never_books_them_empty() {
         out.contains("Imported") && out.contains("Työkaluja"),
         "{out}"
     );
-    assert!(err.contains("not a kirja receipt package"), "{err}");
+    assert!(err.contains("ei ole kirjan kuittipaketti"), "{err}");
 
     let (ok, out, _) = run(&["draft", "import-capture", db, good]);
     assert!(ok && out.contains("already imported"), "{out}");

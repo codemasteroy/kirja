@@ -45,28 +45,44 @@ const TOTAL_SUFFIX: &str = " €";
 const TOTAL_MISSING: &str = "Kuitin summa puuttuu";
 
 #[derive(Debug, Error)]
+/// Shown to the user as they are, so the texts are in Finnish.
 pub enum CaptureError {
-    #[error("not a kirja receipt package")]
+    #[error("Tiedosto ei ole kirjan kuittipaketti (.kuitti). Valitse toinen tiedosto.")]
     NotACapture,
-    #[error("receipt package version {0} is not supported; update kirja")]
+    #[error(
+        "Kuittipaketti on tehty uudemmalla versiolla ({0}). Päivitä kirja ja yritä uudelleen."
+    )]
     UnsupportedVersion(u8),
-    #[error("receipt package is damaged: {0}")]
+    #[error("Kuittipaketti on vioittunut: {0}. Lähetä se puhelimesta uudelleen.")]
     Damaged(&'static str),
-    #[error("receipt package header is invalid: {0}")]
+    #[error("Kuittipaketti on vioittunut. Lähetä se puhelimesta uudelleen. Tekninen syy: {0}")]
     Header(String),
-    #[error("invalid {field}: {reason}")]
+    #[error("Kuittipaketin {} ei kelpaa: {reason}.", field_name(.field))]
     InvalidField {
         field: &'static str,
         reason: &'static str,
     },
-    #[error("a receipt package holds 1-{MAX_RECEIPTS} receipts, this one has {0}")]
+    #[error("Kuittipaketissa voi olla 1–{MAX_RECEIPTS} kuittia. Nyt niitä on {0}.")]
     ReceiptCount(usize),
-    #[error("receipt package is too large")]
+    #[error("Kuittipaketti on liian suuri. Lähetä kuitit useammassa osassa.")]
     TooLarge,
-    #[error("receipt '{0}' does not match its SHA-256 checksum")]
+    #[error("Kuitti '{0}' on muuttunut matkalla. Lähetä kuittipaketti puhelimesta uudelleen.")]
     ChecksumMismatch(String),
     #[error(transparent)]
     Receipt(#[from] DomainError),
+}
+
+/// The Finnish name of a field in [`CaptureError::InvalidField`].
+fn field_name(field: &str) -> &str {
+    match field {
+        "receipt filename" => "kuitin tiedostonimi",
+        "receipt type" => "kuitin tyyppi",
+        "captured_at" => "kuvausaika",
+        "amount" => "summa",
+        "description" => "selite",
+        "note" => "muistiinpano",
+        other => other,
+    }
 }
 
 impl From<serde_json::Error> for CaptureError {
@@ -132,16 +148,18 @@ impl CapturedReceipt {
             reason,
         };
         if name.is_empty() || name != name.trim() || name.starts_with('.') {
-            return Err(invalid("must be a plain filename"));
+            return Err(invalid(
+                "nimi puuttuu, tai siinä on ylimääräisiä merkkejä alussa tai lopussa",
+            ));
         }
         if name.len() > MAX_FILENAME_BYTES {
-            return Err(invalid("too long"));
+            return Err(invalid("se on liian pitkä"));
         }
         if name.chars().any(is_unsafe_filename_char) {
-            return Err(invalid("contains characters that are not allowed"));
+            return Err(invalid("siinä on kiellettyjä merkkejä"));
         }
         if ReceiptMimeType::from_filename(name).ok() != Some(self.mime_type) {
-            return Err(invalid("extension does not match the file type"));
+            return Err(invalid("pääte ei vastaa tiedoston tyyppiä"));
         }
         self.mime_type.validate_content(name, &self.content)?;
         Ok(())
@@ -274,7 +292,7 @@ impl Capture {
             .ok_or(CaptureError::NotACapture)?;
         let (&version, rest) = rest
             .split_first()
-            .ok_or(CaptureError::Damaged("the file is cut short"))?;
+            .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
         if version != FORMAT_VERSION {
             return Err(CaptureError::UnsupportedVersion(version));
         }
@@ -283,14 +301,14 @@ impl Capture {
         }
         let (len, rest) = rest
             .split_first_chunk::<4>()
-            .ok_or(CaptureError::Damaged("the file is cut short"))?;
+            .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
         let header_len = u32::from_be_bytes(*len) as usize;
         if header_len > MAX_HEADER_BYTES {
             return Err(CaptureError::TooLarge);
         }
         let (header, mut content) = rest
             .split_at_checked(header_len)
-            .ok_or(CaptureError::Damaged("the file is cut short"))?;
+            .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
         let header: Header = serde_json::from_slice(header)?;
         if header.receipts.is_empty() || header.receipts.len() > MAX_RECEIPTS {
             return Err(CaptureError::ReceiptCount(header.receipts.len()));
@@ -301,14 +319,14 @@ impl Capture {
             let size = usize::try_from(r.byte_size).map_err(|_| CaptureError::TooLarge)?;
             let (own, rest) = content
                 .split_at_checked(size)
-                .ok_or(CaptureError::Damaged("the file is cut short"))?;
+                .ok_or(CaptureError::Damaged("tiedoston loppu puuttuu"))?;
             content = rest;
             let receipt = CapturedReceipt {
                 // Not `?`: that error repeats the raw text, which may hold terminal escapes.
                 mime_type: ReceiptMimeType::from_mime(&r.mime_type).map_err(|_| {
                     CaptureError::InvalidField {
                         field: "receipt type",
-                        reason: "must be PDF, JPEG or PNG",
+                        reason: "vain PDF, JPEG ja PNG käyvät",
                     }
                 })?,
                 filename: r.filename,
@@ -322,7 +340,9 @@ impl Capture {
             receipts.push(receipt);
         }
         if !content.is_empty() {
-            return Err(CaptureError::Damaged("unexpected data at the end"));
+            return Err(CaptureError::Damaged(
+                "tiedoston lopussa on ylimääräistä tietoa",
+            ));
         }
 
         let capture = Self {
@@ -354,7 +374,7 @@ impl Capture {
         if self.captured_at.offset().local_minus_utc() % 60 != 0 {
             return Err(CaptureError::InvalidField {
                 field: "captured_at",
-                reason: "UTC offset must be whole minutes",
+                reason: "aikavyöhykkeen on oltava tasaminuutteja",
             });
         }
         if let Some(amount) = self.amount {
@@ -548,7 +568,7 @@ fn check_text(
     if text.chars().count() > max_chars {
         return Err(CaptureError::InvalidField {
             field,
-            reason: "too long",
+            reason: "se on liian pitkä",
         });
     }
     if text
@@ -557,7 +577,7 @@ fn check_text(
     {
         return Err(CaptureError::InvalidField {
             field,
-            reason: "contains characters that are not allowed",
+            reason: "siinä on kiellettyjä merkkejä",
         });
     }
     Ok(())
@@ -567,7 +587,7 @@ fn check_amount(amount: Decimal) -> Result<(), CaptureError> {
     if kirja_core::normalize_eur(amount)? <= Decimal::ZERO {
         return Err(CaptureError::InvalidField {
             field: "amount",
-            reason: "must be greater than zero",
+            reason: "sen on oltava suurempi kuin nolla",
         });
     }
     Ok(())
@@ -580,7 +600,7 @@ fn canonical_amount(amount: Decimal) -> String {
 fn parse_amount(raw: &str) -> Result<Decimal, CaptureError> {
     let invalid = CaptureError::InvalidField {
         field: "amount",
-        reason: "must look like 12.50",
+        reason: "sen on oltava muotoa 12.50",
     };
     match parse_eur(raw) {
         Ok(amount) if canonical_amount(amount) == raw => Ok(amount),
