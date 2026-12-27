@@ -35,6 +35,10 @@ let editingInvoiceKind = "invoice";
 // Change when the invoice editor or the customer form gets another one, like `entryFormId`.
 let invoiceEditorId = 0;
 let contactFormId = 0;
+let accountDialogId = 0;
+// The one that is being saved. The form stays open meanwhile, and must not be saved twice.
+let savingInvoiceEditorId = null;
+let savingContactFormId = null;
 let editingCreditsInvoiceId = null;
 let invoiceStatusFilter = "all";
 // The draft as it is in the dialog: another version of it must not be finalized.
@@ -1083,8 +1087,9 @@ function applyChangedSnapshot(ledgerPath, data, opts) {
 }
 
 function applySnapshot(data, opts = {}) {
-  const preserveEntryForm = Boolean(opts.preserveEntryForm);
   const ledgerChanged = !snapshot || snapshot.file_path !== data.file_path;
+  // A draft that is open for editing is never emptied: saving it would then lose its lines.
+  const preserveEntryForm = Boolean(opts.preserveEntryForm) || (!ledgerChanged && Boolean(editingDraftId));
   const fyChanged = !snapshot || snapshot.active_fiscal_year_id !== data.active_fiscal_year_id;
   snapshot = data;
   snapshotDigest = opts.digest || JSON.stringify(data);
@@ -2379,7 +2384,7 @@ function renderJournal() {
         if (!picked) return;
         const meta = await invoke("attach_receipt_file", { ledgerPath, voucherId: id, filePath: picked });
         showToast(`Kuitti '${meta.filename}' liitetty.`);
-        applySnapshot(await invoke("get_ledger_snapshot"));
+        applyChangedSnapshot(ledgerPath, await invoke("get_ledger_snapshot"), { preserveEntryForm: true });
       } catch (err) {
         showToast(String(err), true);
       }
@@ -2533,7 +2538,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
   if (!sameLedger()) return;
   try {
     const fresh = await invoke("get_ledger_snapshot");
-    if (sameLedger() && fresh.file_path === reversal.ledgerPath) applySnapshot(fresh);
+    if (sameLedger() && fresh.file_path === reversal.ledgerPath) applySnapshot(fresh, { preserveEntryForm: true });
   } catch (err) {
     if (sameLedger()) showToast(`${booked} Näkymää ei voitu päivittää: ${err}`, true);
   }
@@ -3313,6 +3318,7 @@ function syncAccountHeadingState() {
 
 function openAccountDialog(existing = null) {
   if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  accountDialogId += 1;
   editingAccountCode = existing ? existing.code : null;
 
   $("acc-dialog-title").textContent = existing
@@ -3392,8 +3398,10 @@ $("account-form").addEventListener("submit", async (e) => {
       is_active: $("acc-active").checked,
     };
     const ledgerPath = snapshot.file_path;
+    const dialog = accountDialogId;
     const snap = await invoke(isEdit ? "update_account" : "create_account", { ledgerPath, req });
-    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true })) {
+    // Another account may have been opened meanwhile.
+    if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true }) && dialog === accountDialogId) {
       $("account-dialog").close();
       if (!req.is_heading) selectAccount(req.code);
     }
@@ -3477,15 +3485,19 @@ async function openLedgerDialog() {
 }
 
 // Input that belongs to the open ledger and is lost when another one is opened
-function hasUnsavedInput(ignoredDialogId = "") {
-  const entryInputs = document.querySelectorAll(
-    "#v-desc, #v-ref, #v-lines-body input"
-  );
-  const invoiceEditor = $("invoice-editor-card");
+function hasEntryInput() {
+  const inputs = document.querySelectorAll("#v-desc, #v-ref, #v-lines-body input");
   return (
     Boolean(editingDraftId) ||
     pendingReceiptPaths.length > 0 ||
-    [...entryInputs].some((el) => el.value.trim()) ||
+    [...inputs].some((el) => el.value.trim())
+  );
+}
+
+function hasUnsavedInput(ignoredDialogId = "") {
+  const invoiceEditor = $("invoice-editor-card");
+  return (
+    hasEntryInput() ||
     Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
     $("csv-events-tbody").children.length > 0 ||
     Boolean(tlkReviewState) ||
@@ -4941,7 +4953,8 @@ $("btn-tlk-review-commit").addEventListener("click", async () => {
     $("tlk-review-section").classList.add("hidden");
     renderTlkImportReport(res);
     const snap = await invoke("get_ledger_snapshot");
-    applySnapshot(snap);
+    // The import can also open another ledger, and then the entry form starts over.
+    applySnapshot(snap, { preserveEntryForm: snap.file_path === snapshot.file_path && hasEntryInput() });
     const parts = [`${res.vouchers_committed} kirjattu`];
     if (res.vouchers_staged > 0) parts.push(`${res.vouchers_staged} luonnoksiin (F8)`);
     if (res.documents_skipped > 0) parts.push(`${res.documents_skipped} ohitettu`);
@@ -7218,6 +7231,8 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
   }
   const ledgerPath = snapshot.file_path;
   const editor = invoiceEditorId;
+  if (savingInvoiceEditorId === editor) return;
+  savingInvoiceEditorId = editor;
   try {
     const res = await invoke("save_invoice_draft", {
       ledgerPath,
@@ -7262,6 +7277,8 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     showToast(String(err), true);
     // If someone else has changed the draft, *Muokkaa* must open it as it is now.
     refreshSnapshotIfChanged();
+  } finally {
+    if (savingInvoiceEditorId === editor) savingInvoiceEditorId = null;
   }
 });
 
@@ -7310,11 +7327,13 @@ $("billing-form")?.addEventListener("submit", async (e) => {
 
 $("contact-add-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const form = contactFormId;
+  if (savingContactFormId === form) return;
+  savingContactFormId = form;
   try {
     const termsVal = $("ct-terms").value.trim();
     const isEdit = Boolean(editingContactId);
     const ledgerPath = snapshot.file_path;
-    const form = contactFormId;
     const snap = await invoke("save_contact", {
       ledgerPath,
       id: editingContactId,
@@ -7342,6 +7361,8 @@ $("contact-add-form")?.addEventListener("submit", async (e) => {
     showToast(isEdit ? "Asiakkaan tiedot päivitetty." : "Asiakas tallennettu.");
   } catch (err) {
     showToast(String(err), true);
+  } finally {
+    if (savingContactFormId === form) savingContactFormId = null;
   }
 });
 

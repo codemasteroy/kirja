@@ -6130,7 +6130,15 @@ fn payment_books_document(
         .map(|l| l.account_code.as_str())
         .collect();
     Ok(if elsewhere.is_empty() {
-        document.total_vat.is_zero() || posts(&|account| account != receivable)
+        document.total_vat.is_zero()
+            || posts(&|account| account != receivable)
+            // The VAT can go to the same account too, and then only the codes of the lines tell.
+            || conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM voucher_lines
+                 WHERE voucher_id = ?1 AND side = ?2 AND vat_code IS NOT NULL)",
+                [payment_voucher, revenue_side.as_str()],
+                |r| r.get(0),
+            )?
     } else {
         posts(&|account| elsewhere.contains(&account))
     })

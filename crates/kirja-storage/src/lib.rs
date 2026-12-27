@@ -5895,6 +5895,39 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_payment_with_sale_vat_and_receivable_on_one_account_can_be_restored() {
+        let day = "2026-04-01";
+        for (mode, can_restore) in [
+            (InvoiceBookingMode::None, true),
+            (InvoiceBookingMode::StageVoucher, false),
+        ] {
+            let (mut store, fy) = test_ledger();
+            let mut sale = line("100.00", "25.5");
+            sale.account_code = "2939".into();
+            sale.vat_code = Some("ALV255".into());
+            let mut input = sales_input(&fy, vec![sale]);
+            input.receivable_account_code = "2939".into();
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, mode, None).unwrap();
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let undo = reverse(&mut store, &payment.id, day);
+            if let Some(draft) = done.staged_voucher {
+                store.delete_staged_voucher(&draft.id).unwrap();
+            }
+            // As if an earlier version had finalized the invoice: it saved nothing about drafts.
+            store
+                .connection()
+                .execute_batch(
+                    "UPDATE invoices SET voucher_draft_deleted_at = NULL;
+                     UPDATE schema_migrations SET applied_at = '2999-01-01T00:00:00Z' WHERE version = 15;",
+                )
+                .unwrap();
+            let restored = store.reverse_voucher(&undo.id, date(day), None, None);
+            assert_eq!(restored.is_ok(), can_restore, "{mode:?}: {restored:?}");
+        }
+    }
+
     /// A bank payment of an invoice whose sale kirja has not booked.
     fn pay_receivable(store: &mut LedgerStore, fy: &str, invoice: &str) -> String {
         let draft = VoucherDraft {

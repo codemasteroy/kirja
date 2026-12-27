@@ -1,5 +1,6 @@
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use std::str::FromStr;
 
@@ -37,6 +38,18 @@ use kirja_storage::{
     StorageError, TappioImportOutcome, TappioYearImport,
 };
 use rust_decimal::Decimal;
+
+// Everything that is printed goes through `terminal_safe`: a ledger or a statement from someone else
+// can have control characters in any text. These replace the macros of the standard library.
+macro_rules! print {
+    ($($arg:tt)*) => { std::print!("{}", terminal_safe(&format!($($arg)*))) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { std::println!("{}", terminal_safe(&format!($($arg)*))) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { std::eprintln!("{}", terminal_safe(&format!($($arg)*))) };
+}
 
 /// Maximum size accepted when reading local import files (TLK, CAMT.053, CSV) in the CLI (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -1078,9 +1091,14 @@ enum InvoiceCommands {
     },
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    run_cli(cli)
+fn main() -> ExitCode {
+    match run_cli(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn import_tappio_year(
@@ -1487,7 +1505,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let Some(StatementVoucher { draft: d, .. }) = voucher else {
                         println!(
                             "  [DRY-RUN] {} | {} | {sum} €{blocked_tag}",
-                            ev.entry_date, ev.description
+                            ev.entry_date,
+                            printable(&ev.description)
                         );
                         continue;
                     };
@@ -1510,7 +1529,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     println!(
                         "  [DRY-RUN] {} | {} | {sum} € | D:{} / C:{}{}{duplicate_tag}{blocked_tag}",
                         d.entry_date,
-                        d.description,
+                        printable(&d.description),
                         d.lines
                             .first()
                             .map(|l| l.account_code.as_str())
@@ -1713,7 +1732,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let start = format!(
                         "  [DRY-RUN] {} | {} | {} €",
                         ev.entry_date,
-                        ev.description,
+                        printable(&ev.description),
                         format_fi_eur(ev.gross_amount)
                     );
                     if ev.needs_invoice_lines {
@@ -3372,17 +3391,26 @@ fn run_cli(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// Text from a file for the terminal: control characters, which could change what the terminal
-/// shows, are escaped.
-fn printable(text: &str) -> String {
+/// `text` with the characters escaped that could change what the terminal shows: control characters
+/// other than line breaks and tabs, and those that turn the direction of text. The escapes are also
+/// valid in JSON.
+fn terminal_safe(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            '\'' | '"' | '\\' => out.push(c),
-            c => out.extend(c.escape_debug()),
+        let is_unsafe = (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        if is_unsafe {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
         }
     }
     out
+}
+
+/// Text from a bank statement, on one line so that it can't look like a line of kirja's own.
+fn printable(text: &str) -> String {
+    text.replace(['\r', '\n', '\t'], " ")
 }
 
 /// The column options of `import-csv` that choose the same columns as `mapping`.
@@ -3447,6 +3475,9 @@ fn match_statement(
     events: &mut [CsvStagingEvent],
     bank_account: &str,
 ) -> Result<StatementMatches> {
+    if bank_account.trim().is_empty() {
+        return Err(StorageError::BankAccountMissing.into());
+    }
     let duplicates = store.possible_duplicates(&csv_statement_rows(events, bank_account))?;
     mark_csv_duplicates(events, duplicates.clone());
     let invoices = annotate_csv_events_with_open_invoices(

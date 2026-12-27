@@ -3805,6 +3805,133 @@ test("only the report that was asked for last is on the screen", async ({ app })
   await expect(preview).toHaveText(hint);
 });
 
+test("pressing save twice makes one invoice and one customer", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.saves = [];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd !== "save_invoice_draft" && cmd !== "save_contact") return invoke(cmd, args);
+      t.saves.push(cmd);
+      await new Promise((done) => setTimeout(done, 50));
+      if (t.failSave) throw "Levy on täynnä.";
+      const saved = structuredClone(t.snapshot);
+      const invoice = { invoice_number: 1001, reference_number: "10016" };
+      return cmd === "save_contact" ? saved : { snapshot: saved, invoice };
+    };
+  });
+  const saves = () => page.evaluate(() => window.__kirjaTest.saves.splice(0));
+  const submitTwice = (id) =>
+    page.evaluate((id) => {
+      document.getElementById(id).requestSubmit();
+      document.getElementById(id).requestSubmit();
+    }, id);
+  const toast = page.locator("#toast");
+  await page.keyboard.press("F9");
+  await page.locator("#btn-new-invoice").click();
+  await page.locator("#inv-buyer-name").fill("Eka Oy");
+  const line = page.locator("#inv-lines-body tr").first();
+  await line.locator(".inv-l-desc").fill("Työ");
+  await line.locator(".inv-l-qty").fill("1");
+  await line.locator(".inv-l-price").fill("10");
+  // After an error it can be saved again.
+  await page.evaluate(() => (window.__kirjaTest.failSave = true));
+  await submitTwice("invoice-editor-card");
+  await expect(toast).toContainText("Levy on täynnä.");
+  expect(await saves()).toEqual(["save_invoice_draft"]);
+  await page.evaluate(() => (window.__kirjaTest.failSave = false));
+  await submitTwice("invoice-editor-card");
+  await expect(page.locator("#invoice-editor-card")).toBeHidden();
+  expect(await saves()).toEqual(["save_invoice_draft"]);
+
+  await page.locator("#btn-open-contacts").click();
+  await page.locator("#ct-name").fill("Uusi Oy");
+  await submitTwice("contact-add-form");
+  await expect(toast).toHaveText("Asiakas tallennettu.");
+  expect(await saves()).toEqual(["save_contact"]);
+});
+
+test("an account opened during a save stays open", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (cmd, args) => {
+      if (cmd !== "update_account") return invoke(cmd, args);
+      await new Promise((done) => (window.__answer = done));
+      return structuredClone(window.__kirjaTest.snapshot);
+    };
+    const account = (code) => snapshot.accounts.find((a) => a.code === code);
+    openAccountDialog(account("1910"));
+    document.getElementById("account-form").requestSubmit();
+    document.getElementById("account-dialog").close();
+    openAccountDialog(account("1701"));
+  });
+  const dialog = page.locator("#account-dialog");
+  await page.locator("#acc-name").fill("Uusi nimi");
+  await page.waitForFunction(() => window.__answer);
+  await page.evaluate(() => window.__answer());
+  await expect(page.locator("#toast")).toContainText("Tili 1910");
+  await expect(dialog).toBeVisible();
+  await expect(page.locator("#acc-name")).toHaveValue("Uusi nimi");
+  // Without another one it closes as usual.
+  await page.evaluate(() => {
+    window.__answer = null;
+    document.getElementById("account-form").requestSubmit();
+  });
+  await page.waitForFunction(() => window.__answer);
+  await page.evaluate(() => window.__answer());
+  await expect(dialog).toBeHidden();
+});
+
+test.describe("a voucher in F2 keeps its lines", () => {
+  test.use({ backend: { tlkPlan, confirm: true } });
+
+  test("when something else is booked or imported", async ({ app }) => {
+    const { page, snapshot } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    const lines = () => page.evaluate(() => entryRowsState());
+    const reverse = async () => {
+      await page.keyboard.press("F3");
+      await page.locator(".btn-reverse").first().click();
+      const dialog = page.locator("#reverse-voucher-dialog");
+      await dialog.getByRole("button", { name: "Kirjaa korjaustosite" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator("#toast")).toContainText("luotu");
+    };
+    const importTappio = async () => {
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      await page.locator("#btn-tlk-review-commit").click();
+      await expect(page.locator("#toast")).toContainText("Tappio-tuonti valmis");
+    };
+
+    // A new voucher
+    await page.keyboard.press("F2");
+    await page.locator("#v-lines-body .line-account").first().fill("1910");
+    await page.locator("#v-lines-body .line-debit").first().fill("10,00");
+    let before = await lines();
+    await reverse();
+    expect(await lines()).toBe(before);
+    await importTappio();
+    expect(await lines()).toBe(before);
+
+    // A draft, also when the whole view is refreshed
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").first().click();
+    before = await lines();
+    await importTappio();
+    expect(await lines()).toBe(before);
+    await page.evaluate(() => applySnapshot(structuredClone(window.__kirjaTest.snapshot)));
+    expect(await lines()).toBe(before);
+    await expect(page.locator("#editing-draft-banner")).not.toHaveClass(/hidden/);
+  });
+});
+
 test("the report leaves the screen when the fiscal year or the ledger changes", async ({ app }) => {
   const { page, snapshot } = app;
   await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);

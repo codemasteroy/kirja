@@ -3017,7 +3017,7 @@ fn output_has_plain_values() {
         // Not as such to the terminal
         (
             "<Id>S'1\u{1b}[2J</Id>",
-            "CAMT.053 Statement S'1\\u{1b}[2J | IBAN: - | 0 ",
+            "CAMT.053 Statement S'1\\u001b[2J | IBAN: - | 0 ",
         ),
     ] {
         let xml = write("t.xml", &statement(ids));
@@ -3074,6 +3074,37 @@ fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
     ]);
     assert!(!ok, "{text}");
     assert_eq!(ledger.store().list_fiscal_years().unwrap().len(), 2);
+}
+
+#[test]
+fn texts_from_a_statement_cannot_control_the_terminal() {
+    let ledger = TwoYears::new();
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let path = dir.join("t.csv");
+    let evil = "Kahvila\u{1b}[2J\u{9b}2J\u{202e}";
+    std::fs::write(
+        &path,
+        format!("Kirjauspäivä;Saaja;Määrä\n05.02.2026;{evil};-5,00\n"),
+    )
+    .unwrap();
+    let input = ["--input", path.to_str().unwrap()];
+    let is_safe = |text: &str| !text.contains(['\u{1b}', '\u{9b}', '\u{202e}']);
+    for extra in [&[][..], &["--inspect"], &["--commit"]] {
+        let text = ledger.ok(&["import-csv"], &[&input[..], extra].concat());
+        assert!(is_safe(&text), "{extra:?}: {text:?}");
+    }
+    let text = ledger.ok(&["import-csv"], &input);
+    assert!(text.contains("Kahvila\\u001b[2J"), "{text}");
+    let (_, text) = ledger.run(&["voucher", "list"], &["--fy", evil]);
+    assert!(text.contains("unknown fiscal year") && is_safe(&text));
+    for (command, input) in [("import-csv", input[1]), ("import-camt", "t.xml")] {
+        let xml = dir.join("t.xml");
+        std::fs::write(&xml, r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>S1</Id></Stmt></BkToCstmrStmt></Document>"#).unwrap();
+        let input = dir.join(input);
+        let args = ["--input", input.to_str().unwrap(), "--bank-account", " "];
+        let (ok, text) = ledger.run(&[command], &args);
+        assert!(!ok && text.contains("Pankkitili puuttuu"), "{text}");
+    }
 }
 
 #[test]
