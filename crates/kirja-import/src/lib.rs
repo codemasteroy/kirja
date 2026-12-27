@@ -405,7 +405,7 @@ mod tests {
                     event.vat_rate = dec(rate);
                     event.gross_amount = kirja_core::from_cents(cents);
                     let draft = event.to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
-                    assert_eq!(checker.warnings(&draft, None), [], "{draft:?}");
+                    assert_eq!(checker.warnings(&draft, None, None), [], "{draft:?}");
                 }
             }
         }

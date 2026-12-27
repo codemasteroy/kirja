@@ -1748,7 +1748,12 @@ impl LedgerStore {
     }
 
     /// What the user should know about the VAT of `draft` before booking it. It can be booked anyway.
-    pub fn vat_warnings(&self, draft: &VoucherDraft) -> Result<Vec<VatWarning>, StorageError> {
+    /// `staged_id` is its stored draft, if it has one: that may be the sale of an invoice.
+    pub fn vat_warnings(
+        &self,
+        draft: &VoucherDraft,
+        staged_id: Option<&str>,
+    ) -> Result<Vec<VatWarning>, StorageError> {
         // An unknown voucher is refused when the draft is validated.
         let corrected = match draft
             .corrects_voucher_id
@@ -1758,9 +1763,25 @@ impl LedgerStore {
             None | Some(Err(StorageError::NotFound(_))) => None,
             Some(voucher) => Some(voucher?),
         };
+        let invoice = match staged_id {
+            Some(id) if self.has_table("invoices")? => self
+                .conn
+                .query_row(
+                    "SELECT id FROM invoices WHERE staged_voucher_id = ?1",
+                    [id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|id| self.get_invoice(&id))
+                .transpose()?,
+            _ => None,
+        };
         Ok(
-            VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
-                .warnings(draft, corrected.as_ref()),
+            VatChecker::new(self.list_accounts()?, self.list_vat_codes()?).warnings(
+                draft,
+                corrected.as_ref(),
+                invoice.as_ref(),
+            ),
         )
     }
 
@@ -1769,18 +1790,25 @@ impl LedgerStore {
         &self,
         draft: &StagedVoucher,
     ) -> Result<Vec<VatWarning>, StorageError> {
-        let mut warnings = self.vat_warnings(&draft.to_voucher_draft())?;
-        // The last credit note of an invoice gets exactly the VAT that is left, so its lines can
-        // differ from the rate by some cents.
-        if !warnings.is_empty() && self.has_table("invoices")? {
-            let is_from_invoice: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM invoices WHERE staged_voucher_id = ?1)",
-                [&draft.id],
-                |r| r.get(0),
-            )?;
-            if is_from_invoice {
-                warnings.retain(|w| !matches!(w, VatWarning::AmountNotOfRate { .. }));
-            }
+        self.vat_warnings(&draft.to_voucher_draft(), Some(&draft.id))
+    }
+
+    /// Like [`Self::vat_warnings`], for the rows of a bank statement: the row number, its voucher
+    /// and the invoice it pays. Every warning names its row.
+    pub fn statement_vat_warnings(
+        &self,
+        rows: impl IntoIterator<Item = (usize, VoucherDraft, Option<String>)>,
+    ) -> Result<Vec<String>, StorageError> {
+        let checker = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?);
+        let mut warnings = Vec::new();
+        for (row, draft, invoice_id) in rows {
+            // An unknown invoice is refused when the row is booked.
+            let invoice = match invoice_id.map(|id| self.get_invoice(&id)) {
+                None | Some(Err(StorageError::NotFound(_))) => None,
+                Some(invoice) => Some(invoice?),
+            };
+            let found = checker.warnings(&draft, None, invoice.as_ref());
+            warnings.extend(found.iter().map(|w| format!("Rivi {row}: {w}")));
         }
         Ok(warnings)
     }

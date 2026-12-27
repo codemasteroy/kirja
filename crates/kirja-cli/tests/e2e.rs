@@ -2603,4 +2603,76 @@ fn cli_warns_about_vat_before_booking_but_never_asks_a_script() {
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["ok"], true);
     assert_eq!(report["warnings"][0]["check"], "vat_report");
+
+    // A rate of last year.
+    let (_, err) = run(&[
+        "voucher",
+        "add",
+        db,
+        "--date",
+        "2026-02-01",
+        "--desc",
+        "Ateria",
+        "--line",
+        "4000:D:100.00:OSTO14",
+        "--line",
+        "1763:D:14.00",
+        "--line",
+        "1910:C:114.00",
+    ]);
+    assert!(
+        err.contains("ALV-kanta 14 % ei ollut voimassa 1.2.2026"),
+        "{err}"
+    );
+    let csv = dir.path().join("t.csv");
+    std::fs::write(&csv, "Päivä;Summa;Saaja\n05.02.2026;-114,00;Ravintola\n").unwrap();
+    let import = [
+        "import-csv",
+        db,
+        "--input",
+        csv.to_str().unwrap(),
+        "--vat-rate",
+        "14",
+        "--debit-account",
+        "4000",
+    ];
+    let warning = "Check VAT: Rivi 2: ALV-kanta 14 %";
+    let (out, err) = run(&import);
+    assert!(
+        out.contains("DRY-RUN") && err.contains(warning),
+        "{out}{err}"
+    );
+    let (_, err) = run(&[&import[..], &["--commit"]].concat());
+    assert!(err.contains(warning), "{err}");
+    assert!(run(&["voucher", "list", db]).0.contains("MU-0006"));
+
+    let invoice = |delivery: &str| {
+        let (out, err) = run(&[
+            "invoice",
+            "create",
+            db,
+            "--buyer",
+            "Asiakas Oy",
+            "--date",
+            "2026-02-01",
+            "--delivery-date",
+            delivery,
+            "--line",
+            "Ateria|1|kpl|100.00|ALV14|3000",
+        ]);
+        let id = out
+            .split("[id=")
+            .nth(1)
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap()
+            .to_string();
+        let finalized = run(&["invoice", "finalize", db, "--id", &id, "--booking", "none"]);
+        assert!(finalized.0.contains("Finalized"), "{}", finalized.0);
+        assert_eq!(err.contains("Check VAT"), finalized.1.contains("Check VAT"));
+        err.contains("Check VAT")
+    };
+    assert!(!invoice("2025-12-20"));
+    assert!(invoice("2026-02-01"));
 }

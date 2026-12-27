@@ -2550,14 +2550,14 @@ fn vat_warnings_are_given_before_booking_over_ipc() {
     d["lines"][0]["vat_code"] = json!("OSTO255");
     d["lines"][0]["vat_rate"] = json!("25.5");
     d["lines"][0]["vat_amount"] = json!("25.50");
-    let body = json!({ "ledgerPath": ledger, "draft": d });
+    let body = json!({ "ledgerPath": ledger, "draft": d, "draftId": null });
     let expected = json!([
         "Vähennettävä ALV on ALV-koodien mukaan 25,50 €, mutta ALV-tileille on kirjattu 0,00 €."
     ]);
     assert_eq!(h.ok("check_voucher_vat", body.clone()), expected);
     let err = h.err(
         "check_voucher_vat",
-        json!({ "ledgerPath": "/muu/kopio.kirja", "draft": d }),
+        json!({ "ledgerPath": "/muu/kopio.kirja", "draft": d, "draftId": null }),
     );
     assert!(err.contains("Kirjanpito vaihtui"), "{err}");
 
@@ -2580,7 +2580,6 @@ fn vat_warnings_are_given_before_booking_over_ipc() {
     assert_eq!(report["ok"], true);
     assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
 
-    // Only events with edited lines can have wrong VAT.
     let event = |lines: Value| {
         json!({
             "row_number": 3, "transaction_label": "Tilisiirto", "direction": "DBIT",
@@ -2599,6 +2598,63 @@ fn vat_warnings_are_given_before_booking_over_ipc() {
         h.ok("check_csv_events_vat", events),
         json!(["Rivi 3: Vähennettävä ALV on ALV-koodien mukaan 32,00 €, mutta ALV-tileille on kirjattu 0,00 €."])
     );
+    let mut old_rate = event(Value::Null);
+    old_rate["vat_rate"] = json!("24");
+    let warnings = h.ok("check_csv_events_vat", json!({ "events": [old_rate] }));
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("24 % ei ollut voimassa 5.2.2026"),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn the_vat_rate_of_an_invoice_is_checked_against_its_delivery_date_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let save = |delivery: Value| {
+        h.ok(
+            "save_invoice_draft",
+            json!({ "req": {
+                "fiscal_year_id": fy, "buyer_name": "Asiakas Oy",
+                "issue_date": "2026-02-01", "due_date": "2026-02-15", "payment_terms_days": 14,
+                "delivery_date": delivery,
+                "reference_format": "fi", "receivable_account_code": "1701",
+                "lines": [{
+                    "description": "Ateria", "quantity": "1", "unit": "kpl",
+                    "unit_price_net": "100.00", "vat_code": "ALV14", "vat_rate": "14",
+                    "account_code": "3000"
+                }]
+            } }),
+        );
+    };
+    save(json!("2025-12-20"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snapshot["invoice_vat_warnings"], json!({}));
+    let late = snapshot["invoices"][0]["id"].clone();
+    save(json!("2026-02-01"));
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let warnings = snapshot["invoice_vat_warnings"].as_object().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(!warnings.contains_key(late.as_str().unwrap()));
+
+    // Editing the voucher draft of the late invoice in F2 still uses its delivery date.
+    let mut request = finalization(&h, &late);
+    request["bookingMode"] = json!("stage");
+    h.ok("finalize_invoice_cmd", request);
+    let snapshot = h.ok("get_ledger_snapshot", json!({}));
+    let item = &snapshot["staged_vouchers"][0];
+    assert_eq!(item["vat_warnings"], json!([]));
+    let check = |id: Value| {
+        let body =
+            json!({ "ledgerPath": snapshot["file_path"], "draft": item["draft"], "draftId": id });
+        h.ok("check_voucher_vat", body).as_array().unwrap().len()
+    };
+    assert_eq!(check(item["draft"]["id"].clone()), 0);
+    assert_eq!(check(Value::Null), 1);
 }
 
 #[test]

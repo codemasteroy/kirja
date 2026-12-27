@@ -724,6 +724,7 @@
       "status": "open"
     }
   ],
+  "invoice_vat_warnings": {},
   "invoices": [],
   "next_invoice_number": 1001,
   "opening_differences": [],

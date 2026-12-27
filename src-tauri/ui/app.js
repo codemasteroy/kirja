@@ -1504,7 +1504,7 @@ async function bookEntryForm() {
     const source = editingDraftSource || "desktop";
     const notes = editingDraftNotes || null;
     const receiptPaths = pendingReceiptPaths.slice();
-    if (lines.length && !(await confirmVatWarnings(await invoke("check_voucher_vat", { ledgerPath, draft })))) {
+    if (lines.length && !(await confirmVatWarnings(await invoke("check_voucher_vat", { ledgerPath, draft, draftId })))) {
       return;
     }
     let committed;
@@ -5359,12 +5359,7 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
-    if (
-      events.some((ev) => ev.lines) &&
-      !(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))
-    ) {
-      return;
-    }
+    if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
     // Marked rows were not matched to invoices or payroll, whatever has been edited since.
     const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
@@ -6445,6 +6440,9 @@ function openFinalizeInvoiceModal(inv) {
   const deliveryNote = deliveryYearNote(inv);
   $("fin-inv-delivery-note").textContent = deliveryNote;
   $("fin-inv-delivery-note").classList.toggle("hidden", !deliveryNote);
+  const vatWarnings = (snapshot.invoice_vat_warnings || {})[inv.id] || [];
+  $("fin-inv-rate-note").textContent = vatWarnings.join(" ");
+  $("fin-inv-rate-note").classList.toggle("hidden", !vatWarnings.length);
   const vatNote = buyerVatNote(inv);
   $("fin-inv-vat-note").textContent = vatNote;
   $("fin-inv-vat-note").classList.toggle("hidden", !vatNote);

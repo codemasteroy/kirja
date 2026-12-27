@@ -7259,10 +7259,13 @@ mod tests {
                 ),
             ],
         };
-        assert_eq!(store.vat_warnings(&draft("99", None)).unwrap().len(), 2);
+        assert_eq!(
+            store.vat_warnings(&draft("99", None), None).unwrap().len(),
+            2
+        );
         // An unknown original is the validation's to refuse.
         let unknown = draft("255", Some("x".into()));
-        assert_eq!(store.vat_warnings(&unknown).unwrap().len(), 1);
+        assert_eq!(store.vat_warnings(&unknown, None).unwrap().len(), 1);
 
         let v = store.commit_voucher(draft("255", None)).unwrap();
         let report = store.verify_integrity().unwrap();
@@ -7273,8 +7276,49 @@ mod tests {
         assert!(report.warnings[0].message.contains("MU-0001"));
 
         let reversal = v.build_reversal_draft(date("2026-03-01"), "MU", None);
-        assert!(store.vat_warnings(&reversal).unwrap().is_empty());
+        assert!(store.vat_warnings(&reversal, None).unwrap().is_empty());
         reverse(&mut store, &v.id, "2026-03-01");
         assert_eq!(vat_warnings(&store), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_delivery_date_decides_the_rates_of_an_invoice() {
+        let (mut store, fy) = test_ledger();
+        let mut stage = |delivery: Option<&str>, rate: &str| {
+            let mut input = sales_input(&fy, vec![line("100.00", rate), line("5.00", rate)]);
+            input.delivery_date = delivery.map(date);
+            let draft = store.create_invoice(&input).unwrap();
+            let on_invoice = kirja_core::invoice_vat_warnings(&draft).len();
+            let staged = store
+                .finalize_invoice(&draft.id, InvoiceBookingMode::StageVoucher, None)
+                .unwrap()
+                .staged_voucher
+                .unwrap();
+            let on_draft = store.staged_vat_warnings(&staged).unwrap().len();
+            // Approving the voucher warns about the same as finalizing the invoice.
+            assert_eq!(on_invoice, on_draft, "{delivery:?} {rate}");
+            (draft.id, on_invoice)
+        };
+        let (late, count) = stage(Some("2025-12-20"), "14");
+        assert_eq!(count, 0);
+        assert_eq!(stage(Some("2025-12-20"), "13.5").1, 1);
+        assert_eq!(stage(None, "14").1, 1);
+        assert_eq!(stage(Some("2026-01-02"), "14").1, 1);
+        assert_eq!(stage(Some("2026-01-02"), "13.5").1, 0);
+
+        // A credit note uses the rates of its invoice, whatever its dates are.
+        let mut input = store
+            .get_invoice(&late)
+            .unwrap()
+            .build_credit_note_input(date("2026-05-01"), None);
+        input.delivery_date = None;
+        let note = store.create_invoice(&input).unwrap();
+        assert!(kirja_core::invoice_vat_warnings(&note).is_empty());
+        let staged = store
+            .finalize_invoice(&note.id, InvoiceBookingMode::StageVoucher, None)
+            .unwrap()
+            .staged_voucher
+            .unwrap();
+        assert!(store.staged_vat_warnings(&staged).unwrap().is_empty());
     }
 }

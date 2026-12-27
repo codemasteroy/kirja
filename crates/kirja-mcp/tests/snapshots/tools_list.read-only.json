@@ -191,7 +191,7 @@
       "name": "compute_vat"
     },
     {
-      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines: correct the lines, or explain in the notes of the draft why they are right.",
+      "description": "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines, or a VAT rate was not in force on the date: correct the lines, or explain in the notes of the draft why they are right.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

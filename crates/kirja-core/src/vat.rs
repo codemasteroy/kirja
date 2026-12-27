@@ -8,8 +8,8 @@ use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 
 use crate::{
-    compute_vat_from_net, format_fi_eur, Account, AccountType, DomainError, Side, VatCode,
-    VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
+    compute_vat_from_net, format_fi_eur, Account, AccountType, DomainError, Invoice, InvoiceKind,
+    Side, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
 };
 
 /// The active code for `rate` in `direction`, or `None` for 0 %: there is no VAT to report, and
@@ -69,18 +69,58 @@ pub fn check_vat_code_rate(vat_code: &VatCode, rate: Decimal) -> Result<(), Doma
 
 /// Whether a Finnish VAT rate that has changed was in force on `date`. True for all other rates.
 fn is_rate_in_force(rate: Decimal, date: NaiveDate) -> bool {
+    rate_in_force_instead(rate, date).is_none()
+}
+
+/// If `rate` has changed and was not in force on `date`, the rate that was.
+fn rate_in_force_instead(rate: Decimal, date: NaiveDate) -> Option<Decimal> {
+    // The old rate, the new rate and the first month of the new one.
+    let changes = [
+        (Decimal::new(24, 0), Decimal::new(255, 1), (2024, 9)),
+        (Decimal::new(14, 0), Decimal::new(135, 1), (2026, 1)),
+    ];
     let month = (date.year(), date.month());
-    if rate == Decimal::new(24, 0) {
-        month < (2024, 9)
-    } else if rate == Decimal::new(255, 1) {
-        month >= (2024, 9)
-    } else if rate == Decimal::new(14, 0) {
-        month < (2026, 1)
-    } else if rate == Decimal::new(135, 1) {
-        month >= (2026, 1)
-    } else {
-        true
+    changes.into_iter().find_map(|(old, new, since)| {
+        if rate == old && month >= since {
+            Some(new)
+        } else if rate == new && month < since {
+            Some(old)
+        } else {
+            None
+        }
+    })
+}
+
+/// The date that decides the VAT rates of an invoice: the delivery date if it has one. `None` for a
+/// credit note, which always uses the rates of its invoice.
+fn invoice_rate_date(invoice: &Invoice) -> Option<NaiveDate> {
+    match invoice.kind {
+        InvoiceKind::Invoice => Some(invoice.delivery_date.unwrap_or(invoice.issue_date)),
+        InvoiceKind::CreditNote => None,
     }
+}
+
+/// What to tell the user about the VAT of an invoice before it is finalized.
+pub fn invoice_vat_warnings(invoice: &Invoice) -> Vec<VatWarning> {
+    let Some(date) = invoice_rate_date(invoice) else {
+        return Vec::new();
+    };
+    let mut warnings: Vec<VatWarning> = Vec::new();
+    for line in &invoice.lines {
+        let Some(in_force) = rate_in_force_instead(line.vat_rate, date) else {
+            continue;
+        };
+        let warning = VatWarning::RateNotInForce {
+            rate: line.vat_rate.normalize(),
+            date,
+            in_force,
+        };
+        // Once for each rate, however many lines have it.
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    warnings
 }
 
 /// `25.5` as `25,5`.
@@ -239,6 +279,12 @@ pub enum VatWarning {
         expected: Decimal,
     },
     NotAsPosted(VatDifference),
+    /// The rate changed, and `in_force` was the right one on `date`.
+    RateNotInForce {
+        rate: Decimal,
+        date: NaiveDate,
+        in_force: Decimal,
+    },
 }
 
 impl fmt::Display for VatWarning {
@@ -264,6 +310,17 @@ impl fmt::Display for VatWarning {
                 d.kind,
                 format_fi_eur(d.reported),
                 format_fi_eur(d.posted)
+            ),
+            Self::RateNotInForce {
+                rate,
+                date,
+                in_force,
+            } => write!(
+                f,
+                "ALV-kanta {} % ei ollut voimassa {}. Silloin se oli {} %. Tarkista, milloin tavara tai palvelu on toimitettu.",
+                format_vat_rate(*rate),
+                date.format("%-d.%-m.%Y"),
+                format_vat_rate(*in_force)
             ),
         }
     }
@@ -320,13 +377,47 @@ impl VatChecker {
         }
     }
 
-    /// What to tell the user before booking `draft`. `corrected` is the voucher it corrects.
+    /// What to tell the user before booking `draft`. `corrected` is the voucher it corrects, and
+    /// `invoice` the invoice whose sale it books.
     ///
     /// Vouchers without any VAT code or VAT amount are not checked: VAT settlements, opening
     /// balances and vouchers imported from Tappio have none. A correction is right if it makes the
     /// VAT of `corrected` right, so reversing a wrong voucher gives no warning.
-    pub fn warnings(&self, draft: &VoucherDraft, corrected: Option<&Voucher>) -> Vec<VatWarning> {
-        let mut warnings = Vec::new();
+    ///
+    /// The date of the voucher decides which rates were in force. The delivery date of `invoice`
+    /// decides instead, and a correction can use the rates of `corrected`.
+    pub fn warnings(
+        &self,
+        draft: &VoucherDraft,
+        corrected: Option<&Voucher>,
+        invoice: Option<&Invoice>,
+    ) -> Vec<VatWarning> {
+        let mut warnings: Vec<VatWarning> = Vec::new();
+        let rate_date = match invoice {
+            Some(invoice) => invoice_rate_date(invoice),
+            None => Some(draft.entry_date),
+        };
+        for code_name in draft.lines.iter().filter_map(|l| l.vat_code.as_ref()) {
+            let (Some(code), Some(date)) = (self.vat_codes.get(code_name), rate_date) else {
+                continue;
+            };
+            let Some(in_force) = rate_in_force_instead(code.rate, date) else {
+                continue;
+            };
+            let is_from_corrected = corrected.is_some_and(|v| {
+                v.lines
+                    .iter()
+                    .any(|l| l.vat_code.as_ref() == Some(code_name))
+            });
+            let warning = VatWarning::RateNotInForce {
+                rate: code.rate.normalize(),
+                date,
+                in_force,
+            };
+            if !is_from_corrected && !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
         for (idx, line) in draft.lines.iter().map(VatLine::from).enumerate() {
             let Some(code) = line.vat_code.and_then(|c| self.vat_codes.get(c)) else {
                 continue;
@@ -336,7 +427,11 @@ impl VatChecker {
             };
             let expected = compute_vat_from_net(line.amount, code.rate);
             // VAT split from a total can differ by a cent from VAT computed from the net amount.
-            if vat_amount.abs().saturating_sub(expected).abs() <= Decimal::new(1, 2) {
+            // The last credit note of an invoice gets exactly the VAT that is left, so its lines can
+            // differ by more. The amounts of an invoice are checked when it is made.
+            if invoice.is_some()
+                || vat_amount.abs().saturating_sub(expected).abs() <= Decimal::new(1, 2)
+            {
                 continue;
             }
             let is_reversal = corrected.is_some_and(|v| {
@@ -756,7 +851,7 @@ mod tests {
 
     fn warnings(lines: &[&str]) -> Vec<String> {
         checker()
-            .warnings(&as_draft(&voucher("1", "2026-02-01", lines)), None)
+            .warnings(&as_draft(&voucher("1", "2026-02-01", lines)), None, None)
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -890,6 +985,7 @@ mod tests {
                 .warnings(
                     &as_draft(&voucher("2", "2026-02-02", lines)),
                     Some(original),
+                    None,
                 )
                 .len()
         };
@@ -899,7 +995,7 @@ mod tests {
             &["1910:D:125.50", "3000:C:100:ALV255:99", "2939:C:25.50"],
         );
         let reversal = wrong.build_reversal_draft(date("2026-02-02"), "KO", None);
-        assert!(checker.warnings(&reversal, Some(&wrong)).is_empty());
+        assert!(checker.warnings(&reversal, Some(&wrong), None).is_empty());
 
         let no_vat_line = voucher(
             "1",
@@ -1008,5 +1104,62 @@ mod tests {
         a.corrects_voucher_id = Some("2".into());
         let b = correction("2", "1", "2026-01-31", &["1910:D:1", "3000:C:1"]);
         assert_eq!(differences(&[a, b]).len(), 1);
+    }
+
+    fn rate_warnings(day: &str, code: &str, corrected: Option<&Voucher>) -> Vec<String> {
+        let rate = checker().vat_codes[code].rate;
+        let vat = compute_vat_from_net(dec("100"), rate);
+        let sale = format!("3000:C:100:{code}:{vat}");
+        let v = voucher("2", day, &["1910:D:100", &sale, &format!("2939:C:{vat}")]);
+        checker()
+            .warnings(&as_draft(&v), corrected, None)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_rate_that_was_not_in_force_is_warned_about() {
+        for (code, day, ok) in [
+            ("ALV24", "2024-08-31", true),
+            ("ALV24", "2024-09-01", false),
+            ("ALV255", "2024-08-31", false),
+            ("ALV255", "2024-09-01", true),
+            ("ALV14", "2025-12-31", true),
+            ("ALV14", "2026-01-01", false),
+            ("ALV135", "2025-12-31", false),
+            ("ALV135", "2026-01-01", true),
+            ("ALV10", "2020-01-01", true),
+            ("ALV0", "2030-01-01", true),
+        ] {
+            assert_eq!(
+                rate_warnings(day, code, None).is_empty(),
+                ok,
+                "{code} {day}"
+            );
+        }
+        assert_eq!(
+            rate_warnings("2026-02-01", "ALV14", None),
+            ["ALV-kanta 14 % ei ollut voimassa 1.2.2026. Silloin se oli 13,5 %. Tarkista, milloin tavara tai palvelu on toimitettu."]
+        );
+    }
+
+    #[test]
+    fn a_correction_can_use_the_rate_of_its_original() {
+        let original = voucher(
+            "1",
+            "2025-12-01",
+            &["1910:D:114", "3000:C:100:ALV14:14", "2939:C:14"],
+        );
+        let reversal = original.build_reversal_draft(date("2026-02-01"), "KO", None);
+        assert!(checker()
+            .warnings(&reversal, Some(&original), None)
+            .is_empty());
+        assert!(rate_warnings("2026-02-01", "ALV14", Some(&original)).is_empty());
+        // Another old rate doesn't come from the original.
+        assert_eq!(
+            rate_warnings("2026-02-01", "ALV24", Some(&original)).len(),
+            1
+        );
     }
 }

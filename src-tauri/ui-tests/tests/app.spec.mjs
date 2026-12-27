@@ -1029,6 +1029,32 @@ test.describe("VAT warnings", () => {
     await expect.poll(async () => (await app.calls("commit_all_staged_vouchers")).length).toBe(1);
   });
 
+  test("finalizing an invoice shows its warnings", async ({ app }) => {
+    const { page, snapshot } = app;
+    await page.evaluate(async ({ fyId, warning: w }) => {
+      const base = {
+        buyer_name: "Asiakas Oy", fiscal_year_id: fyId, issue_date: "2026-02-01", due_date: "2026-02-15",
+        kind: "invoice", payment_terms_days: 14, reference_number: "10016", total_gross: "11.40", status: "draft", lines: [],
+      };
+      const s = window.__kirjaTest.snapshot;
+      s.invoices = [
+        { ...base, id: "inv-2", invoice_number: 1002 },
+        { ...base, id: "inv-1", invoice_number: 1001 },
+      ];
+      s.invoice_vat_warnings = { "inv-2": [w] };
+      await refreshSnapshotIfChanged({ force: true });
+    }, { fyId: snapshot.active_fiscal_year_id, warning });
+    await page.keyboard.press("F9");
+    const note = page.locator("#fin-inv-rate-note");
+    const finalize = page.locator(".inv-act-finalize");
+    await finalize.nth(0).click();
+    await expect(note).toHaveText(warning);
+    await page.locator("#fin-inv-cancel").click();
+    await finalize.nth(1).click();
+    await expect(page.locator("#fin-inv-title")).toHaveText("Viimeistele Lasku #1001");
+    await expect(note).toBeHidden();
+  });
+
   test("the check in F7 lists the warnings of an intact ledger", async ({ app }) => {
     const { page } = app;
     await page.evaluate((message) => {

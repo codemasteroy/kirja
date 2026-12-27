@@ -442,6 +442,10 @@ struct ImportCsvArgs {
     /// Commit parsed vouchers to the ledger (omit for dry-run preview)
     #[arg(long)]
     commit: bool,
+    /// With --commit, commit without asking even if the VAT looks wrong. Scripts are never asked: the
+    /// warnings go to stderr and the command goes on
+    #[arg(long, short)]
+    yes: bool,
     #[command(flatten)]
     duplicates: DuplicateArgs,
 }
@@ -982,6 +986,10 @@ enum InvoiceCommands {
         /// Optional path to write the rendered offline Typst PDF
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// Finalize without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Export an invoice or credit note as an offline Typst PDF with Finnish barcode & EPC SEPA QR code
     Pdf {
@@ -1587,6 +1595,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 vat_rate,
                 rules,
                 commit,
+                yes,
                 duplicates,
             } = *args;
             let bytes = read_bounded_file(&input, MAX_IMPORT_FILE_BYTES, "CSV file")?;
@@ -1743,7 +1752,15 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })
                 .collect();
 
+            let vat_warnings = store.statement_vat_warnings(
+                events
+                    .iter()
+                    .zip(&drafts)
+                    .filter(|(ev, _)| ev.settle_in_invoicing.is_none())
+                    .map(|(ev, d)| (ev.row_number, d.clone(), ev.matched_invoice_id.clone())),
+            )?;
             if commit {
+                confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
                 let mut found = found;
                 let mut place = 0;
                 let places: Vec<Option<usize>> = events
@@ -1834,6 +1851,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 for row in &to_invoicing {
                     println!("  [DRY-RUN] NOT BOOKED {row}");
                 }
+                print_vat_warnings(&vat_warnings);
                 println!(
                     "Re-run with --commit to write these vouchers to '{}'.",
                     file.display()
@@ -1898,11 +1916,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     corrects_voucher_id: None,
                     lines: parsed_lines,
                 };
-                let vat_warnings = store.vat_warnings(&draft)?;
+                let vat_warnings = store.vat_warnings(&draft, None)?;
                 if !vat_warnings.is_empty() {
                     // Don't ask about a voucher that is refused anyway.
                     store.validate_voucher_draft(&draft)?;
-                    confirm_vat_warnings(&vat_warnings, yes)?;
+                    confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
                 }
                 let (v, _) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
@@ -2630,7 +2648,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         }
                     }
                     // The question can stay open for long.
-                    if confirm_vat_warnings(&vat_warnings, yes)? && pending()? != drafts {
+                    if confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?
+                        && pending()? != drafts
+                    {
                         bail!("the drafts changed meanwhile, so none was committed; run the command again");
                     }
                     let result = store
@@ -2661,7 +2681,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let vat_warnings = store.staged_vat_warnings(&draft)?;
                     if draft.status == StagedVoucherStatus::Pending && !vat_warnings.is_empty() {
                         store.validate_staged_voucher(&draft)?;
-                        confirm_vat_warnings(&vat_warnings, yes)?;
+                        confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
                     }
                     let (v, invoices) = store
                         .commit_staged_voucher_with_changes(&draft_id, Some(draft.updated_at))?;
@@ -3207,6 +3227,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if let Some(note) = store.delivery_year_note(&inv)? {
                     eprintln!("Note: {note}");
                 }
+                print_vat_warnings(&kirja_core::invoice_vat_warnings(&inv));
                 if let Some(ref bc) = inv.virtual_barcode {
                     println!("Virtual barcode: {bc}");
                 }
@@ -3217,6 +3238,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 id,
                 booking,
                 output,
+                yes,
             } => {
                 let mode = InvoiceBookingMode::parse(&booking).ok_or_else(|| {
                     anyhow!("invalid --booking '{booking}'; use stage, commit, or none")
@@ -3229,6 +3251,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if let Some(note) = store.delivery_year_note(&draft)? {
                     eprintln!("Note: {note}");
                 }
+                confirm_vat_warnings(
+                    &kirja_core::invoice_vat_warnings(&draft),
+                    yes,
+                    "Finalize anyway? A finalized invoice cannot be edited.",
+                )?;
                 let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
                 if let Some(out_path) = output {
                     write_export_file(&file, &out_path, &pdf_bytes, false)?;
@@ -3545,6 +3572,8 @@ fn commit_statement(
 
 /// Not an integrity error: the books of both years are sound, but the later one opened with other
 /// balances than the earlier one now ends with.
+const COMMIT_ANYWAY: &str = "Commit anyway? A committed voucher cannot be edited.";
+
 fn print_vat_warnings(warnings: &[impl std::fmt::Display]) {
     for warning in warnings {
         eprintln!("Check VAT: {warning}");
@@ -3553,20 +3582,24 @@ fn print_vat_warnings(warnings: &[impl std::fmt::Display]) {
 
 /// Show the warnings and ask whether to commit anyway, if there is someone to ask. Returns whether
 /// the user was asked.
-fn confirm_vat_warnings(warnings: &[impl std::fmt::Display], yes: bool) -> Result<bool> {
+fn confirm_vat_warnings(
+    warnings: &[impl std::fmt::Display],
+    yes: bool,
+    question: &str,
+) -> Result<bool> {
     print_vat_warnings(warnings);
     let has_user = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     if warnings.is_empty() || yes || !has_user {
         return Ok(false);
     }
-    eprint!("Commit anyway? A committed voucher cannot be edited. [y/N] ");
+    eprint!("{question} [y/N] ");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     if !matches!(
         answer.trim().to_lowercase().as_str(),
         "y" | "yes" | "k" | "kyllä"
     ) {
-        bail!("nothing was committed");
+        bail!("nothing was changed");
     }
     Ok(true)
 }

@@ -177,6 +177,8 @@ Options:
           Mapping rule in `keyword=account_code` format (repeatable)
       --commit
           Commit parsed vouchers to the ledger (omit for dry-run preview)
+  -y, --yes
+          With --commit, commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
       --skip-duplicates
           With --commit, leave out transactions that may already be booked and commit the rest
       --force
@@ -821,6 +823,7 @@ Options:
       --id <ID>            
       --booking <BOOKING>  Bookkeeping mode: stage (default), commit, or none (PDF only) [default: stage]
   -o, --output <OUTPUT>    Optional path to write the rendered offline Typst PDF
+  -y, --yes                Finalize without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help               Print help
 
 ===== kirja invoice pdf --help =====

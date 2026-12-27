@@ -344,6 +344,8 @@ pub struct LedgerSnapshot {
     pub billing_issues: Vec<String>,
     /// What is wrong in the business IDs of saved customers, by customer id.
     pub contact_issues: BTreeMap<String, String>,
+    /// What to tell the user before an invoice draft is finalized, by invoice id.
+    pub invoice_vat_warnings: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -960,6 +962,13 @@ fn build_snapshot(
         .filter_map(|c| Some((c.id.clone(), c.business_id_issue()?.to_string())))
         .collect();
 
+    let invoice_vat_warnings = invoices
+        .iter()
+        .filter(|i| i.status == kirja_core::InvoiceStatus::Draft)
+        .map(|i| (i.id.clone(), texts(kirja_core::invoice_vat_warnings(i))))
+        .filter(|(_, warnings)| !warnings.is_empty())
+        .collect();
+
     Ok(LedgerSnapshot {
         file_path: path.display().to_string(),
         active_fiscal_year_id,
@@ -985,6 +994,7 @@ fn build_snapshot(
         opening_differences,
         billing_issues,
         contact_issues,
+        invoice_vat_warnings,
     })
 }
 
@@ -1328,15 +1338,17 @@ fn texts(warnings: Vec<impl ToString>) -> Vec<String> {
 }
 
 /// What to ask the user about before `draft` is booked. Nothing is refused because of these.
+/// `draft_id` is the stored draft that is being edited.
 #[tauri::command]
 fn check_voucher_vat(
     state: State<'_, AppState>,
     ledger_path: String,
     draft: VoucherDraft,
+    draft_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     let store = open_confirmed(&state, &ledger_path, "Tositetta ei kirjattu")?;
     store
-        .vat_warnings(&draft)
+        .vat_warnings(&draft, draft_id.as_deref())
         .map(texts)
         .map_err(|e| e.to_string())
 }
@@ -2532,7 +2544,7 @@ fn get_csv_event_lines(
     Ok(csv_event_draft(&event, "", "", &vat_codes)?.lines)
 }
 
-/// Like `check_voucher_vat`, for CSV events with edited lines. The others get their VAT from Rust.
+/// Like `check_voucher_vat`, for CSV events.
 #[tauri::command]
 fn check_csv_events_vat(
     state: State<'_, AppState>,
@@ -2540,13 +2552,14 @@ fn check_csv_events_vat(
 ) -> Result<Vec<String>, String> {
     let (_path, store) = open_active(&state)?;
     let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
-    let mut warnings = Vec::new();
-    for ev in events.iter().filter(|ev| ev.lines.is_some()) {
-        let draft = csv_event_draft(ev, "", "", &vat_codes)?;
-        let found = store.vat_warnings(&draft).map_err(|e| e.to_string())?;
-        warnings.extend(found.iter().map(|w| format!("Rivi {}: {w}", ev.row_number)));
+    let mut rows = Vec::with_capacity(events.len());
+    for ev in events {
+        let draft = csv_event_draft(&ev, "", "", &vat_codes)?;
+        rows.push((ev.row_number, draft, ev.matched_invoice_id));
     }
-    Ok(warnings)
+    store
+        .statement_vat_warnings(rows)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

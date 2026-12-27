@@ -25,11 +25,11 @@ use chrono::{Duration, Local, NaiveDate};
 use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, compute_finnish_reference,
     compute_vat_from_net, finnish_to_rf_reference, format_fi_eur, format_finnish_reference,
-    format_rf_reference, normalize_eur, parse_eur, split_gross_to_net_and_vat, AccountType,
-    ContactInput, InvoiceBookingMode, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput,
-    InvoiceStatus, MatchConfidence, PeriodStatus, ReceiptMimeType, ReferenceFormat, Side,
-    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherDraft, VoucherLineDraft,
-    MAX_RECEIPT_BYTES,
+    format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
+    split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
+    InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, MatchConfidence, PeriodStatus,
+    ReceiptMimeType, ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
@@ -493,7 +493,7 @@ impl McpServer {
             ),
             tool_def(
                 "validate_voucher",
-                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines: correct the lines, or explain in the notes of the draft why they are right.",
+                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines, or a VAT rate was not in force on the date: correct the lines, or explain in the notes of the draft why they are right.",
                 voucher_input_schema(false, false),
             ),
             tool_def(
@@ -601,7 +601,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -771,7 +771,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "create_invoice_draft",
-                    "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI.",
+                    "Create a mutable Finnish invoice draft (laskuluonnos) with automatic reference number (viitenumero or ISO RF) and 54-digit virtual barcode for human review in kirja (F9 Laskutus) or CLI. `vat_warnings` tells if a VAT rate was not in force on the delivery date, or on the invoice date if there is none.",
                     invoice_input_schema(),
                 ),
                 tool_def(
@@ -1599,7 +1599,7 @@ impl McpServer {
         let store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
         let (debit, credit) = sum_draft_sides(&draft.lines);
-        let vat_warnings = texts(store.vat_warnings(&draft)?);
+        let vat_warnings = texts(store.vat_warnings(&draft, None)?);
         match store.validate_voucher_draft(&draft) {
             Ok(()) => Ok(json!({
                 "valid": true,
@@ -1849,7 +1849,7 @@ impl McpServer {
 
         let mut store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
-        let vat_warnings = texts(store.vat_warnings(&draft)?);
+        let vat_warnings = texts(store.vat_warnings(&draft, None)?);
         let (voucher, attached) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
         Ok(json!({
@@ -2220,6 +2220,7 @@ impl McpServer {
         Ok(json!({
             "formatted_reference": inv.formatted_reference(),
             "note": store.delivery_year_note(&inv)?,
+            "vat_warnings": texts(invoice_vat_warnings(&inv)),
             "invoice": inv,
         }))
     }
@@ -2289,6 +2290,7 @@ impl McpServer {
         let (fin, pdf_bytes) = finalize_seen_invoice_with_pdf(&mut store, &draft, mode)?;
         Ok(json!({
             "note": note,
+            "vat_warnings": texts(invoice_vat_warnings(&draft)),
             "formatted_reference": fin.invoice.formatted_reference(),
             "pdf_byte_size": pdf_bytes.len(),
             "invoice": fin.invoice,
@@ -2430,7 +2432,18 @@ impl McpServer {
             .unwrap_or_default();
         let matched_payroll_count = annotate_csv_events_with_payroll(&mut events, &mut payables);
 
+        let store = self.open_store()?;
+        let vat_codes = store.list_vat_codes()?;
+        // A row that belongs to invoicing is not booked with these postings.
+        let bookable = events.iter().filter(|ev| ev.settle_in_invoicing.is_none());
+        let vat_warnings = store.statement_vat_warnings(bookable.filter_map(|ev| {
+            // The row may still miss something that the user adds.
+            let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
+            Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
+        }))?;
+
         Ok(json!({
+            "vat_warnings": vat_warnings,
             "encoding": stmt.encoding,
             "delimiter": stmt.delimiter,
             "event_count": events.len(),
@@ -4496,5 +4509,56 @@ mod tests {
         let report = call("check_integrity", json!({}));
         assert_eq!(report["ok"], true);
         assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mcp_warns_about_a_vat_rate_that_was_not_in_force() {
+        let (_dir, path) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: path,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let mut call = |name: &str, args: Value| {
+            let r = call_tool(&mut server, 1, name, args);
+            assert_ne!(r["isError"], true, "{name}: {r}");
+            r["structuredContent"].clone()
+        };
+        let checked = call(
+            "validate_voucher",
+            json!({
+                "entry_date": "2026-03-10",
+                "description": "Ravintola",
+                "lines": [
+                    { "account_code": "1910", "side": "credit", "amount": "114.00" },
+                    { "account_code": "4000", "side": "debit", "amount": "100.00", "vat_code": "OSTO14" },
+                    { "account_code": "1763", "side": "debit", "amount": "14.00" }
+                ]
+            }),
+        );
+        let warning = checked["vat_warnings"][0].as_str().unwrap();
+        assert!(
+            warning.contains("14 % ei ollut voimassa 10.3.2026"),
+            "{warning}"
+        );
+
+        for (delivery, count) in [("2025-12-20", 0), ("2026-03-01", 1)] {
+            let created = call(
+                "create_invoice_draft",
+                json!({
+                    "buyer_name": "Asiakas Oy", "issue_date": "2026-03-10", "delivery_date": delivery,
+                    "lines": [{ "description": "Ateria", "quantity": "1", "unit_price_net": "100.00",
+                                "vat_rate": "14" }]
+                }),
+            );
+            assert_eq!(created["vat_warnings"].as_array().unwrap().len(), count);
+            let done = call(
+                "finalize_invoice",
+                json!({ "invoice_id": created["invoice"]["id"], "booking_mode": "none" }),
+            );
+            assert_eq!(done["vat_warnings"], created["vat_warnings"]);
+            assert_eq!(done["invoice"]["status"], "issued");
+        }
     }
 }
