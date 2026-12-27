@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-27
+
 ### Added
 - **Travel Claims (*Matkalasku*):** *Matkalasku…* in *Tositesyöttö* (`F2`, `Alt+M`) makes a travel claim for a work trip in Finland. You enter the trip, the kilometres driven with your own car, the free meals and what the traveller paid. kirja calculates the kilometre allowance, the addition for passengers and the per diems with the tax-exempt amounts that the Tax Administration has decided for 2026 and 2027, and shows them while you type. Saving makes a draft (`F8`) with the claim as a PDF and the receipts attached, and you approve it as usual.
   - The allowances go to 7810, tickets, accommodation and other costs to 7800 with its VAT code, and the debt to the traveller to 2960. You can change the accounts and VAT codes. The other charts don't have these accounts, so choose the accounts there.
