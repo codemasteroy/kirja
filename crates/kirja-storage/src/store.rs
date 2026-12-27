@@ -5126,6 +5126,8 @@ impl LedgerStore {
         if let Some((year, date)) = &delivery_booking {
             let is_open: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM fiscal_years WHERE id = ?1 AND status = 'open')
+                    AND NOT EXISTS(SELECT 1 FROM fiscal_years
+                                   WHERE status = 'locked' AND start_date > ?2)
                     AND NOT EXISTS(SELECT 1 FROM vat_periods WHERE fiscal_year_id = ?1
                                    AND status = 'locked' AND ?2 BETWEEN start_date AND end_date)",
                 params![year, date.format("%Y-%m-%d").to_string()],
@@ -5587,6 +5589,7 @@ impl LedgerStore {
 
     /// The fiscal year where the sales voucher of an invoice draft can be booked by its delivery date: one
     /// that ended before the invoice date, if the year and its VAT period on that day are open.
+    /// No later year may be locked: its opening balances could no longer be corrected.
     ///
     /// During a fiscal year VAT may follow the invoice date, but sales that are not invoiced when the
     /// year ends belong to that year (section 136 of the VAT Act). This does not apply to goods sold to
@@ -5603,7 +5606,14 @@ impl LedgerStore {
         {
             return Ok(None);
         }
-        let year = self.list_fiscal_years()?.into_iter().find(|fy| {
+        let years = self.list_fiscal_years()?;
+        if years
+            .iter()
+            .any(|fy| fy.status == PeriodStatus::Locked && fy.start_date > date)
+        {
+            return Ok(None);
+        }
+        let year = years.into_iter().find(|fy| {
             fy.status == PeriodStatus::Open
                 && (fy.start_date..=fy.end_date).contains(&date)
                 && fy.end_date < inv.issue_date

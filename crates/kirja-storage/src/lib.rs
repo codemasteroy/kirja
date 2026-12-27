@@ -7319,7 +7319,46 @@ mod tests {
     }
 
     #[test]
-    fn a_vat_period_locked_while_finalizing_refuses_the_delivery_date() {
+    fn a_later_locked_year_ends_the_offer_of_the_delivery_date() {
+        let (mut store, _) = test_ledger();
+        let year = |y: i32| {
+            let day = |md: &str| date(&format!("{y}-{md}"));
+            store
+                .create_fiscal_year(&y.to_string(), day("01-01"), day("12-31"))
+                .unwrap()
+                .id
+        };
+        let (next, last) = (year(2027), year(2028));
+        let mut input = sales_input(&next, vec![line("100.00", "25.5")]);
+        input.issue_date = date("2027-01-10");
+        input.due_date = date("2027-01-24");
+        input.delivery_date = Some(date("2026-12-20"));
+        let inv = store.create_invoice(&input).unwrap();
+        assert!(store.delivery_booking_year(&inv).unwrap().is_some());
+        // Its opening balances could no longer be corrected.
+        store.lock_fiscal_year(&last).unwrap();
+        assert!(store.delivery_booking_year(&inv).unwrap().is_none());
+        assert!(matches!(
+            store.finalize_invoice_as_seen(&inv, InvoiceBookingMode::CommitVoucher, true, None),
+            Err(StorageError::DeliveryDateNotForVoucher(_))
+        ));
+    }
+
+    #[test]
+    fn a_period_locked_while_finalizing_refuses_the_delivery_date() {
+        let lock_december =
+            "INSERT INTO vat_periods (id, fiscal_year_id, start_date, end_date, status, locked_at)
+             SELECT 'vp', id, '2026-12-01', '2026-12-31', 'locked', '2027-01-10T12:00:00Z'
+             FROM fiscal_years WHERE start_date = '2026-01-01'";
+        let lock_next_year = "UPDATE fiscal_years
+             SET status = 'locked', locked_at = '2027-01-10T12:00:00Z'
+             WHERE start_date = '2027-01-01'";
+        for lock in [lock_december, lock_next_year] {
+            check_locked_while_finalizing(lock);
+        }
+    }
+
+    fn check_locked_while_finalizing(lock: &str) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("race.kirja");
         let mut store = LedgerStore::create(
@@ -7335,7 +7374,6 @@ mod tests {
             },
         )
         .unwrap();
-        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
         let next = store
             .create_fiscal_year("2027", date("2027-01-01"), date("2027-12-31"))
             .unwrap()
@@ -7346,7 +7384,7 @@ mod tests {
         input.delivery_date = Some(date("2026-12-20"));
         let inv = store.create_invoice(&input).unwrap();
 
-        // Another process has the lock and is locking December.
+        // Another process has the write lock and is locking the period.
         let other = rusqlite::Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let id = inv.id.clone();
@@ -7355,13 +7393,7 @@ mod tests {
             store.finalize_invoice_as_seen(&inv, staged, true, None)
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
-        other
-            .execute(
-                "INSERT INTO vat_periods (id, fiscal_year_id, start_date, end_date, status, locked_at)
-                 VALUES ('vp', ?1, '2026-12-01', '2026-12-31', 'locked', '2027-01-10T12:00:00Z')",
-                [&fy],
-            )
-            .unwrap();
+        assert_eq!(other.execute(lock, []).unwrap(), 1);
         other.execute_batch("COMMIT").unwrap();
 
         assert!(matches!(

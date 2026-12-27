@@ -5382,8 +5382,9 @@ function handOverInvoiceMatch(removed) {
       ![...CSV_QUICK_FIELDS, ".csv-ev-date", ".csv-ev-desc", ".csv-ev-ref"].some((sel) => csvFieldIsChanged(tr, sel))
   );
   if (!next) return;
-  const { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked } = next.event;
-  const own = { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked };
+  const { row_number, transaction_label, entry_date, statement_text, possible_duplicate } = next.event;
+  // Neither row's reason fits the new lines. Booking checks them, as after any change to a row.
+  const own = { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked: null };
   for (const tr of others) tr.event = { ...tr.event, same_payment_as: row_number };
   const place = document.createComment("");
   next.before(place);

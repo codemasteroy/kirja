@@ -846,7 +846,7 @@ impl McpServer {
                         "properties": {
                             "invoice_id": { "type": "string" },
                             "booking_mode": { "type": "string", "enum": ["stage", "commit", "none"], "description": "Default: stage" },
-                            "by_delivery_date": { "type": "boolean", "description": "Date the sales voucher by the delivery date instead of the invoice date (default: false). Only when get_invoice returns can_book_by_delivery_date: true, and only if the user chooses it. Not for cash-basis VAT." }
+                            "by_delivery_date": { "type": "string", "description": "Date the sales voucher by the delivery date instead of the invoice date: the delivery date that the user chose this for (YYYY-MM-DD). Refused if the invoice has another one. Only when get_invoice returns can_book_by_delivery_date: true, and only if the user chooses it. Not for cash-basis VAT. Default: the invoice date" }
                         },
                         "required": ["invoice_id"],
                         "additionalProperties": false
@@ -2294,14 +2294,23 @@ impl McpServer {
             anyhow!("invalid booking_mode '{booking_raw}'; use stage, commit, or none")
         })?;
         // Not ignored if it is something else: the booking can't be changed later.
-        let by_delivery_date = match args.get("by_delivery_date") {
-            None | Some(Value::Null) => false,
-            Some(v) => v
-                .as_bool()
-                .ok_or_else(|| anyhow!("by_delivery_date must be true or false"))?,
+        let chosen_date = match args.get("by_delivery_date") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                    .ok_or_else(|| {
+                        anyhow!("by_delivery_date must be the delivery date (YYYY-MM-DD)")
+                    })?,
+            ),
         };
+        let by_delivery_date = chosen_date.is_some();
         let mut store = self.open_store()?;
         let draft = store.get_invoice(id)?;
+        // Another program may have changed the draft since the user chose this.
+        if by_delivery_date && draft.delivery_date != chosen_date {
+            bail!("by_delivery_date is not the delivery date of the invoice. Read the invoice again and ask the user.");
+        }
         let note = store
             .delivery_year_note(&draft)?
             .filter(|_| !by_delivery_date);
@@ -4770,7 +4779,7 @@ mod tests {
         let id = &created["invoice"]["id"];
         let done = call(
             "finalize_invoice",
-            json!({ "invoice_id": id, "booking_mode": "commit", "by_delivery_date": true }),
+            json!({ "invoice_id": id, "booking_mode": "commit", "by_delivery_date": "2026-12-20" }),
         );
         assert_eq!(done["voucher"]["entry_date"], "2026-12-20");
         assert_eq!(done["invoice"]["issue_date"], "2027-01-10");
@@ -4795,5 +4804,24 @@ mod tests {
         let deleted = call("delete_staged_voucher", json!({ "staged_voucher_id": id }));
         let warning = deleted["warning"].as_str().unwrap();
         assert!(warning.contains("has no voucher now"), "{warning}");
+
+        // The choice of the delivery date is for the date that the user saw.
+        let created = call(
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Asiakas Oy", "issue_date": "2027-01-10", "delivery_date": "2026-12-20",
+                "lines": [{ "description": "Työ", "quantity": "1", "unit_price_net": "100.00",
+                            "vat_rate": "25.5" }]
+            }),
+        );
+        let id = &created["invoice"]["id"];
+        for other in [json!("2026-11-20"), json!(true), json!("")] {
+            let args = json!({ "invoice_id": id, "by_delivery_date": other });
+            let r = call_tool(&mut server, 1, "finalize_invoice", args);
+            assert_eq!(r["isError"], true, "{other}: {r}");
+        }
+        let args = json!({ "invoice_id": id });
+        let shown = call_tool(&mut server, 1, "get_invoice", args);
+        assert_eq!(shown["structuredContent"]["invoice"]["status"], "draft");
     }
 }

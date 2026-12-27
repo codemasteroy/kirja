@@ -3800,8 +3800,11 @@ test.describe("invoice payments in a CSV statement", () => {
           ...event, row_number: 9, transaction_label: "Toinen maksu", entry_date: "2026-02-20", description: "Toinen",
           statement_text: "Toinen", matched_invoice_id: null, matched_invoice_basis: null, matched_invoice_lines: null,
           matched_invoice_number: null, needs_invoice_lines: false, match_note: null, same_payment_as: event.row_number,
+          // About its own account, which the lines of the invoice replace
+          blocked: "Tili 2990 ei ole käytössä",
         });
       });
+      await expect(page.locator(".csv-blocked-row")).toHaveCount(1);
       const other = rows.last();
       if (isEdited) await other.locator(".csv-ev-source").fill("3100");
       await rows.first().locator(".csv-ev-remove").click();
@@ -3809,6 +3812,7 @@ test.describe("invoice payments in a CSV statement", () => {
       await expect(rows.first().locator(".csv-ev-remove")).toBeFocused();
       await expect(other.locator(".csv-tx-label")).toHaveText("Toinen maksu");
       await expect(other.locator(".csv-invoice-pill")).toHaveCount(isEdited ? 0 : 1);
+      await expect(page.locator(".csv-blocked-row")).toHaveCount(0);
       const [, sent] = await book(app);
       expect([sent.row_number, sent.entry_date, sent.statement_text]).toEqual([9, "2026-02-20", "Toinen"]);
       expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(isEdited ? [null, null] : ["inv-1", mixed]);
