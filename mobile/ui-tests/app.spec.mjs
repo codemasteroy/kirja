@@ -781,8 +781,7 @@ test("meals are stored for the right days when the days are slow to come", async
   await page.locator("#trip-end_date").fill("2026-03-05");
   await page.locator("#trip-end_date").blur();
   await page.locator("#trip-start_date").fill("2026-03-04");
-  await page.locator("#trip-start_date").blur();
-  // Stored only when the days are known: a restart gives the meals to the days in order.
+  // Stored only when the days are known, also while the field is in use: a restart gives the meals to the days in order.
   await page.evaluate(() => new Promise((r) => { setTimeout(r, 500); }));
   expect((await stored())?.start_date).not.toBe("2026-03-04");
   await page.evaluate(() => window.releaseDays.splice(0).forEach((r) => r()));

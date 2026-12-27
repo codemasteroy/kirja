@@ -641,7 +641,10 @@ for (const id of ["kind-purchase", "kind-trip"]) {
     storeDetailsInBackground();
   });
 }
-for (const name of [...TRIP_TIMES, "per_diem"]) $(`trip-${name}`).addEventListener("change", () => { daysShown = updateDays(); });
+// `input` and not `change`, which may come only after the details have been stored.
+for (const name of [...TRIP_TIMES, "per_diem"]) {
+  $(`trip-${name}`).addEventListener("input", () => { daysShown = updateDays(); });
+}
 $("btn-add-cost").addEventListener("click", () => {
   const row = costRow();
   $("costs").append(row);
