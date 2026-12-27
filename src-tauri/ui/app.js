@@ -507,9 +507,16 @@ function showToast(message, isError = false) {
   showToast._timer = setTimeout(() => el.classList.add("hidden"), 5500);
 }
 
+// An amount without the spaces between thousands. Null if they don't make groups of three digits, as in
+// `parse_eur`: `1 2 3,4` may be meant as something else than 123,40.
+function withoutGroupSpaces(raw) {
+  const text = raw.trim().replace(/^([+-])\s+/, "$1");
+  return !/\s/.test(text) || /^[+-]?\d{1,3}(\s\d{3})+([.,]\d*)?$/.test(text) ? text.replace(/\s/g, "") : null;
+}
+
 function parseCents(raw) {
   if (!raw) return 0;
-  const cleaned = raw.trim().replace(/\s+/g, "").replace(",", ".");
+  const cleaned = withoutGroupSpaces(raw)?.replace(",", ".") ?? "?";
   if (!/^-?\d+(\.\d{0,2})?$/.test(cleaned)) return NaN;
   const [whole, frac = ""] = cleaned.split(".");
   const sign = cleaned.startsWith("-") ? -1 : 1;
@@ -4875,10 +4882,7 @@ let tlkImportRunning = false;
 
 // Whole cents as a BigInt, which is exact for any amount
 function parseEurToCentsExact(raw) {
-  const cleaned = String(raw == null ? "" : raw)
-    .replace(/\s+/g, "")
-    .replace(/€/g, "")
-    .replace(",", ".");
+  const cleaned = withoutGroupSpaces(String(raw == null ? "" : raw).replace(/€/g, ""))?.replace(",", ".");
   if (!cleaned) return null;
   const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
   if (!m) return null;

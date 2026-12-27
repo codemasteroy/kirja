@@ -1004,7 +1004,7 @@ impl Default for TreeContext {
 
 impl TreeContext {
     fn refine_from_label(self, label: &str) -> Self {
-        let low = label.to_ascii_lowercase();
+        let low = label.to_lowercase();
         let low = low.as_str();
 
         // Top-level balance sheet & income statement roots

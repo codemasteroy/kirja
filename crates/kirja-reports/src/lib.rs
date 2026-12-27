@@ -557,6 +557,121 @@ mod tests {
         }
     }
 
+    /// The account of the *pääkirja* as (opening, debit, credit, closing).
+    fn ledger_account(r: &PaakirjaReport, code: &str) -> Option<[String; 4]> {
+        let a = r.accounts.iter().find(|a| a.account_code == code)?;
+        Some(
+            [
+                a.opening_balance,
+                a.total_debit,
+                a.total_credit,
+                a.closing_balance,
+            ]
+            .map(|d| d.to_string()),
+        )
+    }
+
+    #[test]
+    fn paakirja_of_part_of_a_year_starts_from_the_balance_before_it() {
+        let day = |s: &str| Some(s.parse::<NaiveDate>().unwrap());
+        let mut store = LedgerStore::create_in_memory(InitLedgerParams {
+            org_name: "Esimerkki Oy".into(),
+            business_id: None,
+            domicile: None,
+            template: TemplateKind::Liikekirjuri,
+            fiscal_year_name: "2026".into(),
+            fiscal_year_start: day("2026-01-01").unwrap(),
+            fiscal_year_end: day("2026-12-31").unwrap(),
+        })
+        .unwrap();
+        let old = store.list_fiscal_years().unwrap()[0].id.clone();
+        let post = |store: &mut LedgerStore, fy: &str, date: &str, debit, credit, amount| {
+            store
+                .commit_voucher(VoucherDraft {
+                    fiscal_year_id: fy.into(),
+                    series_code: "MU".into(),
+                    entry_date: day(date).unwrap(),
+                    description: "Vienti".into(),
+                    reference: None,
+                    corrects_voucher_id: None,
+                    lines: vec![
+                        VoucherLineDraft::debit(debit, dec(amount)),
+                        VoucherLineDraft::credit(credit, dec(amount)),
+                    ],
+                })
+                .unwrap();
+        };
+        post(&mut store, &old, "2026-01-10", "1910", "2250", "1000.00");
+        post(&mut store, &old, "2026-01-20", "7800", "1910", "30.00");
+        post(&mut store, &old, "2026-01-21", "1763", "1910", "5.00");
+        post(&mut store, &old, "2026-01-22", "1910", "1763", "5.00");
+        post(&mut store, &old, "2026-02-10", "7800", "1910", "100.00");
+        post(&mut store, &old, "2026-03-10", "7800", "1910", "7.00");
+
+        let feb = |store: &LedgerStore| {
+            build_paakirja(store, &old, day("2026-02-01"), day("2026-02-28")).unwrap()
+        };
+        let r = feb(&store);
+        let row = |r: &PaakirjaReport, code| ledger_account(r, code).unwrap().join(" ");
+        assert_eq!(row(&r, "1910"), "970.00 0.00 100.00 870.00");
+        // As in the account view: an expense account has the sum from the start of the year.
+        assert_eq!(row(&r, "7800"), "30.00 100.00 0.00 130.00");
+        // No entries in the period, only a balance before it.
+        assert_eq!(row(&r, "2250"), "1000.00 0.00 0.00 1000.00");
+        // Neither entries nor a balance.
+        assert_eq!(ledger_account(&r, "1763"), None);
+        let bank = r
+            .accounts
+            .iter()
+            .find(|a| a.account_code == "1910")
+            .unwrap();
+        assert_eq!(bank.entries[0].running_balance, dec("870.00"));
+
+        // The balance sheet has the same balances.
+        let tase = build_tase(&store, &old, day("2026-02-28")).unwrap();
+        assert_eq!(tase.total_assets, bank.closing_balance);
+
+        let period = (day("2026-02-01"), day("2026-02-28"));
+        let text =
+            generate_report_text(&store, &old, ReportKind::Paakirja, period.0, period.1).unwrap();
+        let opening = text.lines().find(|l| l.contains("Alkusaldo")).unwrap();
+        assert!(opening.ends_with(" 970,00"), "{text}");
+        assert!(text.contains("870,00"), "{text}");
+        let json =
+            generate_report_json(&store, &old, ReportKind::Paakirja, period.0, period.1).unwrap();
+        assert!(json.contains("\"opening_balance\": \"970.00\""), "{json}");
+        let typst = typst_engine::build_paakirja_typst_source(&r);
+        assert!(typst.contains("[Alkusaldo], [], [], [970,00]"), "{typst}");
+        assert!(render_paakirja_pdf(&r).unwrap().starts_with(b"%PDF-"));
+
+        // The full year has every entry and no opening rows.
+        let year = build_paakirja(&store, &old, None, None).unwrap();
+        assert_eq!(row(&year, "1910"), "0.00 1005.00 142.00 863.00");
+        assert!(!render_paakirja_text(&year).contains("Alkusaldo"));
+        assert!(!typst_engine::build_paakirja_typst_source(&year).contains("Alkusaldo"));
+
+        // The next year starts from its opening voucher, and the earlier year is not added to it.
+        let new = store
+            .create_fiscal_year(
+                "2027",
+                day("2027-01-01").unwrap(),
+                day("2027-12-31").unwrap(),
+            )
+            .unwrap()
+            .id;
+        post(&mut store, &new, "2027-01-01", "1910", "2250", "863.00");
+        post(&mut store, &new, "2027-02-10", "7800", "1910", "3.00");
+        let feb = build_paakirja(&store, &new, day("2027-02-01"), day("2027-02-28")).unwrap();
+        assert_eq!(row(&feb, "1910"), "863.00 0.00 3.00 860.00");
+        assert_eq!(row(&feb, "2250"), "863.00 0.00 0.00 863.00");
+        assert_eq!(row(&feb, "7800"), "0.00 3.00 0.00 3.00");
+        let year = build_paakirja(&store, &new, None, None).unwrap();
+        assert_eq!(row(&year, "1910"), "0.00 863.00 3.00 860.00");
+        // The opening voucher is an entry of a period that starts on its day.
+        let jan = build_paakirja(&store, &new, day("2027-01-01"), day("2027-01-31")).unwrap();
+        assert_eq!(row(&jan, "1910"), "0.00 863.00 0.00 863.00");
+    }
+
     #[test]
     fn exports_single_voucher_pdf_csv_and_audit_package_zip() {
         let (mut store, fy_id) = seeded_ledger();

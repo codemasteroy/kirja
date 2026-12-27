@@ -30,10 +30,12 @@ pub struct CamtBalance {
 /// A single booked bank transaction (`<Ntry>`) parsed from an ISO 20022 CAMT.053 statement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CamtEntry {
-    #[serde(with = "rust_decimal::serde::str")]
-    pub amount: Decimal,
+    /// `None` if the file has no amount for the entry.
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub amount: Option<Decimal>,
     pub currency: String,
-    pub direction: CamtDirection,
+    /// `None` if the file doesn't tell it, or tells something else than `CRDT` or `DBIT`.
+    pub direction: Option<CamtDirection>,
     pub status: Option<String>,
     pub booking_date: Option<NaiveDate>,
     pub value_date: Option<NaiveDate>,
@@ -91,13 +93,18 @@ impl CamtEntry {
         if !self.currency.trim().eq_ignore_ascii_case("EUR") {
             return Some(format!("valuutta on '{}', ei EUR", self.currency.trim()));
         }
-        if self.amount <= Decimal::ZERO {
+        let Some(amount) = self.amount else {
+            return Some("summa puuttuu".into());
+        };
+        if self.direction.is_none() {
+            return Some("tapahtuman suunta (CdtDbtInd) puuttuu tai ei kelpaa".into());
+        }
+        if amount <= Decimal::ZERO {
             return Some("summa ei ole suurempi kuin nolla".into());
         }
-        if normalize_eur(self.amount).is_err() {
+        if normalize_eur(amount).is_err() {
             return Some(format!(
-                "summa {} ei kelpaa euroiksi (enintään 2 desimaalia, enintään {MAX_EUR_AMOUNT})",
-                self.amount
+                "summa {amount} ei kelpaa euroiksi (enintään 2 desimaalia, enintään {MAX_EUR_AMOUNT})"
             ));
         }
         if self.booking_date.or(self.value_date).is_none() {
@@ -174,9 +181,9 @@ impl CamtStatement {
                 Some(defaults.staging_event(StagedTransaction {
                     row_number: index + 1,
                     transaction_label: counterparty.unwrap_or("Pankkitapahtuma").to_string(),
-                    direction: e.direction,
+                    direction: e.direction?,
                     entry_date: e.booking_date.or(e.value_date)?,
-                    amount: normalize_eur(e.amount).ok()?,
+                    amount: normalize_eur(e.amount?).ok()?,
                     text: e.voucher_description(),
                     reference: e.voucher_reference(),
                     is_archive_reference: e.reference_number.is_none(),
@@ -198,6 +205,8 @@ const MAX_TEXT_BUF_BYTES: usize = 1024 * 1024;
 /// Parse an ISO 20022 `CAMT.053` XML bank statement from UTF-8 bytes or string.
 pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
     let mut reader = Reader::from_str(xml);
+    // `<Ntry/>` is an entry too.
+    reader.config_mut().expand_empty_elements = true;
     let mut xml_version = XmlVersion::Implicit1_0;
 
     let mut path: Vec<String> = Vec::new();
@@ -405,41 +414,39 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                     }
                 } else if name == "Ntry" {
                     if let Some(en) = cur_entry.take() {
-                        if let (Some(amount), Some(direction)) = (en.amount, en.direction) {
-                            let (cp_name, cp_iban) = match direction {
-                                // Incoming money: counterparty is the Debtor (payer)
-                                CamtDirection::Crdt => (
-                                    en.debtor_name.or(en.creditor_name),
-                                    en.debtor_iban.or(en.creditor_iban),
-                                ),
-                                // Outgoing money: counterparty is the Creditor (payee)
-                                CamtDirection::Dbit => (
-                                    en.creditor_name.or(en.debtor_name),
-                                    en.creditor_iban.or(en.debtor_iban),
-                                ),
-                            };
-                            let remittance_info = if en.remittance_parts.is_empty() {
-                                None
-                            } else {
-                                statement_text(&en.remittance_parts.join(" "))
-                            };
-                            stmt.entries.push(CamtEntry {
-                                amount,
-                                currency: en
-                                    .currency
-                                    .or_else(|| stmt.currency.clone())
-                                    .unwrap_or_else(|| "EUR".into()),
-                                direction,
-                                status: en.status,
-                                booking_date: en.booking_date,
-                                value_date: en.value_date,
-                                entry_reference: en.entry_reference,
-                                counterparty_name: cp_name,
-                                counterparty_iban: cp_iban,
-                                reference_number: en.reference_number,
-                                remittance_info,
-                            });
-                        }
+                        let (cp_name, cp_iban) = match en.direction {
+                            // Incoming money: counterparty is the Debtor (payer)
+                            None | Some(CamtDirection::Crdt) => (
+                                en.debtor_name.or(en.creditor_name),
+                                en.debtor_iban.or(en.creditor_iban),
+                            ),
+                            // Outgoing money: counterparty is the Creditor (payee)
+                            Some(CamtDirection::Dbit) => (
+                                en.creditor_name.or(en.debtor_name),
+                                en.creditor_iban.or(en.debtor_iban),
+                            ),
+                        };
+                        let remittance_info = if en.remittance_parts.is_empty() {
+                            None
+                        } else {
+                            statement_text(&en.remittance_parts.join(" "))
+                        };
+                        stmt.entries.push(CamtEntry {
+                            amount: en.amount,
+                            currency: en
+                                .currency
+                                .or_else(|| stmt.currency.clone())
+                                .unwrap_or_else(|| "EUR".into()),
+                            direction: en.direction,
+                            status: en.status,
+                            booking_date: en.booking_date,
+                            value_date: en.value_date,
+                            entry_reference: en.entry_reference,
+                            counterparty_name: cp_name,
+                            counterparty_iban: cp_iban,
+                            reference_number: en.reference_number,
+                            remittance_info,
+                        });
                     }
                 }
                 path.pop();

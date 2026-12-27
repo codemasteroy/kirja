@@ -28,7 +28,9 @@ pub fn normalize_eur(amount: Decimal) -> Result<Decimal, DomainError> {
     if normalized.scale() > 2 {
         return Err(DomainError::ExcessivePrecision(amount));
     }
-    Ok(amount.round_dp(2))
+    let mut canonical = amount;
+    canonical.rescale(2);
+    Ok(canonical)
 }
 
 /// Convert an integer number of Euro cents into an exact `Decimal` (e.g., `15050` -> `150.50`).
@@ -39,18 +41,29 @@ pub fn from_cents(cents: i64) -> Decimal {
 /// Parse a monetary string accepting either `.` or Finnish `,` as decimal separator,
 /// stripping optional whitespace and trailing `€` / `EUR`.
 pub fn parse_eur(raw: &str) -> Result<Decimal, DomainError> {
-    let cleaned = raw
+    let spaced = raw
         .trim()
         .trim_end_matches("EUR")
         .trim_end_matches('€')
-        .replace([' ', '\u{00A0}'], "")
+        .trim()
+        .replace('\u{00A0}', " ")
         .replace(',', ".");
+    let unsigned = spaced.strip_prefix(['-', '+']).unwrap_or(&spaced).trim();
+    // Spaces are thousands separators, so `1 2 3,4` is not taken for 123,40.
+    let whole = unsigned.split('.').next().unwrap_or_default();
+    let mut groups = whole.split(' ');
+    let first = groups.next().unwrap_or_default();
+    let is_grouped = !whole.contains(' ')
+        || (1..=3).contains(&first.len()) && groups.all(|group| group.len() == 3);
     // Plain decimal notation only: `Decimal::from_str` would otherwise accept scientific
     // notation (`1e28`) and digit separators (`1_000`).
-    let digits = cleaned.strip_prefix(['-', '+']).unwrap_or(&cleaned);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    let digits = whole.replace(' ', "") + &unsigned[whole.len()..];
+    if !is_grouped || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
         return Err(DomainError::InvalidMoney(raw.to_string()));
     }
+    let sign = if spaced.starts_with('-') { "-" } else { "" };
+    let cleaned = format!("{sign}{digits}");
     let parsed =
         Decimal::from_str(&cleaned).map_err(|_| DomainError::InvalidMoney(raw.to_string()))?;
     normalize_eur(parsed)

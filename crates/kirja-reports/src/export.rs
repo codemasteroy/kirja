@@ -80,9 +80,15 @@ pub(crate) fn csv_escape_text_field(field: &str) -> String {
 }
 
 pub(crate) fn format_csv_decimal_fi(val: Decimal) -> String {
-    val.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
-        .to_string()
-        .replace('.', ",")
+    let rounded =
+        val.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    // No "-0,00".
+    let rounded = if rounded.is_zero() {
+        Decimal::ZERO
+    } else {
+        rounded
+    };
+    format!("{rounded:.2}").replace('.', ",")
 }
 
 /// Export all vouchers (one row per posting line) in a fiscal year or date range as a

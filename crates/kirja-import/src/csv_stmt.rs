@@ -5,8 +5,8 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
-    normalize_eur, one_line, shorten, split_gross_to_net_and_vat, vat_code_for_rate, Invoice,
-    InvoicePaymentMatch, InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables,
+    normalize_eur, one_line, search_key, shorten, split_gross_to_net_and_vat, vat_code_for_rate,
+    Invoice, InvoicePaymentMatch, InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables,
     PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow,
     StatementVoucher, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
     MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_REFERENCE_CHARS,
@@ -315,12 +315,12 @@ pub(crate) struct StagedTransaction {
 
 impl CsvImportDefaults {
     pub(crate) fn staging_event(&self, tx: StagedTransaction) -> CsvStagingEvent {
-        let searched_text = tx.searched_text.to_ascii_lowercase();
+        let searched_text = search_key(&tx.searched_text);
         let rule_contra = self
             .rules
             .iter()
             .find(|r| {
-                let kw = r.keyword.trim().to_ascii_lowercase();
+                let kw = search_key(r.keyword.trim());
                 !kw.is_empty() && searched_text.contains(&kw)
             })
             .map(|r| r.contra_account.clone());
@@ -1262,53 +1262,29 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
         s = s[1..s.len() - 1].trim().to_string();
     }
 
-    // Strip spaces & non-breaking spaces used as thousands separators
-    s = s.replace([' ', '\t', '\u{00A0}', '\u{202F}'], "");
+    // All spaces are the same thousands separator
+    s = s.replace(['\t', '\u{00A0}', '\u{202F}'], " ");
 
     // Normalize Unicode minus / en-dash
     s = s.replace(['\u{2212}', '\u{2013}'], "-");
 
     if let Some(rest) = s.strip_prefix('+') {
-        s = rest.to_string();
+        s = rest.trim().to_string();
     } else if let Some(rest) = s.strip_prefix('-') {
         negative = !negative;
-        s = rest.to_string();
+        s = rest.trim().to_string();
     } else if let Some(rest) = s.strip_suffix('-') {
         // Some legacy exports put trailing minus: `123,45-`
         negative = !negative;
-        s = rest.to_string();
+        s = rest.trim().to_string();
     }
 
     if s.is_empty() {
         return Err(ImportError::InvalidDecimal(raw.to_string()));
     }
 
-    let comma_count = s.matches(',').count();
-    let dot_count = s.matches('.').count();
-
-    let canonical = match (comma_count, dot_count) {
-        (0, 0) => s,
-        (1, 0) => s.replace(',', "."),
-        (c, 0) if c > 1 => s.replace(',', ""),
-        (0, 1) => s,
-        (0, d) if d > 1 => s.replace('.', ""),
-        _ => {
-            // Both ',' and '.' present: whichever occurs last is the decimal separator
-            let last_comma = s.rfind(',').unwrap_or(0);
-            let last_dot = s.rfind('.').unwrap_or(0);
-            if last_comma > last_dot {
-                s.replace('.', "").replace(',', ".")
-            } else {
-                s.replace(',', "")
-            }
-        }
-    };
-
-    // Plain decimal notation only: `Decimal::from_str` would otherwise accept scientific
-    // notation (`1e28`) and digit separators (`1_000`).
-    if !canonical.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return Err(ImportError::InvalidDecimal(raw.to_string()));
-    }
+    let canonical =
+        without_grouping(&s).ok_or_else(|| ImportError::InvalidDecimal(raw.to_string()))?;
 
     let signed_str = if negative {
         format!("-{canonical}")
@@ -1325,6 +1301,37 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
         return Err(ImportError::InvalidDecimal(raw.to_string()));
     }
     normalize_eur(parsed).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))
+}
+
+/// An unsigned amount with `.` as the decimal separator and without thousands separators. `None` if
+/// it has other than digits and separators, or if the thousands separators are not all the same or
+/// don't make groups of three. So `12,34,56` is not taken for 123456.
+fn without_grouping(s: &str) -> Option<String> {
+    // The last comma or point is the decimal separator, unless there are several of them.
+    let decimal = s
+        .rfind([',', '.'])
+        .filter(|&at| s.matches(&s[at..=at]).count() == 1);
+    let (whole, cents) = match decimal {
+        Some(at) => (&s[..at], Some(&s[at + 1..])),
+        None => (s, None),
+    };
+    let separator = whole.chars().find(|c| !c.is_ascii_digit());
+    let groups: Vec<&str> = match separator {
+        Some(c @ (' ' | ',' | '.')) => whole.split(c).collect(),
+        Some(_) => return None,
+        None => vec![whole],
+    };
+    let is_grouped = groups.len() == 1
+        || (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3);
+    let is_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !is_grouped || !groups.iter().chain(&cents).all(|part| is_digits(part)) {
+        return None;
+    }
+    let whole = groups.concat();
+    Some(match cents {
+        Some(cents) => format!("{whole}.{cents}"),
+        None => whole,
+    })
 }
 
 /// Without a full stop, because the reasons are shown in a list.
