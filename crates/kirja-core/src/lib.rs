@@ -10,6 +10,7 @@ pub mod payroll;
 pub mod qr;
 pub mod statement;
 pub mod validation;
+mod vat;
 
 pub use country::{find_country, Country, COUNTRIES};
 pub use error::DomainError;
@@ -51,6 +52,7 @@ pub use statement::{
     StatementRow,
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
+pub use vat::vat_code_for_rate;
 
 #[cfg(test)]
 mod tests {

@@ -172,7 +172,7 @@ Options:
       --vat-credit-account <VAT_CREDIT_ACCOUNT>
           Sales VAT payable account code (ALV-velka) [default: 2939]
       --vat-rate <VAT_RATE>
-          Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5) [default: 0]
+          Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5). A rate without a VAT code is refused [default: 0]
       --rule <RULES>
           Mapping rule in `keyword=account_code` format (repeatable)
       --commit

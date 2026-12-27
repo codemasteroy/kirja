@@ -32,10 +32,10 @@ use kirja_core::{
     MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
-    CsvImportDefaults,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec,
+    CamtMappingRule, CsvImportDefaults,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -622,7 +622,7 @@ impl McpServer {
                             "debit_account": { "type": "string", "description": "Default outgoing contra account: 2990" },
                             "vat_debit_account": { "type": "string", "description": "Default: 1763" },
                             "vat_credit_account": { "type": "string", "description": "Default: 2939" },
-                            "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"" },
+                            "vat_rate": { "type": "string", "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\". A rate without a VAT code in the ledger is refused." },
                             "rules": {
                                 "type": "array",
                                 "items": {
@@ -2402,6 +2402,7 @@ impl McpServer {
 
         let stmt = parse_csv_statement_bytes(&bytes, &mapping)?;
         let mut events = stmt.to_staging_events(&defaults);
+        check_csv_vat_rates(&events, &self.open_store()?.list_vat_codes()?)?;
         let duplicates = self
             .open_store()?
             .possible_duplicates(&csv_statement_rows(&events, &defaults.bank_account))?;

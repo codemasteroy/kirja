@@ -17,10 +17,11 @@ use kirja_core::{
     StagedVoucherInput, StagedVoucherStatus, TemplateKind, Voucher, VoucherDraft, VoucherLineDraft,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, resolve_column_spec,
-    CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus, TlkSortOrder,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
+    resolve_column_spec, CamtMappingRule, CsvImportDefaults, TlkImportOptions, TlkReviewStatus,
+    TlkSortOrder,
 };
 use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
 use kirja_reports::{
@@ -432,7 +433,7 @@ struct ImportCsvArgs {
     /// Sales VAT payable account code (ALV-velka)
     #[arg(long, default_value = "2939")]
     vat_credit_account: String,
-    /// Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5)
+    /// Default VAT percentage applied to transactions (e.g. 0, 10, 13.5, 25.5). A rate without a VAT code is refused
     #[arg(long, default_value = "0")]
     vat_rate: String,
     /// Mapping rule in `keyword=account_code` format (repeatable)
@@ -1681,6 +1682,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 None => store.default_series("PA")?,
             };
             let vat_codes = store.list_vat_codes()?;
+            check_csv_vat_rates(&events, &vat_codes)?;
             let mut bank_rows = csv_statement_rows(&events, &bank_account);
             let found = store.possible_duplicates(&bank_rows)?;
             let found_count = found.len();

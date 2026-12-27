@@ -5,9 +5,9 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
-    normalize_eur, split_gross_to_net_and_vat, Invoice, MatchConfidence, OutgoingPayment,
-    PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, StatementRow,
-    VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    normalize_eur, split_gross_to_net_and_vat, vat_code_for_rate, Invoice, MatchConfidence,
+    OutgoingPayment, PayrollPayables, PayrollPaymentMatch, PayrollPaymentOutcome,
+    PossibleDuplicate, StatementRow, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -550,12 +550,30 @@ const PAYROLL_AMBIGUOUS_NOTE: &str =
     "Summa sopii useaan avoimeen palkkavelkaan. Valitse tili itse.";
 
 impl CsvStagingEvent {
+    /// The VAT code of `rate` for the direction of the payment, or `None` for 0 %.
+    fn vat_code_of_rate<'a>(
+        &self,
+        rate: Decimal,
+        vat_codes: &'a [VatCode],
+    ) -> Result<Option<&'a VatCode>, ImportError> {
+        let direction = match self.direction {
+            CamtDirection::Crdt => VatDirection::Sales,
+            CamtDirection::Dbit => VatDirection::Purchase,
+        };
+        vat_code_for_rate(vat_codes, direction, rate, self.entry_date).map_err(|source| {
+            ImportError::CsvVatRate {
+                row: self.row_number,
+                source,
+            }
+        })
+    }
+
     /// Convert this reviewed staging event into a balanced double-entry `VoucherDraft`.
     ///
     /// When `vat_rate > 0`, splits `gross_amount` into exact `(net, vat)` using
     /// `kirja_core::split_gross_to_net_and_vat` (`MidpointAwayFromZero`) so `net + vat == gross_amount`,
-    /// tags the net line with a matching `VatCode` from `vat_codes` (when available), and posts
-    /// the VAT portion to `vat_account`.
+    /// tags the net line with the matching `VatCode` from `vat_codes`, and posts the VAT portion to
+    /// `vat_account`. A rate without a matching code is refused.
     pub fn to_voucher_draft(
         &self,
         fiscal_year_id: &str,
@@ -576,6 +594,17 @@ impl CsvStagingEvent {
                 self.row_number, self.vat_rate
             )));
         }
+
+        // The code of a matched invoice may have another rate, if an earlier version made it.
+        let explicit_code = self.vat_code.as_deref().map(str::trim).and_then(|code| {
+            vat_codes
+                .iter()
+                .find(|v| v.code.eq_ignore_ascii_case(code) && v.rate == self.vat_rate)
+        });
+        let vat_code = match explicit_code {
+            Some(code) => Some(code),
+            None => self.vat_code_of_rate(self.vat_rate, vat_codes)?,
+        };
 
         let source = self.source_account.trim();
         let target = self.target_account.trim();
@@ -598,12 +627,7 @@ impl CsvStagingEvent {
                 .map_err(|e| ImportError::Csv(format!("row {}: {e}", self.row_number)))?;
             lines.push(VoucherLineDraft::credit(source, gross));
             lines
-        } else if self.vat_rate.is_zero() {
-            vec![
-                VoucherLineDraft::debit(target, gross),
-                VoucherLineDraft::credit(source, gross),
-            ]
-        } else {
+        } else if let Some(vc) = vat_code.filter(|vc| !vc.rate.is_zero()) {
             let (net, vat) = split_gross_to_net_and_vat(gross, self.vat_rate);
             if vat <= Decimal::ZERO || net <= Decimal::ZERO {
                 vec![
@@ -611,22 +635,12 @@ impl CsvStagingEvent {
                     VoucherLineDraft::credit(source, gross),
                 ]
             } else {
-                let matched_vat = resolve_vat_code(
-                    self.vat_code.as_deref(),
-                    self.direction,
-                    self.vat_rate,
-                    vat_codes,
-                );
                 let vat_acct = self
                     .vat_account
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        matched_vat
-                            .as_ref()
-                            .and_then(|vc| vc.vat_account_code.as_deref())
-                    })
+                    .or(vc.vat_account_code.as_deref())
                     .ok_or_else(|| {
                         ImportError::Csv(format!(
                             "row {}: VAT account (ALV-tili) is required when VAT rate is {}%",
@@ -634,15 +648,9 @@ impl CsvStagingEvent {
                         ))
                     })?;
 
-                let apply_vat_meta = |mut line: VoucherLineDraft| -> VoucherLineDraft {
-                    if let Some(ref vc) = matched_vat {
-                        let signed_vat = vc.direction.signed_amount(line.side, vat);
-                        line = line.with_vat(vc.code.clone(), vc.rate, signed_vat);
-                    } else {
-                        line.vat_rate = Some(self.vat_rate);
-                        line.vat_amount = Some(vat);
-                    }
-                    line
+                let apply_vat_meta = |line: VoucherLineDraft| -> VoucherLineDraft {
+                    let signed_vat = vc.direction.signed_amount(line.side, vat);
+                    line.with_vat(vc.code.clone(), vc.rate, signed_vat)
                 };
 
                 match self.direction {
@@ -660,13 +668,19 @@ impl CsvStagingEvent {
                     ],
                 }
             }
+        } else {
+            vec![
+                VoucherLineDraft::debit(target, gross),
+                VoucherLineDraft::credit(source, gross),
+            ]
         };
 
         self.voucher_with_lines(fiscal_year_id, series_code, lines)
     }
 
     /// Build the voucher from lines the user has edited instead of the event's accounts and VAT
-    /// rate. The VAT rate of a line comes from its VAT code, if it has one.
+    /// rate. The VAT rate of a line comes from its VAT code. A line with only a rate gets the
+    /// matching code, or is refused.
     pub fn to_voucher_draft_with_lines(
         &self,
         fiscal_year_id: &str,
@@ -692,13 +706,13 @@ impl CsvStagingEvent {
                         ))
                     })?)
                 }
-                None => None,
+                None => self.vat_code_of_rate(kept_rate.unwrap_or_default(), vat_codes)?,
             };
-            // A rate that no VAT code has is stored on the line without a code
-            let Some(rate) = vat_code.map(|vc| vc.rate).or(kept_rate) else {
+            let Some(vc) = vat_code else {
                 continue;
             };
-            let computed = compute_vat_from_net(line.amount, rate);
+            line.vat_code = Some(vc.code.clone());
+            let computed = compute_vat_from_net(line.amount, vc.rate);
             // VAT split from the gross amount can differ by a cent from VAT computed from the
             // net amount. Keep it, so that it still equals the VAT account's line.
             let vat = kept_vat
@@ -708,9 +722,8 @@ impl CsvStagingEvent {
                         .is_some_and(|d| d.abs() <= Decimal::new(1, 2))
                 })
                 .unwrap_or(computed);
-            line.vat_rate = Some(rate);
-            line.vat_amount =
-                Some(vat_code.map_or(vat, |vc| vc.direction.signed_amount(line.side, vat)));
+            line.vat_rate = Some(vc.rate);
+            line.vat_amount = Some(vc.direction.signed_amount(line.side, vat));
         }
         self.voucher_with_lines(fiscal_year_id, series_code, lines)
     }
@@ -1247,27 +1260,15 @@ fn parse_csv_direction(raw: &str) -> Option<CamtDirection> {
     }
 }
 
-fn resolve_vat_code(
-    explicit_code: Option<&str>,
-    direction: CamtDirection,
-    vat_rate: Decimal,
+/// Refuse the staged VAT rates that have no VAT code. For a preview, before invoices and payroll are
+/// matched: those change the rates.
+pub fn check_csv_vat_rates(
+    events: &[CsvStagingEvent],
     vat_codes: &[VatCode],
-) -> Option<VatCode> {
-    if let Some(code) = explicit_code.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = vat_codes.iter().find(|v| v.code.eq_ignore_ascii_case(code)) {
-            return Some(found.clone());
-        }
-    }
-
-    let expected_dir = match direction {
-        CamtDirection::Crdt => VatDirection::Sales,
-        CamtDirection::Dbit => VatDirection::Purchase,
-    };
-
-    vat_codes
+) -> Result<(), ImportError> {
+    events
         .iter()
-        .find(|v| v.is_active && v.direction == expected_dir && v.rate == vat_rate)
-        .cloned()
+        .try_for_each(|ev| ev.vat_code_of_rate(ev.vat_rate, vat_codes).map(|_| ()))
 }
 
 fn get_cell(row: &[String], col: usize) -> &str {

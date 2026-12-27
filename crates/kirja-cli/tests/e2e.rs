@@ -2432,3 +2432,53 @@ fn invalid_business_details_are_refused_and_old_ones_are_named() {
         "{err}"
     );
 }
+
+#[test]
+fn import_csv_refuses_a_vat_rate_without_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("z.kirja");
+    let db = db.to_str().unwrap();
+    let csv = dir.path().join("a.csv");
+    let csv = csv.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    #[rustfmt::skip]
+    let init = run(&[
+        "init", "--org", "Esimerkki Oy", "--fy-start", "2026-01-01", "--fy-end", "2026-12-31", db,
+    ]);
+    assert!(init.0, "{}", init.1);
+    std::fs::write(
+        csv,
+        "Pvm;Summa;Saaja\n02.02.2026;125,50;Bee\n03.02.2026;-12,55;Kauppa\n",
+    )
+    .unwrap();
+    let import = |rate: &str, commit: &[&str]| {
+        #[rustfmt::skip]
+        let args = [
+            "import-csv", db, "--input", csv, "--credit-account", "3000", "--debit-account", "4000",
+            "--vat-rate", rate,
+        ];
+        run(&[&args[..], commit].concat())
+    };
+    for rate in ["25", "77"] {
+        for commit in [&[][..], &["--commit"]] {
+            let (ok, text) = import(rate, commit);
+            let expected = format!("Rivi 2: Verokannalle {rate} % ei ole ALV-koodia. Mahdolliset verokannat: 25,5 % (ALV255), 13,5 % (ALV135), 10 % (ALV10), 0 %.");
+            assert!(!ok && text.contains(&expected), "{text}");
+        }
+    }
+    let store = kirja_storage::LedgerStore::open(db).unwrap();
+    let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+    assert!(store.list_vouchers(&fy, None, None).unwrap().is_empty());
+    drop(store);
+    let (ok, text) = import("25,5", &["--commit"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["report", db, "--type", "alv"]);
+    assert!(
+        ok && text.contains("25,50") && text.contains("2,55"),
+        "{text}"
+    );
+}

@@ -442,6 +442,17 @@ fn statement_previews_mark_what_may_already_be_booked() {
     assert!(csv["events"][1]["possible_duplicate"].is_null());
     let res = call(
         &mut server,
+        "preview_csv_statement",
+        json!({ "csv_path": path("a.csv"), "vat_rate": "25" }),
+    );
+    assert_eq!(res["isError"], true);
+    assert!(
+        text(&res).contains("Verokannalle 25 % ei ole ALV-koodia"),
+        "{}",
+        text(&res)
+    );
+    let res = call(
+        &mut server,
         "preview_camt053",
         json!({ "xml_path": path("a.xml") }),
     );

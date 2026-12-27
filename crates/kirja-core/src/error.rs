@@ -3,6 +3,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::money::format_fi_eur;
+use crate::vat::format_vat_rate;
 
 /// Domain-level validation and accounting invariant errors.
 ///
@@ -45,6 +46,12 @@ pub enum DomainError {
 
     #[error("ALV-koodi '{0}' ei ole käytössä, joten sillä ei voi kirjata.")]
     InactiveVatCode(String),
+
+    #[error("Verokannalle {} % ei ole ALV-koodia. Mahdolliset verokannat: {valid}.", format_vat_rate(*.rate))]
+    NoVatCodeForRate { rate: Decimal, valid: String },
+
+    #[error("Verokannalla {} % on useita ALV-koodeja: {codes}. Valitse niistä yksi.", format_vat_rate(*.rate))]
+    AmbiguousVatRate { rate: Decimal, codes: String },
 
     #[error("Summa on liian suuri laskettavaksi.")]
     ArithmeticOverflow,

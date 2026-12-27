@@ -1835,6 +1835,11 @@ fn preview_payroll_csv(h: &Harness, dir: &Path) -> Value {
 }
 
 fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
+    let request = payroll_csv_request(h, dir, vat_rate, rules);
+    h.ok("preview_csv_statement", request)
+}
+
+fn payroll_csv_request(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) -> Value {
     let csv = dir.join("tiliote.csv");
     std::fs::write(
         &csv,
@@ -1847,14 +1852,21 @@ fn preview_payroll_csv_with(h: &Harness, dir: &Path, vat_rate: &str, rules: Valu
         "inspect_csv_statement",
         json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
     );
-    h.ok(
-        "preview_csv_statement",
-        json!({ "req": {
+    json!({ "req": {
             "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
             "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
-        }}),
-    )
+    }})
+}
+
+#[test]
+fn csv_preview_refuses_a_default_vat_rate_without_a_code() {
+    let h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    h.create_ledger(&dir.path().join("alv.kirja"));
+    let request = payroll_csv_request(&h, dir.path(), "25", json!([]));
+    let err = h.err("preview_csv_statement", request);
+    assert!(err.contains("Verokannalle 25 % ei ole ALV-koodia"), "{err}");
 }
 
 #[test]
@@ -2343,18 +2355,25 @@ fn csv_event_lines_can_be_edited_before_booking() {
     let vat_code = lines[0]["vat_code"].clone();
     assert!(vat_code.is_string());
 
-    // A rate without a VAT code stays on the line when only its description is edited.
-    let mut uncoded = events[2].clone();
-    uncoded["vat_rate"] = json!("8");
-    uncoded["vat_account"] = json!("1763");
-    let mut kept = lines_of(&uncoded);
-    assert!(kept[0]["vat_code"].is_null());
-    let original = kept[0].clone();
-    kept[0]["description"] = json!("Selite");
-    uncoded["lines"] = kept;
-    let edited = lines_of(&uncoded);
-    assert_eq!(edited[0]["vat_rate"], "8");
-    assert_eq!(edited[0]["vat_amount"], original["vat_amount"]);
+    // A rate without a VAT code is refused, also on an edited line, with the purchase codes.
+    let refused = "Rivi 4: Verokannalle 25 % ei ole ALV-koodia. Mahdolliset verokannat: \
+                   25,5 % (OSTO255), 13,5 % (OSTO135), 10 % (OSTO10), 0 %.";
+    let mut uncoded = event.clone();
+    uncoded["vat_rate"] = json!("25");
+    assert_eq!(
+        h.err("get_csv_event_lines", json!({ "event": uncoded })),
+        refused
+    );
+    let vouchers = voucher_count(&h);
+    assert_eq!(h.err("commit_csv_events", commit(&uncoded)), refused);
+    uncoded["lines"] = lines.clone();
+    uncoded["lines"][0]["vat_code"] = Value::Null;
+    uncoded["lines"][0]["vat_rate"] = json!("25");
+    assert_eq!(h.err("commit_csv_events", commit(&uncoded)), refused);
+    assert_eq!(voucher_count(&h), vouchers);
+    // With only a valid rate, the line gets its code.
+    uncoded["lines"][0]["vat_rate"] = json!("25.5");
+    assert_eq!(lines_of(&uncoded)[0]["vat_code"], vat_code);
 
     // Move part of the purchase to another account, without VAT.
     lines[0]["amount"] = json!("4,00");

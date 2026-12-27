@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **CSV Import Refuses VAT Rates Without a VAT Code:** A mistyped rate, such as 25 instead of 25,5, was booked to the VAT account but left out of the *ALV-laskelma*. The desktop app, `kirja import-csv` and the MCP preview now refuse a rate that no VAT code has before anything is booked, and list the rates that can be used. Vouchers that are already booked are not changed.
+
 ## [0.17.0] - 2026-12-26
 
 ### Fixed

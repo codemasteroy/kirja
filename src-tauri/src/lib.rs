@@ -20,12 +20,13 @@ use kirja_core::{
     VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
-    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, csv_statement_rows,
-    inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll, parse_camt053,
-    parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
-    CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement, CsvColumnMapping,
-    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions,
-    TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
+    annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
+    csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, match_camt_drafts_with_payroll,
+    parse_camt053, parse_csv_amount, parse_csv_statement_bytes, parse_delimiter_spec,
+    parse_tlk_bytes, CamtDirection, CamtMappingRule, CamtSkippedEntry, CamtStatement,
+    CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
+    TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder,
+    TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_alv_laskelma, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
@@ -2383,6 +2384,8 @@ fn preview_csv_statement(
     let mut events = stmt.to_staging_events(&defaults);
     let mut possible_duplicate_count = 0;
     if let Ok((_path, store)) = open_active(&state) {
+        let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+        check_csv_vat_rates(&events, &vat_codes).map_err(|e| e.to_string())?;
         let duplicates = store
             .possible_duplicates(&csv_statement_rows(&events, &bank_account))
             .map_err(|e| e.to_string())?;

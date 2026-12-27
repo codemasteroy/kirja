@@ -1,3 +1,4 @@
+use kirja_core::DomainError;
 use thiserror::Error;
 
 /// Errors returned by legacy Tappio `.tlk`, ISO 20022 `CAMT.053`, and CSV bank statement importers.
@@ -14,6 +15,13 @@ pub enum ImportError {
 
     #[error("CSV error: {0}")]
     Csv(String),
+
+    #[error("Rivi {row}: {source}")]
+    CsvVatRate {
+        row: usize,
+        #[source]
+        source: DomainError,
+    },
 
     #[error("invalid decimal value '{0}'")]
     InvalidDecimal(String),

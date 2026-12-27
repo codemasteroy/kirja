@@ -522,7 +522,7 @@
             "type": "string"
           },
           "vat_rate": {
-            "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\"",
+            "description": "Default VAT rate percent, e.g. \"0\" or \"25.5\". A rate without a VAT code in the ledger is refused.",
             "type": "string"
           }
         },
