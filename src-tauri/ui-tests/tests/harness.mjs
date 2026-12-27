@@ -390,11 +390,14 @@ function installFakeTauri({ snapshot, opts }) {
     },
     check_voucher_vat: () => clone(state.vatWarnings ?? []),
     check_csv_events_vat: () => clone(state.vatWarnings ?? []),
-    save_staged_voucher: ({ draftId, input }) => ({
-      ...clone(input),
-      id: draftId ?? "draft-test",
-      updated_at: "2026-03-02T09:00:00Z",
-    }),
+    save_staged_voucher: async ({ draftId, input }) => {
+      if (state.beforeSaveDraft) await state.beforeSaveDraft();
+      return {
+        ...clone(input),
+        id: draftId ?? "draft-test",
+        updated_at: "2026-03-02T09:00:00Z",
+      };
+    },
     // Like the backend: a voucher is reversed only once. `opts.reversalSuggestion` stands for
     // locked periods.
     suggest_reversal_date: async ({ voucherId }) => {

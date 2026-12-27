@@ -5928,7 +5928,22 @@ fn check_sale_of_restored_payment(
                 .iter()
                 .any(|(posted, side, _)| *side == Side::Credit && posted == account)
         };
-        if after.lines.iter().any(|l| credits(&l.account_code)) {
+        // Any payment can credit the receivable account, so there the sale shows only in its VAT.
+        let receivable = &after.receivable_account_code;
+        let mut elsewhere = after
+            .lines
+            .iter()
+            .filter(|l| l.line_net > Decimal::ZERO && l.account_code != *receivable)
+            .peekable();
+        let books_sale = if elsewhere.peek().is_some() {
+            elsewhere.any(|l| credits(&l.account_code))
+        } else {
+            after.total_vat.is_zero()
+                || postings
+                    .iter()
+                    .any(|(posted, side, _)| *side == Side::Credit && posted != receivable)
+        };
+        if books_sale {
             continue;
         }
         if let Some(sale) = &sale {

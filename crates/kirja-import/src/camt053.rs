@@ -100,6 +100,7 @@ pub fn match_camt_drafts_with_payroll(
     bank_account: &str,
     payables: &mut PayrollPayables,
 ) -> usize {
+    let bank_account = bank_account.trim();
     // The draft builder ends an outgoing payment with one credit to the bank account.
     let outgoing: Vec<(usize, Decimal)> = drafts
         .iter()
@@ -266,6 +267,7 @@ impl CamtStatement {
         default_contra_account: &str,
         rules: &[CamtMappingRule],
     ) -> Vec<VoucherDraft> {
+        let bank_account = bank_account.trim();
         let mut drafts = Vec::new();
         for entry in &self.entries {
             // Skip pending/info-only entries if status is explicitly non-BOOK

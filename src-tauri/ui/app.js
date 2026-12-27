@@ -19,6 +19,9 @@ let editingDraftCorrects = null;
 let editingDraftVersion = null;
 // The rows as suggested, if they still lack accounts or amounts (see entryRowsState).
 let unfinishedSuggestion = null;
+// Changes when the entry form gets another draft or is emptied, so that an action that waits does
+// not go on with a voucher it was not started for.
+let entryFormId = 0;
 let activePreviewReceipt = null;
 let appInfoCache = null;
 let selectedAccountCode = null;
@@ -1447,7 +1450,9 @@ function postEntryVat(includesVat) {
 /// the VAT is taken out of it. True if the row has its VAT lines.
 async function addEntryVatLines(includesVat) {
   try {
+    const form = currentEntryForm();
     if (!(await settleEntryVat())) return false;
+    if (!hasSameEntryForm(form, "ALV-rivejä ei lisätty.")) return false;
     const tr = entryRowForVat();
     if (!tr) return false;
     const earlier = postedVatRows(tr);
@@ -1498,6 +1503,7 @@ async function addEntryVatLines(includesVat) {
 }
 
 function resetEntryLines() {
+  entryFormId += 1;
   $("v-lines-body").innerHTML = "";
   addEntryLine();
   addEntryLine();
@@ -1607,13 +1613,45 @@ function entryRowsState() {
   );
 }
 
+/// What the entry form is now, for `hasSameEntryForm` after a wait.
+function currentEntryForm() {
+  return { id: entryFormId, ledgerPath: snapshot && snapshot.file_path };
+}
+
+/// Whether the entry form still has the voucher it had as `form`. If not, says so.
+function hasSameEntryForm(form, notDone) {
+  const isSameLedger = Boolean(snapshot) && snapshot.file_path === form.ledgerPath;
+  if (isSameLedger && form.id === entryFormId) return true;
+  showToast(`${isSameLedger ? "Lomakkeen tosite" : "Kirjanpito"} vaihtui. ${notDone}`, true);
+  return false;
+}
+
+/// Empties the entry form after its voucher was saved or booked, unless it has another one by now.
+async function finishEntryForm(form) {
+  if (form.id === entryFormId) {
+    $("v-desc").value = "";
+    $("v-ref").value = "";
+    pendingReceiptPaths = [];
+    clearDraftEditingState();
+    renderPendingReceipts();
+  }
+  const fresh = await invoke("get_ledger_snapshot");
+  const isReplaced = form.id !== entryFormId;
+  applySnapshot(fresh, { preserveEntryForm: isReplaced });
+  if (!isReplaced) $("v-desc").focus();
+}
+
 async function saveCurrentAsDraft() {
   const fy = activeFiscalYear();
   if (!fy) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
-  if (isEntryFormPending() && !(await settleEntryForm())) return;
+  const form = currentEntryForm();
+  if (isEntryFormPending()) {
+    const isSettled = await settleEntryForm();
+    if (!hasSameEntryForm(form, "Mitään ei tallennettu.") || !isSettled) return;
+  }
   // An unfinished suggestion the user has not touched is not theirs to save: the draft stays
   // without lines, and its date or description can still be changed.
   const lines = entryRowsState() === unfinishedSuggestion ? [] : collectEntryFormLines();
@@ -1654,14 +1692,7 @@ async function saveCurrentAsDraft() {
         ? "Tositeluonnos päivitetty."
         : "Tositeluonnos tallennettu (Luonnokset & MCP — F8)."
     );
-    $("v-desc").value = "";
-    $("v-ref").value = "";
-    pendingReceiptPaths = [];
-    clearDraftEditingState();
-    renderPendingReceipts();
-    const fresh = await invoke("get_ledger_snapshot");
-    applySnapshot(fresh);
-    $("v-desc").focus();
+    await finishEntryForm(form);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -1699,7 +1730,11 @@ async function bookEntryForm() {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
-  if (isEntryFormPending() && !(await settleEntryForm())) return;
+  const form = currentEntryForm();
+  if (isEntryFormPending()) {
+    const isSettled = await settleEntryForm();
+    if (!hasSameEntryForm(form, "Mitään ei kirjattu.") || !isSettled) return;
+  }
   if (entryRowsState() === unfinishedSuggestion) {
     showToast("Täydennä tiliöinnit ennen hyväksymistä.", true);
     return;
@@ -1715,7 +1750,7 @@ async function bookEntryForm() {
       message: "Tositteella ei ole yhtään vientiriviä (0,00 €). Tallennetaanko se muistiotositteena kirjanpitoon?",
       confirmLabel: "Tallenna pysyvästi",
     });
-    if (!ok) return;
+    if (!ok || !hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
   }
 
   try {
@@ -1734,8 +1769,11 @@ async function bookEntryForm() {
     const source = editingDraftSource || "desktop";
     const notes = editingDraftNotes || null;
     const receiptPaths = pendingReceiptPaths.slice();
-    if (lines.length && !(await confirmVatWarnings(await invoke("check_voucher_vat", { ledgerPath, draft, draftId })))) {
-      return;
+    if (lines.length) {
+      const warnings = await invoke("check_voucher_vat", { ledgerPath, draft, draftId });
+      if (!hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
+      if (!(await confirmVatWarnings(warnings))) return;
+      if (!hasSameEntryForm(form, "Mitään ei kirjattu.")) return;
     }
     let committed;
     if (draftId) {
@@ -1747,8 +1785,12 @@ async function bookEntryForm() {
         input: { ...draft, source, notes },
         receiptPaths,
       });
+      if (!hasSameEntryForm(form, "Luonnos tallennettiin, mutta sitä ei kirjattu.")) {
+        await refreshSnapshotIfChanged();
+        return;
+      }
       // If the approval fails, the form is still open and can be saved again.
-      if (editingDraftId === draftId) editingDraftVersion = saved.updated_at;
+      editingDraftVersion = saved.updated_at;
       // They are on the draft now, and must not be attached again. Ones picked meanwhile are not.
       pendingReceiptPaths = pendingReceiptPaths.filter((p) => !receiptPaths.includes(p));
       renderPendingReceipts();
@@ -1769,14 +1811,7 @@ async function bookEntryForm() {
     showToast(
       `Tosite ${committed.series_code}-${String(committed.voucher_number).padStart(4, "0")} tallennettu pysyvästi${receiptNote}.${invoiceChangesNote(committed.invoice_changes)}`
     );
-    $("v-desc").value = "";
-    $("v-ref").value = "";
-    pendingReceiptPaths = [];
-    clearDraftEditingState();
-    renderPendingReceipts();
-    const fresh = await invoke("get_ledger_snapshot");
-    applySnapshot(fresh);
-    $("v-desc").focus();
+    await finishEntryForm(form);
   } catch (err) {
     showToast(String(err), true);
   }
@@ -2486,6 +2521,7 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
 
 function loadDraftIntoEntryForm(item) {
   const d = item.draft;
+  entryFormId += 1;
   editingDraftId = d.id;
   editingDraftSource = d.source || "desktop";
   editingDraftNotes = d.notes || null;
@@ -5612,6 +5648,10 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (!(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))) return;
     if (snapshot.file_path !== ledgerPath) {
       return showToast("Kirjanpito vaihtui. Mitään ei kirjattu. Lue tiliote uudelleen.", true);
+    }
+    const shown = csvEventRows();
+    if (shown.length !== rows.length || rows.some((tr, i) => tr !== shown[i])) {
+      return showToast("Tiliotteen rivit vaihtuivat. Mitään ei kirjattu. Tarkista rivit ja yritä uudelleen.", true);
     }
     // Marked rows were not matched to invoices or payroll, whatever has been edited since.
     const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));

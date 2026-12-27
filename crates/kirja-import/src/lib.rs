@@ -1143,4 +1143,88 @@ mod tests {
             Err(ImportError::TlkStructure(_))
         ));
     }
+
+    #[test]
+    fn a_payroll_payment_is_matched_when_the_bank_account_has_spaces() {
+        use kirja_core::{Account, AccountType, ReportGroup, Voucher, VoucherLine};
+        let dec = |s: &str| Decimal::from_str(s).unwrap();
+        let account = |code: &str, account_type, report_group| Account {
+            code: code.into(),
+            name: code.into(),
+            account_type,
+            parent_code: None,
+            is_heading: false,
+            default_vat_code: None,
+            report_group,
+            is_active: true,
+        };
+        let accounts = [
+            account(
+                "2960",
+                AccountType::Liability,
+                ReportGroup::ShortTermLiabilities,
+            ),
+            account("5000", AccountType::Expense, ReportGroup::PersonnelExpenses),
+        ];
+        let line = |line_no: u32, account_code: &str, side| VoucherLine {
+            id: format!("l{line_no}"),
+            line_no,
+            account_code: account_code.into(),
+            side,
+            amount: dec("2167.80"),
+            description: None,
+            vat_code: None,
+            vat_rate: None,
+            vat_amount: None,
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let payroll = Voucher {
+            id: "v1".into(),
+            fiscal_year_id: "fy".into(),
+            series_code: "MU".into(),
+            voucher_number: 1,
+            entry_date: day,
+            description: "Palkat".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            committed_at: day.and_hms_opt(12, 0, 0).unwrap().and_utc(),
+            lines: vec![line(1, "5000", Side::Debit), line(2, "2960", Side::Credit)],
+        };
+        let camt = parse_camt053(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt><Stmt><Ntry>
+    <Amt Ccy="EUR">2167.80</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+    <BookgDt><Dt>2026-01-15</Dt></BookgDt>
+  </Ntry></Stmt></BkToCstmrStmt>
+</Document>"#,
+        )
+        .unwrap();
+        let bank = " 1910 ";
+        let mut drafts = camt.to_voucher_drafts_with_invoices(
+            "fy",
+            "PA",
+            bank,
+            "2990",
+            &[],
+            &[],
+            &std::collections::HashMap::new(),
+            "2939",
+            Vec::new(),
+        );
+        let mut payables = kirja_core::PayrollPayables::new(&[payroll], &accounts);
+        assert_eq!(
+            match_camt_drafts_with_payroll(&mut drafts, bank, &mut payables),
+            1
+        );
+        let codes: Vec<_> = drafts[0]
+            .draft
+            .lines
+            .iter()
+            .map(|l| l.account_code.as_str())
+            .collect();
+        assert_eq!(codes, ["2960", "1910"]);
+
+        let plain = camt.to_voucher_drafts("fy", "PA", bank, "2990", &[]);
+        assert_eq!(plain[0].lines[1].account_code, "1910");
+    }
 }

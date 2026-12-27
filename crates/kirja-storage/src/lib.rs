@@ -5863,6 +5863,51 @@ mod tests {
     }
 
     #[test]
+    fn a_receivable_account_on_an_invoice_line_does_not_prove_that_the_payment_booked_the_sale() {
+        let day = "2026-04-01";
+        let receivable_line = || {
+            let mut l = line("50.00", "25.5");
+            l.account_code = "1701".into();
+            l
+        };
+        for lines in [
+            vec![line("100.00", "25.5"), receivable_line()],
+            vec![receivable_line()],
+        ] {
+            let (mut store, fy) = test_ledger();
+            let id = store
+                .create_invoice(&sales_input(&fy, lines.clone()))
+                .unwrap()
+                .id;
+            let sale = store
+                .finalize_invoice(&id, InvoiceBookingMode::CommitVoucher, None)
+                .unwrap()
+                .voucher
+                .unwrap();
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let undo = reverse(&mut store, &payment.id, day);
+            reverse(&mut store, &sale.id, day);
+            assert!(matches!(
+                store.reverse_voucher(&undo.id, date(day), None, None),
+                Err(StorageError::RestoredPaymentLacksSale { .. })
+            ));
+            assert_eq!(posted(&store), expect(&[]));
+
+            // A payment that books the sale itself can still be restored.
+            let (mut store, fy) = test_ledger();
+            let id = store.create_invoice(&sales_input(&fy, lines)).unwrap().id;
+            store
+                .finalize_invoice(&id, InvoiceBookingMode::None, None)
+                .unwrap();
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let sold = posted(&store);
+            let undo = reverse(&mut store, &payment.id, day);
+            reverse(&mut store, &undo.id, day);
+            assert_eq!(posted(&store), sold);
+        }
+    }
+
+    #[test]
     fn a_payment_to_the_receivable_account_of_a_credit_note_is_restored() {
         let day = "2026-04-01";
         for mode in [InvoiceBookingMode::None, InvoiceBookingMode::StageVoucher] {
