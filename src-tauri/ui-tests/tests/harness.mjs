@@ -403,6 +403,33 @@ function installFakeTauri({ snapshot, opts }) {
     },
     check_voucher_vat: () => clone(state.vatWarnings ?? []),
     check_csv_events_vat: () => clone(state.vatWarnings ?? []),
+    travel_claim_accounts: () => ({ allowances: "7810", costs: "7800", payable: "2960" }),
+    // Not a calculation: a fixed answer for a trip whose start and end have been typed. The Rust
+    // tests check the rules.
+    calculate_travel_claim: async ({ claim }) => {
+      if (state.beforeTravelCalculation) await state.beforeTravelCalculation(claim);
+      if (!claim.start_date) throw "Matkan alku: päivä puuttuu.";
+      if (!claim.end_time) throw "Matkan loppu: kellonaika puuttuu.";
+      if (claim.costs.some((c) => !c.amount)) throw "Kulun 1 summa puuttuu.";
+      const [first] = claim.free_meals;
+      const halved = Number(first || 0) >= 2;
+      return {
+        car: claim.kilometres ? { kilometres: "120.5", count: 1, rate: "0.55", amount: "66.28" } : null,
+        passengers: claim.passengers ? { kilometres: "120.5", count: Number(claim.passengers), rate: "0.04", amount: "4.82" } : null,
+        mileage_total: "71.10",
+        days: claim.per_diem ? [
+          { start: "2026-03-03T08:00:00", end: "2026-03-04T08:00:00", kind: "full", rate: "54.00", free_meals: 0, is_halved: halved, amount: halved ? "27.00" : "54.00" },
+          { start: "2026-03-04T08:00:00", end: "2026-03-04T09:00:00", kind: null, rate: "0", free_meals: 0, is_halved: false, amount: "0" },
+        ] : [],
+        per_diem_total: halved ? "27.00" : "54.00",
+        cost_total: claim.costs.length ? "113.50" : "0.00",
+        total: "1238.60",
+      };
+    },
+    save_travel_claim: ({ claim }) => {
+      if (state.failTravelClaim) throw state.failTravelClaim;
+      return { id: "draft-travel", fiscal_year_id: state.snapshot.active_fiscal_year_id, description: claim.purpose };
+    },
     save_staged_voucher: async ({ draftId, input }) => {
       if (state.beforeSaveDraft) await state.beforeSaveDraft();
       return {

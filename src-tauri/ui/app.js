@@ -2999,6 +2999,277 @@ async function importCapturePaths(
   notify(parts.join(" "), res.failures.length > 0 || refreshFailed, targetLedger);
 }
 
+// =========================================================================
+// Travel claim (Matkalasku): the form behind F2, which makes a draft
+// =========================================================================
+
+let travelReceiptPaths = [];
+// Only the answer to the latest question is shown: the user may have typed more meanwhile.
+let travelQuestion = 0;
+let travelTimer = null;
+
+// What the user has typed stays in the form until it is saved or another ledger is opened, so that
+// Esc loses nothing.
+async function openTravelDialog() {
+  if (!snapshot) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
+  const ledgerPath = snapshot.file_path;
+  try {
+    const accounts = await invoke("travel_claim_accounts", { ledgerPath });
+    if (snapshot.file_path !== ledgerPath || document.querySelector("dialog[open]")) return;
+    for (const name of ["allowances", "costs", "payable"]) {
+      const input = $(`tr-acc-${name}`);
+      if (!input.value.trim()) input.value = accounts[name] || "";
+    }
+    showTravelError("");
+    renderTravelReceipts();
+    $("travel-dialog").showModal();
+    $("tr-traveller").focus();
+    refreshTravelCalculation();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function hasTravelInput() {
+  const typed = document.querySelectorAll("#travel-form .modal-grid-2 input, #travel-form .travel-times input");
+  return (
+    travelReceiptPaths.length > 0 ||
+    $("tr-costs-body").children.length > 0 ||
+    [...typed].some((el) => el.value.trim())
+  );
+}
+
+function resetTravelForm() {
+  clearTimeout(travelTimer);
+  travelQuestion += 1;
+  $("travel-form").reset();
+  $("tr-days-body").innerHTML = "";
+  $("tr-costs-body").innerHTML = "";
+  $("tr-days").classList.add("hidden");
+  $("tr-costs").classList.add("hidden");
+  $("tr-result").replaceChildren();
+  travelReceiptPaths = [];
+}
+
+function showTravelError(message) {
+  $("tr-error").textContent = message;
+  $("tr-error").classList.toggle("hidden", !message);
+}
+
+// Dates and numbers go to Rust as typed. It counts the travel days and the allowances.
+function travelClaimInput() {
+  const text = (id) => $(id).value;
+  const date = (id) => parseFiDateToIso(text(id)) || text(id);
+  return {
+    traveller: text("tr-traveller"),
+    purpose: text("tr-purpose"),
+    destination: text("tr-destination"),
+    route: text("tr-route"),
+    transport: text("tr-transport"),
+    start_date: date("tr-start-date"),
+    start_time: text("tr-start-time"),
+    end_date: date("tr-end-date"),
+    end_time: text("tr-end-time"),
+    kilometres: text("tr-km"),
+    passengers: text("tr-passengers"),
+    per_diem: $("tr-per-diem").checked,
+    free_meals: [...document.querySelectorAll("#tr-days-body .tr-meals")].map((el) => el.value),
+    costs: [...$("tr-costs-body").children].map((tr) => ({
+      description: tr.querySelector(".tr-cost-desc").value,
+      amount: tr.querySelector(".tr-cost-amount").value,
+    })),
+  };
+}
+
+async function refreshTravelCalculation() {
+  clearTimeout(travelTimer);
+  const question = ++travelQuestion;
+  let calculation = null;
+  let message = "";
+  try {
+    calculation = await invoke("calculate_travel_claim", { claim: travelClaimInput() });
+  } catch (err) {
+    message = String(err);
+  }
+  if (question === travelQuestion) showTravelCalculation(calculation, message);
+}
+
+function formatMomentFi(iso) {
+  const [date, time] = iso.split("T");
+  return `${formatDateFi(date)} klo ${time.slice(0, 5).replace(":", ".")}`;
+}
+
+function showTravelCalculation(calculation, message) {
+  const box = $("tr-result");
+  const claimsPerDiem = $("tr-per-diem").checked;
+  // While something is missing, the days stay, so that the meals typed for them are not lost.
+  if (calculation || !claimsPerDiem) {
+    renderTravelDays(claimsPerDiem ? calculation.days : []);
+  }
+  if (!calculation) {
+    box.innerHTML = `<p class="muted" style="margin: 0;">${escapeHtml(message)}</p>`;
+    return;
+  }
+  const row = (label, amount, cls = "") =>
+    `<dt class="${cls}">${escapeHtml(label)}</dt><dd class="${cls}">${escapeHtml(formatDecimalFi(amount))} €</dd>`;
+  const mileage = (label, line) =>
+    row(`${label}: ${String(line.kilometres).replace(".", ",")} km à ${formatDecimalFi(line.rate)} €`, line.amount);
+  const { car, passengers } = calculation;
+  box.innerHTML = `<dl>
+    ${car ? mileage("Kilometrikorvaus", car) : ""}
+    ${passengers ? mileage(`Matkustajan lisä × ${passengers.count}`, passengers) : ""}
+    ${calculation.days.length ? row("Päivärahat", calculation.per_diem_total) : ""}
+    ${isZeroDecimal(calculation.cost_total) ? "" : row("Kulut", calculation.cost_total)}
+    ${row("Maksetaan matkustajalle", calculation.total, "total")}
+  </dl>`;
+}
+
+// Rows are kept when the calculation changes, because the user may be typing in one.
+function renderTravelDays(days) {
+  const body = $("tr-days-body");
+  while (body.children.length > days.length) body.lastElementChild.remove();
+  days.forEach((day, idx) => {
+    let tr = body.children[idx];
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.innerHTML = `<td></td><td><input type="text" class="tr-meals num" inputmode="numeric" placeholder="0" maxlength="1" aria-label="Ilmaisia aterioita matkavuorokautena ${idx + 1}" /></td><td></td><td class="num"></td>`;
+      body.appendChild(tr);
+    }
+    const kinds = { partial: "Osapäiväraha", full: "Kokopäiväraha" };
+    tr.children[0].textContent = `${idx + 1}: ${formatMomentFi(day.start)} – ${formatMomentFi(day.end)}`;
+    tr.children[2].textContent = `${kinds[day.kind] || "Ei päivärahaa"}${day.is_halved ? ", puolitettu" : ""}`;
+    tr.children[3].textContent = formatDecimalFi(day.amount);
+  });
+  $("tr-days").classList.toggle("hidden", !days.length);
+}
+
+function addTravelCost() {
+  const tr = document.createElement("tr");
+  const codes = (snapshot.vat_codes || []).filter((vc) => vc.is_active && !isSalesVatCode(vc));
+  tr.innerHTML = `
+    <td><input type="text" class="tr-cost-desc" aria-label="Kulu" maxlength="200" placeholder="esim. Junalippu" /></td>
+    <td><input type="text" class="tr-cost-amount num" aria-label="Summa €, sis. ALV" inputmode="decimal" placeholder="0,00" /></td>
+    <td><select class="tr-cost-vat" aria-label="ALV-koodi"><option value="">Ei ALV:a</option>${codes
+      .map((vc) => `<option value="${escapeHtml(vc.code)}" title="${escapeHtml(vc.description)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`)
+      .join("")}</select></td>
+    <td><button type="button" class="btn-icon" title="Poista kulu" aria-label="Poista kulu">&times;</button></td>`;
+  tr.querySelector(".tr-cost-vat").addEventListener("change", () => { tr.vatCodeChosen = true; });
+  tr.querySelector(".btn-icon").addEventListener("click", () => {
+    tr.remove();
+    $("tr-costs").classList.toggle("hidden", !$("tr-costs-body").children.length);
+    refreshTravelCalculation();
+  });
+  $("tr-costs-body").appendChild(tr);
+  $("tr-costs").classList.remove("hidden");
+  tr.querySelector(".tr-cost-desc").focus();
+  suggestTravelVat();
+}
+
+// The VAT code of the cost account, as on the last day of the trip, until the user chooses another.
+async function suggestTravelVat() {
+  const account = $("tr-acc-costs").value.trim();
+  const entryDate = parseFiDateToIso($("tr-end-date").value);
+  let code;
+  try {
+    ({ vat_code: code } = await invoke("entry_line_vat", {
+      ledgerPath: snapshot.file_path,
+      line: { account_code: account, side: "debit", amount: "", vat_code: null, vat_amount: null },
+      useDefaultCode: true,
+      entryDate,
+    }));
+  } catch {
+    return; // The user can still choose the code.
+  }
+  if (account !== $("tr-acc-costs").value.trim() || entryDate !== parseFiDateToIso($("tr-end-date").value)) return;
+  for (const tr of $("tr-costs-body").children) {
+    if (!tr.vatCodeChosen) tr.querySelector(".tr-cost-vat").value = code || "";
+  }
+}
+
+function renderTravelReceipts() {
+  const box = $("tr-receipt-chips");
+  box.innerHTML = "";
+  travelReceiptPaths.forEach((path, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "receipt-chip";
+    chip.innerHTML = `<span>${escapeHtml(fileBasename(path))}</span><button type="button" title="Poista liite" aria-label="Poista liite">&times;</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      travelReceiptPaths.splice(idx, 1);
+      renderTravelReceipts();
+    });
+    box.appendChild(chip);
+  });
+}
+
+$("btn-travel-claim").addEventListener("click", openTravelDialog);
+$("tr-cancel").addEventListener("click", () => $("travel-dialog").close());
+$("travel-dialog").addEventListener("cancel", (e) => {
+  if ($("tr-submit").disabled) e.preventDefault();
+});
+$("travel-dialog").addEventListener("close", closeFiDatePicker);
+$("btn-tr-add-cost").addEventListener("click", addTravelCost);
+$("btn-tr-add-receipt").addEventListener("click", async () => {
+  const ledgerPath = snapshot.file_path;
+  try {
+    const picked = await invoke("pick_open_files", {
+      title: "Valitse matkan kuitit (PDF / JPEG / PNG)",
+      filterName: "Kuitit",
+      extensions: ["pdf", "jpg", "jpeg", "png"],
+    });
+    if (snapshot.file_path !== ledgerPath) return;
+    travelReceiptPaths.push(...picked.filter((p) => !travelReceiptPaths.includes(p)));
+    renderTravelReceipts();
+  } catch (err) {
+    showTravelError(String(err));
+  }
+});
+$("travel-form").addEventListener("input", () => {
+  showTravelError("");
+  clearTimeout(travelTimer);
+  travelTimer = setTimeout(refreshTravelCalculation, 200);
+});
+// The date picker gives only this event.
+$("travel-form").addEventListener("change", (e) => {
+  refreshTravelCalculation();
+  if (["tr-end-date", "tr-acc-costs"].includes(e.target.id) && $("tr-costs-body").children.length) suggestTravelVat();
+});
+$("travel-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("tr-submit").disabled) return;
+  const ledgerPath = snapshot.file_path;
+  const buttons = [$("tr-submit"), $("tr-cancel")];
+  buttons.forEach((b) => { b.disabled = true; });
+  showTravelError("");
+  try {
+    const draft = await invoke("save_travel_claim", {
+      ledgerPath,
+      claim: travelClaimInput(),
+      booking: {
+        allowance_account: $("tr-acc-allowances").value,
+        cost_account: $("tr-acc-costs").value,
+        payable_account: $("tr-acc-payable").value,
+        cost_vat_codes: [...$("tr-costs-body").querySelectorAll(".tr-cost-vat")].map((s) => s.value || null),
+      },
+      receiptPaths: travelReceiptPaths,
+    });
+    if (snapshot.file_path !== ledgerPath) return;
+    $("travel-dialog").close();
+    resetTravelForm();
+    const otherYear =
+      draft.fiscal_year_id !== snapshot.active_fiscal_year_id &&
+      snapshot.fiscal_years.find((f) => f.id === draft.fiscal_year_id);
+    showToast(`Matkalasku tallennettu luonnokseksi${otherYear ? ` tilikaudelle ${otherYear.name}` : ""}. Tarkista ja hyväksy se (F8).`);
+    switchView("drafts");
+    await showChangedLedger(ledgerPath);
+  } catch (err) {
+    if (snapshot.file_path !== ledgerPath) return;
+    if ($("travel-dialog").open) showTravelError(String(err));
+    else showToast(String(err), true);
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+});
+
 $("btn-import-captures").addEventListener("click", async () => {
   if (!snapshot) return showToast("Avaa .kirja-tiedosto ensin.", true);
   // Capture the destination before opening the file dialog so a ledger switch while the picker
@@ -3506,6 +3777,7 @@ function hasUnsavedInput(ignoredDialogId = "") {
   const invoiceEditor = $("invoice-editor-card");
   return (
     hasEntryInput() ||
+    hasTravelInput() ||
     Boolean(invoiceEditor && !invoiceEditor.classList.contains("hidden")) ||
     $("csv-events-tbody").children.length > 0 ||
     Boolean(tlkReviewState) ||
@@ -3521,6 +3793,7 @@ function hasUnsavedInput(ignoredDialogId = "") {
 // is committed to whichever ledger is active.
 function resetLedgerInput() {
   closeInvoiceEditor();
+  resetTravelForm();
   $("csv-events-tbody").innerHTML = "";
   $("csv-staging-section").classList.add("hidden");
   tlkReviewState = null;
@@ -6438,6 +6711,11 @@ window.addEventListener("keydown", (e) => {
     if ($("view-entry").classList.contains("active")) {
       e.preventDefault();
       postEntryVat(!e.shiftKey);
+    }
+  } else if (!dialogOpen && isAltLetter(e, "m")) {
+    if ($("view-entry").classList.contains("active")) {
+      e.preventDefault();
+      openTravelDialog();
     }
   } else if ((e.ctrlKey || e.metaKey) && isLetterKey(e, "o") && !dialogOpen) {
     e.preventDefault();

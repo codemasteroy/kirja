@@ -159,7 +159,10 @@
         <section id="view-entry" class="view active">
           <div class="view-header">
             <h1>Tositesyöttö</h1>
-            <div class="balance-pill" id="balance-pill">Ei summia</div>
+            <div class="btn-group" style="align-items: center;">
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-travel-claim" title="Laske kilometrikorvaus ja päivärahat ja tee matkalaskusta luonnos">Matkalasku… <span class="btn-key">Alt+M</span></button>
+              <div class="balance-pill" id="balance-pill">Ei summia</div>
+            </div>
           </div>
 
           <div id="editing-draft-banner" class="draft-edit-banner hidden">
@@ -1537,6 +1540,68 @@
       <div class="form-footer">
         <button type="button" class="btn btn-secondary" id="pay-inv-cancel">Peruuta</button>
         <button type="submit" class="btn btn-primary">Kirjaa maksu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Travel claim (Matkalasku) -->
+  <dialog id="travel-dialog" class="modal modal-wide" aria-labelledby="travel-title">
+    <form method="dialog" id="travel-form" autocomplete="off" novalidate>
+      <h2 id="travel-title">Matkalasku</h2>
+      <p class="muted">Työmatka Suomessa. Matkalaskusta tehdään PDF ja luonnos (F8), jonka hyväksyt tavalliseen tapaan.</p>
+      <div class="modal-grid-2">
+        <label>Matkustajan nimi <input type="text" id="tr-traveller" maxlength="100" /></label>
+        <label>Matkan tarkoitus <input type="text" id="tr-purpose" maxlength="200" placeholder="esim. Asiakastapaaminen" /></label>
+        <label>Kohteen osoite <input type="text" id="tr-destination" maxlength="200" placeholder="esim. Katu 1, Tampere" /></label>
+        <label><span>Reitti <span class="label-opt">(tarvittaessa)</span></span> <input type="text" id="tr-route" maxlength="200" placeholder="esim. Helsinki–Lahti–Tampere–Helsinki" /></label>
+        <label>Kulkuneuvo <input type="text" id="tr-transport" maxlength="200" placeholder="esim. Oma auto tai juna" /></label>
+      </div>
+      <div class="travel-times">
+        <label>Matka alkoi <input type="text" id="tr-start-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" /></label>
+        <label>Kello <input type="text" id="tr-start-time" placeholder="8.00" maxlength="5" /></label>
+        <label>Matka päättyi <input type="text" id="tr-end-date" class="fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" /></label>
+        <label>Kello <input type="text" id="tr-end-time" placeholder="16.30" maxlength="5" /></label>
+      </div>
+      <div class="modal-section">
+        <div class="modal-section-title">Korvaukset</div>
+        <div class="modal-grid-2">
+          <label>Kilometrit omalla autolla <input type="text" id="tr-km" inputmode="decimal" placeholder="0" maxlength="10" /></label>
+          <label title="Vain henkilöt, joiden kuljetus on työnantajan asiana">Matkustajia työnantajan asialla <input type="text" id="tr-passengers" inputmode="numeric" placeholder="0" maxlength="2" /></label>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="tr-per-diem" />
+          <span><strong>Hae päivärahat.</strong> Kohteen on oltava yli 15 km:n päässä työpaikasta tai kodista, josta matka alkoi, ja yli 5 km:n päässä molemmista.</span>
+        </label>
+        <table class="data-table hidden" id="tr-days">
+          <thead><tr><th>Matkavuorokausi</th><th>Ilmaisia aterioita</th><th>Päiväraha</th><th class="num">€</th></tr></thead>
+          <tbody id="tr-days-body"></tbody>
+        </table>
+      </div>
+      <div class="modal-section">
+        <div class="modal-section-title">Kulut, jotka matkustaja maksoi itse</div>
+        <table class="data-table hidden" id="tr-costs">
+          <thead><tr><th>Kulu</th><th class="num">Summa €, sis. ALV</th><th>ALV-koodi</th><th></th></tr></thead>
+          <tbody id="tr-costs-body"></tbody>
+        </table>
+        <div class="btn-group" style="flex-wrap: wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-tr-add-cost">+ Lisää kulu</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-tr-add-receipt" title="Liitä PDF-, JPEG- tai PNG-kuitti">+ Liitä kuitti</button>
+          <div id="tr-receipt-chips" class="receipt-chips"></div>
+        </div>
+      </div>
+      <div class="modal-section">
+        <div class="modal-section-title">Tilit</div>
+        <div class="travel-accounts">
+          <label>Korvaukset <input type="text" id="tr-acc-allowances" list="account-datalist" /></label>
+          <label>Liput, majoitus ja muut kulut <input type="text" id="tr-acc-costs" list="account-datalist" /></label>
+          <label>Velka matkustajalle <input type="text" id="tr-acc-payable" list="account-datalist" /></label>
+        </div>
+      </div>
+      <div class="modal-section" id="tr-result" role="status"></div>
+      <p id="tr-error" class="hidden" role="alert" style="color: var(--err);"></p>
+      <div class="form-footer">
+        <button type="button" class="btn btn-secondary" id="tr-cancel">Sulje</button>
+        <button type="submit" class="btn btn-primary" id="tr-submit">Tee luonnos</button>
       </div>
     </form>
   </dialog>
