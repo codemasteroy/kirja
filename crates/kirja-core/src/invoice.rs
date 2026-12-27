@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     check_contact_texts, check_invoice_lines, compute_vat_from_net, find_country, normalize_eur,
     round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, VatCode,
-    VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_VOUCHER_DESCRIPTION_CHARS,
+    VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_CONTACT_TEXT_CHARS,
+    MAX_INVOICE_LINE_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -2160,9 +2161,9 @@ impl Invoice {
                         .map_or((Decimal::ONE, left), |q| (q, l.unit_price_net))
                 };
                 InvoiceLineInput {
-                    description: l.description.clone(),
+                    description: shorten(&l.description, MAX_INVOICE_LINE_CHARS),
                     quantity,
-                    unit: l.unit.clone(),
+                    unit: shorten(&l.unit, MAX_CONTACT_TEXT_CHARS),
                     unit_price_net,
                     vat_code: l.vat_code.clone(),
                     vat_rate: l.vat_rate,
@@ -2201,6 +2202,8 @@ impl Invoice {
             self.invoice_number,
             self.formatted_reference()
         );
+        // Longer in an invoice of an earlier version, which must be possible to credit.
+        let text = |t: &Option<String>| t.as_deref().map(|t| shorten(t, MAX_CONTACT_TEXT_CHARS));
         InvoiceInput {
             fiscal_year_id: self.fiscal_year_id.clone(),
             invoice_number: None,
@@ -2208,21 +2211,21 @@ impl Invoice {
             language: self.language,
             credits_invoice_id: Some(self.id.clone()),
             contact_id: self.contact_id.clone(),
-            buyer_name: self.buyer_name.clone(),
+            buyer_name: shorten(&self.buyer_name, MAX_CONTACT_TEXT_CHARS),
             buyer_business_id: self.buyer_business_id.clone(),
             buyer_vat_id: self.buyer_vat_id.clone(),
-            buyer_address: self.buyer_address.clone(),
-            buyer_postal_code: self.buyer_postal_code.clone(),
-            buyer_city: self.buyer_city.clone(),
-            buyer_country: self.buyer_country.clone(),
-            buyer_email: self.buyer_email.clone(),
+            buyer_address: text(&self.buyer_address),
+            buyer_postal_code: text(&self.buyer_postal_code),
+            buyer_city: text(&self.buyer_city),
+            buyer_country: text(&self.buyer_country),
+            buyer_email: text(&self.buyer_email),
             issue_date,
             due_date: issue_date,
             delivery_date: self.delivery_date,
             payment_terms_days: 0,
             late_interest_pct: None,
-            our_reference: self.our_reference.clone(),
-            your_reference: self.your_reference.clone(),
+            our_reference: text(&self.our_reference),
+            your_reference: text(&self.your_reference),
             reference_format: self.reference_format,
             reference_number: None,
             receivable_account_code: self.receivable_account_code.clone(),

@@ -63,9 +63,9 @@ pub use travel::{
 pub use validation::{
     check_contact_texts, check_draft_texts, check_invoice_lines, check_receipt_filename,
     check_voucher_line_count, check_voucher_texts, is_valid_account_code, one_line, shorten,
-    validate_account, ValidatedVoucher, ValidationContext, MAX_DRAFT_NOTES_CHARS,
-    MAX_INVOICE_LINES, MAX_INVOICE_LINE_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_LINES,
-    MAX_VOUCHER_REFERENCE_CHARS,
+    validate_account, ValidatedVoucher, ValidationContext, MAX_CONTACT_TEXT_CHARS,
+    MAX_DRAFT_NOTES_CHARS, MAX_INVOICE_LINES, MAX_INVOICE_LINE_CHARS,
+    MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_LINES, MAX_VOUCHER_REFERENCE_CHARS,
 };
 pub use vat::{
     check_vat_code_rate, invoice_vat_warnings, is_vat_account_name, reported_vat,

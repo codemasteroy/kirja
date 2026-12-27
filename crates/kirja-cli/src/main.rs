@@ -2943,8 +2943,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                             "{}  {:<28} {:<12} {}",
                             c.id,
                             printable(&c.name),
-                            c.business_id.as_deref().unwrap_or("—"),
-                            c.city.as_deref().unwrap_or("")
+                            printable(c.business_id.as_deref().unwrap_or("—")),
+                            printable(c.city.as_deref().unwrap_or(""))
                         );
                     }
                 }
@@ -3099,10 +3099,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     println!("ID:         {}", inv.id);
                     println!("Buyer:      {}", printable(&inv.buyer_name));
                     if let Some(ref vat_id) = inv.buyer_vat_id {
-                        println!("Buyer VAT:  {vat_id}");
+                        println!("Buyer VAT:  {}", printable(vat_id));
                     }
                     if let Some(ref country) = inv.buyer_country {
-                        println!("Country:    {country}");
+                        println!("Country:    {}", printable(country));
                     }
                     println!(
                         "Dates:      {} -> {} ({} d)",
@@ -3120,7 +3120,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
-                        println!("Barcode:    {bc}");
+                        println!("Barcode:    {}", printable(bc));
                     }
                     if let Some(ref qr) = epc_qr {
                         println!("EPC QR:     {}", qr.replace('\n', " | "));
@@ -3144,7 +3144,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             l.line_no,
                             printable(&l.description),
                             l.quantity,
-                            l.unit,
+                            printable(&l.unit),
                             format_fi_eur(l.unit_price_net),
                             l.vat_rate,
                             format_fi_eur(l.line_gross),

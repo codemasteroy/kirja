@@ -179,15 +179,17 @@ fn has_magic(mime: ReceiptMimeType, content: &[u8]) -> bool {
 }
 
 fn is_unsafe_filename_char(c: char) -> bool {
-    is_unsafe_char(c)
-        || matches!(c, '\u{2028}' | '\u{2029}')
-        || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    is_unsafe_char(c) || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
 }
 
 fn clean_filename(raw: &str) -> String {
     let replaced: String = raw
         .chars()
-        .map(|c| if is_unsafe_filename_char(c) { '_' } else { c })
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => '_',
+            c if is_unsafe_filename_char(c) => '_',
+            c => c,
+        })
         .collect();
     let name = replaced
         .trim()

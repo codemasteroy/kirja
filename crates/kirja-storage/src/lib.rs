@@ -9535,7 +9535,7 @@ mod tests {
         conn.execute_batch("DROP TRIGGER trg_invoice_lines_issued_no_insert")
             .unwrap();
         conn.execute(
-            "INSERT INTO invoice_lines SELECT 'extra', invoice_id, 1001, description, quantity, unit, unit_price_net, vat_code, vat_rate, account_code, line_net, line_vat, line_gross, reverse_charge, vat_reason
+            "INSERT INTO invoice_lines SELECT 'extra', invoice_id, 1001, printf('%.*c', 2500, 'x'), quantity, unit, unit_price_net, vat_code, vat_rate, account_code, line_net, line_vat, line_gross, reverse_charge, vat_reason
              FROM invoice_lines WHERE line_no = 1",
             [],
         )
@@ -9544,6 +9544,7 @@ mod tests {
             .create_credit_note_draft(&id, date("2026-05-01"), None)
             .unwrap();
         assert_eq!(note.lines.len(), 1_001);
+        assert_eq!(note.lines[1_000].description.chars().count(), 2_000);
 
         let contact = ContactInput {
             name: "a".repeat(1_001),

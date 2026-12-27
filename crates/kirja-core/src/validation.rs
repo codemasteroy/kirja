@@ -17,7 +17,7 @@ pub const MAX_VOUCHER_LINES: usize = 10_000;
 /// Limits of new invoices, invoice drafts and customers.
 pub const MAX_INVOICE_LINES: usize = 1_000;
 pub const MAX_INVOICE_LINE_CHARS: usize = 2_000;
-const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
+pub const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
 
 /// `text` on one line: line breaks, tabs, other control characters and the characters that turn the
 /// direction of text become spaces.

@@ -11,17 +11,18 @@ use kirja_core::{
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
     is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
     normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
-    normalize_vat_id, parse_late_interest, round_eur, validate_account, vat_code_for_rate,
-    vat_code_on_date, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
-    ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
-    Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoicePayment, InvoiceStatus, InvoiceToPay, Organization,
-    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate,
-    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementRow, StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode,
-    VatDirection, VatLine, VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine,
-    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    normalize_vat_id, one_line, parse_late_interest, round_eur, validate_account,
+    vat_code_for_rate, vat_code_on_date, zero_rate_without_code, Account, AccountType,
+    BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
+    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
+    InvoiceToPay, Organization, OrganizationBillingUpdate, PayrollPayables, PeriodLock,
+    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, StatementRow, StatementVoucher, TemplateKind,
+    ValidationContext, VatChecker, VatCode, VatDirection, VatLine, VatPosting, VatReason,
+    VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft, VoucherSeries,
+    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -2795,7 +2796,13 @@ impl LedgerStore {
             insert_staged_receipt_in_tx(&tx, &draft.id, filename, *mime, bytes)?;
         }
         for r in &capture.receipts {
-            insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;
+            insert_staged_receipt_in_tx(
+                &tx,
+                &draft.id,
+                &one_line(r.filename()),
+                r.mime_type(),
+                r.content(),
+            )?;
         }
         tx.execute(
             "INSERT INTO capture_imports (capture_id, staged_voucher_id, imported_at)
