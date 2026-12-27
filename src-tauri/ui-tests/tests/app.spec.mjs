@@ -4883,6 +4883,27 @@ test.describe("own reports", () => {
     ]);
   });
 
+  test("sums follow their rows with every separator that can be saved", async ({ app }) => {
+    const { page } = app;
+    await open(app);
+    await page.locator("#btn-new-template").click();
+    const rows = page.locator("#tpl-rows tr");
+    while ((await rows.count()) < 5) await page.locator("#tpl-add-row").click();
+    const sum = rows.nth(4).locator(".tpl-row-items");
+    await rows.nth(4).locator(".tpl-row-source").selectOption("rows");
+    for (const [typed, moved] of [
+      ["1;2", "1, 3"],
+      ["1 2", "1, 3"],
+      ["1 – 2 ; 4,", "1, 3-4"],
+      ["1, 2", "1, 3"],
+      ["1, x", "1, x"],
+    ]) {
+      await sum.fill(typed);
+      await rows.nth(2).locator(".tpl-row-up").click();
+      await expect(sum).toHaveValue(moved);
+    }
+  });
+
   test("template is imported, exported and deleted", async ({ app }) => {
     const { page } = app;
     await open(app);

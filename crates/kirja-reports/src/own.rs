@@ -408,9 +408,14 @@ mod tests {
         ];
         let rows: Vec<_> = names.map(|n| (n, RowSource::Accounts, "3000")).to_vec();
         let mut definition = template(&rows).template().clone();
-        definition.name = "#panic(\"nimi\")".into();
+        definition.name = "1. \"Myynti\" \\ #panic(\"nimi\")".into();
         let report =
             build_own_report(&store, &definition.checked().unwrap(), february(&fy)).unwrap();
+        let typst = own_report_typst_source(&report);
+        assert!(
+            typst.contains(r##""1. \"Myynti\" \\ #panic(\"nimi\")""##),
+            "{typst}"
+        );
         let csv = render_own_report_csv(&report);
         assert!(csv.contains("\r\n\"'=HYPERLINK(\"\"http://example.invalid\"\")\";400,00\r\n"));
         assert!(csv.contains("\r\n\"a;b\";400,00\r\n"), "{csv}");

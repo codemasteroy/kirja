@@ -3977,11 +3977,12 @@ function readTemplateRow(tr) {
 }
 
 /// Row numbers such as "1-3, 5" as a list, or null if they can't be read. `count` is the number of
-/// rows there are.
+/// rows there are. The separators are those of `clean_items` in kirja-core.
 function parseRowNumbers(text, count) {
   const numbers = [];
-  for (const item of text.split(",")) {
-    const match = item.match(/^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/);
+  const items = text.trim().replace(/\s*[-–]\s*/g, "-").split(/[\s,;]+/);
+  for (const item of items.filter(Boolean)) {
+    const match = item.match(/^(\d+)(?:-(\d+))?$/);
     if (!match) return null;
     const from = Number(match[1]);
     const to = Number(match[2] ?? match[1]);

@@ -1624,16 +1624,19 @@ impl McpServer {
 
     fn tool_list_report_templates(&self) -> Result<Value> {
         let store = self.open_store()?;
-        let templates: Vec<Value> = store
-            .list_report_templates()?
-            .into_iter()
-            .map(|t| match store.get_report_template(&t.id) {
-                Ok((id, template)) => {
-                    json!({ "id": id, "name": t.name, "rows": template.template().rows })
-                }
-                Err(e) => json!({ "id": t.id, "name": t.name, "error": e.to_string() }),
-            })
-            .collect();
+        // The names and the rows from the same state of the ledger.
+        let templates = store.read_snapshot(|| -> Result<Vec<Value>, StorageError> {
+            let templates = store.list_report_templates()?;
+            Ok(templates
+                .into_iter()
+                .map(|t| match store.get_report_template(&t.id) {
+                    Ok((id, template)) => {
+                        json!({ "id": id, "name": t.name, "rows": template.template().rows })
+                    }
+                    Err(e) => json!({ "id": t.id, "name": t.name, "error": e.to_string() }),
+                })
+                .collect())
+        })?;
         Ok(json!({ "count": templates.len(), "templates": templates }))
     }
 
