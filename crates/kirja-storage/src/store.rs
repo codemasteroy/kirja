@@ -35,6 +35,7 @@ use crate::migrations::{
     harden_connection, is_canonical_trigger, normalize_trigger_sql, refuse_newer_schema,
     CAPTURE_GUARD_TRIGGER_DEF, INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS,
     INVOICE_V13_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    V17_TRIGGER_DEFS,
 };
 use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
@@ -3798,6 +3799,19 @@ impl LedgerStore {
             }
         }
 
+        for &(name, expected_sql) in V17_TRIGGER_DEFS {
+            if schema_version >= 17
+                && existing_triggers.get(name).is_none_or(|sql| {
+                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
+                })
+            {
+                issues.push(IntegrityIssue {
+                    check: "immutability_triggers".into(),
+                    message: format!("Kirjausten muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
+                });
+            }
+        }
+
         // 3c. Reject unexpected/rogue triggers embedded in an untrusted `.kirja` file
         let mut unexpected_triggers: Vec<&String> = existing_triggers
             .iter()
@@ -3811,6 +3825,7 @@ impl LedgerStore {
                     && name.as_str() != guard
                     && name.as_str() != inv_v11_guard
                     && !since_v12.clone().any(|(_, &(n, _))| n == name.as_str())
+                    && !V17_TRIGGER_DEFS.iter().any(|&(n, _)| n == name.as_str())
                     && !is_canonical_trigger(name, sql)
             })
             .map(|(name, _)| name)
@@ -4014,6 +4029,8 @@ impl LedgerStore {
             }
             all_vouchers.extend(vouchers);
         }
+
+        issues.extend(added_line_issues(&self.conn)?);
 
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
@@ -7787,8 +7804,8 @@ fn commit_validated_voucher_in_tx(
     let voucher_id = format!("v-{}", Uuid::new_v4());
     let committed_at = Utc::now();
     tx.execute(
-        "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at, line_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             voucher_id,
             v.fiscal_year_id,
@@ -7799,6 +7816,7 @@ fn commit_validated_voucher_in_tx(
             v.reference,
             v.corrects_voucher_id,
             committed_at.to_rfc3339(),
+            v.lines.len() as i64,
         ],
     )?;
 
@@ -7921,6 +7939,57 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+/// Vouchers whose lines are not the ones they were saved with.
+fn added_line_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageError> {
+    let issue = |message: String| IntegrityIssue {
+        check: "voucher_lines_added".into(),
+        message,
+    };
+    // A voucher and its lines are saved in one transaction and never deleted, so in the order they
+    // were saved in, lines never go back to an earlier voucher. VACUUM keeps the order.
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT series_code, voucher_number, entry_date FROM (
+             SELECT v.rowid AS voucher, v.series_code, v.voucher_number, v.entry_date,
+                    MAX(v.rowid) OVER (ORDER BY l.rowid) AS latest
+             FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id)
+         WHERE voucher < latest ORDER BY entry_date, series_code, voucher_number",
+    )?;
+    let mut issues = stmt
+        .query_map([], |r| {
+            Ok(issue(format!(
+                "Tositteeseen {}-{:04} on lisätty rivejä sen tallentamisen jälkeen.",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?
+            )))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let has_line_count: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('vouchers') WHERE name = 'line_count')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_line_count {
+        let mut stmt = conn.prepare(
+            "SELECT series_code, voucher_number FROM vouchers v
+             WHERE line_count IS NOT NULL
+               AND line_count != (SELECT COUNT(*) FROM voucher_lines WHERE voucher_id = v.id)
+             ORDER BY entry_date, series_code, voucher_number",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(issue(format!(
+                "Tositteella {}-{:04} on eri määrä rivejä kuin tallennettaessa.",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?
+            )))
+        })?;
+        for row in rows {
+            issues.push(row?);
+        }
+    }
+    Ok(issues)
+}
+
 /// Views, virtual tables and anything else that kirja never makes, by name. A `.kirja` file has only
 /// ordinary tables, indexes and triggers. Anything else could take the place of a table and run
 /// endless SQL when it is read, so look for these before reading any table.
@@ -8012,6 +8081,7 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
+        .chain(V17_TRIGGER_DEFS.iter())
     {
         match present.get(name) {
             None => {

@@ -2524,13 +2524,22 @@ mod tests {
         assert!(vat_mut_err.to_string().contains("rate or direction"));
 
         // Lock fiscal year -> inserting new voucher_lines onto existing voucher must be blocked!
+        // A voucher that still waits for its lines, so that only the lock stops them.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at, line_count)
+                 VALUES ('v-half', ?1, 'MY', 2, '2026-01-15', 'Kesken', '2026-01-15T12:00:00Z', 2)",
+                [&fy_id],
+            )
+            .unwrap();
         store.lock_fiscal_year(&fy_id).unwrap();
         let insert_line_err = store
             .connection()
             .execute(
                 "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
-                 VALUES ('vl-tamper', ?1, 3, '1910', 'debit', '50.00')",
-                [&v.id],
+                 VALUES ('vl-tamper', 'v-half', 1, '1910', 'debit', '50.00')",
+                [],
             )
             .unwrap_err();
         assert!(insert_line_err.to_string().contains("open fiscal year"));
@@ -4121,8 +4130,8 @@ mod tests {
         store
             .connection()
             .execute_batch(&format!(
-                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at)
-                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at, line_count)
+                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at, line_count
                  FROM vouchers WHERE corrects_voucher_id = '{id}';
                  INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
                  SELECT 'old-' || l.line_no, 'v-old', l.line_no, l.account_code, l.side, l.amount
@@ -7683,7 +7692,7 @@ mod tests {
         let raw = rusqlite::Connection::open(&path).unwrap();
         raw.execute(
             "INSERT INTO vouchers SELECT 'v-old', fiscal_year_id, series_code, voucher_number + 100,
-                    entry_date, description, reference, ?1, committed_at FROM vouchers WHERE id = ?1",
+                    entry_date, description, reference, ?1, committed_at, line_count FROM vouchers WHERE id = ?1",
             [&undo.id],
         )
         .unwrap();
@@ -9308,5 +9317,106 @@ mod tests {
             .staged_voucher
             .unwrap();
         assert!(store.staged_vat_warnings(&staged).unwrap().is_empty());
+    }
+
+    /// Turns the ledger into what version 16 left, which had nothing against added lines.
+    fn downgrade_to_v16(conn: &rusqlite::Connection) {
+        let triggers: String = crate::migrations::V17_TRIGGER_DEFS
+            .iter()
+            .map(|(name, _)| format!("DROP TRIGGER {name};"))
+            .collect();
+        conn.execute_batch(&format!(
+            "{triggers} ALTER TABLE vouchers DROP COLUMN line_count;
+             DELETE FROM schema_migrations WHERE version >= 17;"
+        ))
+        .unwrap();
+    }
+
+    const ADD_LINES: &str = "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount) VALUES
+         ('vl-a', ?1, (SELECT COUNT(*) + 1 FROM voucher_lines WHERE voucher_id = ?1), '1910', 'debit', '5.00'),
+         ('vl-b', ?1, (SELECT COUNT(*) + 2 FROM voucher_lines WHERE voucher_id = ?1), '3000', 'credit', '5.00')";
+
+    #[test]
+    fn a_saved_voucher_takes_no_new_lines_and_nothing_takes_its_place() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MU", 1)).unwrap();
+        let mut memo = simple_draft(&fy_id, "MU", 2);
+        memo.lines.clear();
+        let memo = store.commit_voucher(memo).unwrap();
+        store
+            .store_and_attach_receipt(&v.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4\n%%EOF\n")
+            .unwrap();
+        // The same receipt again changes nothing.
+        store
+            .store_and_attach_receipt(&v.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4\n%%EOF\n")
+            .unwrap();
+        store
+            .lock_vat_period(
+                &fy_id,
+                NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+            )
+            .unwrap();
+
+        let conn = store.connection();
+        for id in [&v.id, &memo.id] {
+            let err = conn.execute(ADD_LINES, [id]).unwrap_err().to_string();
+            assert!(err.contains("Lines cannot be added"), "{err}");
+        }
+        for sql in [
+            "INSERT OR REPLACE INTO voucher_lines SELECT * FROM voucher_lines",
+            "INSERT OR REPLACE INTO voucher_lines SELECT 'x', voucher_id, 1.5, account_code, side,
+                 amount, description, vat_code, vat_rate, vat_amount FROM voucher_lines",
+            "INSERT OR REPLACE INTO voucher_lines (rowid, id, voucher_id, line_no, account_code, side, amount)
+                 SELECT rowid, 'x', voucher_id, line_no, '1910', side, '9.00' FROM voucher_lines",
+            "INSERT OR REPLACE INTO vouchers SELECT * FROM vouchers",
+            "INSERT OR REPLACE INTO vouchers SELECT 'v-x', fiscal_year_id, series_code, voucher_number,
+                 entry_date, 'Toinen', reference, corrects_voucher_id, committed_at, 4 FROM vouchers",
+            "INSERT OR REPLACE INTO fiscal_years SELECT * FROM fiscal_years",
+            "INSERT OR REPLACE INTO vat_periods SELECT * FROM vat_periods",
+            "INSERT OR REPLACE INTO receipts SELECT * FROM receipts",
+            "INSERT OR REPLACE INTO voucher_receipts (rowid, voucher_id, receipt_id, attached_at)
+                 SELECT rowid, voucher_id, receipt_id, '' FROM voucher_receipts",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be"), "{sql}: {err}");
+        }
+        assert_eq!(store.get_voucher(&v.id).unwrap().lines, v.lines);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+
+        // Without the trigger, the number of lines tells.
+        let conn = store.connection();
+        conn.execute_batch("DROP TRIGGER trg_voucher_lines_saved_no_insert")
+            .unwrap();
+        conn.execute(ADD_LINES, [&v.id]).unwrap();
+        let issues = store.verify_integrity().unwrap().issues;
+        let found: Vec<&str> = issues.iter().map(|i| i.check.as_str()).collect();
+        assert_eq!(found, ["immutability_triggers", "voucher_lines_added"]);
+        assert!(issues[1].message.contains("eri määrä rivejä"));
+    }
+
+    #[test]
+    fn lines_added_with_an_earlier_version_are_found() {
+        for (memo, expected) in [(false, "MU-0001"), (true, "MU-0002")] {
+            let (mut store, fy_id) = test_ledger();
+            let first = store.commit_voucher(simple_draft(&fy_id, "MU", 1)).unwrap();
+            let mut empty = simple_draft(&fy_id, "MU", 2);
+            empty.lines.clear();
+            let empty = store.commit_voucher(empty).unwrap();
+            store.commit_voucher(simple_draft(&fy_id, "MU", 3)).unwrap();
+            let conn = store.connection();
+            downgrade_to_v16(conn);
+            assert!(store.verify_integrity().unwrap().ok);
+            let conn = store.connection();
+            conn.execute(ADD_LINES, [if memo { &empty.id } else { &first.id }])
+                .unwrap();
+            conn.execute_batch("VACUUM").unwrap();
+            crate::migrations::apply_migrations(conn).unwrap();
+            let issues = store.verify_integrity().unwrap().issues;
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].check, "voucher_lines_added");
+            assert!(issues[0].message.contains(expected), "{issues:?}");
+        }
     }
 }

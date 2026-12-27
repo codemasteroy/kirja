@@ -11,9 +11,9 @@ These add to the root [AGENTS.md](../../AGENTS.md). [ARCHITECTURE.md §4](../../
 
 ## Immutability triggers
 
-- A trigger that protects statutory data goes in both `REQUIRED_TRIGGERS` and `REQUIRED_TRIGGER_DEFS`. `verify_integrity` compares the stored SQL with the canonical text, so the two must match after `normalize_trigger_sql`.
+- A trigger that protects statutory data goes in both `REQUIRED_TRIGGERS` and `REQUIRED_TRIGGER_DEFS`. `verify_integrity` compares the stored SQL with the canonical text, so the two must match after `normalize_trigger_sql`. A trigger of a later schema version goes in its own list (such as `V17_TRIGGER_DEFS`) that is checked only from that version on, because `kirja check` opens older files as they are.
 - Never drop, weaken or work around a trigger in code: no `DROP TRIGGER`, no copying rows to a new table. A correction is a new voucher with `corrects_voucher_id`.
-- Add a test showing that `UPDATE` and `DELETE` on the protected rows fail with `ABORT`.
+- Add a test showing that `UPDATE`, `DELETE` and `INSERT OR REPLACE` on the protected rows fail with `ABORT`.
 
 ## Writes
 

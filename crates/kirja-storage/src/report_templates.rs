@@ -344,7 +344,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!((version, LATEST_SCHEMA_VERSION), (16, 16));
+        assert_eq!((version, LATEST_SCHEMA_VERSION), (17, 17));
         let saved = store
             .save_report_template(None, &template("Kuukausi"))
             .unwrap();

@@ -757,6 +757,39 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
 );
 
+/// Part of schema version 17: rows that can't be changed can't get new content through an INSERT
+/// either. A voucher takes only the lines it is saved with, `vouchers.line_count`, which vouchers
+/// of earlier versions don't have, and no row can take the place of another one.
+///
+/// Name and SQL, as in [`REQUIRED_TRIGGER_DEFS`]; kept apart because ledgers on earlier versions,
+/// which the check opens as they are, do not have them. `NEW.rowid` is -1 if it was not given.
+pub const V17_TRIGGER_DEFS: &[(&str, &str)] = &[
+    (
+        "trg_voucher_lines_saved_no_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_saved_no_insert BEFORE INSERT ON voucher_lines WHEN typeof(NEW.line_no) != 'integer' OR NOT EXISTS (SELECT 1 FROM vouchers WHERE id = NEW.voucher_id AND line_count >= NEW.line_no) OR EXISTS (SELECT 1 FROM voucher_lines WHERE id = NEW.id OR rowid = NEW.rowid OR (voucher_id = NEW.voucher_id AND line_no = NEW.line_no)) BEGIN SELECT RAISE(ABORT, 'Lines cannot be added to a committed voucher (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vouchers_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vouchers_no_replace BEFORE INSERT ON vouchers WHEN EXISTS (SELECT 1 FROM vouchers WHERE id = NEW.id OR rowid = NEW.rowid OR (fiscal_year_id = NEW.fiscal_year_id AND series_code = NEW.series_code AND voucher_number = NEW.voucher_number)) BEGIN SELECT RAISE(ABORT, 'Committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_fiscal_years_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_no_replace BEFORE INSERT ON fiscal_years WHEN EXISTS (SELECT 1 FROM fiscal_years WHERE id = NEW.id OR rowid = NEW.rowid) BEGIN SELECT RAISE(ABORT, 'Fiscal years cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_no_replace BEFORE INSERT ON vat_periods WHEN EXISTS (SELECT 1 FROM vat_periods WHERE id = NEW.id OR rowid = NEW.rowid) BEGIN SELECT RAISE(ABORT, 'VAT periods cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_receipts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_receipts_no_replace BEFORE INSERT ON receipts WHEN EXISTS (SELECT 1 FROM receipts WHERE id = NEW.id OR rowid = NEW.rowid OR sha256_hex = NEW.sha256_hex) BEGIN SELECT RAISE(ABORT, 'Stored receipts cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_receipts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_no_replace BEFORE INSERT ON voucher_receipts WHEN EXISTS (SELECT 1 FROM voucher_receipts WHERE rowid = NEW.rowid) BEGIN SELECT RAISE(ABORT, 'Voucher receipt links cannot be replaced'); END",
+    ),
+];
+
 /// Schema version 14: VAT codes for every field of the VAT return, such as EU services, EU goods,
 /// imports and construction services. Codes that the ledger already has stay as they are. New
 /// ledgers have no codes yet at this point and get all of them from `default_vat_codes()`.
@@ -954,12 +987,13 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
+        .chain(V17_TRIGGER_DEFS.iter())
         .any(|&(expected_name, expected_sql)| {
             expected_name == name && norm == normalize_trigger_sql(expected_sql)
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 16;
+pub const LATEST_SCHEMA_VERSION: i64 = 17;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -1287,6 +1321,19 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
+
+    // Schema version 17: how many lines a voucher was saved with. Unknown for earlier vouchers,
+    // whose rows can't be changed.
+    let tx = crate::store::begin_immediate(conn)?;
+    add_column_if_missing(&tx, "vouchers", "line_count", "INTEGER")?;
+    for (_, sql) in V17_TRIGGER_DEFS {
+        tx.execute_batch(sql)?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()?;
 
     Ok(())
 }
