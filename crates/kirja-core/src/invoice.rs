@@ -2155,6 +2155,19 @@ impl Invoice {
         }
     }
 
+    /// What happens to a finalized invoice or credit note when its voucher draft has been deleted.
+    pub fn unbooked_note(&self) -> String {
+        let number = self.invoice_number;
+        match self.kind {
+            InvoiceKind::Invoice => format!(
+                "invoice #{number} has no voucher now. Its sale is booked when the payment is recorded."
+            ),
+            InvoiceKind::CreditNote => format!(
+                "credit note #{number} has no voucher now. It is booked only if a payment of its invoice is still recorded. Otherwise book it by hand."
+            ),
+        }
+    }
+
     /// Returns `true` when this invoice already created an accrual sales voucher (committed or staged).
     pub fn is_accrual_booked(&self) -> bool {
         self.voucher_id.is_some() || self.staged_voucher_id.is_some()

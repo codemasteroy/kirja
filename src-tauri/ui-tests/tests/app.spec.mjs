@@ -2377,6 +2377,19 @@ test.describe("deleting a draft", () => {
     );
   });
 
+  test("deleting the voucher draft of an invoice tells what follows", async ({ app }) => {
+    const { page } = app;
+    await start(app);
+    await page.evaluate(async () => {
+      window.__kirjaTest.snapshot.staged_vouchers[0].draft.source = "invoice";
+      await refreshSnapshotIfChanged();
+    });
+    await page.locator(".btn-delete-draft").click();
+    await expect.poll(() => app.calls("ask_confirm")).toHaveLength(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("eikä kirja tee sitä uudelleen");
+  });
+
   test("deleting the draft open in the entry form empties the form", async ({ app }) => {
     const { page } = app;
     await start(app);

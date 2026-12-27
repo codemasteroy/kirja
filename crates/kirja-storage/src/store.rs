@@ -2895,7 +2895,7 @@ impl LedgerStore {
     }
 
     /// Delete a pending staging voucher draft along with its staged lines and staged receipts.
-    pub fn delete_staged_voucher(&mut self, id: &str) -> Result<(), StorageError> {
+    pub fn delete_staged_voucher(&mut self, id: &str) -> Result<Option<Invoice>, StorageError> {
         self.delete_staged_voucher_if_unchanged(id, None)
     }
 
@@ -2905,15 +2905,16 @@ impl LedgerStore {
         &mut self,
         id: &str,
         seen_version: Option<DateTime<Utc>>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Option<Invoice>, StorageError> {
         let tx = begin_immediate(&self.conn)?;
         self.check_draft_version(id, seen_version)?;
+        let invoice = check_draft_can_be_deleted(&tx, id)?;
         tx.execute(
             "DELETE FROM staged_vouchers WHERE id = ?1 AND status = 'pending'",
             [id],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(invoice)
     }
 
     /// Fetch a single staging voucher draft with all posting lines.
@@ -5647,6 +5648,56 @@ fn committed_voucher_id(conn: &Connection, inv: &Invoice) -> Result<Option<Strin
             .flatten()),
         (None, None) => Ok(None),
     }
+}
+
+/// The finalized invoice or credit note that the voucher draft `id` would book, if any. Refused if a
+/// payment has been booked as if the draft were in the ledger: without it receivables stay wrong.
+fn check_draft_can_be_deleted(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<Invoice>, StorageError> {
+    let invoice_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM invoices
+             WHERE staged_voucher_id = ?1 AND voucher_id IS NULL AND status != 'draft'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(invoice_id) = invoice_id else {
+        return Ok(None);
+    };
+    let inv = load_invoice(conn, &invoice_id)?;
+    let (document, paid) = match (inv.kind, inv.credits_invoice_id.as_deref()) {
+        (InvoiceKind::Invoice, _) => ("laskun", inv.clone()),
+        (InvoiceKind::CreditNote, Some(original)) => {
+            ("hyvityslaskun", load_invoice(conn, original)?)
+        }
+        (InvoiceKind::CreditNote, None) => return Ok(Some(inv)),
+    };
+    for payment in paid.payments.iter().filter(|p| p.is_booked()) {
+        let Some(voucher_id) = payment.voucher_id.as_deref() else {
+            continue;
+        };
+        if inv.kind == InvoiceKind::CreditNote {
+            let committed: String = conn.query_row(
+                "SELECT committed_at FROM vouchers WHERE id = ?1",
+                [voucher_id],
+                |r| r.get(0),
+            )?;
+            let committed = parse_dt(&committed)?;
+            // A credit note made after the payment is not part of it.
+            if inv.issued_at.is_none_or(|issued| issued > committed) {
+                continue;
+            }
+        }
+        return Err(StorageError::DraftNeededByPayment {
+            document: format!("{document} #{}", inv.invoice_number),
+            invoice_number: paid.invoice_number,
+            payment: stored_voucher_label(conn, voucher_id)?,
+        });
+    }
+    Ok(Some(inv))
 }
 
 /// Refuse the payment voucher of a booked invoice if it doesn't fit how the sale is in the ledger:

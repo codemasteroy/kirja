@@ -1675,6 +1675,7 @@ fn delete_staged_voucher(
     let mut store = open_confirmed(&state, &ledger_path, "Luonnosta ei poistettu")?;
     store
         .delete_staged_voucher_if_unchanged(&staged_voucher_id, Some(draft_version))
+        .map(|_| ())
         .map_err(|e| match e {
             StorageError::StagedVoucherChanged(_) => {
                 "Luonnosta on muutettu muualla, eikä sitä poistettu. Tarkista se ennen poistamista."

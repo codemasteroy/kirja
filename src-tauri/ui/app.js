@@ -2534,6 +2534,12 @@ function deleteDraftQuestion(d, receiptCount) {
   if (d.notes) lost.push("huomio / perustelu");
   const parts = [`Poistetaanko luonnos ${draftTitle(d)}? Toimintoa ei voi perua.`];
   if (lost.length) parts.push(`Samalla poistetaan: ${lost.join(" ja ")}.`);
+  const isOfInvoice = (snapshot.invoices || []).some((i) => i.staged_voucher_id === d.id);
+  if (isOfInvoice || d.source === "invoice") {
+    parts.push(
+      "Luonnos kirjaa viimeistellyn laskun tai hyvityslaskun, eikä kirja tee sitä uudelleen. Jos poistat sen, laskun myynti kirjataan vasta maksun yhteydessä. Hyvitys kirjataan vain, jos laskun maksu on vielä kirjaamatta."
+    );
+  }
   if (editingDraftId === d.id) parts.push("Luonnos on auki Tositesyötössä (F2). Myös lomake tyhjennetään.");
   return parts.join("\n\n");
 }

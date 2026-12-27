@@ -2703,8 +2703,11 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             DraftCommands::Delete { file, id } => {
                 let mut store = LedgerStore::open(&file)?;
-                store.delete_staged_voucher(&id)?;
+                let invoice = store.delete_staged_voucher(&id)?;
                 println!("Deleted pending staging draft '{id}'.");
+                if let Some(inv) = invoice {
+                    eprintln!("Note: {}", inv.unbooked_note());
+                }
             }
         },
 

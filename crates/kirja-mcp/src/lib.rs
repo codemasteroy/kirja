@@ -1770,11 +1770,15 @@ impl McpServer {
     fn tool_delete_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        store.delete_staged_voucher(id)?;
-        Ok(json!({
+        let invoice = store.delete_staged_voucher(id)?;
+        let mut result = json!({
             "deleted": true,
             "staged_voucher_id": id,
-        }))
+        });
+        if let Some(inv) = invoice {
+            result["warning"] = json!(inv.unbooked_note());
+        }
+        Ok(result)
     }
 
     fn tool_attach_staged_receipt(&self, args: &Value) -> Result<Value> {
@@ -4577,5 +4581,23 @@ mod tests {
             assert_eq!(done["vat_warnings"], created["vat_warnings"]);
             assert_eq!(done["invoice"]["status"], "issued");
         }
+
+        // Deleting the voucher draft of an invoice tells what it means.
+        let created = call(
+            "create_invoice_draft",
+            json!({
+                "buyer_name": "Asiakas Oy", "issue_date": "2026-03-10",
+                "lines": [{ "description": "Työ", "quantity": "1", "unit_price_net": "100.00",
+                            "vat_rate": "25.5" }]
+            }),
+        );
+        let done = call(
+            "finalize_invoice",
+            json!({ "invoice_id": created["invoice"]["id"], "booking_mode": "stage" }),
+        );
+        let id = &done["staged_voucher"]["id"];
+        let deleted = call("delete_staged_voucher", json!({ "staged_voucher_id": id }));
+        let warning = deleted["warning"].as_str().unwrap();
+        assert!(warning.contains("has no voucher now"), "{warning}");
     }
 }

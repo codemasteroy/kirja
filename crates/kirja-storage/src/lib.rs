@@ -5458,6 +5458,69 @@ mod tests {
     }
 
     #[test]
+    fn the_draft_of_an_invoice_is_not_deleted_after_a_payment_that_needs_it() {
+        let day = "2026-04-01";
+        let stage = |store: &mut LedgerStore, id: &str| {
+            let done = store.finalize_invoice(id, InvoiceBookingMode::StageVoucher, None);
+            done.unwrap().staged_voucher.unwrap().id
+        };
+        for invoice_mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, invoice_mode, None).unwrap();
+            let ids = credit_drafts(
+                &mut store,
+                &done.invoice,
+                vec![vec![line("20.00", "25.5")], vec![line("10.00", "25.5")]],
+            );
+            let draft = stage(&mut store, &ids[0]);
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+
+            let err = store.delete_staged_voucher(&draft).unwrap_err();
+            assert!(matches!(err, StorageError::DraftNeededByPayment { .. }));
+            let text = err.to_string();
+            assert!(text.contains("hyvityslaskun #1002"), "{text}");
+            assert!(text.contains("laskun #1001 maksu PA-0001"), "{text}");
+            store.get_staged_voucher(&draft).unwrap();
+
+            // A credit note made after the payment is not part of it.
+            let later = stage(&mut store, &ids[1]);
+            let note = store.delete_staged_voucher(&later).unwrap().unwrap();
+            assert_eq!(note.invoice_number, 1003);
+
+            // Without the payment the draft can go, and the new payment books the credit note.
+            reverse(&mut store, &payment.id, day);
+            store.delete_staged_voucher(&draft).unwrap();
+            pay(&mut store, &id, day);
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "87.85"), ("2939", "-17.85"), ("3000", "-70.00")]),
+                "{invoice_mode:?}"
+            );
+        }
+
+        // The draft of the invoice itself.
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "0")]);
+        for is_booked in [false, true] {
+            let id = store.create_invoice(&input).unwrap().id;
+            let draft = stage(&mut store, &id);
+            if is_booked {
+                pay(&mut store, &id, day);
+                assert!(matches!(
+                    store.delete_staged_voucher(&draft),
+                    Err(StorageError::DraftNeededByPayment { .. })
+                ));
+            } else {
+                // A payment without a voucher has booked nothing.
+                store.mark_invoice_paid(&id, date(day)).unwrap();
+                store.delete_staged_voucher(&draft).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn a_payment_is_refused_when_the_sale_has_been_reversed() {
         for mode in [
             InvoiceBookingMode::CommitVoucher,

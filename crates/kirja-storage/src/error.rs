@@ -121,6 +121,14 @@ pub enum StorageError {
         voucher: String,
     },
 
+    #[error("Luonnosta ei poistettu. Se kirjaa {document}, ja laskun #{invoice_number} maksu {payment} on jo kirjattu sen mukaan, joten ilman sitä myyntisaamiset jäisivät väärin. Hyväksy luonnos, tai peru ensin tosite {payment}.")]
+    DraftNeededByPayment {
+        /// In the genitive, such as "laskun #1001".
+        document: String,
+        invoice_number: i64,
+        payment: String,
+    },
+
     #[error("Hyvityslaskun voi viimeistellä vain viimeistellylle laskulle.")]
     CreditsUnfinishedInvoice,
 
