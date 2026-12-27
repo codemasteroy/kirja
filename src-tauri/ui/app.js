@@ -3841,9 +3841,14 @@ if ($("kbd-open-ledger") && /Mac|iPhone|iPad/i.test(navigator.platform || naviga
   $("kbd-open-ledger").textContent = "⌘O";
 }
 
+const REPORT_PREVIEW_HINT = $("report-preview").textContent;
+let reportPreviewRequest = 0;
+
 $("btn-preview-report").addEventListener("click", async () => {
   const fy = activeFiscalYear();
   if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  // The answer, or the error, of an older request can come after that of a newer one.
+  const request = ++reportPreviewRequest;
   try {
     const res = await invoke("preview_report", {
       fiscalYearId: fy.id,
@@ -3851,8 +3856,12 @@ $("btn-preview-report").addEventListener("click", async () => {
       startDate: optionalDateInputIso($("rep-start"), "alkupäivämäärä"),
       endDate: optionalDateInputIso($("rep-end"), "loppupäivämäärä"),
     });
+    if (request !== reportPreviewRequest) return;
     $("report-preview").textContent = res.text;
   } catch (err) {
+    if (request !== reportPreviewRequest) return;
+    // The old report could be taken for the new one.
+    $("report-preview").textContent = REPORT_PREVIEW_HINT;
     showToast(String(err), true);
   }
 });

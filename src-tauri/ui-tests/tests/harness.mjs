@@ -254,9 +254,10 @@ function installFakeTauri({ snapshot, opts }) {
       return state.confirm === "pending" ? new Promise(() => {}) : state.confirm;
     },
     // `state.vatPayable` is the VAT to pay of every period.
-    preview_report: () => ({
+    // `state.onPreviewReport` gives the text of the report or throws.
+    preview_report: async (args) => ({
       kind: "alv-laskelma",
-      text: "",
+      text: state.onPreviewReport ? await state.onPreviewReport(args) : "",
       json: { net_vat_payable: state.vatPayable ?? "204.00" },
     }),
     lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate, expectedVatPayable }) => {

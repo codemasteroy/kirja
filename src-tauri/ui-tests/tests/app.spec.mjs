@@ -3460,6 +3460,55 @@ test("letter shortcuts work on a Mac and with other keyboard layouts", async ({ 
   expect(await pressKey(page, { key: "щ", code: "KeyO", ctrlKey: true })).toBe(true);
 });
 
+test("only the report that was asked for last is on the screen", async ({ app }) => {
+  const { page, snapshot } = app;
+  await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+  await page.keyboard.press("F5");
+  await page.evaluate(() => {
+    const t = window.__kirjaTest;
+    t.answers = [];
+    t.onPreviewReport = () => new Promise((resolve, reject) => t.answers.push({ resolve, reject }));
+  });
+  const preview = page.locator("#report-preview");
+  const hint = await preview.textContent();
+  let asked = 0;
+  const ask = async () => {
+    await page.locator("#btn-preview-report").click();
+    asked += 1;
+    await expect.poll(() => page.evaluate(() => window.__kirjaTest.answers.length)).toBe(asked);
+  };
+  // Also waits until the app has handled the answer
+  const answer = (n, how, text) =>
+    page.evaluate(async ([n, how, text]) => {
+      window.__kirjaTest.answers[n][how](text);
+      await new Promise((r) => setTimeout(r, 50));
+    }, [n, how, text]);
+
+  await ask();
+  await answer(0, "resolve", "Ensimmäinen");
+  await expect(preview).toHaveText("Ensimmäinen");
+  await ask();
+  await answer(1, "reject", "Päivä ei ole tilikaudella");
+  await expect(page.locator("#toast")).toHaveText("Päivä ei ole tilikaudella");
+  await expect(preview).toHaveText(hint);
+
+  // Late answers of older requests
+  await ask();
+  await ask();
+  await ask();
+  await answer(4, "resolve", "Uusin");
+  await answer(2, "resolve", "Vanha");
+  await answer(3, "reject", "Vanha virhe");
+  await expect(preview).toHaveText("Uusin");
+  await expect(page.locator("#toast")).not.toHaveText("Vanha virhe");
+
+  // A date that is refused before anything is sent
+  await page.locator("#rep-start").fill("32.1.2026");
+  await page.locator("#btn-preview-report").click();
+  await expect(page.locator("#toast")).toContainText("Virheellinen alkupäivämäärä");
+  await expect(preview).toHaveText(hint);
+});
+
 test.describe("VAT in voucher entry", () => {
   const rowsOf = (page) => page.locator("#v-lines-body tr");
   const values = (page) =>
