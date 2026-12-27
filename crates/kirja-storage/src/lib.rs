@@ -3678,6 +3678,36 @@ mod tests {
     }
 
     #[test]
+    fn the_booking_order_survives_vacuum_and_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kopio.kirja");
+        let (mut store, fy_id) = test_ledger();
+        // Each one has an earlier date than the one before it.
+        let booked: Vec<_> = (0..20)
+            .map(|n| {
+                let mut draft = simple_draft(&fy_id, "MY", 1);
+                draft.entry_date = NaiveDate::from_ymd_opt(2026, 3, 28 - n).unwrap();
+                store.commit_voucher(draft).unwrap().id
+            })
+            .collect();
+        let order = |store: &LedgerStore| -> Vec<String> {
+            let mut vouchers = store.list_vouchers(&fy_id, None, None).unwrap();
+            assert_ne!(vouchers[0].id, booked[0]);
+            store.sort_by_booking_order(&mut vouchers).unwrap();
+            vouchers.into_iter().map(|v| v.id).collect()
+        };
+        assert_eq!(order(&store), booked);
+        let conn = store.connection();
+        conn.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        conn.execute("VACUUM", []).unwrap();
+        assert_eq!(order(&store), booked);
+        let copy = LedgerStore::open(&path).unwrap();
+        copy.connection().execute("VACUUM", []).unwrap();
+        assert_eq!(order(&copy), booked);
+    }
+
+    #[test]
     fn drafts_changed_after_the_check_are_not_committed_in_a_batch() {
         let (mut store, fy_id) = test_ledger();
         let input = |n| {
@@ -5789,6 +5819,77 @@ mod tests {
             }
             assert_eq!(store.get_invoice(&id).unwrap().status, InvoiceStatus::Paid);
             assert!(store.verify_integrity().unwrap().ok);
+        }
+    }
+
+    #[test]
+    fn a_payment_is_not_restored_when_the_draft_of_its_sale_was_deleted() {
+        let day = "2026-04-01";
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let draft = store
+            .finalize_invoice(&id, InvoiceBookingMode::StageVoucher, None)
+            .unwrap()
+            .staged_voucher
+            .unwrap();
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        let undo = reverse(&mut store, &payment.id, day);
+        // The draft can still book the sale.
+        let undo_again = reverse(&mut store, &undo.id, day);
+        let undo = reverse(&mut store, &undo_again.id, day);
+
+        store.delete_staged_voucher(&draft.id).unwrap();
+        let err = store
+            .reverse_voucher(&undo.id, date(day), None, None)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("laskun #1001 maksun, mutta laskun myyntiä ei ole kirjattu"),
+            "{err}"
+        );
+        assert_eq!(posted(&store), expect(&[]));
+        let open = store.get_invoice(&id).unwrap();
+        assert_eq!(open.status, InvoiceStatus::Issued);
+
+        // The new payment books the sale, and can itself be restored.
+        let sold = expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")]);
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        assert_eq!(posted(&store), sold);
+        let undo = reverse(&mut store, &payment.id, day);
+        reverse(&mut store, &undo.id, day);
+        assert_eq!(posted(&store), sold);
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn a_payment_to_the_receivable_account_of_a_credit_note_is_restored() {
+        let day = "2026-04-01";
+        for mode in [InvoiceBookingMode::None, InvoiceBookingMode::StageVoucher] {
+            let (mut store, fy) = test_ledger();
+            let mut input = sales_input(&fy, vec![line("100.00", "0")]);
+            input.receivable_account_code = "1910".into();
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store
+                .finalize_invoice(&id, InvoiceBookingMode::None, None)
+                .unwrap()
+                .invoice;
+            // The bank debit of the payment is as large as the credit note.
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("50.00", "0")]]);
+            let note = store.finalize_invoice(&ids[0], mode, None).unwrap();
+            let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+            let paid = posted(&store);
+            let undo = reverse(&mut store, &payment.id, day);
+            if let Some(draft) = note.staged_voucher {
+                store.delete_staged_voucher(&draft.id).unwrap();
+                assert!(matches!(
+                    store.reverse_voucher(&undo.id, date(day), None, None),
+                    Err(StorageError::RestoredPaymentLacksUnbookedCredit { .. })
+                ));
+            } else {
+                reverse(&mut store, &undo.id, day);
+                assert_eq!(posted(&store), paid);
+            }
         }
     }
 

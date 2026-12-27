@@ -808,6 +808,7 @@ pub fn build_alv_laskelma(
         for fy in store.list_fiscal_years()? {
             all_vouchers.extend(store.list_vouchers(&fy.id, None, None)?);
         }
+        store.sort_by_booking_order(&mut all_vouchers)?;
     }
     let deductions = checker.reverse_charge_deductions(if all_vouchers.is_empty() {
         &vouchers

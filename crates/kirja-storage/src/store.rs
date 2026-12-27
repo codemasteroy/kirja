@@ -1153,40 +1153,7 @@ impl LedgerStore {
 
     /// List all configured VAT codes.
     pub fn list_vat_codes(&self) -> Result<Vec<VatCode>, StorageError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT code, description, rate, direction, vat_account_code, is_active
-             FROM vat_codes ORDER BY code ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, i32>(5)?,
-            ))
-        })?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            let (code, description, rate_s, dir_s, vat_account_code, is_active) = row?;
-            let rate = Decimal::from_str(&rate_s).map_err(|e| {
-                StorageError::CorruptedData(format!("invalid vat rate '{rate_s}': {e}"))
-            })?;
-            let direction = VatDirection::parse(&dir_s).ok_or_else(|| {
-                StorageError::CorruptedData(format!("invalid vat direction: {dir_s}"))
-            })?;
-            out.push(VatCode {
-                code,
-                description,
-                rate,
-                direction,
-                vat_account_code,
-                is_active: is_active != 0,
-            });
-        }
-        Ok(out)
+        query_vat_codes(&self.conn)
     }
 
     /// List all voucher series.
@@ -2449,6 +2416,23 @@ impl LedgerStore {
             });
         }
         Ok(vouchers)
+    }
+
+    /// Sort vouchers in the order they were booked. The dates and times don't tell it: a voucher can
+    /// be booked for an earlier date, and the clock of the computer can be set back.
+    ///
+    /// Vouchers are never deleted, so a new one always gets the largest rowid. `VACUUM` may give new
+    /// rowids, but keeps their order.
+    pub fn sort_by_booking_order(&self, vouchers: &mut [Voucher]) -> Result<(), StorageError> {
+        let order = self
+            .conn
+            .prepare("SELECT id FROM vouchers ORDER BY rowid")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .enumerate()
+            .map(|(i, id)| Ok((id?, i)))
+            .collect::<Result<HashMap<_, _>, StorageError>>()?;
+        vouchers.sort_by_key(|v| order.get(&v.id).copied());
+        Ok(())
     }
 
     fn load_voucher_lines(&self, voucher_id: &str) -> Result<Vec<VoucherLine>, StorageError> {
@@ -3934,6 +3918,7 @@ impl LedgerStore {
 
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
+        self.sort_by_booking_order(&mut all_vouchers)?;
         let warnings = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
             .report_differences(&all_vouchers)
             .iter()
@@ -5425,13 +5410,15 @@ impl LedgerStore {
         // country, but the credit note needs them.
         if input.buyer_vat_id.is_none() && orig.vat_reasons().is_empty() {
             let eu_service_accounts = eu_service_sales_accounts(&self.conn)?;
+            let vat_codes = self.list_vat_codes()?;
             let contact = input.contact_id.as_deref().map(|id| self.get_contact(id));
             if let Some(Ok(contact)) = contact {
                 let needed = input.lines.iter().any(|l| {
                     let is_eu_account = eu_service_accounts.contains(&l.account_code);
+                    let code = l.vat_code.as_ref();
+                    let vat_code = code.and_then(|c| vat_codes.iter().find(|v| v.code == *c));
                     l.vat_rate.is_zero()
-                        && VatReason::of_zero_rated_sale(l.vat_code.as_deref(), is_eu_account)
-                            .is_some()
+                        && VatReason::of_zero_rated_sale(vat_code, is_eu_account).is_some()
                 });
                 if needed && contact.vat_id.is_some() {
                     input.buyer_vat_id = contact.vat_id;
@@ -5562,6 +5549,7 @@ fn query_invoices(
         "NULL"
     };
     let eu_service_accounts = eu_service_sales_accounts(conn)?;
+    let vat_codes = query_vat_codes(conn)?;
     headers
         .into_iter()
         .map(|header| {
@@ -5575,7 +5563,8 @@ fn query_invoices(
                     _ => HashMap::new(),
                 };
                 for line in &mut inv.lines {
-                    let vat_code = line.vat_code.as_deref();
+                    let code = line.vat_code.as_ref();
+                    let vat_code = code.and_then(|c| vat_codes.iter().find(|v| v.code == *c));
                     let is_eu_account = eu_service_accounts.contains(&line.account_code);
                     let reason =
                         VatReason::of_zero_rated_sale(vat_code, is_eu_account).or_else(|| {
@@ -5609,6 +5598,43 @@ fn credited_vat_reasons(
         .into_iter()
         .filter_map(|l| Some(((l.account_code, l.vat_code), l.vat_reason?)))
         .collect())
+}
+
+fn query_vat_codes(conn: &Connection) -> Result<Vec<VatCode>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT code, description, rate, direction, vat_account_code, is_active
+         FROM vat_codes ORDER BY code ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, i32>(5)?,
+        ))
+    })?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        let (code, description, rate_s, dir_s, vat_account_code, is_active) = row?;
+        let rate = Decimal::from_str(&rate_s).map_err(|e| {
+            StorageError::CorruptedData(format!("invalid vat rate '{rate_s}': {e}"))
+        })?;
+        let direction = VatDirection::parse(&dir_s).ok_or_else(|| {
+            StorageError::CorruptedData(format!("invalid vat direction: {dir_s}"))
+        })?;
+        out.push(VatCode {
+            code,
+            description,
+            rate,
+            direction,
+            vat_account_code,
+            is_active: is_active != 0,
+        });
+    }
+    Ok(out)
 }
 
 /// Codes of the accounts for which [`is_eu_service_sales_account`] is true.
@@ -5871,7 +5897,8 @@ fn check_restored_payments(
 }
 
 /// Refuse to bring back a payment of a booked invoice whose sales voucher is reversed, like
-/// [`check_payment_of_booked_sale`]. A payment that booked the sale itself doesn't need the voucher.
+/// [`check_payment_of_booked_sale`], or whose draft has been deleted, so that only the receivable
+/// would be cleared. A payment that booked the sale itself doesn't need the voucher.
 fn check_sale_of_restored_payment(
     conn: &Connection,
     voucher_id: &str,
@@ -5879,10 +5906,13 @@ fn check_sale_of_restored_payment(
     after: &Invoice,
     label: &str,
 ) -> Result<(), StorageError> {
-    let Some(sale) = committed_voucher_id(conn, after)? else {
-        return Ok(());
+    let sale = committed_voucher_id(conn, after)?;
+    let is_sale_booked = match &sale {
+        Some(sale) => !cancelled_vouchers_after(conn, Some(voucher_id))?.contains(sale),
+        // The draft can still be booked, and is kept as long as the payment is valid.
+        None => after.is_accrual_booked(),
     };
-    if !cancelled_vouchers_after(conn, Some(voucher_id))?.contains(&sale) {
+    if is_sale_booked {
         return Ok(());
     }
     for (then, now) in after.payments.iter().zip(&before.payments) {
@@ -5892,16 +5922,26 @@ fn check_sale_of_restored_payment(
         if !then.is_booked() || now.is_booked() {
             continue;
         }
-        let books_sale = posting_lines(conn, payment)?
-            .iter()
-            .any(|(account, side, _)| {
-                *side == Side::Credit && after.lines.iter().any(|l| l.account_code == *account)
-            });
-        if !books_sale {
+        let postings = posting_lines(conn, payment)?;
+        let credits = |account: &str| {
+            postings
+                .iter()
+                .any(|(posted, side, _)| *side == Side::Credit && posted == account)
+        };
+        if after.lines.iter().any(|l| credits(&l.account_code)) {
+            continue;
+        }
+        if let Some(sale) = &sale {
             return Err(StorageError::RestoredPaymentLacksSale {
                 voucher: label.to_string(),
                 invoice_number: after.invoice_number,
-                sale: stored_voucher_label(conn, &sale)?,
+                sale: stored_voucher_label(conn, sale)?,
+            });
+        }
+        if credits(&after.receivable_account_code) {
+            return Err(StorageError::RestoredPaymentLacksUnbookedSale {
+                voucher: label.to_string(),
+                invoice_number: after.invoice_number,
             });
         }
     }
@@ -6025,7 +6065,8 @@ fn unbooked_credit_left_out<'a>(
         // payment only cleared its receivable, and the draft has been deleted since.
         return Ok(earlier.find(|n| {
             !n.is_accrual_booked()
-                && postings.iter().any(|(account, side, amount)| {
+                // The first line is what came to the bank, which can be the same account.
+                && postings.iter().skip(1).any(|(account, side, amount)| {
                     *side == Side::Debit
                         && *account == n.receivable_account_code
                         && *amount == n.total_gross
@@ -7020,8 +7061,10 @@ fn borrow_lines(lines: &[PostingLine]) -> impl Iterator<Item = (&str, Side, Deci
 
 /// Account, side and amount of each line of a committed voucher.
 fn posting_lines(conn: &Connection, voucher_id: &str) -> Result<Vec<PostingLine>, StorageError> {
-    let mut stmt =
-        conn.prepare("SELECT account_code, side, amount FROM voucher_lines WHERE voucher_id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT account_code, side, amount FROM voucher_lines
+             WHERE voucher_id = ?1 ORDER BY line_no",
+    )?;
     let rows = stmt.query_map([voucher_id], |r| {
         Ok((
             r.get::<_, String>(0)?,

@@ -180,6 +180,12 @@ pub enum StorageError {
         sale: String,
     },
 
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta laskun myyntiä ei ole kirjattu, koska sen tositeluonnos on poistettu. Mitään ei kirjattu. Kirjaa maksu uudelleen Laskutuksessa (F9), niin myynti ja sen ALV tulevat mukaan. Jos olet kirjannut myynnin käsin, kirjaa myös maksu käsin ja merkitse lasku maksetuksi ilman maksutositetta.")]
+    RestoredPaymentLacksUnbookedSale {
+        voucher: String,
+        invoice_number: i64,
+    },
+
     #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta sen hyvityslasku #{credit_note} ei ole enää kirjanpidossa. Mitään ei kirjattu. Palauta ensin hyvityslaskun tosite, tai kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
     RestoredPaymentLacksCredit {
         voucher: String,

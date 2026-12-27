@@ -1251,6 +1251,18 @@ mod tests {
         assert_eq!([report(&store, 5), report(&store, 6)], before);
         assert_eq!(report(&store, 7).0, [dec("0"), dec("10"), dec("-10")]);
         assert_eq!(report(&store, 8).0, [dec("0"), dec("-25.50"), dec("25.50")]);
+        // Two more corrections, the one with the later date first. They count in the order they were
+        // booked, so the second one doesn't change the report of the first.
+        let correct = |store: &mut LedgerStore, day: &str, vat_side: Side| {
+            let cost_side = vat_side.opposite();
+            let lines = [("1763", vat_side, "15.50"), ("4110", cost_side, "15.50")];
+            book(store, day, Some(&not_deducted), &lines);
+        };
+        correct(&mut store, "2026-10-10", Debit);
+        assert_eq!(report(&store, 10).0[1], dec("15.50"));
+        correct(&mut store, "2026-09-10", Credit);
+        assert_eq!(report(&store, 10).0[1], dec("15.50"));
+        assert_eq!(report(&store, 9).0[1], dec("-15.50"));
         assert!(store.verify_integrity().unwrap().warnings.is_empty());
         assert_eq!(store.list_vat_periods(&fy_id).unwrap().len(), 2);
     }
