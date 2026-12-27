@@ -251,7 +251,7 @@ fn reverse_charge_advice(issue: &ReverseChargeIssue) -> &'static str {
             "laskulla on oltava ostajan ALV-tunnus. Lisää se laskuluonnokseen."
         }
         ReverseChargeIssue::VatIdNotFromOtherEuCountry => {
-            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille."
+            "ostajan ALV-tunnuksen on oltava toisesta EU-maasta. Suomeen ja EU:n ulkopuolelle, myös Pohjois-Irlantiin (XI), myydyt palvelut kuuluvat toiselle myyntitilille ja ALV-koodille."
         }
         ReverseChargeIssue::BuyerCountry => {
             "ostajan maa ei voi olla Suomi tai puuttua. Korjaa se laskuluonnokseen."

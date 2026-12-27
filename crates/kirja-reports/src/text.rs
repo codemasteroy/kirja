@@ -298,34 +298,13 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
         out,
         "--------------------------------------------------------------------------------"
     );
-    let _ = writeln!(
-        out,
-        "{:<64} {:>14}",
-        "Vero kotimaan myynnistä (suoritettava ALV)",
-        format_fi_eur(r.total_sales_vat)
-    );
-    let _ = writeln!(
-        out,
-        "{:<64} {:>14}",
-        "Vero käännetyn verovelvollisuuden ostoista",
-        format_fi_eur(r.total_reverse_charge_vat)
-    );
-    let _ = writeln!(
-        out,
-        "{:<64} {:>14}",
-        "Kohdekauden vähennettävä vero",
-        format_fi_eur(r.total_deductible_vat)
-    );
-    let _ = writeln!(
-        out,
-        "================================================================================"
-    );
-    let _ = writeln!(
-        out,
-        "{:<64} {:>14}",
-        "MAKSETTAVA VERO (+) / PALAUTETTAVA VERO (-)",
-        format_fi_eur(r.net_vat_payable)
-    );
+    let _ = writeln!(out, "ALV-ilmoitus OmaVerossa");
+    for row in &r.vat_return {
+        let _ = writeln!(out, "{:<64} {:>14}", row.label, format_fi_eur(row.amount));
+    }
+    for note in &r.notes {
+        let _ = writeln!(out, "\nHuom! {note}");
+    }
     out
 }
 

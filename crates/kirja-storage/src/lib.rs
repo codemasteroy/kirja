@@ -3115,6 +3115,160 @@ mod tests {
         assert!(reopened.verify_integrity().unwrap().ok);
     }
 
+    /// Removes what schema version 14 added, so that opening the file upgrades it again.
+    const DOWN_TO_V13: &str = "
+        DELETE FROM accounts WHERE code IN ('3310', '4110', '4120', '4130');
+        UPDATE accounts SET default_vat_code = 'ALV0' WHERE code = '3300';
+        INSERT INTO accounts SELECT '4100', 'EU-palvelu- ja tavaraostot (käännetty ALV)', account_type,
+            parent_code, 0, 'EU-OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
+        DELETE FROM vat_codes
+            WHERE code IN ('EU-PALV0', 'EU-TAV0', 'EU-PALV255', 'EU-TAV255', 'ULKO-PALV255');
+        UPDATE vat_codes SET description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)'
+            WHERE code = 'EU-OSTO255';
+        DELETE FROM schema_migrations WHERE version >= 14;";
+
+    fn ledger_file(path: &std::path::Path, template: TemplateKind) -> LedgerStore {
+        LedgerStore::create(
+            path,
+            InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn upgrades_a_v13_ledger_with_the_vat_codes_of_omavero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v13.kirja");
+        let mut store = ledger_file(&path, TemplateKind::Liikekirjuri);
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        let (codes, accounts) = (
+            store.list_vat_codes().unwrap(),
+            store.list_accounts().unwrap(),
+        );
+        store.connection().execute_batch(DOWN_TO_V13).unwrap();
+        let mut draft = simple_draft(&fy, "MU", 1);
+        draft.lines = vec![
+            VoucherLineDraft::debit("4100", dec("100.00")).with_vat(
+                "EU-OSTO255",
+                dec("25.5"),
+                dec("25.50"),
+            ),
+            VoucherLineDraft::credit("1910", dec("100.00")),
+            VoucherLineDraft::debit("1763", dec("25.50")),
+            VoucherLineDraft::credit("2939", dec("25.50")),
+        ];
+        store.commit_voucher(draft.clone()).unwrap();
+        let old_account = store.get_account("4100").unwrap();
+        let vouchers = store.list_vouchers(&fy, None, None).unwrap();
+        drop(store);
+
+        // Two programs open the file at once.
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| LedgerStore::open(&path).unwrap());
+            }
+        });
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert_eq!(store.list_vat_codes().unwrap(), codes);
+        let mut upgraded = store.list_accounts().unwrap();
+        upgraded.retain(|a| a.code != "4100");
+        assert_eq!(upgraded, accounts);
+        assert_eq!(store.get_account("4100").unwrap(), old_account);
+        assert_eq!(store.list_vouchers(&fy, None, None).unwrap(), vouchers);
+        // The old code and account still work.
+        store.commit_voucher(draft).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+
+        // What the user changes later stays, also when a later version upgrades the file.
+        let mut account = store.get_account("4120").unwrap().unwrap();
+        account.name = "Tavarat Ruotsista".into();
+        account.default_vat_code = None;
+        store.update_account(&account).unwrap();
+        crate::migrations::apply_migrations(store.connection()).unwrap();
+        assert_eq!(store.list_accounts().unwrap().len(), accounts.len() + 1);
+        assert_eq!(store.get_account("4120").unwrap(), Some(account));
+    }
+
+    #[test]
+    fn upgrading_to_v14_keeps_the_users_own_accounts_and_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("own.kirja");
+        let store = ledger_file(&path, TemplateKind::Liikekirjuri);
+        store.connection().execute_batch(DOWN_TO_V13).unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE accounts SET name = 'Myynti Ruotsiin' WHERE code = '3300';
+                 INSERT INTO accounts SELECT '4110', 'Rahdit', account_type, parent_code, 0,
+                     'OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
+                 INSERT INTO accounts SELECT '4500', 'EU-Tavaraostot (käännetty alv)', account_type,
+                     parent_code, 0, NULL, report_group, 1 FROM accounts WHERE code = '4000';
+                 INSERT INTO vat_codes VALUES ('EU-TAV0', 'Oma', '10', 'sales', '2939', 1);
+                 UPDATE vat_codes SET description = 'Oma EU-koodi', vat_account_code = '2990'
+                     WHERE code = 'EU-OSTO255';",
+            )
+            .unwrap();
+        let (accounts, codes) = (
+            store.list_accounts().unwrap(),
+            store.list_vat_codes().unwrap(),
+        );
+        drop(store);
+
+        let store = LedgerStore::open(&path).unwrap();
+        let (new_accounts, new_codes) = (
+            store.list_accounts().unwrap(),
+            store.list_vat_codes().unwrap(),
+        );
+        assert!(accounts.iter().all(|a| new_accounts.contains(a)));
+        assert!(codes.iter().all(|c| new_codes.contains(c)));
+        let added: Vec<_> = new_accounts
+            .iter()
+            .filter(|a| !accounts.contains(a))
+            .map(|a| (a.code.as_str(), a.default_vat_code.as_deref()))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                ("3310", Some("EU-TAV0")),
+                ("4111", Some("EU-PALV255")),
+                ("4130", Some("ULKO-PALV255")),
+            ]
+        );
+        let code = new_codes.iter().find(|c| c.code == "EU-PALV255").unwrap();
+        assert_eq!(code.vat_account_code.as_deref(), Some("2990"));
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn upgrading_to_v14_adds_no_accounts_to_other_charts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yhdistys.kirja");
+        let store = ledger_file(&path, TemplateKind::Yhdistys);
+        let (accounts, codes) = (
+            store.list_accounts().unwrap(),
+            store.list_vat_codes().unwrap(),
+        );
+        store
+            .connection()
+            .execute_batch(
+                "DELETE FROM vat_codes WHERE code LIKE '%PALV%' OR code LIKE '%TAV%';
+                 DELETE FROM schema_migrations WHERE version >= 14;",
+            )
+            .unwrap();
+        drop(store);
+        let store = LedgerStore::open(&path).unwrap();
+        assert_eq!(store.list_accounts().unwrap(), accounts);
+        assert_eq!(store.list_vat_codes().unwrap(), codes);
+    }
+
     fn simple_draft(fy_id: &str, series: &str, day: u32) -> VoucherDraft {
         VoucherDraft {
             fiscal_year_id: fy_id.to_string(),
@@ -6218,6 +6372,50 @@ mod tests {
         store.update_account(&account).unwrap();
         let inv = issue(&mut store, &sales_input(&fy, vec![eu_service("100.00")]));
         assert!(!inv.has_reverse_charge());
+    }
+
+    #[test]
+    fn the_vat_code_tells_eu_services_and_goods_apart_on_any_account() {
+        let (mut store, fy) = test_ledger();
+        let sale = |code: &str, account: &str| kirja_core::InvoiceLineInput {
+            vat_code: Some(code.into()),
+            account_code: account.into(),
+            ..eu_service("100.00")
+        };
+        let mut input = sales_input(
+            &fy,
+            vec![
+                sale("EU-PALV0", "3100"),
+                sale("EU-TAV0", "3300"),
+                sale("ALV0", "3100"),
+                sale("ALV0", "3300"),
+            ],
+        );
+        let marks = |inv: &Invoice| {
+            inv.lines
+                .iter()
+                .map(|l| l.reverse_charge)
+                .collect::<Vec<_>>()
+        };
+        let draft = store.create_invoice(&input).unwrap();
+        assert_eq!(marks(&draft), [true, false, false, true]);
+        assert!(matches!(
+            book(&mut store, &draft.id),
+            Err(StorageError::ReverseCharge(_))
+        ));
+        input.buyer_vat_id = Some("SE556677889901".into());
+        input.buyer_country = Some("SE".into());
+        store.update_invoice(&draft.id, &input).unwrap();
+        let booked = book(&mut store, &draft.id).unwrap();
+        assert_eq!(marks(&booked.invoice), [true, false, false, true]);
+
+        let note = store
+            .create_credit_note_draft(&draft.id, booked.invoice.issue_date, None)
+            .unwrap();
+        assert_eq!(marks(&note), [true, false, false, true]);
+        book(&mut store, &note.id).unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok && report.warnings.is_empty());
     }
 
     #[test]

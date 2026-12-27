@@ -54,7 +54,14 @@ The rate follows the date of delivery or completion (for advances, the date of p
 - Entertainment (*edustus*) and private use: VAT is not deductible.
 - Passenger cars and their running costs: deduction is restricted.
 - A receipt that shows no VAT, or a seller that is not VAT-registered: nothing to deduct.
-- Foreign sellers charging 0%: possibly reverse charge. The EU code is for EU purchases only. Flag purchases from outside the EU.
+- Foreign sellers charging 0%: possibly reverse charge. Choose the code by where the seller is established and what was bought, because OmaVero asks for them separately:
+  - Services from another EU country: `EU-PALV255`
+  - Goods from another EU country: `EU-TAV255`
+  - Services from outside the EU: `ULKO-PALV255`
+  - Goods from outside the EU have import VAT and no code of their own. Flag them.
+  - `EU-OSTO255` is the old code for EU services and goods together. Use it only if the ledger has no newer codes (kirja 0.17 and earlier); then say in `notes` whether it was goods or services, and flag services from outside the EU, which it doesn't cover.
+  - There are no reverse charge codes for 13.5% and 10%. Flag such purchases.
+  Source: https://www.vero.fi/yritykset-ja-yhteisot/verot-ja-maksut/arvonlisaverotus/ilmoitus-ja-maksuohjeet/
 - Foreign VAT: not deductible in a Finnish VAT return.
 - Foreign currency: book in EUR using the amount charged or a rate the user gives, and note the rate.
 
@@ -72,7 +79,7 @@ Domestic purchase, 125.50 gross at 25.5% (codes are examples from the default ch
 | 1763 VAT receivable | debit | 25.50 | |
 | 1910 bank | credit | 125.50 | |
 
-Reverse charge, 200.00: expense debit 200.00 with `EU-OSTO255`; VAT receivable debit 51.00; VAT payable credit 51.00; payment credit 200.00.
+Reverse charge, 200.00: expense debit 200.00 with `EU-PALV255`, `EU-TAV255` or `ULKO-PALV255`; VAT receivable debit 51.00; VAT payable credit 51.00; payment credit 200.00.
 
 Non-deductible VAT: the full gross goes to the expense account with no VAT code.
 

@@ -12,6 +12,59 @@ use crate::{
     Side, VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
 };
 
+/// Sales of services to businesses in other EU countries, for which the buyer is liable for the VAT.
+pub const EU_SERVICE_SALES_CODE: &str = "EU-PALV0";
+/// Sales of goods to businesses in other EU countries.
+pub const EU_GOODS_SALES_CODE: &str = "EU-TAV0";
+
+/// How the VAT return in OmaVero wants the sales or purchases of a VAT code.
+///
+/// Source: vero.fi, "Näin ilmoitat arvonlisäveron" (updated 27 November 2026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VatReturnGroup {
+    DomesticSales,
+    Deductible,
+    EuServicePurchases,
+    EuGoodsPurchases,
+    /// Reverse charge purchases that the code doesn't tell apart, such as those of `EU-OSTO255`.
+    UnspecifiedEuPurchases,
+    /// Their tax belongs to domestic sales, and the purchases themselves aren't reported.
+    NonEuServicePurchases,
+    ZeroRatedSales,
+    EuServiceSales,
+    EuGoodsSales,
+    /// Tax-exempt sales, purchases without VAT and everything else that OmaVero doesn't ask for.
+    NotReported,
+}
+
+impl VatReturnGroup {
+    pub fn of(vat_code: &VatCode) -> Self {
+        match (vat_code.direction, vat_code.code.as_str()) {
+            (VatDirection::Sales, _) => Self::DomesticSales,
+            (VatDirection::Purchase, _) => Self::Deductible,
+            (VatDirection::ReverseCharge, "EU-PALV255") => Self::EuServicePurchases,
+            (VatDirection::ReverseCharge, "EU-TAV255") => Self::EuGoodsPurchases,
+            (VatDirection::ReverseCharge, "ULKO-PALV255") => Self::NonEuServicePurchases,
+            (VatDirection::ReverseCharge, _) => Self::UnspecifiedEuPurchases,
+            (VatDirection::Exempt, "ALV0") => Self::ZeroRatedSales,
+            (VatDirection::Exempt, EU_SERVICE_SALES_CODE) => Self::EuServiceSales,
+            (VatDirection::Exempt, EU_GOODS_SALES_CODE) => Self::EuGoodsSales,
+            (VatDirection::Exempt, _) => Self::NotReported,
+        }
+    }
+}
+
+/// Whether a 0 % sale is a service to a business in another EU country. The VAT code decides if it
+/// tells. Codes such as `ALV0` don't, and then the account does, see
+/// [`crate::is_eu_service_sales_account`].
+pub fn is_eu_service_sale(vat_code: Option<&str>, is_eu_service_account: bool) -> bool {
+    match vat_code {
+        Some(EU_SERVICE_SALES_CODE) => true,
+        Some(EU_GOODS_SALES_CODE) => false,
+        _ => is_eu_service_account,
+    }
+}
+
 /// The active code for `rate` in `direction`, or `None` for 0 %: there is no VAT to report, and
 /// several codes fit, which the rate alone can't tell apart.
 ///
@@ -676,6 +729,11 @@ mod tests {
             ("ALV255", "25.5", VatDirection::Sales),
             ("OSTO255", "25.5", VatDirection::Purchase),
             ("EU-OSTO255", "25.5", VatDirection::ReverseCharge),
+            ("EU-PALV255", "25.5", VatDirection::ReverseCharge),
+            ("EU-TAV255", "25.5", VatDirection::ReverseCharge),
+            ("ULKO-PALV255", "25.5", VatDirection::ReverseCharge),
+            ("EU-PALV0", "0", VatDirection::Exempt),
+            ("EU-TAV0", "0", VatDirection::Exempt),
         ]
         .map(|(code, rate, direction)| VatCode {
             code: code.into(),
@@ -706,6 +764,46 @@ mod tests {
             (VatDirection::Sales, "0", None),
         ] {
             assert_eq!(code_for(&codes, direction, rate).as_deref(), code, "{rate}");
+        }
+    }
+
+    #[test]
+    fn codes_have_their_place_in_the_vat_return() {
+        use VatReturnGroup::*;
+        let codes = codes();
+        for (code, group) in [
+            ("ALV14", DomesticSales),
+            ("OSTO255", Deductible),
+            ("EU-OSTO255", UnspecifiedEuPurchases),
+            ("EU-PALV255", EuServicePurchases),
+            ("EU-TAV255", EuGoodsPurchases),
+            ("ULKO-PALV255", NonEuServicePurchases),
+            ("ALV0", ZeroRatedSales),
+            ("EU-PALV0", EuServiceSales),
+            ("EU-TAV0", EuGoodsSales),
+            ("VEROTON", NotReported),
+        ] {
+            let vat_code = codes.iter().find(|c| c.code == code).unwrap();
+            assert_eq!(VatReturnGroup::of(vat_code), group, "{code}");
+        }
+        // A code of the user's own with the same name but another meaning.
+        let own = VatCode {
+            code: "EU-PALV0".into(),
+            ..codes[6].clone()
+        };
+        assert_eq!(VatReturnGroup::of(&own), DomesticSales);
+    }
+
+    #[test]
+    fn the_code_tells_an_eu_service_sale_before_the_account() {
+        for (code, by_account, expected) in [
+            (Some("EU-PALV0"), false, true),
+            (Some("EU-TAV0"), true, false),
+            (Some("ALV0"), true, true),
+            (Some("ALV0"), false, false),
+            (None, true, true),
+        ] {
+            assert_eq!(is_eu_service_sale(code, by_account), expected, "{code:?}");
         }
     }
 
@@ -889,6 +987,19 @@ mod tests {
                 "1910:C:100",
                 "2939:C:25.50",
                 "1763:D:25.50",
+            ],
+            &[
+                "4110:D:100:EU-PALV255:25.50",
+                "4120:D:100:EU-TAV255:25.50",
+                "4130:D:100:ULKO-PALV255:25.50",
+                "1910:C:300",
+                "2939:C:76.50",
+                "1763:D:76.50",
+            ],
+            &[
+                "1701:D:200",
+                "3000:C:100:EU-PALV0:0",
+                "3000:C:100:EU-TAV0:0",
             ],
             // The deductible half has the code, the rest is a cost.
             &[

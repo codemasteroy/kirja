@@ -1209,7 +1209,7 @@ function buildVatOptions() {
   if (snapshot) {
     for (const vc of snapshot.vat_codes) {
       opts.push(
-        `<option value="${escapeHtml(vc.code)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`
+        `<option value="${escapeHtml(vc.code)}" title="${escapeHtml(vc.description)}">${escapeHtml(vc.code)} (${escapeHtml(vc.rate)}%)</option>`
       );
     }
   }
@@ -6427,8 +6427,8 @@ function buyerVatNote(inv) {
   const isEu = ["EL", "XI"].includes(prefix) || countries.some((c) => c.is_eu && c.code === prefix);
   if (prefix === "FI" || !isEu || !lines.some((l) => Number(l.vat_rate) === 0)) return "";
   return "Laskulla on 0 %:n myyntiä toiseen EU-maahan ilman merkintää käännetystä verovelvollisuudesta. " +
-    "Jos myyt palvelua, käytä rivillä EU-palvelumyynnin tiliä. " +
-    "Jos myyt tavaraa yhteisömyyntinä, kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
+    "Jos myyt palvelua, valitse riville ALV-koodi EU-PALV0. " +
+    "Jos myyt tavaraa yhteisömyyntinä, valitse EU-TAV0 ja kirjoita lisätietoihin ”ALV 0 % yhteisömyynti”.";
 }
 
 function openFinalizeInvoiceModal(inv) {

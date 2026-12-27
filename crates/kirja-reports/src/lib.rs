@@ -16,7 +16,7 @@ pub use calc::{
     build_alv_laskelma, build_paakirja, build_paivakirja, build_tase, build_tuloslaskelma,
     AlvLaskelmaReport, JournalLineRow, JournalVoucherRow, LedgerAccountSection, LedgerEntryRow,
     PaakirjaReport, PaivakirjaReport, ReportHeader, ReportKind, StatementAccountLine,
-    StatementSection, TaseReport, TuloslaskelmaReport, VatSummaryRow,
+    StatementSection, TaseReport, TuloslaskelmaReport, VatReturnField, VatReturnRow, VatSummaryRow,
 };
 pub use error::ReportError;
 pub use export::{
@@ -833,6 +833,150 @@ mod tests {
             let sales = alv.rows.iter().find(|r| r.vat_code == "ALV255").unwrap();
             assert_eq!(sales.tax_base, dec("990.00"));
         }
+    }
+
+    #[test]
+    fn alv_laskelma_has_the_fields_of_omavero() {
+        let (mut store, fy_id) = seeded_ledger();
+        let book = |store: &mut LedgerStore, lines: &[(&str, Side, &str, Option<&str>)]| {
+            let draft = VoucherDraft {
+                fiscal_year_id: fy_id.clone(),
+                series_code: "MU".into(),
+                entry_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                description: "Testi".into(),
+                reference: None,
+                corrects_voucher_id: None,
+                lines: lines
+                    .iter()
+                    .map(|&(account, side, amount, code)| VoucherLineDraft {
+                        side,
+                        vat_code: code.map(Into::into),
+                        ..VoucherLineDraft::debit(account, dec(amount))
+                    })
+                    .collect(),
+            };
+            assert_eq!(store.vat_warnings(&draft, None).unwrap(), []);
+            store.commit_voucher(draft).unwrap();
+        };
+        use Side::{Credit, Debit};
+        for (account, amount, vat, code) in [
+            ("4110", "100", "25.50", "EU-PALV255"),
+            ("4120", "200", "51.00", "EU-TAV255"),
+            ("4130", "400", "102.00", "ULKO-PALV255"),
+        ] {
+            book(
+                &mut store,
+                &[
+                    (account, Debit, amount, Some(code)),
+                    ("1910", Credit, amount, None),
+                    ("1763", Debit, vat, None),
+                    ("2939", Credit, vat, None),
+                ],
+            );
+        }
+        // An EU goods purchase is returned in part.
+        book(
+            &mut store,
+            &[
+                ("4120", Credit, "20", Some("EU-TAV255")),
+                ("1910", Debit, "20", None),
+                ("1763", Credit, "5.10", None),
+                ("2939", Debit, "5.10", None),
+            ],
+        );
+        for (account, amount, code) in [
+            ("3300", "1000", "EU-PALV0"),
+            ("3310", "2000", "EU-TAV0"),
+            ("3900", "7", "VEROTON"),
+        ] {
+            book(
+                &mut store,
+                &[
+                    ("1910", Debit, amount, None),
+                    (account, Credit, amount, Some(code)),
+                ],
+            );
+        }
+        let fields = |store: &LedgerStore| {
+            let alv = build_alv_laskelma(store, &fy_id, None, None).unwrap();
+            let rows: Vec<_> = alv
+                .vat_return
+                .iter()
+                .map(|r| (r.label.clone(), r.amount.normalize().to_string()))
+                .collect();
+            (alv, rows)
+        };
+        let expect = |rows: Vec<(String, String)>, expected: &[(&str, &str)]| {
+            let rows: Vec<_> = rows.iter().map(|(l, a)| (l.as_str(), a.as_str())).collect();
+            assert_eq!(rows, expected);
+        };
+        let (alv, rows) = fields(&store);
+        // The seeded sale has 255.00 and the purchase 51.00 of VAT.
+        expect(
+            rows,
+            &[
+                ("Vero kotimaan myynnistä 25,5 %", "357"),
+                ("Vero tavaraostoista muista EU-maista", "45.9"),
+                ("Vero palveluostoista muista EU-maista", "25.5"),
+                ("Verokauden vähennettävä vero", "224.4"),
+                (
+                    "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
+                    "204",
+                ),
+                ("Tavaroiden myynnit muihin EU-maihin", "2000"),
+                ("Palvelujen myynnit muihin EU-maihin", "1000"),
+                ("Tavaraostot muista EU-maista", "180"),
+                ("Palveluostot muista EU-maista", "100"),
+            ],
+        );
+        assert_eq!(alv.notes, Vec::<String>::new());
+        assert_eq!(alv.total_sales_vat, dec("357"));
+        assert_eq!(alv.total_reverse_charge_vat, dec("71.40"));
+        assert!(store.verify_integrity().unwrap().warnings.is_empty());
+
+        // Older vouchers: one code for all EU purchases, and `ALV0` for all zero-rated sales.
+        book(
+            &mut store,
+            &[
+                ("4000", Debit, "10", Some("EU-OSTO255")),
+                ("1910", Credit, "10", None),
+                ("1763", Debit, "2.55", None),
+                ("2939", Credit, "2.55", None),
+            ],
+        );
+        book(
+            &mut store,
+            &[
+                ("1910", Debit, "800", None),
+                ("3300", Credit, "300", Some("ALV0")),
+                ("3100", Credit, "500", Some("ALV0")),
+            ],
+        );
+        let (alv, rows) = fields(&store);
+        let by_field = |field| {
+            let row = alv.vat_return.iter().find(|r| r.field == field).unwrap();
+            row.amount
+        };
+        for (field, amount) in [
+            (VatReturnField::UnspecifiedEuPurchasesVat, "2.55"),
+            (VatReturnField::UnspecifiedEuPurchases, "10"),
+            (VatReturnField::ZeroRatedSales, "500"),
+            (VatReturnField::EuServiceSales, "1300"),
+            (VatReturnField::EuServicePurchases, "100"),
+            (VatReturnField::NetVat, "204"),
+        ] {
+            assert_eq!(by_field(field), dec(amount), "{field:?}");
+        }
+        assert_eq!(rows.len(), 12);
+        assert_eq!(alv.notes.len(), 2);
+        assert!(alv.notes[0].starts_with("Koodi EU-OSTO255 ei erottele"));
+        assert!(alv.notes[1].contains("ALV0"));
+
+        let text = render_alv_text(&alv);
+        for expected in rows.iter().map(|(label, _)| label).chain(&alv.notes) {
+            assert!(text.contains(expected.as_str()), "{expected}: {text}");
+        }
+        assert!(render_alv_pdf(&alv).unwrap().starts_with(b"%PDF-"));
     }
 
     #[test]

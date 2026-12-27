@@ -1,9 +1,10 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 use kirja_core::{
-    Account, AccountType, FiscalYear, Organization, ReportGroup, Side, VatCode, VatDirection,
-    Voucher,
+    is_eu_service_sale, is_eu_service_sales_account, Account, AccountType, FiscalYear,
+    Organization, ReportGroup, Side, VatCode, VatDirection, VatReturnGroup, Voucher,
 };
 use kirja_storage::LedgerStore;
 use rust_decimal::Decimal;
@@ -201,12 +202,65 @@ pub struct VatSummaryRow {
     pub vat_amount: Decimal,
 }
 
+/// A field of the VAT return in OmaVero, in the order OmaVero has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VatReturnField {
+    DomesticSalesVat,
+    EuGoodsPurchasesVat,
+    EuServicePurchasesVat,
+    /// Not in OmaVero: the user has to divide it between the two above.
+    UnspecifiedEuPurchasesVat,
+    DeductibleVat,
+    NetVat,
+    ZeroRatedSales,
+    EuGoodsSales,
+    EuServiceSales,
+    EuGoodsPurchases,
+    EuServicePurchases,
+    /// Not in OmaVero: the user has to divide it between the two above.
+    UnspecifiedEuPurchases,
+}
+
+impl VatReturnField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::DomesticSalesVat => "Vero kotimaan myynnistä",
+            Self::EuGoodsPurchasesVat => "Vero tavaraostoista muista EU-maista",
+            Self::EuServicePurchasesVat => "Vero palveluostoista muista EU-maista",
+            Self::UnspecifiedEuPurchasesVat => "Vero EU-ostoista ilman erittelyä (jaa itse)",
+            Self::DeductibleVat => "Verokauden vähennettävä vero",
+            Self::NetVat => "Maksettava vero (+) / Palautukseen oikeuttava vero (-)",
+            Self::ZeroRatedSales => "0-verokannan alainen liikevaihto",
+            Self::EuGoodsSales => "Tavaroiden myynnit muihin EU-maihin",
+            Self::EuServiceSales => "Palvelujen myynnit muihin EU-maihin",
+            Self::EuGoodsPurchases => "Tavaraostot muista EU-maista",
+            Self::EuServicePurchases => "Palveluostot muista EU-maista",
+            Self::UnspecifiedEuPurchases => "EU-ostot ilman erittelyä (jaa itse)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VatReturnRow {
+    pub field: VatReturnField,
+    pub label: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub amount: Decimal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlvLaskelmaReport {
     pub header: ReportHeader,
     pub rows: Vec<VatSummaryRow>,
+    /// The amounts to enter in OmaVero. Fields without any entries are left out.
+    pub vat_return: Vec<VatReturnRow>,
+    /// What the user has to check or divide before filing.
+    pub notes: Vec<String>,
+    /// Includes the tax on services bought from outside the EU, which OmaVero wants there.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_sales_vat: Decimal,
+    /// The tax on purchases from other EU countries.
     #[serde(with = "rust_decimal::serde::str")]
     pub total_reverse_charge_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
@@ -666,7 +720,7 @@ pub fn build_alv_laskelma(
         fy,
         p_start,
         p_end,
-        accounts: _accounts,
+        accounts,
         vouchers,
     } = load_context(store, fiscal_year_id, start_date, end_date)?;
 
@@ -678,6 +732,8 @@ pub fn build_alv_laskelma(
 
     // Aggregate (tax_base, vat_amount) per vat_code
     let mut agg: BTreeMap<String, (Decimal, Decimal)> = BTreeMap::new();
+    // The part of `ALV0` that is EU services by its account.
+    let mut eu_services_by_account = Decimal::ZERO;
 
     for v in &vouchers {
         for l in &v.lines {
@@ -695,6 +751,15 @@ pub fn build_alv_laskelma(
             let signed_base = vc.direction.signed_amount(l.side, l.amount);
             let signed_vat = kirja_core::reported_vat(vc, l.into());
 
+            if VatReturnGroup::of(vc) == VatReturnGroup::ZeroRatedSales {
+                let is_eu_account = accounts
+                    .get(&l.account_code)
+                    .is_some_and(|a| is_eu_service_sales_account(a.account_type, &a.name));
+                if is_eu_service_sale(Some(code), is_eu_account) {
+                    eu_services_by_account = checked_add(eu_services_by_account, signed_base)?;
+                }
+            }
+
             entry.0 = checked_add(entry.0, signed_base)?;
             entry.1 = checked_add(entry.1, signed_vat)?;
         }
@@ -705,8 +770,49 @@ pub fn build_alv_laskelma(
     let mut total_reverse_charge_vat = Decimal::ZERO;
     let mut total_deductible_vat = Decimal::ZERO;
 
+    // By field, and by rate where OmaVero wants the rates apart, the highest first.
+    let mut fields: BTreeMap<(VatReturnField, Reverse<Option<Decimal>>), Decimal> = BTreeMap::new();
+    let mut unspecified_codes = Vec::new();
+    let mut has_zero_rated_sales = false;
+
     for (code, (base, vat)) in agg {
         if let Some(vc) = vat_codes.get(&code) {
+            let group = VatReturnGroup::of(vc);
+            let mut add = |field, rate: Option<Decimal>, amount| {
+                let sum = fields.entry((field, Reverse(rate))).or_default();
+                *sum = checked_add(*sum, amount)?;
+                Ok::<_, ReportError>(())
+            };
+            use VatReturnField as Field;
+            match group {
+                VatReturnGroup::DomesticSales | VatReturnGroup::NonEuServicePurchases => {
+                    add(Field::DomesticSalesVat, Some(vc.rate.normalize()), vat)?;
+                }
+                VatReturnGroup::EuServicePurchases => {
+                    add(Field::EuServicePurchasesVat, None, vat)?;
+                    add(Field::EuServicePurchases, None, base)?;
+                }
+                VatReturnGroup::EuGoodsPurchases => {
+                    add(Field::EuGoodsPurchasesVat, None, vat)?;
+                    add(Field::EuGoodsPurchases, None, base)?;
+                }
+                VatReturnGroup::UnspecifiedEuPurchases => {
+                    add(Field::UnspecifiedEuPurchasesVat, None, vat)?;
+                    add(Field::UnspecifiedEuPurchases, None, base)?;
+                    unspecified_codes.push(code.clone());
+                }
+                VatReturnGroup::ZeroRatedSales => {
+                    let other = checked_sub(base, eu_services_by_account)?;
+                    has_zero_rated_sales |= !other.is_zero();
+                    add(Field::ZeroRatedSales, None, other)?;
+                    if !eu_services_by_account.is_zero() {
+                        add(Field::EuServiceSales, None, eu_services_by_account)?;
+                    }
+                }
+                VatReturnGroup::EuServiceSales => add(Field::EuServiceSales, None, base)?,
+                VatReturnGroup::EuGoodsSales => add(Field::EuGoodsSales, None, base)?,
+                VatReturnGroup::Deductible | VatReturnGroup::NotReported => {}
+            }
             match vc.direction {
                 VatDirection::Sales => total_sales_vat = checked_add(total_sales_vat, vat)?,
                 VatDirection::Purchase => {
@@ -714,7 +820,11 @@ pub fn build_alv_laskelma(
                 }
                 VatDirection::ReverseCharge => {
                     // Reverse charge adds both output VAT and (normally) deductible input VAT
-                    total_reverse_charge_vat = checked_add(total_reverse_charge_vat, vat)?;
+                    if group == VatReturnGroup::NonEuServicePurchases {
+                        total_sales_vat = checked_add(total_sales_vat, vat)?;
+                    } else {
+                        total_reverse_charge_vat = checked_add(total_reverse_charge_vat, vat)?;
+                    }
                     total_deductible_vat = checked_add(total_deductible_vat, vat)?;
                 }
                 VatDirection::Exempt => {}
@@ -734,6 +844,40 @@ pub fn build_alv_laskelma(
         checked_add(total_sales_vat, total_reverse_charge_vat)?,
         total_deductible_vat,
     )?;
+    fields.insert(
+        (VatReturnField::DeductibleVat, Reverse(None)),
+        total_deductible_vat,
+    );
+    fields.insert((VatReturnField::NetVat, Reverse(None)), net_vat_payable);
+    let vat_return = fields
+        .into_iter()
+        .map(|((field, Reverse(rate)), amount)| VatReturnRow {
+            field,
+            label: match rate {
+                Some(rate) => {
+                    let rate = rate.to_string().replace('.', ",");
+                    format!("{} {rate} %", field.label())
+                }
+                None => field.label().to_string(),
+            },
+            amount,
+        })
+        .collect();
+
+    let mut notes = Vec::new();
+    if !unspecified_codes.is_empty() {
+        notes.push(format!(
+            "Koodi {} ei erottele palveluita ja tavaroita. Jaa sen vero ja ostot tositteiden perusteella OmaVeron palvelu- ja tavaraostojen kenttiin. EU:n ulkopuolelta ostettujen palvelujen vero kuuluu kotimaan myynnin veroon, eikä ostoja ilmoiteta.",
+            unspecified_codes.join(", ")
+        ));
+    }
+    if has_zero_rated_sales {
+        notes.push(format!(
+            "Jos koodilla ALV0 on tavaroiden tai palvelujen myyntiä yrityksille muihin EU-maihin, siirrä se OmaVerossa omaan kenttäänsä. Uusille myynneille on koodit {} ja {}.",
+            kirja_core::EU_GOODS_SALES_CODE,
+            kirja_core::EU_SERVICE_SALES_CODE
+        ));
+    }
 
     Ok(AlvLaskelmaReport {
         header: make_header(
@@ -744,6 +888,8 @@ pub fn build_alv_laskelma(
             p_end,
         ),
         rows,
+        vat_return,
+        notes,
         total_sales_vat,
         total_reverse_charge_vat,
         total_deductible_vat,

@@ -451,7 +451,7 @@ impl McpServer {
             ),
             tool_def(
                 "get_report",
-                "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+                "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary; vat_return has the amounts by OmaVero field, notes what to split by hand).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -2821,7 +2821,7 @@ fn invoice_input_schema() -> Value {
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
             "buyer_business_id": { "type": "string" },
-            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (an account named EU-palvelu..., 3300 in Liikekirjuri, at 0 %) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES." },
+            "buyer_vat_id": { "type": "string", "description": "Buyer VAT number with its country code (e.g. SE556677889901). EU service sales (VAT code EU-PALV0, or another 0 % code on an account named EU-palvelu..., 3300 in Liikekirjuri) can't be finalized without it, and get the reverse charge text automatically. Only the format is checked, not VIES." },
             "buyer_address": { "type": "string" },
             "buyer_postal_code": { "type": "string" },
             "buyer_city": { "type": "string" },
@@ -2849,7 +2849,7 @@ fn invoice_input_schema() -> Value {
                         "quantity": { "type": "string", "description": "Positive decimal string, default \"1\"." },
                         "unit": { "type": "string", "description": "Unit label, e.g. \"h\", \"kpl\", \"kk\"." },
                         "unit_price_net": { "type": "string", "description": "Tax-exclusive unit price in EUR (e.g. \"95.00\")." },
-                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\", \"ALV0\"). Codes with direction purchase or reverse_charge are refused." },
+                        "vat_code": { "type": "string", "description": "Optional Finnish VAT code for sales (e.g. \"ALV255\", \"ALV135\"). At 0 %: EU-PALV0 for services and EU-TAV0 for goods sold to businesses in other EU countries, ALV0 for exports and other zero-rated sales, VEROTON for tax-exempt sales. Codes with direction purchase or reverse_charge are refused." },
                         "vat_rate": { "type": "string", "description": "Optional VAT percentage. Must be the rate of vat_code. Given alone, it selects the sales code of that rate; a rate without a code is refused." },
                         "account_code": { "type": "string", "description": "Revenue account code (defaults to 3000)." }
                     },

@@ -109,7 +109,7 @@
       "name": "get_voucher"
     },
     {
-      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary).",
+      "description": "Calculate a statutory Finnish report using exact Decimal arithmetic: paivakirja (General Journal), paakirja (General Ledger), tuloslaskelma (Income Statement), tase (Balance Sheet), or alv (OmaVero VAT Summary; vat_return has the amounts by OmaVero field, notes what to split by hand).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -1349,15 +1349,15 @@ pub struct InvoiceLine {
     pub line_vat: Decimal,
     #[serde(with = "rust_decimal::serde::str")]
     pub line_gross: Decimal,
-    /// The buyer is liable for the VAT. Follows the account while the invoice is a draft, see
-    /// [`is_eu_service_sales_account`], and is stored when the invoice is finalized.
+    /// The buyer is liable for the VAT. Follows the VAT code and account while the invoice is a draft,
+    /// see [`crate::is_eu_service_sale`], and is stored when the invoice is finalized.
     #[serde(default)]
     pub reverse_charge: bool,
 }
 
 /// Whether 0 % sales on this account are services to businesses in other EU countries, for which
 /// the buyer is liable for the VAT. `ALV0` can't tell that, because exports, EU goods sales and
-/// exempt sales use it too, and the code 3300 can be another account in an imported chart.
+/// exempt sales use it too, and the account number 3300 can be another account in an imported chart.
 pub fn is_eu_service_sales_account(account_type: AccountType, name: &str) -> bool {
     account_type == AccountType::Revenue && name.to_lowercase().contains("eu-palvelu")
 }

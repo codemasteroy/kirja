@@ -8,18 +8,18 @@ use kirja_core::{
     build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
     canonical_reference_keys, check_vat_code_rate, compute_receivables_summary, derive_fi_vat_id,
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
-    is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
-    normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
-    normalize_vat_id, parse_late_interest, round_eur, validate_account, vat_code_for_rate, Account,
-    AccountType, BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
-    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
-    Organization, OrganizationBillingUpdate, PayrollPayables, PayrollPaymentMatch, PeriodLock,
-    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
-    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
-    VatChecker, VatCode, VatDirection, VatWarning, Voucher, VoucherDraft, VoucherLine,
-    VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    is_eu_service_sale, is_eu_service_sales_account, is_full_reversal, lines_reverse,
+    normalize_bic, normalize_business_id, normalize_eur, normalize_finnish_iban,
+    normalize_reference, normalize_vat_id, parse_late_interest, round_eur, validate_account,
+    vat_code_for_rate, Account, AccountType, BookedTransaction, Contact, ContactInput,
+    CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice,
+    InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
+    InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate, PayrollPayables,
+    PayrollPaymentMatch, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
+    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
+    TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatWarning, Voucher,
+    VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -4469,7 +4469,7 @@ impl LedgerStore {
                 line_net,
                 line_vat,
                 line_gross,
-                // Set from the account when the draft is read.
+                // Set from the VAT code and account when the draft is read.
                 reverse_charge: false,
             });
         }
@@ -5356,10 +5356,10 @@ impl LedgerStore {
             let eu_service_accounts = eu_service_sales_accounts(&self.conn)?;
             let contact = input.contact_id.as_deref().map(|id| self.get_contact(id));
             if let Some(Ok(contact)) = contact {
-                let needed = input
-                    .lines
-                    .iter()
-                    .any(|l| l.vat_rate.is_zero() && eu_service_accounts.contains(&l.account_code));
+                let needed = input.lines.iter().any(|l| {
+                    let is_eu_account = eu_service_accounts.contains(&l.account_code);
+                    l.vat_rate.is_zero() && is_eu_service_sale(l.vat_code.as_deref(), is_eu_account)
+                });
                 if needed && contact.vat_id.is_some() {
                     input.buyer_vat_id = contact.vat_id;
                     input.buyer_country = Some(contact.country);
@@ -5460,14 +5460,17 @@ fn query_invoices(
             if inv.status == InvoiceStatus::Draft {
                 let credited = match inv.credits_invoice_id.as_deref() {
                     Some(id) if inv.kind == InvoiceKind::CreditNote && mark_col != "0" => {
-                        reverse_charge_accounts(conn, id)?
+                        reverse_charge_lines(conn, id)?
                     }
                     _ => HashSet::new(),
                 };
                 for line in &mut inv.lines {
+                    let vat_code = line.vat_code.as_deref();
+                    let is_eu_account = eu_service_accounts.contains(&line.account_code);
                     line.reverse_charge = line.vat_rate.is_zero()
-                        && (eu_service_accounts.contains(&line.account_code)
-                            || credited.contains(&line.account_code));
+                        && (is_eu_service_sale(vat_code, is_eu_account)
+                            || credited
+                                .contains(&(line.account_code.clone(), line.vat_code.clone())));
                 }
             }
             Ok(inv)
@@ -5475,18 +5478,18 @@ fn query_invoices(
         .collect()
 }
 
-/// The accounts of the lines that have reverse charge on a finalized invoice. Its credit note has it
-/// on the same accounts, also if they have been renamed since.
-fn reverse_charge_accounts(
+/// The accounts and VAT codes of the lines that have reverse charge on a finalized invoice. Its
+/// credit note has it on the same ones, also if the accounts have been renamed since.
+fn reverse_charge_lines(
     conn: &Connection,
     invoice_id: &str,
-) -> Result<HashSet<String>, StorageError> {
+) -> Result<HashSet<(String, Option<String>)>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT l.account_code FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        "SELECT DISTINCT l.account_code, l.vat_code FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
          WHERE i.id = ?1 AND i.kind = 'invoice' AND i.status != 'draft' AND l.reverse_charge = 1",
     )?;
-    let accounts = stmt.query_map([invoice_id], |r| r.get(0))?;
-    Ok(accounts.collect::<Result<_, _>>()?)
+    let lines = stmt.query_map([invoice_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// Codes of the accounts for which [`is_eu_service_sales_account`] is true.

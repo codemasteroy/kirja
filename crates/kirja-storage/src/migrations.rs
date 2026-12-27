@@ -755,6 +755,113 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
 );
 
+/// Schema version 14: VAT codes that tell EU services, EU goods and services from outside the EU
+/// apart, as the VAT return asks for them. Codes that the ledger already has stay as they are. New
+/// ledgers have no codes yet at this point and get all of them from `default_vat_codes()`.
+const MIGRATION_V14_VAT_CODES: &str = r#"
+INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
+SELECT n.column1, n.column2, '25.5', 'reverse_charge', old.vat_account_code, 1
+FROM vat_codes old JOIN (VALUES
+    ('EU-PALV255', 'EU-palveluosto 25,5 % (käännetty verovelvollisuus)'),
+    ('EU-TAV255', 'EU-tavaraosto 25,5 % (yhteisöhankinta)'),
+    ('ULKO-PALV255', 'Palveluosto EU:n ulkopuolelta 25,5 % (käännetty verovelvollisuus)')
+) n WHERE old.code = 'EU-OSTO255';
+
+INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
+SELECT n.column1, n.column2, '0.0', 'exempt', NULL, 1
+FROM vat_codes old JOIN (VALUES
+    ('EU-PALV0', 'EU-palvelumyynti 0 % (käännetty verovelvollisuus)'),
+    ('EU-TAV0', 'EU-tavaramyynti 0 % (yhteisömyynti)')
+) n WHERE old.code = 'ALV0';
+
+UPDATE vat_codes SET description = 'EU-osto 25,5 % ilman erittelyä (käytä koodia EU-PALV255 tai EU-TAV255)'
+WHERE code = 'EU-OSTO255'
+  AND description = 'EU-palvelu-/tavaraosto 25,5 % (käännetty verovelvollisuus)';
+
+UPDATE accounts SET default_vat_code = 'EU-PALV0'
+WHERE code = '3300' AND name = 'EU-palvelumyynti (käännetty ALV)' AND account_type = 'revenue'
+  AND default_vat_code = 'ALV0'
+  AND EXISTS (SELECT 1 FROM vat_codes WHERE code = 'EU-PALV0' AND direction = 'exempt');
+"#;
+
+/// Part of schema version 14: the accounts of the new VAT codes in the company chart, as number,
+/// name, type, heading, report group and VAT code.
+const V14_ACCOUNTS: [(u32, &str, &str, &str, &str, &str); 4] = [
+    (
+        3310,
+        "EU-tavaramyynti",
+        "revenue",
+        "3000H",
+        "revenue",
+        "EU-TAV0",
+    ),
+    (
+        4110,
+        "EU-palveluostot (käännetty ALV)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "EU-PALV255",
+    ),
+    (
+        4120,
+        "EU-tavaraostot (käännetty ALV)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "EU-TAV255",
+    ),
+    (
+        4130,
+        "Palveluostot EU:n ulkopuolelta (käännetty ALV)",
+        "expense",
+        "4000H",
+        "materials_and_services",
+        "ULKO-PALV255",
+    ),
+];
+
+/// Adds [`V14_ACCOUNTS`] to a ledger with the company chart. An account of the user's own with the
+/// same name is kept and not added again, and one with the same number moves the new account to the next free
+/// number.
+fn add_v14_accounts(conn: &Connection) -> Result<(), StorageError> {
+    let has_company_chart: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM organization WHERE template_kind = ?1)",
+        [kirja_core::TemplateKind::Liikekirjuri.as_str()],
+        |r| r.get(0),
+    )?;
+    if !has_company_chart {
+        return Ok(());
+    }
+    let existing = conn
+        .prepare("SELECT code, name FROM accounts")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (number, name, account_type, heading, report_group, vat_code) in V14_ACCOUNTS {
+        if existing
+            .iter()
+            .any(|(_, n)| n.trim().to_lowercase() == name.to_lowercase())
+        {
+            continue;
+        }
+        let free = (number..number + 10)
+            .map(|n| n.to_string())
+            .find(|n| existing.iter().all(|(code, _)| code != n));
+        let Some(code) = free else {
+            continue;
+        };
+        conn.execute(
+            "INSERT INTO accounts (code, name, account_type, parent_code, is_heading,
+                                   default_vat_code, report_group, is_active)
+             VALUES (?1, ?2, ?3,
+                     (SELECT code FROM accounts WHERE code = ?4 AND is_heading = 1 AND account_type = ?3),
+                     0, (SELECT code FROM vat_codes WHERE code = ?5), ?6, 1)",
+            [code.as_str(), name, account_type, heading, vat_code, report_group],
+        )?;
+    }
+    Ok(())
+}
+
 /// Returns whether `(name, sql)` matches one of `kirja`'s canonical schema triggers.
 pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
     let norm = normalize_trigger_sql(sql);
@@ -770,7 +877,7 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 13;
+pub const LATEST_SCHEMA_VERSION: i64 = 14;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -1028,6 +1135,23 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
+    tx.commit()?;
+
+    // Schema version 14 changes rows that the user can edit later, so it runs only once.
+    let tx = crate::store::begin_immediate(conn)?;
+    let v14_applied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 14)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !v14_applied {
+        tx.execute_batch(MIGRATION_V14_VAT_CODES)?;
+        add_v14_accounts(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
     tx.commit()?;
 
     Ok(())

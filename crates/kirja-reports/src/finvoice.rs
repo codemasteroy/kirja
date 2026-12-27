@@ -373,6 +373,9 @@ fn finvoice_vat_category(line: &InvoiceLine) -> &'static str {
     }
     if let Some(code) = line.vat_code.as_deref() {
         let up = code.trim().to_ascii_uppercase();
+        if up == kirja_core::EU_GOODS_SALES_CODE {
+            return "K"; // Goods sold to another EU country
+        }
         if up.contains("EU") || up.contains("RC") || up.contains("KAANNETTY") {
             return "AE"; // Reverse charge
         }
@@ -1077,6 +1080,8 @@ mod tests {
         assert_eq!(category("ALV255", 255, false), "S");
         assert_eq!(category("ALV0", 0, true), "AE");
         assert_eq!(category("EU-MYYNTI", 0, false), "AE");
+        assert_eq!(category("EU-PALV0", 0, true), "AE");
+        assert_eq!(category("EU-TAV0", 0, false), "K");
         assert_eq!(category("ALV0", 0, false), "Z");
         assert_eq!(category("VEROTON", 0, false), "E");
     }

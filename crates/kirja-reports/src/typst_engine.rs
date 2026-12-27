@@ -13,7 +13,7 @@ use typst_pdf::PdfOptions;
 
 use crate::calc::{
     AlvLaskelmaReport, PaakirjaReport, PaivakirjaReport, ReportHeader, TaseReport,
-    TuloslaskelmaReport,
+    TuloslaskelmaReport, VatReturnField,
 };
 use crate::ReportError;
 
@@ -510,26 +510,22 @@ pub fn render_alv_pdf(r: &AlvLaskelmaReport) -> Result<Vec<u8>, ReportError> {
         );
     }
 
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Vero kotimaan myynnistä (suoritettava ALV)], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_sales_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Vero käännetyn verovelvollisuuden ostoista], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_reverse_charge_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(245))[Kohdekauden vähennettävä vero], table.cell(fill: luma(245))[{}],",
-        esc(&format_fi_eur(r.total_deductible_vat))
-    );
-    let _ = writeln!(
-        doc,
-        "  table.cell(colspan: 4, fill: luma(228))[*MAKSETTAVA VERO (+) / PALAUTETTAVA VERO (-)*], table.cell(fill: luma(228))[*{}*],\n)",
-        esc(&format_fi_eur(r.net_vat_payable))
-    );
+    doc.push_str("  table.cell(colspan: 5, fill: luma(228))[*ALV-ilmoitus OmaVerossa*],\n");
+    for row in &r.vat_return {
+        let (label, amount) = (esc(&row.label), esc(&format_fi_eur(row.amount)));
+        let (fill, bold) = match row.field {
+            VatReturnField::NetVat => (228, "*"),
+            _ => (245, ""),
+        };
+        let _ = writeln!(
+            doc,
+            "  table.cell(colspan: 4, fill: luma({fill}))[{bold}{label}{bold}], table.cell(fill: luma({fill}))[{bold}{amount}{bold}],",
+        );
+    }
+    doc.push_str(")\n");
+    for note in &r.notes {
+        let _ = writeln!(doc, "\n*Huom!* {}", esc(note));
+    }
 
     compile_typst_to_pdf(doc)
 }
