@@ -185,10 +185,13 @@ Schema v4 adds 5 finalized-invoice immutability triggers:
 
 Schema v13 adds `trg_invoices_issued_vat_id_no_update`, which protects the buyer's VAT number of a finalized invoice.
 
-Schema v17 adds triggers for new rows. A voucher takes only the lines it is saved with, and a new voucher, line, receipt or period can't take the place of an existing one:
+Schema v17 adds triggers for new rows. A voucher takes only the lines it is saved with, and a new or changed row can't take the place of an existing one that is final:
 - `trg_voucher_lines_saved_no_insert`, `trg_vouchers_no_replace`
 - `trg_fiscal_years_no_replace`, `trg_vat_periods_no_replace`
 - `trg_receipts_no_replace`, `trg_voucher_receipts_no_replace`
+- `trg_accounts_no_replace`, `trg_vat_codes_no_replace` (only the ones that vouchers use)
+- `trg_invoices_no_replace`, `trg_invoice_lines_no_replace` (only finalized invoices), `trg_invoice_payments_no_replace`
+- `trg_…_no_update_replace` for the tables whose rows can be updated: the same for `UPDATE OR REPLACE`
 
 `verify_integrity` checks them in ledgers on v17 or later. In every ledger it also checks that the lines of each voucher were saved together (`voucher_lines_added`): lines are stored in the order they were saved, so a line that comes after the lines of a later voucher was added afterwards. A line added to the newest voucher of an earlier version, before any other voucher was saved, can't be told apart.
 

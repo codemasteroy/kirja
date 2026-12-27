@@ -1010,7 +1010,7 @@ mod tests {
         let report = store.verify_integrity().unwrap();
         assert!(report.ok, "issues: {:?}", report.issues);
         assert_eq!(report.vouchers_checked, 3);
-        assert_eq!(report.triggers_verified, REQUIRED_TRIGGERS.len());
+        assert_eq!(report.triggers_verified, trigger_count(&store));
     }
 
     #[test]
@@ -2420,7 +2420,7 @@ mod tests {
         assert!(report.ok, "issues: {:?}", report.issues);
         assert_eq!(report.vouchers_checked, 1);
         assert_eq!(report.receipts_checked, 1);
-        assert_eq!(report.triggers_verified, REQUIRED_TRIGGERS.len());
+        assert_eq!(report.triggers_verified, trigger_count(&store));
     }
 
     #[test]
@@ -9319,6 +9319,17 @@ mod tests {
         assert!(store.staged_vat_warnings(&staged).unwrap().is_empty());
     }
 
+    fn trigger_count(store: &LedgerStore) -> usize {
+        store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap() as usize
+    }
+
     /// Turns the ledger into what version 16 left, which had nothing against added lines.
     fn downgrade_to_v16(conn: &rusqlite::Connection) {
         let triggers: String = crate::migrations::V17_TRIGGER_DEFS
@@ -9394,6 +9405,68 @@ mod tests {
         let found: Vec<&str> = issues.iter().map(|i| i.check.as_str()).collect();
         assert_eq!(found, ["immutability_triggers", "voucher_lines_added"]);
         assert!(issues[1].message.contains("eri määrä rivejä"));
+    }
+
+    #[test]
+    fn nothing_takes_the_place_of_an_invoice_an_account_or_a_vat_code() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap();
+        pay(&mut store, &id, "2026-04-01");
+        let draft = store.create_invoice(&input).unwrap();
+        let conn = store.connection();
+        conn.execute(
+            "INSERT INTO invoice_payments (invoice_id, paid_at, created_at) VALUES (?1, '2026-04-01', '')",
+            [&id],
+        )
+        .unwrap();
+        let before = store.get_invoice(&id).unwrap();
+        for table in [
+            "accounts",
+            "vat_codes",
+            "invoices",
+            "invoice_lines",
+            "invoice_payments",
+        ] {
+            let issued = match table {
+                "invoices" => "WHERE status != 'draft'",
+                "invoice_lines" => {
+                    "WHERE invoice_id IN (SELECT id FROM invoices WHERE status != 'draft')"
+                }
+                _ => "",
+            };
+            let sql = format!("INSERT OR REPLACE INTO {table} SELECT * FROM {table} {issued}");
+            let err = conn.execute(&sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be replaced"), "{table}: {err}");
+        }
+        for sql in [
+            "UPDATE OR REPLACE accounts SET code = '3000' WHERE code = '3010'",
+            "UPDATE OR REPLACE accounts SET rowid = (SELECT rowid FROM accounts WHERE code = '3000') WHERE code != '3000'",
+            "UPDATE OR REPLACE vat_codes SET code = 'ALV255' WHERE code = 'ALV0'",
+            "UPDATE OR REPLACE invoices SET invoice_number = (SELECT invoice_number FROM invoices WHERE status != 'draft') WHERE status = 'draft'",
+            "UPDATE OR REPLACE invoice_lines SET id = (SELECT l.id FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id WHERE i.status != 'draft')
+                 WHERE invoice_id = (SELECT id FROM invoices WHERE status = 'draft')",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be replaced"), "{sql}: {err}");
+        }
+        assert_eq!(
+            serde_json::to_value(store.get_invoice(&id).unwrap()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+
+        // What is not final yet is saved as before.
+        store.update_invoice(&draft.id, &input).unwrap();
+        let mut account = store.get_account("3000").unwrap().unwrap();
+        account.name = "Oma nimi".into();
+        store.upsert_account(&account).unwrap();
+        assert_eq!(store.get_account("3000").unwrap().unwrap().name, "Oma nimi");
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        assert_eq!(report.triggers_verified, trigger_count(&store));
     }
 
     #[test]

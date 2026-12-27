@@ -3819,10 +3819,8 @@ mod tests {
         let integrity = call_tool(&mut commit_server, 9, "check_integrity", json!({}));
         assert_eq!(integrity["isError"], false);
         assert_eq!(integrity["structuredContent"]["ok"], true);
-        assert_eq!(
-            integrity["structuredContent"]["triggers_verified"],
-            REQUIRED_TRIGGERS.len()
-        );
+        let triggers = &integrity["structuredContent"]["triggers_verified"];
+        assert!(triggers.as_u64().unwrap() > REQUIRED_TRIGGERS.len() as u64);
     }
 
     #[test]

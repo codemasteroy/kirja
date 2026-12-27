@@ -757,8 +757,8 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
 );
 
-/// Part of schema version 17: rows that can't be changed can't get new content through an INSERT
-/// either. A voucher takes only the lines it is saved with, `vouchers.line_count`, which vouchers
+/// Part of schema version 17: rows that can't be changed can't get new content through an INSERT or
+/// `UPDATE OR REPLACE` of another row either. A voucher takes only the lines it is saved with, `vouchers.line_count`, which vouchers
 /// of earlier versions don't have, and no row can take the place of another one.
 ///
 /// Name and SQL, as in [`REQUIRED_TRIGGER_DEFS`]; kept apart because ledgers on earlier versions,
@@ -787,6 +787,50 @@ pub const V17_TRIGGER_DEFS: &[(&str, &str)] = &[
     (
         "trg_voucher_receipts_no_replace",
         "CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_no_replace BEFORE INSERT ON voucher_receipts WHEN EXISTS (SELECT 1 FROM voucher_receipts WHERE rowid = NEW.rowid) BEGIN SELECT RAISE(ABORT, 'Voucher receipt links cannot be replaced'); END",
+    ),
+    (
+        "trg_accounts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_no_replace BEFORE INSERT ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_codes_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_no_replace BEFORE INSERT ON vat_codes WHEN EXISTS (SELECT 1 FROM vat_codes WHERE (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = vat_codes.code)) BEGIN SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_invoices_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_no_replace BEFORE INSERT ON invoices WHEN EXISTS (SELECT 1 FROM invoices WHERE (id = NEW.id OR rowid = NEW.rowid OR invoice_number = NEW.invoice_number) AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_lines_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_no_replace BEFORE INSERT ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoice_lines WHERE (id = NEW.id OR rowid = NEW.rowid OR (invoice_id = NEW.invoice_id AND line_no = NEW.line_no)) AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = invoice_lines.invoice_id AND i.status != 'draft')) BEGIN SELECT RAISE(ABORT, 'Finalized invoice lines cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_payments_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_no_replace BEFORE INSERT ON invoice_payments WHEN EXISTS (SELECT 1 FROM invoice_payments WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'Recorded invoice payments cannot be replaced'); END",
+    ),
+    (
+        "trg_fiscal_years_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_no_update_replace BEFORE UPDATE ON fiscal_years WHEN EXISTS (SELECT 1 FROM fiscal_years WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'Fiscal years cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_no_update_replace BEFORE UPDATE ON vat_periods WHEN EXISTS (SELECT 1 FROM vat_periods WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'VAT periods cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_accounts_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_no_update_replace BEFORE UPDATE ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE rowid != OLD.rowid AND (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_codes_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_no_update_replace BEFORE UPDATE ON vat_codes WHEN EXISTS (SELECT 1 FROM vat_codes WHERE rowid != OLD.rowid AND (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = vat_codes.code)) BEGIN SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_invoices_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_no_update_replace BEFORE UPDATE ON invoices WHEN EXISTS (SELECT 1 FROM invoices WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid OR invoice_number = NEW.invoice_number) AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_lines_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_no_update_replace BEFORE UPDATE ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoice_lines WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid OR (invoice_id = NEW.invoice_id AND line_no = NEW.line_no)) AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = invoice_lines.invoice_id AND i.status != 'draft')) BEGIN SELECT RAISE(ABORT, 'Finalized invoice lines cannot be replaced'); END",
     ),
 ];
 

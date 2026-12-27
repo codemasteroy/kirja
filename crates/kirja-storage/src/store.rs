@@ -924,28 +924,30 @@ impl LedgerStore {
 
     /// Insert or update an account in the chart of accounts (e.g. during `.tlk` import or customization).
     pub fn upsert_account(&self, account: &Account) -> Result<(), StorageError> {
-        self.conn.execute(
+        // Not ON CONFLICT: the trigger against replacing accounts would refuse it.
+        for sql in [
+            "UPDATE accounts SET name = ?2, account_type = ?3, parent_code = ?4, is_heading = ?5,
+                 default_vat_code = ?6, report_group = ?7, is_active = ?8 WHERE code = ?1",
             "INSERT INTO accounts (code, name, account_type, parent_code, is_heading, default_vat_code, report_group, is_active)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(code) DO UPDATE SET
-                name = excluded.name,
-                account_type = excluded.account_type,
-                parent_code = excluded.parent_code,
-                is_heading = excluded.is_heading,
-                default_vat_code = excluded.default_vat_code,
-                report_group = excluded.report_group,
-                is_active = excluded.is_active",
-            params![
-                account.code,
-                account.name,
-                account.account_type.as_str(),
-                account.parent_code,
-                i32::from(account.is_heading),
-                account.default_vat_code,
-                account.report_group.as_str(),
-                i32::from(account.is_active),
-            ],
-        )?;
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        ] {
+            let saved = self.conn.execute(
+                sql,
+                params![
+                    account.code,
+                    account.name,
+                    account.account_type.as_str(),
+                    account.parent_code,
+                    i32::from(account.is_heading),
+                    account.default_vat_code,
+                    account.report_group.as_str(),
+                    i32::from(account.is_active),
+                ],
+            )?;
+            if saved > 0 {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -3701,13 +3703,14 @@ impl LedgerStore {
                 .collect::<Result<HashMap<_, _>, _>>()?;
             rows
         };
-        let mut triggers_verified = 0usize;
+        let triggers_verified = existing_triggers
+            .iter()
+            .filter(|(name, sql)| is_canonical_trigger(name, sql))
+            .count();
         for &(req_name, expected_sql) in REQUIRED_TRIGGER_DEFS {
             match existing_triggers.get(req_name) {
                 Some(actual_sql) => {
-                    if normalize_trigger_sql(actual_sql) == normalize_trigger_sql(expected_sql) {
-                        triggers_verified += 1;
-                    } else {
+                    if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql) {
                         issues.push(IntegrityIssue {
                             check: "immutability_triggers".into(),
                             message: format!(
