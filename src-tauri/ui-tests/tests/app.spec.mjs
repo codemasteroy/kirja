@@ -3013,7 +3013,7 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
     const [{ args }] = await app.calls("commit_csv_events");
     expect(args.req.camt).toEqual({
-      request: { xml_path: "/demo/a.xml", bank_account: "1910", default_contra: "2990", rules: [] },
+      request: { xml_path: "/demo/a.xml", fiscal_year_id: app.snapshot.fiscal_years[0].id, bank_account: "1910", default_contra: "2990", rules: [] },
       plan_sha256: "plan-1",
     });
     expect(args.req.series_code).toBeNull();
@@ -3022,6 +3022,57 @@ test.describe("payroll payments in a CSV statement", () => {
     await expect(page.locator("#csv-staging-section")).toBeHidden();
     // The result is a message, not raw data.
     await expect(page.locator("#view-import")).not.toContainText("vouchers_committed");
+  });
+
+  test.describe("with rows that can't be booked", () => {
+    const mark = {
+      index: 0, date: "2026-02-12", amount: "-438.20", text: "Vero",
+      voucher_id: "v-9", voucher: "MU-0004 (12.2.2026)", voucher_description: "Verot",
+    };
+    test.use({
+      backend: {
+        csvPreview: {
+          events: [
+            { ...event(1, null), match_note: null, blocked: "Kausi on lukittu <b>x</b>" },
+            { ...event(2, null), match_note: null, blocked: "Tiliä 9999 ei ole", possible_duplicate: { ...mark, index: 1 } },
+          ],
+          skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0, possible_duplicate_count: 1,
+        },
+      },
+    });
+
+    test("the reason is shown until the row is changed or removed", async ({ app }) => {
+      const { page } = app;
+      await previewCamt(app);
+      const reasons = page.locator(".csv-blocked-row");
+      await expect(reasons).toHaveText(["Ei voi kirjata: Kausi on lukittu <b>x</b>", "Ei voi kirjata: Tiliä 9999 ei ole"]);
+      await expect(page.locator("#csv-blocked-notice")).toContainText("2 tapahtumaa ei voi kirjata");
+      const remove = page.locator(".csv-ev-remove").first();
+      await expect(remove).toHaveAccessibleDescription(/Kausi on lukittu/);
+      await page.locator("#btn-csv-commit").click();
+      await expect(page.locator("#toast")).toContainText("Rivi 1: Ei voi kirjata: Kausi on lukittu <b>x</b>");
+      await expect(remove).toBeFocused();
+      expect(await app.calls("commit_csv_events")).toHaveLength(0);
+      // The description has nothing to do with it, but the date has.
+      await page.locator(".csv-ev-desc").first().fill("Muu");
+      await expect(reasons).toHaveCount(2);
+      await page.locator(".csv-ev-date").first().fill("13.2.2026");
+      await expect(reasons).toHaveCount(1);
+      await expect(page.locator("#csv-blocked-notice")).toContainText("1 tapahtumaa ei voi kirjata");
+      // The other one may already be booked, so it can be left out in that question.
+      await page.locator("#btn-csv-commit").click();
+      await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    });
+
+    test("a row that can't be booked is removed with its reason", async ({ app }) => {
+      const { page } = app;
+      await previewCamt(app);
+      await page.locator(".csv-ev-remove").first().click();
+      await expect(page.locator(".csv-blocked-row")).toHaveCount(1);
+      await page.locator(".csv-ev-remove").first().click();
+      await expect(page.locator("#csv-events-tbody > tr")).toHaveCount(0);
+      await expect(page.locator("#csv-blocked-notice")).toBeHidden();
+    });
   });
 
   test("the review table fits a window that is 1280 px wide", async ({ app }) => {

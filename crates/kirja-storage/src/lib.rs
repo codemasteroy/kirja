@@ -6147,10 +6147,17 @@ mod tests {
         let ids = credit_drafts(&mut store, &inv, vec![vec![line("50.00", "25.5")]]);
         book(&mut store, &ids[0]).unwrap();
         let before = posted(&store);
-        assert!(matches!(
-            store.commit_statement_vouchers(stale, &unasked()),
-            Err(StorageError::InvoiceOpenAmountChanged { .. })
-        ));
+        let issues = |items: &[StatementVoucher]| {
+            let items: Vec<Result<_, String>> = items.iter().cloned().map(Ok).collect();
+            store.statement_issues(&items).unwrap()
+        };
+        let seen_in_preview = issues(&stale);
+        assert_eq!(issues(&payment(to_pay(&store, &inv.id), "313.75")), [None]);
+        let err = store
+            .commit_statement_vouchers(stale, &unasked())
+            .unwrap_err();
+        assert!(matches!(err, StorageError::InvoiceOpenAmountChanged { .. }));
+        assert_eq!(seen_in_preview, [Some(err.to_string())]);
         assert_eq!(posted(&store), before);
         assert_eq!(
             store.get_invoice(&inv.id).unwrap().status,

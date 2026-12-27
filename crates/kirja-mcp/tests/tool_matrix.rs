@@ -459,6 +459,26 @@ fn statement_previews_mark_what_may_already_be_booked() {
     let camt = &res["structuredContent"];
     assert_eq!(camt["possible_duplicate_count"], 1, "{}", text(&res));
     assert!(camt["reconciled_entries"][0]["possible_duplicate"].is_object());
+    assert_eq!(camt["blocked_count"], 0);
+    assert!(camt["reconciled_entries"][0]["blocked"].is_null());
+
+    // An account that is not in the ledger
+    let res = call(
+        &mut server,
+        "preview_camt053",
+        json!({ "xml_path": path("a.xml"), "default_contra": "9999" }),
+    );
+    let camt = &res["structuredContent"];
+    assert_eq!(camt["blocked_count"], 1, "{}", text(&res));
+    let reason = camt["reconciled_entries"][0]["blocked"].as_str().unwrap();
+    assert!(reason.contains("9999"), "{reason}");
+    let res = call(
+        &mut server,
+        "preview_csv_statement",
+        json!({ "csv_path": path("a.csv"), "debit_account": "9999" }),
+    );
+    let csv = &res["structuredContent"];
+    assert_eq!(csv["events"][0]["blocked"], reason, "{}", text(&res));
 }
 
 #[test]

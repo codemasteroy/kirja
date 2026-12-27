@@ -214,6 +214,9 @@ pub struct CsvStagingEvent {
     /// The committed voucher that may already have booked this transaction.
     #[serde(default)]
     pub possible_duplicate: Option<PossibleDuplicate>,
+    /// Why the row can't be booked as it is, if it can't.
+    #[serde(default)]
+    pub blocked: Option<String>,
     /// A keyword rule chose the contra account, even if it is the default one.
     #[serde(skip)]
     pub is_account_from_rule: bool,
@@ -352,6 +355,7 @@ impl CsvImportDefaults {
             matched_payroll: None,
             match_note: None,
             possible_duplicate: None,
+            blocked: None,
             is_account_from_rule,
             is_archive_reference: tx.is_archive_reference,
             invoice_match: None,

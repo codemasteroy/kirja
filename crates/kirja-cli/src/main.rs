@@ -1443,7 +1443,7 @@ fn run_cli(cli: Cli) -> Result<()> {
 
             let mut events = stmt.to_staging_events(&bank_account, &default_contra, &parsed_rules);
             let matches = match_statement(&store, &mut events, &bank_account)?;
-            let vouchers = statement_vouchers(&store, &events, &fy_id, &series, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, &fy_id, &series, &bank_account)?;
 
             println!(
                 "CAMT.053 Statement {} | IBAN: {} | {} booked entries -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
@@ -1482,13 +1482,15 @@ fn run_cli(cli: Cli) -> Result<()> {
                 )?;
             } else {
                 for (ev, voucher) in events.iter().zip(&vouchers) {
-                    let d = &voucher.draft;
-                    let sum: rust_decimal::Decimal = d
-                        .lines
-                        .iter()
-                        .filter(|l| l.side == Side::Debit)
-                        .map(|l| l.amount)
-                        .sum();
+                    let sum = format_fi_eur(ev.gross_amount);
+                    let blocked_tag = blocked_tag(ev);
+                    let Some(StatementVoucher { draft: d, .. }) = voucher else {
+                        println!(
+                            "  [DRY-RUN] {} | {} | {sum} €{blocked_tag}",
+                            ev.entry_date, ev.description
+                        );
+                        continue;
+                    };
                     let match_tag = match ev.invoice_match.as_ref() {
                         Some(m) if m.confidence == MatchConfidence::Exact => {
                             format!(" [MATCH Lasku #{} ({})]", m.invoice_number, m.buyer_name)
@@ -1506,10 +1508,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                     };
                     let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
                     println!(
-                        "  [DRY-RUN] {} | {} | {} € | D:{} / C:{}{}{duplicate_tag}",
+                        "  [DRY-RUN] {} | {} | {sum} € | D:{} / C:{}{}{duplicate_tag}{blocked_tag}",
                         d.entry_date,
                         d.description,
-                        format_fi_eur(sum),
                         d.lines
                             .first()
                             .map(|l| l.account_code.as_str())
@@ -1522,10 +1523,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         match_tag
                     );
                 }
-                println!(
-                    "Re-run with --commit to write these vouchers to '{}'.",
-                    file.display()
-                );
+                print_next_step(&events, &file);
             }
         }
 
@@ -1664,7 +1662,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let vat_codes = store.list_vat_codes()?;
             check_csv_vat_rates(&events, &vat_codes)?;
             let matches = match_statement(&store, &mut events, &bank_account)?;
-            let vouchers = statement_vouchers(&store, &events, &fy_id, &series, &bank_account)?;
+            let vouchers = statement_vouchers(&store, &mut events, &fy_id, &series, &bank_account)?;
 
             println!(
                 "CSV Statement '{}' ({}, delim='{}') | {} parsed entries ({} skipped) -> {} vouchers ({} open invoice matches, {} payroll matches, {} possibly already booked)",
@@ -1690,56 +1688,47 @@ fn run_cli(cli: Cli) -> Result<()> {
                 );
             }
 
-            let vat_warnings =
-                store.statement_vat_warnings(events.iter().zip(&vouchers).map(|(ev, v)| {
-                    (
-                        ev.row_number,
-                        v.draft.clone(),
-                        ev.matched_invoice_id.clone(),
-                    )
-                }))?;
+            let vat_warnings = store.statement_vat_warnings(
+                events.iter().zip(&vouchers).filter_map(|(ev, v)| {
+                    let draft = v.as_ref()?.draft.clone();
+                    Some((ev.row_number, draft, ev.matched_invoice_id.clone()))
+                }),
+            )?;
             if commit {
+                let choice = duplicates.choice(matches.duplicates);
+                let entry = |ev: &CsvStagingEvent| format!("CSV row {}", ev.row_number);
+                // Before the question about VAT
+                check_not_blocked(&vouchers, &events, choice.action, entry)?;
                 confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
-                commit_statement(
-                    &mut store,
-                    vouchers,
-                    &events,
-                    duplicates.choice(matches.duplicates),
-                    |ev| format!("CSV row {}", ev.row_number),
-                )?;
+                commit_statement(&mut store, vouchers, &events, choice, entry)?;
             } else {
                 for (ev, voucher) in events.iter().zip(&vouchers) {
-                    let d = &voucher.draft;
-                    let sum: rust_decimal::Decimal = d
-                        .lines
-                        .iter()
-                        .filter(|l| l.side == Side::Debit)
-                        .map(|l| l.amount)
-                        .sum();
                     let match_tag = ev
                         .match_note
                         .as_deref()
                         .map(|n| format!(" [{n}]"))
                         .unwrap_or_default();
                     let duplicate_tag = duplicate_tag(ev.possible_duplicate.as_ref());
+                    let blocked_tag = blocked_tag(ev);
                     let start = format!(
                         "  [DRY-RUN] {} | {} | {} €",
                         ev.entry_date,
                         ev.description,
-                        format_fi_eur(sum)
+                        format_fi_eur(ev.gross_amount)
                     );
                     if ev.needs_invoice_lines {
+                        let lines = voucher.as_ref().map_or(&[][..], |v| &v.draft.lines);
                         println!(
-                            "{start} | {} vientiä{match_tag}{duplicate_tag}",
-                            d.lines.len()
+                            "{start} | {} vientiä{match_tag}{duplicate_tag}{blocked_tag}",
+                            lines.len()
                         );
-                        for l in &d.lines {
+                        for l in lines {
                             println!("      {}", describe_line(l));
                         }
                         continue;
                     }
                     println!(
-                        "{start} | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}",
+                        "{start} | ALV {}% | Lähde(C):{} -> Kohde(D):{}{}{}{duplicate_tag}{blocked_tag}",
                         ev.vat_rate,
                         ev.source_account,
                         ev.target_account,
@@ -1751,10 +1740,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     );
                 }
                 print_vat_warnings(&vat_warnings);
-                println!(
-                    "Re-run with --commit to write these vouchers to '{}'.",
-                    file.display()
-                );
+                print_next_step(&events, &file);
             }
         }
 
@@ -3479,22 +3465,48 @@ fn match_statement(
     })
 }
 
-/// The vouchers of `events`, in the same order.
+/// The vouchers of `events`, in the same order. The events that can't be booked are marked.
 fn statement_vouchers(
     store: &LedgerStore,
-    events: &[CsvStagingEvent],
+    events: &mut [CsvStagingEvent],
     fiscal_year_id: &str,
     series: &str,
     bank_account: &str,
-) -> Result<Vec<StatementVoucher>> {
+) -> Result<Vec<Option<StatementVoucher>>> {
     let vat_codes = store.list_vat_codes()?;
-    events
+    let items: Vec<_> = events
         .iter()
-        .map(|ev| {
-            ev.to_statement_voucher(fiscal_year_id, series, &vat_codes, bank_account)
-                .map_err(Into::into)
-        })
-        .collect()
+        .map(|ev| ev.to_statement_voucher(fiscal_year_id, series, &vat_codes, bank_account))
+        .collect();
+    for (ev, issue) in events.iter_mut().zip(store.statement_issues(&items)?) {
+        ev.blocked = issue;
+    }
+    Ok(items.into_iter().map(Result::ok).collect())
+}
+
+/// Marks a transaction of a dry run that can't be booked.
+fn blocked_tag(ev: &CsvStagingEvent) -> String {
+    ev.blocked
+        .as_ref()
+        .map(|reason| format!(" [CANNOT BE BOOKED: {reason}]"))
+        .unwrap_or_default()
+}
+
+fn print_next_step(events: &[CsvStagingEvent], file: &Path) {
+    let is_new = |ev: &&CsvStagingEvent| ev.possible_duplicate.is_none();
+    let blocked = events
+        .iter()
+        .filter(is_new)
+        .filter(|ev| ev.blocked.is_some());
+    match blocked.count() {
+        0 => println!(
+            "Re-run with --commit to write these vouchers to '{}'.",
+            file.display()
+        ),
+        n => println!(
+            "{n} transaction(s) cannot be booked. --commit writes all or nothing, so fix them first."
+        ),
+    }
 }
 
 fn describe_line(line: &VoucherLineDraft) -> String {
@@ -3514,15 +3526,46 @@ fn describe_line(line: &VoucherLineDraft) -> String {
     )
 }
 
+/// Refuse the statement if some of `events` can't be booked, and list them.
+fn check_not_blocked(
+    items: &[Option<StatementVoucher>],
+    events: &[CsvStagingEvent],
+    action: DuplicateAction,
+    entry: impl Fn(&CsvStagingEvent) -> String,
+) -> Result<()> {
+    // One that may already be booked can still be left out, unless there is no voucher to compare.
+    let blocked: Vec<String> = events
+        .iter()
+        .zip(items)
+        .filter(|(ev, item)| {
+            let may_be_left_out = ev.possible_duplicate.is_some()
+                && action != DuplicateAction::Book
+                && item.is_some();
+            !may_be_left_out
+        })
+        .filter_map(|(ev, _)| Some(format!("  {}: {}", entry(ev), ev.blocked.as_ref()?)))
+        .collect();
+    if !blocked.is_empty() {
+        bail!(
+            "{} transaction(s) cannot be booked. Nothing was committed:\n{}",
+            blocked.len(),
+            blocked.join("\n")
+        );
+    }
+    Ok(())
+}
+
 /// Book the vouchers of a bank statement, all or none. `items` are those of `events`, and `entry`
 /// names one of them.
 fn commit_statement(
     store: &mut LedgerStore,
-    items: Vec<StatementVoucher>,
+    items: Vec<Option<StatementVoucher>>,
     events: &[CsvStagingEvent],
     choice: DuplicateChoice,
     entry: impl Fn(&CsvStagingEvent) -> String,
 ) -> Result<()> {
+    check_not_blocked(&items, events, choice.action, &entry)?;
+    let items = items.into_iter().flatten().collect();
     let outcome = store
         .commit_statement_vouchers(items, &choice)
         .map_err(|e| match e {
@@ -4148,7 +4191,8 @@ mod tests {
                 bank_row: Some(row.clone()),
             };
             let choice = flags.choice(found.clone());
-            let err = commit_statement(&mut store, vec![item], &[], choice, |_| String::new());
+            let err =
+                commit_statement(&mut store, vec![Some(item)], &[], choice, |_| String::new());
             let err = err.unwrap_err().to_string();
             assert!(err.contains("Run the command again"), "{err}");
         }

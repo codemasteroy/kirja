@@ -445,6 +445,7 @@ pub struct CommitTlkReviewResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CamtPreviewRequest {
     pub xml_path: String,
+    pub fiscal_year_id: String,
     pub bank_account: String,
     pub default_contra: String,
     #[serde(default)]
@@ -469,6 +470,10 @@ pub struct PreviewedCamtFile {
 #[derive(Debug, Deserialize)]
 pub struct CsvPreviewRequest {
     pub csv_path: String,
+    /// The fiscal year and series the rows are to be booked in. The default series if missing.
+    pub fiscal_year_id: String,
+    #[serde(default)]
+    pub series_code: Option<String>,
     pub mapping: CsvColumnMapping,
     pub bank_account: String,
     pub credit_account: String,
@@ -2366,12 +2371,20 @@ fn preview_camt(
             raw_preview: s.entry_reference.unwrap_or_default(),
         })
         .collect();
-    let preview = preview_statement(store, events, skipped_rows, &req.bank_account)?;
+    let preview = preview_statement(
+        store,
+        events,
+        skipped_rows,
+        &req.bank_account,
+        &req.fiscal_year_id,
+        None,
+    )?;
     // Everything that the ledger and the settings have added to the file. The marks of possible
-    // duplicates have their own check.
+    // duplicates and of rows that can't be booked have their own checks.
     let mut plan = preview.events.clone();
     for ev in &mut plan {
         ev.possible_duplicate = None;
+        ev.blocked = None;
     }
     let plan = serde_json::to_vec(&(compute_sha256_hex(xml.as_bytes()), plan))
         .map_err(|e| e.to_string())?;
@@ -2381,27 +2394,41 @@ fn preview_camt(
     })
 }
 
-/// Match `events` with the ledger.
+/// Match `events` with the ledger, and mark the ones that can't be booked.
 fn preview_statement(
     store: &LedgerStore,
     mut events: Vec<CsvStagingEvent>,
     skipped_rows: Vec<CsvSkippedRow>,
     bank_account: &str,
+    fiscal_year_id: &str,
+    series_code: Option<&str>,
 ) -> Result<StatementPreview, String> {
     let mut find = || {
+        let vat_codes = store.list_vat_codes()?;
         let duplicates = store.possible_duplicates(&csv_statement_rows(&events, bank_account))?;
         let possible_duplicate_count = duplicates.len();
         mark_csv_duplicates(&mut events, duplicates);
         let matched_invoice_count = annotate_csv_events_with_open_invoices(
             &mut events,
             &store.list_open_invoices(None)?,
-            &store.list_vat_codes()?,
+            &vat_codes,
             &store
                 .default_vat_payable_account()
                 .unwrap_or_else(|_| "2939".to_string()),
         );
         let matched_payroll_count =
             annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
+        let series = match series_code {
+            Some(series) => series.to_string(),
+            None => store.default_series("PA")?,
+        };
+        let items: Vec<_> = events
+            .iter()
+            .map(|ev| ev.to_statement_voucher(fiscal_year_id, &series, &vat_codes, bank_account))
+            .collect();
+        for (ev, issue) in events.iter_mut().zip(store.statement_issues(&items)?) {
+            ev.blocked = issue;
+        }
         Ok((
             matched_invoice_count,
             matched_payroll_count,
@@ -2493,7 +2520,14 @@ fn preview_csv_statement(
     Ok(CsvPreviewResponse {
         encoding: stmt.encoding,
         delimiter: stmt.delimiter,
-        preview: preview_statement(&store, events, stmt.skipped_rows, &bank_account)?,
+        preview: preview_statement(
+            &store,
+            events,
+            stmt.skipped_rows,
+            &bank_account,
+            &req.fiscal_year_id,
+            req.series_code.as_deref(),
+        )?,
     })
 }
 
@@ -2547,6 +2581,7 @@ fn csv_event_voucher(
             .clone()
             .unwrap_or_else(|| ev.description.clone()),
         possible_duplicate: None,
+        blocked: None,
         is_account_from_rule: false,
         is_archive_reference: false,
         invoice_match: None,
@@ -4033,6 +4068,7 @@ mod tests {
 
             let request = CamtPreviewRequest {
                 xml_path: String::new(),
+                fiscal_year_id: fy_id.clone(),
                 bank_account: "1910".into(),
                 default_contra: "2990".into(),
                 rules: Vec::new(),

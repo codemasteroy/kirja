@@ -5089,10 +5089,37 @@ function csvMarkFields(tr) {
   return JSON.stringify([".csv-ev-ref", bank].map((sel) => tr.querySelector(sel).value.trim()));
 }
 
+function csvRowIsMarkedDuplicate(tr) {
+  return Boolean(tr.querySelector(".csv-duplicate-pill:not(.hidden)"));
+}
+
+// The reason why the ledger refuses the row, shown below it until the row is changed. Booking
+// checks every row again.
+function showCsvRowBlocked(tr, reason) {
+  const row = document.createElement("tr");
+  row.id = `csv-blocked-${tr.dataset.rowNumber}`;
+  row.className = "csv-blocked-row";
+  row.innerHTML = `<td colspan="${tr.children.length}">Ei voi kirjata: ${escapeHtml(reason)}</td>`;
+  tr.blockedRow = row;
+  tr.after(row);
+  tr.querySelector(".csv-ev-remove").setAttribute("aria-describedby", row.id);
+}
+
+function clearCsvRowBlocked(tr) {
+  if (!tr.blockedRow) return;
+  tr.blockedRow.remove();
+  tr.blockedRow = null;
+  tr.querySelector(".csv-ev-remove").removeAttribute("aria-describedby");
+  updateCsvStagingSummary();
+}
+
 function updateCsvStagingSummary() {
   const rows = csvEventRows();
   const count = rows.length;
-  const duplicates = rows.filter((tr) => tr.querySelector(".csv-duplicate-pill:not(.hidden)")).length;
+  const duplicates = rows.filter(csvRowIsMarkedDuplicate).length;
+  const blocked = rows.filter((tr) => tr.blockedRow).length;
+  $("csv-blocked-notice").textContent = `${blocked} tapahtumaa ei voi kirjata. Syy on tapahtuman alla. Muuta tai poista rivi, tai korjaa syy ja esikatsele tiliote uudelleen.`;
+  $("csv-blocked-notice").classList.toggle("hidden", !blocked);
   $("csv-duplicate-notice").textContent = `${duplicates} tapahtumaa on ehkä jo kirjattu. Ne on merkitty taulukkoon, ja voit jättää ne pois, kun kirjaat.`;
   $("csv-duplicate-notice").classList.toggle("hidden", !duplicates);
   $("csv-staging-summary").textContent = `${count} tapahtumaa valmiina`;
@@ -5219,6 +5246,7 @@ function updateCsvLinesState(tr) {
 function markCsvLinesCustom(tr) {
   if (tr.customLines) return;
   tr.customLines = true;
+  clearCsvRowBlocked(tr);
   tr.quickValues = CSV_QUICK_FIELDS.map((sel) => tr.querySelector(sel).value);
   for (const sel of CSV_QUICK_FIELDS) tr.querySelector(sel).disabled = true;
 }
@@ -5452,6 +5480,7 @@ function appendCsvEventRow(ev) {
     const rows = csvEventRows();
     const next = rows[rows.indexOf(tr) + 1] || rows[rows.indexOf(tr) - 1];
     if (tr.editorRow) tr.editorRow.remove();
+    if (tr.blockedRow) tr.blockedRow.remove();
     tr.remove();
     if (next) next.querySelector(".csv-ev-remove").focus();
     updateCsvStagingSummary();
@@ -5459,6 +5488,16 @@ function appendCsvEventRow(ev) {
 
   $("csv-events-tbody").appendChild(tr);
   enhanceFiDateInput(tr.querySelector(".csv-ev-date"));
+  if (ev.blocked) {
+    showCsvRowBlocked(tr, ev.blocked);
+    for (const sel of [".csv-ev-date", ...CSV_QUICK_FIELDS]) {
+      const field = tr.querySelector(sel);
+      const shown = field.value;
+      const onEdit = () => field.value !== shown && clearCsvRowBlocked(tr);
+      field.addEventListener("input", onEdit);
+      field.addEventListener("change", onEdit);
+    }
+  }
 }
 
 $("btn-browse-csv").addEventListener("click", async () => {
@@ -5532,12 +5571,14 @@ function showStatementReview(res, pathInputId, statement) {
 }
 
 $("btn-camt-preview").addEventListener("click", async () => {
-  if (!activeFiscalYear()) return showToast("Avaa .kirja-tiedosto ensin.", true);
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa .kirja-tiedosto ensin.", true);
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Valitse CAMT.053 XML -tiedosto ensin.", true);
   try {
     const request = {
       xml_path: xmlPath,
+      fiscal_year_id: fy.id,
       bank_account: requireInput($("imp-camt-bank"), "Pankkitili"),
       default_contra: requireInput($("imp-camt-contra"), "Vastatili"),
       rules: [],
@@ -5552,6 +5593,8 @@ $("btn-camt-preview").addEventListener("click", async () => {
 });
 
 $("btn-csv-preview").addEventListener("click", async () => {
+  const fy = activeFiscalYear();
+  if (!fy) return showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
   const csvPath = $("imp-csv-path").value.trim();
   if (!csvPath || !csvInspection) {
     return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
@@ -5589,6 +5632,8 @@ $("btn-csv-preview").addEventListener("click", async () => {
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
+        fiscal_year_id: fy.id,
+        series_code: $("csv-series").value || null,
         mapping,
         bank_account: bankAccount,
         credit_account: creditAccount,
@@ -5624,6 +5669,14 @@ $("btn-csv-commit").addEventListener("click", async () => {
     if (!tr.editorRow) renderCsvLineEditor(tr);
     tr.editorRow.scrollIntoView({ block: "center" });
     return showToast(`Rivi ${tr.dataset.rowNumber}: ${issue}`, true);
+  }
+
+  // One that may already be booked can still be left out in the question about those.
+  const blocked = rows.find((tr) => tr.blockedRow && !csvRowIsMarkedDuplicate(tr));
+  if (blocked) {
+    blocked.scrollIntoView({ block: "center" });
+    blocked.querySelector(".csv-ev-remove").focus({ preventScroll: true });
+    return showToast(`Rivi ${blocked.dataset.rowNumber}: ${blocked.blockedRow.textContent}`, true);
   }
 
   let events;

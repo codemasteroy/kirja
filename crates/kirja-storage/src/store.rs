@@ -14,13 +14,13 @@ use kirja_core::{
     vat_code_on_date, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
     ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
     Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoicePayment, InvoiceStatus, Organization, OrganizationBillingUpdate,
-    PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
-    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
-    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
-    StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
-    VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherSeries,
-    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    InvoiceLine, InvoicePayment, InvoiceStatus, InvoiceToPay, Organization,
+    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate,
+    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
+    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    StatementRow, StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode,
+    VatDirection, VatLine, VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine,
+    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1976,9 +1976,7 @@ impl LedgerStore {
                 let before = load_invoice(&tx, &invoice.id)?;
                 let date = voucher.entry_date;
                 settle_invoice_in_tx(&tx, &invoice.id, date, Some(&voucher), paid)?;
-                if before.payment_basis() != invoice.basis {
-                    return Err(StorageError::InvoicePostingsChanged(before.invoice_number));
-                }
+                check_payment_basis(&before, &invoice)?;
             }
             committed.push(voucher);
         }
@@ -2056,64 +2054,62 @@ impl LedgerStore {
         &self,
         drafts: Vec<VoucherDraft>,
     ) -> Result<Vec<VoucherDraft>, StorageError> {
-        let accounts_map: HashMap<String, Account> = self
-            .list_accounts()?
-            .into_iter()
-            .map(|a| (a.code.clone(), a))
-            .collect();
-        let vat_map: HashMap<String, VatCode> = self
-            .list_vat_codes()?
-            .into_iter()
-            .map(|v| (v.code.clone(), v))
-            .collect();
-        let single_series = self.single_series_code()?;
-        let series_set: std::collections::HashSet<String> = self
-            .list_voucher_series()?
-            .into_iter()
-            .map(|s| s.code)
-            .collect();
-
-        let mut fy_cache: HashMap<String, (FiscalYear, Vec<PeriodLock>)> = HashMap::new();
+        let mut validator = DraftValidator::new(self)?;
         let mut validated = Vec::with_capacity(drafts.len());
-
         for (idx, draft) in drafts.into_iter().enumerate() {
             let label = match &draft.reference {
                 Some(r) if !r.trim().is_empty() => format!("{r}, {}", draft.entry_date),
                 _ => format!("{} '{}'", draft.entry_date, draft.description),
             };
-            let wrap = |err: StorageError| StorageError::BatchVoucherValidation {
-                index: idx + 1,
-                label: label.clone(),
-                source: Box::new(err),
-            };
-
-            if !fy_cache.contains_key(&draft.fiscal_year_id) {
-                let fy = self.get_fiscal_year(&draft.fiscal_year_id).map_err(wrap)?;
-                let vat_periods = self.list_vat_periods(&draft.fiscal_year_id).map_err(wrap)?;
-                fy_cache.insert(draft.fiscal_year_id.clone(), (fy, vat_periods));
-            }
-            let (fy, vat_periods) = &fy_cache[&draft.fiscal_year_id];
-            let ctx = ValidationContext {
-                fiscal_year: fy,
-                accounts: &accounts_map,
-                vat_codes: &vat_map,
-                vat_periods,
-            };
-            let v = draft
-                .validate(&ctx)
-                .map_err(|e| wrap(StorageError::Domain(e)))?
-                .into_draft();
-            if let Some(code) = &single_series {
-                ensure_series_allowed(&v.series_code, code).map_err(wrap)?;
-            }
-
-            if !series_set.contains(&v.series_code) {
-                return Err(wrap(StorageError::UnknownSeries(v.series_code)));
-            }
-            check_correction(&self.conn, &v).map_err(wrap)?;
-            validated.push(v);
+            let draft =
+                validator
+                    .validate(draft)
+                    .map_err(|err| StorageError::BatchVoucherValidation {
+                        index: idx + 1,
+                        label,
+                        source: Box::new(err),
+                    })?;
+            validated.push(draft);
         }
         Ok(validated)
+    }
+
+    /// Why each of `items` can't be booked, or `None` if it can, for the preview of a bank
+    /// statement. These are the checks that [`Self::commit_statement_vouchers`] makes, and it makes
+    /// them again. An item that is already an error keeps that as its reason. Payroll matches are
+    /// not checked, because a preview has just made them.
+    pub fn statement_issues<E: std::fmt::Display>(
+        &self,
+        items: &[Result<StatementVoucher, E>],
+    ) -> Result<Vec<Option<String>>, StorageError> {
+        let mut validator = DraftValidator::new(self)?;
+        items
+            .iter()
+            .map(|item| {
+                let item = match item {
+                    Ok(item) => item,
+                    Err(e) => return Ok(Some(e.to_string())),
+                };
+                let checked = validator
+                    .validate(item.draft.clone())
+                    .and_then(|draft| match &item.invoice {
+                        Some(invoice) => {
+                            let paid = item.bank_row.as_ref().map(|r| r.amount);
+                            let inv = load_invoice(&self.conn, &invoice.id)?;
+                            let lines = draft.lines.iter().map(PostedLine::from).collect();
+                            check_invoice_payment(&self.conn, &inv, Some(lines), paid)?;
+                            check_payment_basis(&inv, invoice)
+                        }
+                        None => Ok(()),
+                    });
+                match checked {
+                    Ok(()) => Ok(None),
+                    // The ledger can't be read, which says nothing about the item.
+                    Err(e @ (StorageError::Sqlite(_) | StorageError::CorruptedData(_))) => Err(e),
+                    Err(e) => Ok(Some(e.to_string())),
+                }
+            })
+            .collect()
     }
 
     /// Atomically validate and commit a voucher (*tosite*) along with all attached receipts
@@ -5795,12 +5791,73 @@ fn check_draft_can_be_deleted(
     Ok(Some(inv))
 }
 
+/// Checks drafts against the ledger as it is, reading its accounts and periods only once.
+struct DraftValidator<'a> {
+    store: &'a LedgerStore,
+    accounts: HashMap<String, Account>,
+    vat_codes: HashMap<String, VatCode>,
+    single_series: Option<String>,
+    series: std::collections::HashSet<String>,
+    fiscal_years: HashMap<String, (FiscalYear, Vec<PeriodLock>)>,
+}
+
+impl<'a> DraftValidator<'a> {
+    fn new(store: &'a LedgerStore) -> Result<Self, StorageError> {
+        Ok(Self {
+            accounts: store
+                .list_accounts()?
+                .into_iter()
+                .map(|a| (a.code.clone(), a))
+                .collect(),
+            vat_codes: store
+                .list_vat_codes()?
+                .into_iter()
+                .map(|v| (v.code.clone(), v))
+                .collect(),
+            single_series: store.single_series_code()?,
+            series: store
+                .list_voucher_series()?
+                .into_iter()
+                .map(|s| s.code)
+                .collect(),
+            fiscal_years: HashMap::new(),
+            store,
+        })
+    }
+
+    fn validate(&mut self, draft: VoucherDraft) -> Result<VoucherDraft, StorageError> {
+        if !self.fiscal_years.contains_key(&draft.fiscal_year_id) {
+            let year = self.store.get_fiscal_year(&draft.fiscal_year_id)?;
+            let vat_periods = self.store.list_vat_periods(&draft.fiscal_year_id)?;
+            self.fiscal_years
+                .insert(draft.fiscal_year_id.clone(), (year, vat_periods));
+        }
+        let (fiscal_year, vat_periods) = &self.fiscal_years[&draft.fiscal_year_id];
+        let draft = draft
+            .validate(&ValidationContext {
+                fiscal_year,
+                accounts: &self.accounts,
+                vat_codes: &self.vat_codes,
+                vat_periods,
+            })?
+            .into_draft();
+        if let Some(code) = &self.single_series {
+            ensure_series_allowed(&draft.series_code, code)?;
+        }
+        if !self.series.contains(&draft.series_code) {
+            return Err(StorageError::UnknownSeries(draft.series_code));
+        }
+        check_correction(&self.store.conn, &draft)?;
+        Ok(draft)
+    }
+}
+
 /// Refuse the payment voucher of a booked invoice if it doesn't fit how the sale is in the ledger:
 /// the sale has been reversed, or it was booked to the account that the payment goes to.
 fn check_payment_of_booked_sale(
     conn: &Connection,
     inv: &Invoice,
-    payment: &Voucher,
+    payment: &[PostedLine],
 ) -> Result<(), StorageError> {
     if !inv.is_accrual_booked() {
         return Ok(());
@@ -5813,8 +5870,8 @@ fn check_payment_of_booked_sale(
             });
         }
     }
-    for line in payment.lines.iter().filter(|l| l.side == Side::Debit) {
-        inv.check_payment_account(&line.account_code)?;
+    for line in payment.iter().filter(|l| l.side == Side::Debit) {
+        inv.check_payment_account(line.account_code)?;
     }
     Ok(())
 }
@@ -6236,6 +6293,67 @@ fn fit_draft_credit_note(conn: &Connection, inv: &mut Invoice) -> Result<(), Sto
     Ok(())
 }
 
+/// A line of a voucher that pays an invoice, before or after the voucher is booked.
+struct PostedLine<'a> {
+    account_code: &'a str,
+    side: Side,
+    amount: Decimal,
+    vat_code: Option<&'a str>,
+}
+
+impl<'a> From<&'a VoucherLine> for PostedLine<'a> {
+    fn from(l: &'a VoucherLine) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a VoucherLineDraft> for PostedLine<'a> {
+    fn from(l: &'a VoucherLineDraft) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+        }
+    }
+}
+
+/// Refuse a payment that `inv` can't be settled with. `lines` are those of the payment voucher, if
+/// there is one, and `expected_open` as in [`settle_invoice_in_tx`].
+fn check_invoice_payment(
+    conn: &Connection,
+    inv: &Invoice,
+    lines: Option<Vec<PostedLine>>,
+    expected_open: Option<Decimal>,
+) -> Result<(), StorageError> {
+    ensure_open(inv)?;
+    if let Some(expected) = expected_open.filter(|e| *e != inv.open_gross) {
+        return Err(StorageError::InvoiceOpenAmountChanged {
+            invoice_number: inv.invoice_number,
+            expected,
+            open: inv.open_gross,
+        });
+    }
+    if let Some(lines) = lines {
+        check_payment_of_booked_sale(conn, inv, &lines)?;
+        check_payment_vat_codes(conn, inv, &lines)?;
+    }
+    Ok(())
+}
+
+/// Refuse a payment whose postings were made for the invoice as it no longer is.
+fn check_payment_basis(inv: &Invoice, payment: &InvoiceToPay) -> Result<(), StorageError> {
+    if inv.payment_basis() != payment.basis {
+        return Err(StorageError::InvoicePostingsChanged(inv.invoice_number));
+    }
+    Ok(())
+}
+
 /// Mark an open invoice as paid. `expected_open` is the amount that was paid or shown to the user:
 /// if a credit note has changed what is open since, nothing may be written.
 fn settle_invoice_in_tx(
@@ -6246,18 +6364,8 @@ fn settle_invoice_in_tx(
     expected_open: Option<Decimal>,
 ) -> Result<(), StorageError> {
     let inv = load_invoice(conn, id)?;
-    ensure_open(&inv)?;
-    if let Some(expected) = expected_open.filter(|e| *e != inv.open_gross) {
-        return Err(StorageError::InvoiceOpenAmountChanged {
-            invoice_number: inv.invoice_number,
-            expected,
-            open: inv.open_gross,
-        });
-    }
-    if let Some(voucher) = payment_voucher {
-        check_payment_of_booked_sale(conn, &inv, voucher)?;
-        check_payment_vat_codes(conn, &inv, voucher)?;
-    }
+    let lines = payment_voucher.map(|v| v.lines.iter().map(PostedLine::from).collect());
+    check_invoice_payment(conn, &inv, lines, expected_open)?;
     let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());
     let now = Utc::now().to_rfc3339();
     let paid_at = paid_at.format("%Y-%m-%d").to_string();
@@ -6451,7 +6559,7 @@ fn fit_sales_vat_code(
 fn check_payment_vat_codes(
     conn: &Connection,
     inv: &Invoice,
-    voucher: &Voucher,
+    payment: &[PostedLine],
 ) -> Result<(), StorageError> {
     let codes: std::collections::BTreeSet<&str> = inv
         .lines
@@ -6472,10 +6580,9 @@ fn check_payment_vat_codes(
         {
             continue;
         }
-        let posted = voucher
-            .lines
+        let posted = payment
             .iter()
-            .filter(|l| l.vat_code.as_deref() == Some(code))
+            .filter(|l| l.vat_code == Some(code))
             .map(|l| match l.side {
                 Side::Credit => l.amount,
                 Side::Debit => -l.amount,

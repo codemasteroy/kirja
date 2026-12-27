@@ -406,6 +406,50 @@ fn malformed_import_files_fail_cleanly_and_leave_the_ledger_untouched() {
 }
 
 #[test]
+fn a_dry_run_marks_the_transactions_that_commit_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let f = db.to_str().unwrap();
+    let csv = dir.path().join("tili.csv");
+    std::fs::write(
+        &csv,
+        "Pvm;Summa;Saaja\n10.02.2026;-5,00;Kahvila\n31.12.2025;-6,00;Kauppa\n30.12.2025;-7,00;Kioski\n",
+    )
+    .unwrap();
+    let csv = ["import-csv", f, "--input", csv.to_str().unwrap()];
+    let xml = dir.path().join("tili.xml");
+    let entry = |date: &str| {
+        format!(
+            r#"<Ntry><Amt Ccy="EUR">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>{date}</Dt></BookgDt></Ntry>"#
+        )
+    };
+    std::fs::write(
+        &xml,
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>{}{}{}</Stmt></BkToCstmrStmt></Document>"#,
+            entry("2026-02-11"),
+            entry("2025-12-31"),
+            entry("2025-12-30"),
+        ),
+    )
+    .unwrap();
+    let camt = ["import-camt", f, "--input", xml.to_str().unwrap()];
+    for (args, second, third) in [
+        (csv, "CSV row 3: ", "CSV row 4: "),
+        (camt, "entry 2 (2025-12-31): ", "entry 3 (2025-12-30): "),
+    ] {
+        let preview = run(&args);
+        assert_ok(&preview);
+        let text = stdout(&preview);
+        assert_eq!(text.matches("[CANNOT BE BOOKED: ").count(), 2, "{text}");
+        assert!(text.contains("2 transaction(s) cannot be booked"), "{text}");
+        let refused = run(&[&args[..], &["--commit"]].concat());
+        assert_clean_failure(&refused, &[second, third, "Nothing was committed"]);
+        assert_eq!(voucher_count(&db), 0);
+    }
+}
+
+#[test]
 fn csv_import_books_a_payment_that_needs_several_lines() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_ledger(dir.path());

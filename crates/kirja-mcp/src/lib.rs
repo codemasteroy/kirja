@@ -28,14 +28,14 @@ use kirja_core::{
     format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
     split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode, InvoiceInput,
     InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus, ReceiptMimeType,
-    ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherDraft,
-    VoucherLineDraft, MAX_RECEIPT_BYTES,
+    ReferenceFormat, Side, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
+    StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
 };
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
     csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053,
     parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
-    CsvImportDefaults, CsvStagingEvent,
+    CsvImportDefaults, CsvStagingEvent, ImportError,
 };
 use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
@@ -601,7 +601,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -642,7 +642,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_camt053",
-                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it.",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -2425,6 +2425,20 @@ impl McpServer {
         let store = self.open_store()?;
         let matches = match_statement(&store, &mut events, &defaults.bank_account)?;
         let vat_codes = store.list_vat_codes()?;
+        let fys = store.list_fiscal_years()?;
+        let default_fy = resolve_default_fy(&fys, None)?;
+        let series = store.default_series("PA")?;
+        let items: Vec<_> = events
+            .iter()
+            .map(|ev| {
+                let fy = fys
+                    .iter()
+                    .find(|fy| (fy.start_date..=fy.end_date).contains(&ev.entry_date));
+                let fy_id = fy.map_or(&default_fy, |fy| &fy.id);
+                ev.to_statement_voucher(fy_id, &series, &vat_codes, &defaults.bank_account)
+            })
+            .collect();
+        let blocked_count = mark_blocked(&store, &mut events, &items)?;
         let vat_warnings = store.statement_vat_warnings(events.iter().filter_map(|ev| {
             // The row may still miss something that the user adds.
             let draft = ev.to_voucher_draft("", "", &vat_codes).ok()?;
@@ -2439,6 +2453,7 @@ impl McpServer {
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
+            "blocked_count": blocked_count,
             "events": events,
             "skipped_rows": stmt.skipped_rows,
         }))
@@ -2463,22 +2478,25 @@ impl McpServer {
         let mut events = stmt.to_staging_events(&bank_account, &default_contra, &rules);
         let matches = match_statement(&store, &mut events, &bank_account)?;
         let vat_codes = store.list_vat_codes()?;
-        let drafts = events
+        let items: Vec<_> = events
             .iter()
-            .map(|ev| ev.to_voucher_draft(&fy_id, &series_code, &vat_codes))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|ev| ev.to_statement_voucher(&fy_id, &series_code, &vat_codes, &bank_account))
+            .collect();
+        let blocked_count = mark_blocked(&store, &mut events, &items)?;
         let reconciled: Vec<Value> = events
             .iter()
-            .zip(&drafts)
-            .map(|(ev, draft)| {
+            .zip(&items)
+            .map(|(ev, item)| {
                 json!({
-                    "draft": draft,
+                    "draft": item.as_ref().ok().map(|i| &i.draft),
                     "matched_invoice": ev.invoice_match,
                     "matched_payroll": ev.matched_payroll,
                     "possible_duplicate": ev.possible_duplicate,
+                    "blocked": ev.blocked,
                 })
             })
             .collect();
+        let drafts: Vec<_> = items.iter().flatten().map(|i| &i.draft).collect();
 
         Ok(json!({
             "skipped_entries": stmt.skipped_entries(),
@@ -2487,6 +2505,7 @@ impl McpServer {
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
+            "blocked_count": blocked_count,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
         }))
@@ -2523,6 +2542,18 @@ fn match_statement(
         payroll,
         duplicates,
     })
+}
+
+/// Mark the events that the ledger would refuse, and count them. `items` are their vouchers.
+fn mark_blocked(
+    store: &LedgerStore,
+    events: &mut [CsvStagingEvent],
+    items: &[Result<StatementVoucher, ImportError>],
+) -> Result<usize> {
+    for (ev, issue) in events.iter_mut().zip(store.statement_issues(items)?) {
+        ev.blocked = issue;
+    }
+    Ok(events.iter().filter(|ev| ev.blocked.is_some()).count())
 }
 
 #[derive(Debug, Deserialize)]
