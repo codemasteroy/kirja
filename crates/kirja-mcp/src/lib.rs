@@ -52,6 +52,8 @@ use serde_json::{json, Value};
 const MAX_RPC_LINE_BYTES: usize = 36 * 1024 * 1024;
 /// Maximum file size accepted when reading local CSV or CAMT.053 statements via MCP (25 MiB).
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// Maximum length of a header or cell of a CSV statement in a response.
+const MAX_CSV_CELL_CHARS: usize = 200;
 /// Maximum number of receipt attachments accepted in a single MCP tool call.
 const MAX_RECEIPTS_PER_CALL: usize = 20;
 /// Maximum cumulative decoded bytes across all receipts in a single MCP tool call (50 MiB).
@@ -2520,7 +2522,7 @@ impl McpServer {
         let mut inspection = inspect_csv_bytes(&bytes, delimiter, has_header)?;
         let cells = inspection.sample_rows.iter_mut().flatten();
         for cell in inspection.headers.iter_mut().chain(cells) {
-            *cell = shorten(cell, 200);
+            *cell = shorten(cell, MAX_CSV_CELL_CHARS);
         }
         Ok(serde_json::to_value(inspection)?)
     }
@@ -2537,42 +2539,49 @@ impl McpServer {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let inspection = inspect_csv_bytes(&bytes, delimiter, has_header)?;
+        let mut inspection = inspect_csv_bytes(&bytes, delimiter, has_header)?;
+        // The names as `inspect_csv_statement` gives them.
+        for header in &mut inspection.headers {
+            *header = shorten(header, MAX_CSV_CELL_CHARS);
+        }
+        let column = |spec: &str| {
+            let spec = shorten(spec.trim(), MAX_CSV_CELL_CHARS);
+            resolve_column_spec(&inspection.headers, &spec)
+        };
         let mut mapping = inspection.suggested_mapping.clone();
         mapping.has_header = has_header;
         mapping.delimiter = Some(inspection.delimiter);
 
         if let Some(spec) = opt_str(args, "date_col") {
-            mapping.date_column = resolve_column_spec(&inspection.headers, &spec)?;
+            mapping.date_column = column(&spec)?;
         }
         if let Some(spec) = opt_str(args, "amount_col") {
-            mapping.amount_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.amount_column = Some(column(&spec)?);
             mapping.debit_column = None;
             mapping.credit_column = None;
         }
         if let Some(spec) = opt_str(args, "debit_col") {
-            mapping.debit_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.debit_column = Some(column(&spec)?);
             mapping.amount_column = None;
         }
         if let Some(spec) = opt_str(args, "credit_col") {
-            mapping.credit_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.credit_column = Some(column(&spec)?);
             mapping.amount_column = None;
         }
         if let Some(spec) = opt_str(args, "direction_col") {
-            mapping.direction_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.direction_column = Some(column(&spec)?);
         }
         if let Some(spec) = opt_str(args, "counterparty_col") {
-            mapping.counterparty_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.counterparty_column = Some(column(&spec)?);
         }
         if let Some(spec) = opt_str(args, "desc_col") {
-            mapping.description_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.description_column = Some(column(&spec)?);
         }
         if let Some(spec) = opt_str(args, "type_col") {
-            mapping.transaction_type_column =
-                Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.transaction_type_column = Some(column(&spec)?);
         }
         if let Some(spec) = opt_str(args, "ref_col") {
-            mapping.reference_column = Some(resolve_column_spec(&inspection.headers, &spec)?);
+            mapping.reference_column = Some(column(&spec)?);
         }
 
         let vat_rate_str = opt_str(args, "vat_rate").unwrap_or_else(|| "0".to_string());

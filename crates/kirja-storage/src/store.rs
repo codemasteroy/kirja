@@ -3795,16 +3795,20 @@ impl LedgerStore {
             });
         }
 
+        // An older ledger doesn't have the trigger yet, but another one can't have its name.
+        let is_missing_or_changed = |since: i64, name: &str, expected_sql: &str| {
+            existing_triggers
+                .get(name)
+                .map_or(schema_version >= since, |sql| {
+                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
+                })
+        };
         let since_v12 = INVOICE_V12_TRIGGER_DEFS
             .iter()
             .map(|def| (12, def))
             .chain([(13, &INVOICE_V13_TRIGGER_DEF)]);
         for (since, &(name, expected_sql)) in since_v12.clone() {
-            if schema_version >= since
-                && existing_triggers.get(name).is_none_or(|sql| {
-                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
-                })
-            {
+            if is_missing_or_changed(since, name, expected_sql) {
                 issues.push(IntegrityIssue {
                     check: "invoice_triggers".into(),
                     message: format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
@@ -3813,11 +3817,7 @@ impl LedgerStore {
         }
 
         for &(name, expected_sql) in V17_TRIGGER_DEFS {
-            if schema_version >= 17
-                && existing_triggers.get(name).is_none_or(|sql| {
-                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
-                })
-            {
+            if is_missing_or_changed(17, name, expected_sql) {
                 issues.push(IntegrityIssue {
                     check: "immutability_triggers".into(),
                     message: format!("Kirjausten muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
@@ -7977,7 +7977,7 @@ fn store_and_attach_receipt_in_tx(
 fn credited_line_count(conn: &Connection, invoice_id: Option<&str>) -> Result<usize, StorageError> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?1",
-        [invoice_id],
+        [invoice_id.map(str::trim)],
         |r| r.get(0),
     )?;
     Ok(count as usize)

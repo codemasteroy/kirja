@@ -880,6 +880,36 @@ fn receipt_names_are_checked_on_both_routes() {
 }
 
 #[test]
+fn a_long_csv_header_can_be_given_back_as_a_column() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let header = "D".repeat(300);
+    let path = fx.allowed.join("tiliote.csv");
+    let csv = format!("Pvm;Summa;Viesti;{header}\n01.03.2026;-5,00;a;b\n");
+    std::fs::write(&path, csv).unwrap();
+    let path = path.display().to_string();
+    let r = call(
+        &mut server,
+        "inspect_csv_statement",
+        json!({ "csv_path": path }),
+    );
+    let shown = r["structuredContent"]["headers"][3].clone();
+    assert_eq!(shown.as_str().unwrap().chars().count(), 200, "{r}");
+    for column in [shown, json!(header)] {
+        let r = call(
+            &mut server,
+            "preview_csv_statement",
+            json!({ "csv_path": path, "desc_col": column }),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        assert_eq!(
+            r["structuredContent"]["events"][0]["description"], "b",
+            "{r}"
+        );
+    }
+}
+
+#[test]
 fn voucher_texts_and_lines_have_limits() {
     let fx = Fixture::new();
     let mut server = fx.server(Mode::DirectCommit);

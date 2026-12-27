@@ -39,7 +39,7 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
 }
 
 fn check_length(field: &'static str, text: &str, max_chars: usize) -> Result<(), DomainError> {
-    if text.trim().chars().nth(max_chars).is_some() {
+    if text.chars().nth(max_chars).is_some() {
         return Err(DomainError::VoucherTextTooLong { field, max_chars });
     }
     Ok(())

@@ -4693,6 +4693,26 @@ mod tests {
     }
 
     #[test]
+    fn a_ledger_of_an_earlier_version_cannot_have_a_trigger_with_the_name_of_a_later_one() {
+        let (store, _) = test_ledger();
+        store
+            .connection()
+            .execute_batch(
+                "DELETE FROM schema_migrations WHERE version >= 17;
+                 DROP TRIGGER trg_vouchers_no_replace;",
+            )
+            .unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        store
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER trg_vouchers_no_replace BEFORE INSERT ON vouchers BEGIN SELECT 1; END;",
+            )
+            .unwrap();
+        assert!(!store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
     fn the_check_tells_problems_in_finnish() {
         let (mut store, fy) = test_ledger();
         let input = sales_input(&fy, vec![line("100.00", "25.5")]);
@@ -9612,6 +9632,24 @@ mod tests {
             .unwrap();
         assert_eq!(note.lines.len(), 1_001);
         assert_eq!(note.lines[1_000].description.chars().count(), 1_000);
+        // A part of the long line is taken from it and not from another line.
+        let mut part = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_credit_note_input(date("2026-05-01"), None);
+        part.lines.drain(..1_000);
+        part.lines[0].unit_price_net = dec("0.40");
+        store.update_invoice(&note.id, &part).unwrap();
+        store
+            .finalize_invoice(&note.id, InvoiceBookingMode::None, None)
+            .unwrap();
+        let left = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_credit_note_input(date("2026-05-02"), None)
+            .lines;
+        assert_eq!(left[0].unit_price_net, dec("1.00"));
+        assert_eq!(left[1_000].unit_price_net, dec("0.60"));
 
         let contact = ContactInput {
             name: "a".repeat(1_001),
@@ -9751,6 +9789,9 @@ mod tests {
         ] {
             assert!(store.create_staged_voucher(bad).is_err());
         }
+        let mut padded = simple_draft(&fy_id, "MU", 1);
+        padded.lines[0].description = Some(format!("a{}", " ".repeat(1_000)));
+        assert!(store.commit_voucher(padded).is_err());
         assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
         let draft = store
             .create_staged_voucher(input("a", &"b".repeat(20_000), 5_000))

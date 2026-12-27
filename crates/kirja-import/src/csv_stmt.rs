@@ -1363,14 +1363,12 @@ fn extract_amount_and_direction(
         return Ok(Some((val.abs(), dir)));
     }
 
-    let debit_val = match mapping.debit_column.and_then(|c| non_empty_cell(row, c)) {
-        Some(raw) => Some(parse_csv_amount(&raw)?),
-        None => None,
+    let amount_in = |column: Option<usize>| {
+        let raw = column.map(|c| get_cell(row, c)).filter(|c| !c.is_empty());
+        raw.map(parse_csv_amount).transpose()
     };
-    let credit_val = match mapping.credit_column.and_then(|c| non_empty_cell(row, c)) {
-        Some(raw) => Some(parse_csv_amount(&raw)?),
-        None => None,
-    };
+    let debit_val = amount_in(mapping.debit_column)?;
+    let credit_val = amount_in(mapping.credit_column)?;
 
     match (debit_val, credit_val) {
         (Some(d), None) if !d.is_zero() => Ok(Some((d.abs(), CamtDirection::Dbit))),
@@ -1434,6 +1432,19 @@ pub(crate) fn statement_text(raw: &str) -> Option<String> {
     let text = one_line(raw);
     let text = text.trim();
     (!text.is_empty()).then(|| shorten(text, MAX_VOUCHER_DESCRIPTION_CHARS))
+}
+
+/// A code, date or amount of a statement. Characters that a text could not have become `�`, so that the
+/// value is refused and not read as another one, or as missing.
+pub(crate) fn statement_value(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let line = one_line(raw);
+    let value: String = raw
+        .chars()
+        .zip(line.chars())
+        .map(|(c, shown)| if c == shown { c } else { '\u{FFFD}' })
+        .collect();
+    (!value.is_empty()).then_some(value)
 }
 
 /// Detect the most likely CSV delimiter (`';'`, `','`, or `'\t'`) across the first few lines.

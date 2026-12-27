@@ -1301,6 +1301,25 @@ mod tests {
     }
 
     #[test]
+    fn hidden_characters_in_amounts_and_codes_are_not_ignored() {
+        let csv = "Pvm;Otto;Pano;Viesti\n01.03.2026;\"1\n00\";;a\n02.03.2026;;2,00;b\n";
+        let mapping = inspect_csv_str(csv, "UTF-8", None, true)
+            .unwrap()
+            .suggested_mapping;
+        assert!(mapping.debit_column.is_some());
+        let stmt = parse_csv_statement_str(csv, "UTF-8", &mapping).unwrap();
+        assert_eq!((stmt.entries.len(), stmt.skipped_rows.len()), (1, 1));
+
+        let ok = camt_with_entries(&camt_entry("100.00", "EUR"));
+        assert!(ok.contains("<Sts>BOOK</Sts>"));
+        let amount = ok.replace("100.00</Amt>", "&#x202E;</Amt>");
+        assert!(parse_camt053(&amount).is_err());
+        let status = ok.replace("<Sts>BOOK</Sts>", "<Sts>&#x202E;</Sts>");
+        let stmt = parse_camt053(&status).unwrap();
+        assert_eq!(stmt.skipped_entries().len(), 1);
+    }
+
+    #[test]
     fn tappio_accounts_need_a_number_that_a_ledger_can_have() {
         let file = |account: &str| {
             format!(

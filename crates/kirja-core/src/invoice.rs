@@ -2126,6 +2126,10 @@ impl Invoice {
             .flat_map(|n| &n.lines)
             .map(|l| (l, l.line_net))
             .collect();
+        // The credit note has a long text shortened.
+        let is_same_text = |line: &str, credit: &str| {
+            line == credit || shorten(line, MAX_INVOICE_LINE_CHARS) == credit
+        };
         for pass in 0..3 {
             for (credit, amount) in &mut credited {
                 for (line, left) in self.lines.iter().zip(&mut left) {
@@ -2133,7 +2137,7 @@ impl Invoice {
                         && line.vat_code == credit.vat_code;
                     if line.vat_rate == credit.vat_rate
                         && (pass > 1 || same_posting)
-                        && (pass > 0 || line.description == credit.description)
+                        && (pass > 0 || is_same_text(&line.description, &credit.description))
                     {
                         // A damaged file may have negative amounts.
                         let part = (*left).min(*amount).max(Decimal::ZERO);
