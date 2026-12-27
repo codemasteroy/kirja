@@ -5370,8 +5370,34 @@ async function openCsvLineEditor(tr) {
   }
 }
 
+// When the row that pays an invoice is removed, another payment of the same invoice gets its match,
+// unless that one has been edited.
+function handOverInvoiceMatch(removed) {
+  const { event } = removed;
+  if (!event.matched_invoice_id) return;
+  const others = csvEventRows().filter((tr) => tr.event.same_payment_as === event.row_number);
+  const next = others.find(
+    (tr) =>
+      !tr.customLines &&
+      ![...CSV_QUICK_FIELDS, ".csv-ev-date", ".csv-ev-desc", ".csv-ev-ref"].some((sel) => csvFieldIsChanged(tr, sel))
+  );
+  if (!next) return;
+  const { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked } = next.event;
+  const own = { row_number, transaction_label, entry_date, statement_text, possible_duplicate, blocked };
+  for (const tr of others) tr.event = { ...tr.event, same_payment_as: row_number };
+  const place = document.createComment("");
+  next.before(place);
+  closeCsvLineEditor(next);
+  if (next.blockedRow) next.blockedRow.remove();
+  next.remove();
+  const tr = appendCsvEventRow({ ...event, ...own });
+  place.replaceWith(tr);
+  if (tr.blockedRow) tr.after(tr.blockedRow);
+}
+
 function appendCsvEventRow(ev) {
   const tr = document.createElement("tr");
+  tr.event = ev;
   tr.className = "csv-event-row";
   tr.dataset.rowNumber = String(ev.row_number);
   tr.dataset.direction = ev.direction;
@@ -5544,11 +5570,13 @@ function appendCsvEventRow(ev) {
   }
 
   tr.querySelector(".csv-ev-remove").addEventListener("click", () => {
-    const rows = csvEventRows();
-    const next = rows[rows.indexOf(tr) + 1] || rows[rows.indexOf(tr) - 1];
+    const index = csvEventRows().indexOf(tr);
     if (tr.editorRow) tr.editorRow.remove();
     if (tr.blockedRow) tr.blockedRow.remove();
     tr.remove();
+    handOverInvoiceMatch(tr);
+    const rows = csvEventRows();
+    const next = rows[index] || rows[index - 1];
     if (next) next.querySelector(".csv-ev-remove").focus();
     updateCsvStagingSummary();
   });
@@ -5565,6 +5593,7 @@ function appendCsvEventRow(ev) {
       field.addEventListener("change", onEdit);
     }
   }
+  return tr;
 }
 
 $("btn-browse-csv").addEventListener("click", async () => {

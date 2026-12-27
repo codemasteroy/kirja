@@ -652,6 +652,21 @@ mod tests {
         assert_eq!(events[0].vat_rate, Decimal::ZERO);
         assert!(events[1].matched_invoice_id.is_none());
 
+        // The invoice paid twice, and with another amount: only the first payment gets it.
+        let mut twice = stmt.to_staging_events(&CsvImportDefaults::default());
+        twice.truncate(1);
+        for (row_number, amount) in [(7, "125.50"), (8, "20.00")] {
+            let mut again = twice[0].clone();
+            again.row_number = row_number;
+            again.gross_amount = dec(amount);
+            twice.push(again);
+        }
+        assert_eq!(match_invoice(&mut twice, &open_inv), 1);
+        let first = twice[0].row_number;
+        let found: Vec<_> = twice.iter().map(|ev| ev.same_payment_as).collect();
+        assert_eq!(found, [None, Some(first), None]);
+        assert!(twice[1].matched_invoice_id.is_none());
+
         // 2. CAMT.053 auto-matching with RF-wrapped reference cross-matching domestic ref 10016
         let rf_ref = kirja_core::compute_rf_reference("10016").unwrap();
         let camt_xml = format!(

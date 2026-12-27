@@ -2562,6 +2562,7 @@ fn csv_event_voucher(
         matched_invoice_number: None,
         matched_invoice_buyer: None,
         matched_invoice_confidence: None,
+        same_payment_as: None,
         matched_payroll: ev.matched_payroll.clone(),
         match_note: None,
         statement_text: ev

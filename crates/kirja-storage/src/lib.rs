@@ -1530,6 +1530,38 @@ mod tests {
         assert!(LedgerStore::open_created(&path, &id).is_ok());
     }
 
+    /// A new ledger from a Tappio import is not in WAL mode yet.
+    #[test]
+    fn programs_that_open_a_new_ledger_at_once_wait_for_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..10 {
+            let path = dir.path().join(format!("{round}.kirja"));
+            let (provisional, store) = LedgerStore::create_provisional(
+                &path,
+                InitLedgerParams {
+                    org_name: "Uusi Oy".into(),
+                    business_id: None,
+                    domicile: None,
+                    template: TemplateKind::Liikekirjuri,
+                    fiscal_year_name: "2026".into(),
+                    fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                    fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+                },
+            )
+            .unwrap();
+            provisional.publish(store).unwrap();
+            let start = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        start.wait();
+                        LedgerStore::open(&path).unwrap();
+                    });
+                }
+            });
+        }
+    }
+
     /// When several processes create the same ledger, one succeeds and the others change nothing.
     #[test]
     fn concurrent_creators_never_replace_each_other() {

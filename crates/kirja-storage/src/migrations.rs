@@ -1,5 +1,7 @@
+use std::time::{Duration, Instant};
+
 use rusqlite::config::DbConfig;
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 
 use crate::StorageError;
 
@@ -977,9 +979,26 @@ pub(crate) fn harden_connection(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Switch to a write-ahead log. SQLite doesn't wait for other connections here, so if another
+/// program is opening the same new ledger, this tries again for as long as it waits elsewhere.
+fn use_write_ahead_log(conn: &Connection) -> Result<(), StorageError> {
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < give_up =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
 pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     harden_connection(conn)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    use_write_ahead_log(conn)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     Ok(())

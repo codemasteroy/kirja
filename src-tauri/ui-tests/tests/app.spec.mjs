@@ -3730,6 +3730,31 @@ test.describe("invoice payments in a CSV statement", () => {
     expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(["inv-1", mixed]);
   });
 
+  for (const isEdited of [false, true]) {
+    test(`go to another payment of the same invoice when the row is removed${isEdited ? ", but not to an edited one" : ""}`, async ({ app }) => {
+      const { page } = app;
+      const rows = await preview(app);
+      await page.evaluate(() => {
+        const [{ event }] = csvEventRows();
+        appendCsvEventRow({
+          ...event, row_number: 9, transaction_label: "Toinen maksu", entry_date: "2026-02-20", description: "Toinen",
+          statement_text: "Toinen", matched_invoice_id: null, matched_invoice_basis: null, matched_invoice_lines: null,
+          matched_invoice_number: null, needs_invoice_lines: false, match_note: null, same_payment_as: event.row_number,
+        });
+      });
+      const other = rows.last();
+      if (isEdited) await other.locator(".csv-ev-source").fill("3100");
+      await rows.first().locator(".csv-ev-remove").click();
+      await expect(rows).toHaveCount(2);
+      await expect(rows.first().locator(".csv-ev-remove")).toBeFocused();
+      await expect(other.locator(".csv-tx-label")).toHaveText("Toinen maksu");
+      await expect(other.locator(".csv-invoice-pill")).toHaveCount(isEdited ? 0 : 1);
+      const [, sent] = await book(app);
+      expect([sent.row_number, sent.entry_date, sent.statement_text]).toEqual([9, "2026-02-20", "Toinen"]);
+      expect([sent.matched_invoice_id, sent.matched_invoice_lines]).toEqual(isEdited ? [null, null] : ["inv-1", mixed]);
+    });
+  }
+
   test("come back when the original amount is typed again", async ({ app }) => {
     const rows = await preview(app);
     const first = rows.first();
