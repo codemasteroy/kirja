@@ -3121,7 +3121,7 @@ fn decode_inline_receipt(
 ) -> Result<(String, ReceiptMimeType, Vec<u8>)> {
     let raw_trimmed = content_base64.trim();
     let (data_uri_mime, payload) =
-        if raw_trimmed.len() >= 5 && raw_trimmed[..5].eq_ignore_ascii_case("data:") {
+        if (raw_trimmed.get(..5)).is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
             let comma = raw_trimmed
                 .find(',')
                 .ok_or_else(|| anyhow!("malformed data URI in 'content_base64' (missing ',')"))?;

@@ -784,3 +784,33 @@ fn hostile_report_templates_are_refused() {
     assert_eq!(listed["structuredContent"]["count"], 0);
     assert_integrity(&mut server);
 }
+
+#[test]
+fn receipt_content_that_is_not_base64_is_refused() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    for content in ["ééé", "äääää", "dataé", "data:é", "€", "data:;base64,ä"] {
+        let receipt = json!({ "filename": "a.pdf", "content_base64": content });
+        let mut args = json!({
+            "entry_date": "2026-03-01", "description": "Kuitti", "receipts": [receipt],
+            "lines": [
+                { "account_code": "4000", "side": "debit", "amount": "5.00" },
+                { "account_code": "1910", "side": "credit", "amount": "5.00" }
+            ]
+        });
+        for tool in ["create_staged_voucher", "commit_voucher"] {
+            let r = call(&mut server, tool, args.clone());
+            assert_eq!(r["isError"], true, "{tool} {content}");
+        }
+        args = receipt;
+        for (tool, key) in [
+            ("attach_staged_receipt", "staged_voucher_id"),
+            ("attach_receipt", "voucher_id"),
+        ] {
+            let mut args = args.clone();
+            args[key] = json!("x");
+            assert_eq!(call(&mut server, tool, args)["isError"], true, "{tool}");
+        }
+    }
+    assert_eq!(committed_count(&mut server), 0);
+}
