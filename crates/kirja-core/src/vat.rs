@@ -1,10 +1,16 @@
-//! Which VAT code fits a VAT rate. The VAT report counts only lines with a code, so VAT without one
-//! would be missing from it.
+//! Which VAT code fits a VAT rate, and whether the VAT codes of a voucher match its VAT account
+//! lines. The VAT report counts only lines with a code, so VAT without one would be missing from it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 
-use crate::{DomainError, VatCode, VatDirection};
+use crate::{
+    compute_vat_from_net, format_fi_eur, Account, AccountType, DomainError, Side, VatCode,
+    VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
+};
 
 /// The active code for `rate` in `direction`, or `None` for 0 %: there is no VAT to report, and
 /// several codes fit, which the rate alone can't tell apart.
@@ -80,6 +86,475 @@ fn is_rate_in_force(rate: Decimal, date: NaiveDate) -> bool {
 /// `25.5` as `25,5`.
 pub(crate) fn format_vat_rate(rate: Decimal) -> String {
     rate.normalize().to_string().replace('.', ",")
+}
+
+/// The part of a posting line that matters for VAT.
+#[derive(Debug, Clone, Copy)]
+pub struct VatLine<'a> {
+    pub account_code: &'a str,
+    pub side: Side,
+    pub amount: Decimal,
+    pub vat_code: Option<&'a str>,
+    pub vat_amount: Option<Decimal>,
+}
+
+impl<'a> From<&'a VoucherLine> for VatLine<'a> {
+    fn from(l: &'a VoucherLine) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+            vat_amount: l.vat_amount,
+        }
+    }
+}
+
+impl<'a> From<&'a VoucherLineDraft> for VatLine<'a> {
+    fn from(l: &'a VoucherLineDraft) -> Self {
+        Self {
+            account_code: &l.account_code,
+            side: l.side,
+            amount: l.amount,
+            vat_code: l.vat_code.as_deref(),
+            vat_amount: l.vat_amount,
+        }
+    }
+}
+
+/// The VAT that the VAT report counts for a line with the code `vat_code`.
+///
+/// The sign comes from the posting side, so credit notes reduce VAT. Vouchers committed by kirja
+/// <= 0.4.5 may have a positive `vat_amount` on such lines and are immutable, so the stored sign is
+/// deliberately not trusted.
+pub fn reported_vat(vat_code: &VatCode, line: VatLine<'_>) -> Decimal {
+    let vat = line
+        .vat_amount
+        .unwrap_or_else(|| compute_vat_from_net(line.amount, vat_code.rate));
+    vat_code.direction.signed_amount(line.side, vat)
+}
+
+/// The VAT of one or more vouchers: what the VAT report counts from the VAT codes, and what is
+/// posted to the VAT accounts. Output VAT is what is paid to the state, input VAT is deducted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VatTotals {
+    pub reported_output: Decimal,
+    pub reported_input: Decimal,
+    pub posted_output: Decimal,
+    pub posted_input: Decimal,
+    /// Net credit on VAT accounts that no VAT code names, so it can be either kind.
+    posted_other: Decimal,
+    uses_other_account: bool,
+    /// Lines whose VAT is rounded on its own.
+    vat_lines: u32,
+}
+
+impl VatTotals {
+    pub fn add(&mut self, other: &Self) {
+        for (sum, amount) in [
+            (&mut self.reported_output, other.reported_output),
+            (&mut self.reported_input, other.reported_input),
+            (&mut self.posted_output, other.posted_output),
+            (&mut self.posted_input, other.posted_input),
+            (&mut self.posted_other, other.posted_other),
+        ] {
+            *sum = sum.saturating_add(amount);
+        }
+        self.uses_other_account |= other.uses_other_account;
+        self.vat_lines = self.vat_lines.saturating_add(other.vat_lines);
+    }
+
+    /// Where the codes and the VAT accounts differ. A receipt rounds its VAT once and the lines each
+    /// on their own, so a cent for every line is allowed.
+    ///
+    /// Output and input VAT are compared separately, so that a reverse charge purchase needs both.
+    /// If some of the VAT is on an account that no code names, only the net amount can be compared.
+    pub fn differences(&self) -> Vec<VatDifference> {
+        let candidates = if self.uses_other_account {
+            vec![VatDifference {
+                kind: VatKind::Net,
+                reported: self.reported_output.saturating_sub(self.reported_input),
+                posted: self
+                    .posted_output
+                    .saturating_sub(self.posted_input)
+                    .saturating_add(self.posted_other),
+            }]
+        } else {
+            vec![
+                VatDifference {
+                    kind: VatKind::Output,
+                    reported: self.reported_output,
+                    posted: self.posted_output,
+                },
+                VatDifference {
+                    kind: VatKind::Input,
+                    reported: self.reported_input,
+                    posted: self.posted_input,
+                },
+            ]
+        };
+        let tolerance = Decimal::new(self.vat_lines.max(1).into(), 2);
+        candidates
+            .into_iter()
+            .filter(|d| d.reported.saturating_sub(d.posted).abs() > tolerance)
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VatKind {
+    Output,
+    Input,
+    /// Output VAT less input VAT.
+    Net,
+}
+
+impl fmt::Display for VatKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Output => "Suoritettava ALV",
+            Self::Input => "Vähennettävä ALV",
+            Self::Net => "Maksettava ALV",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VatDifference {
+    pub kind: VatKind,
+    pub reported: Decimal,
+    pub posted: Decimal,
+}
+
+/// Something in a voucher that would make the VAT report wrong or differ from the ledger. The
+/// voucher can still be right, so this never refuses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VatWarning {
+    AmountNotOfRate {
+        line_no: usize,
+        account_code: String,
+        vat_code: String,
+        rate: Decimal,
+        vat_amount: Decimal,
+        expected: Decimal,
+    },
+    NotAsPosted(VatDifference),
+}
+
+impl fmt::Display for VatWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AmountNotOfRate {
+                line_no,
+                account_code,
+                vat_code,
+                rate,
+                vat_amount,
+                expected,
+            } => write!(
+                f,
+                "Vientirivi {line_no}, tili {account_code}: ALV on {} €, mutta koodin {vat_code} verokannalla {} % se olisi {} €.",
+                format_fi_eur(*vat_amount),
+                format_vat_rate(*rate),
+                format_fi_eur(*expected)
+            ),
+            Self::NotAsPosted(d) => write!(
+                f,
+                "{} on ALV-koodien mukaan {} €, mutta ALV-tileille on kirjattu {} €.",
+                d.kind,
+                format_fi_eur(d.reported),
+                format_fi_eur(d.posted)
+            ),
+        }
+    }
+}
+
+/// Compares the VAT codes of vouchers with their VAT amounts and VAT account lines.
+#[derive(Debug, Clone)]
+pub struct VatChecker {
+    vat_codes: HashMap<String, VatCode>,
+    output_accounts: HashSet<String>,
+    input_accounts: HashSet<String>,
+    /// Other VAT accounts, such as those of an imported chart, or one account for all VAT.
+    other_accounts: HashSet<String>,
+    result_accounts: HashSet<String>,
+}
+
+impl VatChecker {
+    pub fn new(
+        accounts: impl IntoIterator<Item = Account>,
+        vat_codes: impl IntoIterator<Item = VatCode>,
+    ) -> Self {
+        let vat_codes: HashMap<_, _> = vat_codes.into_iter().map(|v| (v.code.clone(), v)).collect();
+        let (mut output_accounts, mut input_accounts) = (HashSet::new(), HashSet::new());
+        for code in vat_codes.values() {
+            let Some(account) = &code.vat_account_code else {
+                continue;
+            };
+            match code.direction {
+                VatDirection::Purchase => input_accounts.insert(account.clone()),
+                _ => output_accounts.insert(account.clone()),
+            };
+        }
+        let mut other_accounts: HashSet<String> = output_accounts
+            .intersection(&input_accounts)
+            .cloned()
+            .collect();
+        let mut result_accounts = HashSet::new();
+        for a in accounts {
+            if matches!(a.account_type, AccountType::Revenue | AccountType::Expense) {
+                result_accounts.insert(a.code);
+            } else if !output_accounts.contains(&a.code)
+                && !input_accounts.contains(&a.code)
+                && is_vat_account_name(&a.name)
+            {
+                other_accounts.insert(a.code);
+            }
+        }
+        Self {
+            vat_codes,
+            output_accounts,
+            input_accounts,
+            other_accounts,
+            result_accounts,
+        }
+    }
+
+    /// What to tell the user before booking `draft`. `corrected` is the voucher it corrects.
+    ///
+    /// Vouchers without any VAT code or VAT amount are not checked: VAT settlements, opening
+    /// balances and vouchers imported from Tappio have none. A correction is right if it makes the
+    /// VAT of `corrected` right, so reversing a wrong voucher gives no warning.
+    pub fn warnings(&self, draft: &VoucherDraft, corrected: Option<&Voucher>) -> Vec<VatWarning> {
+        let mut warnings = Vec::new();
+        for (idx, line) in draft.lines.iter().map(VatLine::from).enumerate() {
+            let Some(code) = line.vat_code.and_then(|c| self.vat_codes.get(c)) else {
+                continue;
+            };
+            let Some(vat_amount) = line.vat_amount else {
+                continue;
+            };
+            let expected = compute_vat_from_net(line.amount, code.rate);
+            // VAT split from a total can differ by a cent from VAT computed from the net amount.
+            if vat_amount.abs().saturating_sub(expected).abs() <= Decimal::new(1, 2) {
+                continue;
+            }
+            let is_reversal = corrected.is_some_and(|v| {
+                v.lines.iter().map(VatLine::from).any(|l| {
+                    l.side == line.side.opposite()
+                        && l.account_code == line.account_code
+                        && l.amount == line.amount
+                        && l.vat_code == line.vat_code
+                        && l.vat_amount.map(|a| a.abs()) == Some(vat_amount.abs())
+                })
+            });
+            if !is_reversal {
+                warnings.push(VatWarning::AmountNotOfRate {
+                    line_no: idx + 1,
+                    account_code: line.account_code.to_string(),
+                    vat_code: code.code.clone(),
+                    rate: code.rate,
+                    vat_amount: code.direction.signed_amount(line.side, vat_amount),
+                    expected: code.direction.signed_amount(line.side, expected),
+                });
+            }
+        }
+
+        if draft.lines.iter().any(|l| has_vat_data(l.into())) {
+            let totals = self.totals(draft.lines.iter().map(Into::into));
+            let is_corrected = corrected.is_some_and(|v| {
+                let mut both = self.totals(v.lines.iter().map(Into::into));
+                both.add(&totals);
+                both.differences().is_empty()
+            });
+            if !is_corrected {
+                warnings.extend(
+                    totals
+                        .differences()
+                        .into_iter()
+                        .map(VatWarning::NotAsPosted),
+                );
+            }
+        }
+        warnings
+    }
+
+    pub fn totals<'a>(&self, lines: impl IntoIterator<Item = VatLine<'a>>) -> VatTotals {
+        let mut totals = VatTotals::default();
+        for line in lines {
+            if let Some(code) = line.vat_code.and_then(|c| self.vat_codes.get(c)) {
+                let vat = reported_vat(code, line);
+                let (is_output, is_input) = match code.direction {
+                    VatDirection::Sales => (true, false),
+                    VatDirection::Purchase => (false, true),
+                    VatDirection::ReverseCharge => (true, true),
+                    VatDirection::Exempt => (false, false),
+                };
+                if is_output {
+                    totals.reported_output = totals.reported_output.saturating_add(vat);
+                }
+                if is_input {
+                    totals.reported_input = totals.reported_input.saturating_add(vat);
+                }
+                totals.vat_lines = totals
+                    .vat_lines
+                    .saturating_add((is_output || is_input).into());
+            }
+            let credit = match line.side {
+                Side::Credit => line.amount,
+                Side::Debit => -line.amount,
+            };
+            if self.other_accounts.contains(line.account_code) {
+                totals.posted_other = totals.posted_other.saturating_add(credit);
+                totals.uses_other_account = true;
+            } else if self.output_accounts.contains(line.account_code) {
+                totals.posted_output = totals.posted_output.saturating_add(credit);
+            } else if self.input_accounts.contains(line.account_code) {
+                totals.posted_input = totals.posted_input.saturating_sub(credit);
+            }
+        }
+        totals
+    }
+
+    /// Where the VAT report and the VAT accounts differ, by month.
+    ///
+    /// Vouchers without VAT codes count only if they book a sale or purchase with VAT. Settlements
+    /// and opening balances don't, and neither do vouchers from Tappio, which has no VAT codes: their
+    /// VAT was reported before the import. A voucher whose difference has been corrected is left out
+    /// together with its corrections.
+    pub fn report_differences<'a>(
+        &self,
+        vouchers: impl IntoIterator<Item = &'a Voucher>,
+    ) -> Vec<VatReportDifference> {
+        let vouchers: Vec<&Voucher> = vouchers.into_iter().collect();
+        let corrects: HashMap<&str, &str> = vouchers
+            .iter()
+            .filter_map(|v| Some((v.id.as_str(), v.corrects_voucher_id.as_deref()?)))
+            .collect();
+        // A damaged file may have a loop.
+        let first_of_chain = |id: &'a str| {
+            let mut first = id;
+            let mut seen = HashSet::from([id]);
+            while let Some(next) = corrects.get(first).copied().filter(|n| seen.insert(n)) {
+                first = next;
+            }
+            first
+        };
+
+        let totals_of = |v: &Voucher| self.totals(v.lines.iter().map(Into::into));
+        let mut by_chain: HashMap<&str, VatTotals> = HashMap::new();
+        for v in &vouchers {
+            if self.counts_in_report(v, &totals_of(v)) {
+                by_chain.entry(first_of_chain(&v.id)).or_default();
+            }
+        }
+        let mut wrong = Vec::new();
+        for v in &vouchers {
+            let totals = totals_of(v);
+            let first = first_of_chain(&v.id);
+            let Some(chain) = by_chain.get_mut(first) else {
+                continue;
+            };
+            if !totals.differences().is_empty() {
+                chain.add(&totals);
+                wrong.push((*v, totals, first));
+            }
+        }
+
+        let mut by_month: BTreeMap<(i32, u32), VatReportDifference> = BTreeMap::new();
+        for (v, totals, first) in wrong {
+            if by_chain[first].differences().is_empty() {
+                continue;
+            }
+            let (year, month) = (v.entry_date.year(), v.entry_date.month());
+            let found = by_month
+                .entry((year, month))
+                .or_insert_with(|| VatReportDifference {
+                    year,
+                    month,
+                    totals: VatTotals::default(),
+                    vouchers: Vec::new(),
+                });
+            found.totals.add(&totals);
+            found.vouchers.push(v.display_number());
+        }
+        by_month.into_values().collect()
+    }
+
+    /// A correction without VAT codes counts only if the voucher it corrects does.
+    fn counts_in_report(&self, v: &Voucher, totals: &VatTotals) -> bool {
+        if v.lines.iter().any(|l| has_vat_data(l.into())) {
+            return true;
+        }
+        if v.corrects_voucher_id.is_some() {
+            return false;
+        }
+        let is_from_tappio = v
+            .reference
+            .as_deref()
+            .is_some_and(|r| r.starts_with("TLK-"));
+        // A settlement empties the VAT accounts, but may round a cent to an income account.
+        let adds_vat = totals.posted_output > Decimal::ZERO || totals.posted_input > Decimal::ZERO;
+        adds_vat
+            && !is_from_tappio
+            && v.lines
+                .iter()
+                .any(|l| self.result_accounts.contains(&l.account_code))
+    }
+}
+
+/// The vouchers of a month whose VAT codes and VAT account lines differ, and their VAT together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VatReportDifference {
+    pub year: i32,
+    pub month: u32,
+    pub totals: VatTotals,
+    pub vouchers: Vec<String>,
+}
+
+impl fmt::Display for VatReportDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const MAX_NAMED: usize = 10;
+        write!(
+            f,
+            "ALV-laskelma ja ALV-tilit eroavat kuussa {}/{}. Tarkista tositteet: {}",
+            self.month,
+            self.year,
+            self.vouchers[..self.vouchers.len().min(MAX_NAMED)].join(", ")
+        )?;
+        if let Some(more) = self
+            .vouchers
+            .len()
+            .checked_sub(MAX_NAMED)
+            .filter(|n| *n > 0)
+        {
+            write!(f, " ja {more} muuta")?;
+        }
+        f.write_str(".")?;
+        for d in self.totals.differences() {
+            write!(
+                f,
+                " {} näillä tositteilla: laskelmassa {} €, tileillä {} €.",
+                d.kind,
+                format_fi_eur(d.reported),
+                format_fi_eur(d.posted)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The line has a VAT code, or VAT that has no code and so is missing from the report.
+fn has_vat_data(line: VatLine<'_>) -> bool {
+    line.vat_code.is_some() || line.vat_amount.is_some_and(|a| !a.is_zero())
+}
+
+/// Whether a balance sheet account is for VAT, by its name. A word must begin with `alv`: it is also
+/// inside other words, such as `palvelu`.
+fn is_vat_account_name(name: &str) -> bool {
+    name.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.starts_with("alv") || word.starts_with("arvonlisä"))
 }
 
 #[cfg(test)]
@@ -189,5 +664,349 @@ mod tests {
             code_for(&codes, VatDirection::Sales, "25.5").as_deref(),
             Some("OMA")
         );
+    }
+
+    fn account(code: &str, name: &str, account_type: AccountType) -> Account {
+        Account {
+            code: code.into(),
+            name: name.into(),
+            account_type,
+            parent_code: None,
+            is_heading: false,
+            default_vat_code: None,
+            report_group: crate::ReportGroup::CashAndBank,
+            is_active: true,
+        }
+    }
+
+    fn checker() -> VatChecker {
+        use AccountType::{Asset, Expense, Liability, Revenue};
+        let mut codes = codes();
+        for code in &mut codes {
+            code.vat_account_code = match code.direction {
+                VatDirection::Sales | VatDirection::ReverseCharge => Some("2939".into()),
+                VatDirection::Purchase => Some("1763".into()),
+                VatDirection::Exempt => None,
+            };
+        }
+        VatChecker::new(
+            [
+                account("1701", "Myyntisaamiset", Asset),
+                account("1763", "Arvonlisäverosaaminen", Asset),
+                account("1910", "Pankkitili", Asset),
+                account("2939", "Arvonlisäverovelka", Liability),
+                account("2940", "Tilitettävä arvonlisävero (Verotili)", Liability),
+                account("2950", "Palvelumaksuvelat", Liability),
+                account("29391", "ALV-velka", Liability),
+                account("3000", "Myynti", Revenue),
+                account("4100", "EU-ostot (käännetty ALV)", Expense),
+                account("7600", "Edustuskulut", Expense),
+            ],
+            codes,
+        )
+    }
+
+    /// Lines as `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]`.
+    fn voucher(id: &str, day: &str, lines: &[&str]) -> Voucher {
+        Voucher {
+            id: id.into(),
+            fiscal_year_id: "fy".into(),
+            series_code: "MU".into(),
+            voucher_number: id.parse().unwrap(),
+            entry_date: date(day),
+            description: "Testi".into(),
+            reference: None,
+            corrects_voucher_id: None,
+            committed_at: chrono::Utc::now(),
+            lines: lines
+                .iter()
+                .enumerate()
+                .map(|(i, raw)| {
+                    let mut parts = raw.split(':');
+                    VoucherLine {
+                        id: String::new(),
+                        line_no: i as u32 + 1,
+                        account_code: parts.next().unwrap().into(),
+                        side: Side::parse(parts.next().unwrap()).unwrap(),
+                        amount: dec(parts.next().unwrap()),
+                        description: None,
+                        vat_code: parts.next().filter(|c| !c.is_empty()).map(Into::into),
+                        vat_rate: None,
+                        vat_amount: parts.next().map(dec),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn as_draft(v: &Voucher) -> VoucherDraft {
+        // Reversing twice gives the lines as they were.
+        let mut reversal = v.clone();
+        reversal.lines = v
+            .lines
+            .iter()
+            .map(|l| VoucherLine {
+                side: l.side.opposite(),
+                vat_amount: l.vat_amount.map(|a| -a),
+                ..l.clone()
+            })
+            .collect();
+        reversal.build_reversal_draft(v.entry_date, "MU", None)
+    }
+
+    fn warnings(lines: &[&str]) -> Vec<String> {
+        checker()
+            .warnings(&as_draft(&voucher("1", "2026-02-01", lines)), None)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn correct_vouchers_give_no_warning() {
+        for lines in [
+            // A sale and a purchase, with the VAT amount given or computed by the report.
+            &["1910:D:125.50", "3000:C:100:ALV255:25.50", "2939:C:25.50"][..],
+            &["1910:C:125.50", "7600:D:100:OSTO255", "1763:D:25.50"],
+            // Their refunds, also with the unsigned amount of old versions.
+            &["1910:C:125.50", "3000:D:100:ALV255:-25.50", "2939:D:25.50"],
+            &["1910:D:125.50", "7600:C:100:OSTO255:25.50", "1763:C:25.50"],
+            // VAT split from the total is a cent off.
+            &["1910:D:0.02", "3000:C:0.02:ALV255:0", "2939:C:0"],
+            // The receipt rounds the VAT of three lines once.
+            &[
+                "7600:D:0.10:OSTO255:0.03",
+                "7600:D:0.10:OSTO255:0.03",
+                "7600:D:0.10:OSTO255:0.03",
+                "1763:D:0.08",
+                "1910:C:0.38",
+            ],
+            // Several rates.
+            &[
+                "1910:D:239",
+                "3000:C:100:ALV255:25.50",
+                "3000:C:100:ALV135:13.50",
+                "2939:C:39",
+            ],
+            // Reverse charge needs the tax and the deduction.
+            &[
+                "4100:D:100:EU-OSTO255:25.50",
+                "1910:C:100",
+                "2939:C:25.50",
+                "1763:D:25.50",
+            ],
+            // The deductible half has the code, the rest is a cost.
+            &[
+                "7600:D:50:OSTO255:12.75",
+                "7600:D:62.75",
+                "1763:D:12.75",
+                "1910:C:125.50",
+            ],
+            &["1910:D:100", "3000:C:100:ALV0:0"],
+            // Without codes: settlement, opening balances, payment, sale from Tappio.
+            &["2939:D:100", "1763:C:40", "2940:C:60"],
+            &["1910:D:100", "1763:D:40", "2939:C:140"],
+            &["1910:D:125.50", "1701:C:125.50"],
+            &["1910:D:125.50", "3000:C:100", "2939:C:25.50"],
+            // A VAT account that no code names.
+            &["1910:D:125.50", "3000:C:100:ALV255:25.50", "29391:C:25.50"],
+            &[],
+        ] {
+            assert_eq!(warnings(lines), Vec::<String>::new(), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_vat_amount_or_posting_that_does_not_match_is_warned_about() {
+        assert_eq!(
+            warnings(&["1910:D:125.50", "3000:C:100:ALV255:99", "2939:C:25.50"]),
+            [
+                "Vientirivi 2, tili 3000: ALV on 99,00 €, mutta koodin ALV255 verokannalla 25,5 % se olisi 25,50 €.",
+                "Suoritettava ALV on ALV-koodien mukaan 99,00 €, mutta ALV-tileille on kirjattu 25,50 €.",
+            ]
+        );
+        assert_eq!(
+            warnings(&["1910:D:1000", "3000:C:1000:ALV255:255"]),
+            ["Suoritettava ALV on ALV-koodien mukaan 255,00 €, mutta ALV-tileille on kirjattu 0,00 €."]
+        );
+        for (lines, count) in [
+            // Wrong code: the amounts agree, but not with the rate.
+            (&["1910:D:110", "3000:C:100:ALV255:10", "2939:C:10"][..], 1),
+            // Posted to the account of the other kind.
+            (
+                &["1910:D:125.50", "3000:C:100:ALV255:25.50", "1763:C:25.50"],
+                2,
+            ),
+            // The deduction of a reverse charge purchase is missing.
+            (
+                &[
+                    "4100:D:100:EU-OSTO255:25.50",
+                    "1910:C:74.50",
+                    "2939:C:25.50",
+                ],
+                1,
+            ),
+            // Two cents are more than the rounding of one line.
+            (
+                &["1910:D:125.52", "3000:C:100:ALV255:25.50", "2939:C:25.52"],
+                1,
+            ),
+            // The code is also on the VAT account line.
+            (
+                &["1910:D:125.50", "3000:C:100:ALV255", "2939:C:25.50:ALV255"],
+                1,
+            ),
+            // VAT with no code is not in the report.
+            (&["1910:D:125.50", "3000:C:100::25.50", "2939:C:25.50"], 1),
+            // An account with "alv" inside a word is not a VAT account.
+            (
+                &["1910:D:125.50", "3000:C:100:ALV255:25.50", "2950:C:25.50"],
+                1,
+            ),
+            (&["1910:D:110", "3000:C:100:ALV0:0", "2939:C:10"], 1),
+        ] {
+            assert_eq!(
+                warnings(lines).len(),
+                count,
+                "{lines:?}: {:?}",
+                warnings(lines)
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_amounts_do_not_panic() {
+        let max = Decimal::MAX.to_string();
+        let line = format!("3000:C:{max}:ALV255:-{max}");
+        let vat = format!("2939:C:{max}");
+        assert!(!warnings(&[&line, &line, &vat, &vat]).is_empty());
+    }
+
+    #[test]
+    fn a_correction_is_checked_together_with_its_original() {
+        let checker = checker();
+        let check = |lines: &[&str], original: &Voucher| {
+            checker
+                .warnings(
+                    &as_draft(&voucher("2", "2026-02-02", lines)),
+                    Some(original),
+                )
+                .len()
+        };
+        let wrong = voucher(
+            "1",
+            "2026-02-01",
+            &["1910:D:125.50", "3000:C:100:ALV255:99", "2939:C:25.50"],
+        );
+        let reversal = wrong.build_reversal_draft(date("2026-02-02"), "KO", None);
+        assert!(checker.warnings(&reversal, Some(&wrong)).is_empty());
+
+        let no_vat_line = voucher(
+            "1",
+            "2026-02-01",
+            &["1910:D:125.50", "3000:C:125.50:ALV255:32"],
+        );
+        // Moves the VAT of the total out of the sale.
+        let fix = ["3000:D:25.50:ALV255:-6.50", "2939:C:25.50"];
+        assert_eq!(check(&fix, &no_vat_line), 0);
+        let correct = voucher(
+            "1",
+            "2026-02-01",
+            &["1910:D:125.50", "3000:C:100:ALV255:25.50", "2939:C:25.50"],
+        );
+        assert_eq!(check(&fix, &correct), 1);
+    }
+
+    fn differences(vouchers: &[Voucher]) -> Vec<String> {
+        checker()
+            .report_differences(vouchers)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn the_report_check_names_the_month_and_the_vouchers() {
+        let sale = ["1910:D:125.50", "3000:C:100:ALV255:25.50", "2939:C:25.50"];
+        let no_code = ["1910:D:125.50", "3000:C:100", "2939:C:25.50"];
+        let no_posting = ["1910:D:1000", "3000:C:1000:ALV255:255"];
+        let settlement = ["2939:D:51", "1763:C:0.01", "2940:C:50.98", "3000:C:0.01"];
+        let mut tappio = voucher("5", "2026-01-05", &no_code);
+        tappio.reference = Some("TLK-5".into());
+        let mut settlement_reversal = voucher(
+            "7",
+            "2026-02-13",
+            &["2939:C:51", "1763:D:0.01", "2940:D:50.98", "3000:D:0.01"],
+        );
+        settlement_reversal.corrects_voucher_id = Some("6".into());
+        let mut vouchers = vec![
+            voucher("1", "2026-01-01", &["1910:D:100", "2939:C:100"]),
+            voucher("2", "2026-01-02", &sale),
+            tappio,
+            voucher("6", "2026-02-12", &settlement),
+            settlement_reversal,
+        ];
+        assert_eq!(differences(&vouchers), Vec::<String>::new());
+
+        vouchers.push(voucher("8", "2026-01-31", &no_posting));
+        vouchers.push(voucher("9", "2026-01-31", &no_code));
+        vouchers.push(voucher("10", "2026-02-01", &no_posting));
+        assert_eq!(
+            differences(&vouchers),
+            [
+                "ALV-laskelma ja ALV-tilit eroavat kuussa 1/2026. Tarkista tositteet: MU-0008, MU-0009. Suoritettava ALV näillä tositteilla: laskelmassa 255,00 €, tileillä 25,50 €.",
+                "ALV-laskelma ja ALV-tilit eroavat kuussa 2/2026. Tarkista tositteet: MU-0010. Suoritettava ALV näillä tositteilla: laskelmassa 255,00 €, tileillä 0,00 €.",
+            ]
+        );
+
+        let many: Vec<_> = (1..=12)
+            .map(|n| voucher(&n.to_string(), "2026-01-31", &no_code))
+            .collect();
+        assert!(differences(&many)[0].contains("MU-0010 ja 2 muuta."));
+    }
+
+    #[test]
+    fn corrected_vouchers_are_left_out_of_the_report_check() {
+        let correction = |id: &str, corrects: &str, day: &str, lines: &[&str]| {
+            let mut v = voucher(id, day, lines);
+            v.corrects_voucher_id = Some(corrects.into());
+            v
+        };
+        let no_posting = voucher(
+            "1",
+            "2026-01-31",
+            &["1910:D:1000", "3000:C:1000:ALV255:255"],
+        );
+        let reversal = correction(
+            "2",
+            "1",
+            "2026-02-01",
+            &["1910:C:1000", "3000:D:1000:ALV255:-255"],
+        );
+        assert!(differences(&[no_posting.clone(), reversal.clone()]).is_empty());
+        // The VAT is moved to its account without codes.
+        let moved = correction("2", "1", "2026-02-01", &["1910:D:255", "2939:C:255"]);
+        assert!(differences(&[no_posting.clone(), moved]).is_empty());
+        // Too much was posted, and the rest is taken back.
+        let too_much = voucher(
+            "1",
+            "2026-01-31",
+            &["1910:D:150", "3000:C:100:ALV255:25.50", "2939:C:50"],
+        );
+        let back = correction("2", "1", "2026-02-01", &["2939:D:24.50", "3000:C:24.50"]);
+        assert!(differences(&[too_much, back]).is_empty());
+        // Reversing the reversal brings the difference back.
+        let again = correction(
+            "3",
+            "2",
+            "2026-03-01",
+            &["1910:D:1000", "3000:C:1000:ALV255:255"],
+        );
+        assert_eq!(differences(&[no_posting.clone(), reversal, again]).len(), 3);
+        // A loop in a damaged file ends.
+        let mut a = no_posting;
+        a.corrects_voucher_id = Some("2".into());
+        let b = correction("2", "1", "2026-01-31", &["1910:D:1", "3000:C:1"]);
+        assert_eq!(differences(&[a, b]).len(), 1);
     }
 }

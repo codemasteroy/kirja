@@ -24,7 +24,7 @@ If the period is locked, say so: corrections then go into an open period.
 
 ## 3. Check
 
-1. **Integrity.** Any failure comes first in the report.
+1. **Integrity.** Any failure comes first in the report. Newer versions also return `warnings`, which name the months and vouchers where the VAT report and the VAT accounts differ: use them in steps 3 and 6. They leave out vouchers imported from Tappio.
 2. **Pending drafts** dated in the period. They are missing from the VAT figures until approved.
 3. **Report against VAT accounts.** Compare the period's movements, not closing balances:
    - Sales and reverse-charge VAT against the net credit on the VAT payable account.

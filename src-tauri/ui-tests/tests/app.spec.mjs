@@ -952,6 +952,95 @@ test.describe("approving all drafts", () => {
   });
 });
 
+test.describe("VAT warnings", () => {
+  const warning = "Suoritettava ALV on <b>255,00</b> €.";
+  const answer = (page, confirm) =>
+    page.evaluate((c) => { window.__kirjaTest.confirm = c; }, confirm);
+
+  test("a voucher is booked only after the warning is accepted", async ({ app }) => {
+    const { page } = app;
+    await page.keyboard.press("F2");
+    await page.locator("#v-date").fill("12.03.2026");
+    await page.locator("#v-desc").fill("Myynti");
+    const rows = page.locator("#v-lines-body tr");
+    await rows.nth(0).locator(".line-account").fill("1910");
+    await rows.nth(0).locator(".line-debit").fill("1000");
+    await rows.nth(1).locator(".line-account").fill("3000");
+    await rows.nth(1).locator(".line-credit").fill("1000");
+    await rows.nth(1).locator(".line-vat").selectOption("ALV255");
+    await page.evaluate((w) => { window.__kirjaTest.vatWarnings = [w]; }, warning);
+    await answer(page, false);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+    const [{ args }] = await app.calls("ask_confirm");
+    expect(args.title).toBe("Tarkista ALV");
+    expect(args.message).toContain(warning);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+    await expect(page.locator("#v-desc")).toHaveValue("Myynti");
+
+    await answer(page, true);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("commit_voucher")).length).toBe(1);
+    const [checked] = (await app.calls("check_voucher_vat")).slice(-1);
+    const [booked] = await app.calls("commit_voucher");
+    expect(booked.args.draft).toEqual(checked.args.draft);
+  });
+
+  test("a voucher is not booked twice while the question is open", async ({ app }) => {
+    const { page } = app;
+    await page.keyboard.press("F2");
+    await page.locator("#v-desc").fill("Myynti");
+    const rows = page.locator("#v-lines-body tr");
+    await rows.nth(0).locator(".line-account").fill("1910");
+    await rows.nth(0).locator(".line-debit").fill("10");
+    await rows.nth(1).locator(".line-account").fill("3000");
+    await rows.nth(1).locator(".line-credit").fill("10");
+    await page.evaluate((w) => { window.__kirjaTest.vatWarnings = [w]; }, warning);
+    await answer(page, "pending");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForTimeout(100);
+    expect(await app.calls("ask_confirm")).toHaveLength(1);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+  });
+
+  test("a draft shows its warnings and asks before approval", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate((w) => {
+      const [item] = window.__kirjaTest.snapshot.staged_vouchers;
+      item.validation_error = null;
+      item.vat_warnings = [w];
+    }, warning);
+    await page.keyboard.press("F8");
+    await expect(page.locator(".draft-vat-warnings")).toContainText(warning);
+    await answer(page, false);
+    await page.locator(".btn-commit-draft").click();
+    await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(1);
+    await page.locator("#btn-commit-all-drafts").click();
+    await expect.poll(async () => (await app.calls("ask_confirm")).length).toBe(2);
+    const [, { args }] = await app.calls("ask_confirm");
+    expect(args.message).toContain("puhelinlasku");
+    expect(args.message).toContain(warning);
+    expect(await app.calls("commit_staged_voucher")).toHaveLength(0);
+    expect(await app.calls("commit_all_staged_vouchers")).toHaveLength(0);
+    await answer(page, true);
+    await page.locator("#btn-commit-all-drafts").click();
+    await expect.poll(async () => (await app.calls("commit_all_staged_vouchers")).length).toBe(1);
+  });
+
+  test("the check in F7 lists the warnings of an intact ledger", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate((message) => {
+      window.__kirjaTest.integrityWarnings = [{ check: "vat_report", message }];
+    }, warning);
+    await page.keyboard.press("F7");
+    await page.locator("#btn-run-check").click();
+    await expect(page.locator("#audit-result")).toContainText("Eheystarkistus OK");
+    await expect(page.locator("#audit-result li")).toHaveText(warning);
+  });
+});
+
 test.describe("correcting voucher", () => {
   const open = async ({ page, snapshot }) => {
     const v = snapshot.vouchers[0];

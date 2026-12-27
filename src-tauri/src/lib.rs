@@ -273,6 +273,8 @@ pub struct StagedVoucherSnapshotItem {
     pub suggested_lines: Vec<SuggestedLine>,
     /// The invoices that approving the draft opens again or makes paid again.
     pub invoice_changes: Vec<ReversalInvoiceChange>,
+    /// What to tell the user about the VAT before the draft is approved.
+    pub vat_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -896,6 +898,7 @@ fn build_snapshot(
                 Ok(StagedVoucherSnapshotItem {
                     suggested_lines: suggester.suggest(&draft),
                     invoice_changes: store.invoices_changed_by_draft(&draft)?,
+                    vat_warnings: texts(store.staged_vat_warnings(&draft)?),
                     draft,
                     total_debit,
                     total_credit,
@@ -1318,6 +1321,24 @@ fn build_receipt_protocol_response(
         )
         .body(body)
         .expect("valid receipt HTTP response")
+}
+
+fn texts(warnings: Vec<impl ToString>) -> Vec<String> {
+    warnings.iter().map(ToString::to_string).collect()
+}
+
+/// What to ask the user about before `draft` is booked. Nothing is refused because of these.
+#[tauri::command]
+fn check_voucher_vat(
+    state: State<'_, AppState>,
+    ledger_path: String,
+    draft: VoucherDraft,
+) -> Result<Vec<String>, String> {
+    let store = open_confirmed(&state, &ledger_path, "Tositetta ei kirjattu")?;
+    store
+        .vat_warnings(&draft)
+        .map(texts)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2511,6 +2532,23 @@ fn get_csv_event_lines(
     Ok(csv_event_draft(&event, "", "", &vat_codes)?.lines)
 }
 
+/// Like `check_voucher_vat`, for CSV events with edited lines. The others get their VAT from Rust.
+#[tauri::command]
+fn check_csv_events_vat(
+    state: State<'_, AppState>,
+    events: Vec<CsvCommitEventInput>,
+) -> Result<Vec<String>, String> {
+    let (_path, store) = open_active(&state)?;
+    let vat_codes = store.list_vat_codes().map_err(|e| e.to_string())?;
+    let mut warnings = Vec::new();
+    for ev in events.iter().filter(|ev| ev.lines.is_some()) {
+        let draft = csv_event_draft(ev, "", "", &vat_codes)?;
+        let found = store.vat_warnings(&draft).map_err(|e| e.to_string())?;
+        warnings.extend(found.iter().map(|w| format!("Rivi {}: {w}", ev.row_number)));
+    }
+    Ok(warnings)
+}
+
 #[tauri::command]
 fn commit_csv_events(
     state: State<'_, AppState>,
@@ -3700,6 +3738,8 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         get_ledger_snapshot,
         select_fiscal_year,
         start_new_fiscal_year,
+        check_voucher_vat,
+        check_csv_events_vat,
         commit_voucher,
         save_staged_voucher,
         commit_staged_voucher,

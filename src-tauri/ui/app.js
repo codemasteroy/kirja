@@ -1438,8 +1438,33 @@ async function saveCurrentAsDraft() {
   }
 }
 
+// Asks whether to book although the VAT looks wrong. Rust decides what to warn about.
+async function confirmVatWarnings(warnings, confirmLabel = "Kirjaa silti") {
+  if (!warnings.length) return true;
+  const shown = warnings.slice(0, 6);
+  if (warnings.length > shown.length) shown.push(`… ja ${warnings.length - shown.length} muuta huomautusta.`);
+  return invoke("ask_confirm", {
+    title: "Tarkista ALV",
+    message: `${shown.join("\n\n")}\n\nKirjausta ei voi muuttaa jälkikäteen. Kirjataanko silti?`,
+    confirmLabel,
+  });
+}
+
+let submittingVoucher = false;
+
 async function submitVoucher(e) {
   if (e) e.preventDefault();
+  // The questions below leave the form open, and it must not be booked twice.
+  if (submittingVoucher) return;
+  submittingVoucher = true;
+  try {
+    await bookEntryForm();
+  } finally {
+    submittingVoucher = false;
+  }
+}
+
+async function bookEntryForm() {
   const fy = activeFiscalYear();
   if (!fy) {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
@@ -1464,48 +1489,45 @@ async function submitVoucher(e) {
   }
 
   try {
-    const entryDate = requireDateInputIso($("v-date"), "päivämäärä");
+    // Read before the question, so that what is booked is what was checked.
+    const draft = {
+      fiscal_year_id: fy.id,
+      series_code: $("v-series").value,
+      entry_date: requireDateInputIso($("v-date"), "päivämäärä"),
+      description: $("v-desc").value.trim(),
+      reference: $("v-ref").value.trim() || null,
+      corrects_voucher_id: editingDraftId ? editingDraftCorrects : null,
+      lines,
+    };
+    const draftId = editingDraftId;
+    const draftVersion = editingDraftVersion;
+    const source = editingDraftSource || "desktop";
+    const notes = editingDraftNotes || null;
     const receiptPaths = pendingReceiptPaths.slice();
+    if (lines.length && !(await confirmVatWarnings(await invoke("check_voucher_vat", { ledgerPath, draft })))) {
+      return;
+    }
     let committed;
-    if (editingDraftId) {
+    if (draftId) {
       // Save edits + any newly picked receipts onto the staged draft first, then atomically commit it
       const saved = await invoke("save_staged_voucher", {
         ledgerPath,
-        draftId: editingDraftId,
-        draftVersion: editingDraftVersion,
-        input: {
-          fiscal_year_id: fy.id,
-          series_code: $("v-series").value,
-          entry_date: entryDate,
-          description: $("v-desc").value.trim(),
-          reference: $("v-ref").value.trim() || null,
-          corrects_voucher_id: editingDraftCorrects,
-          source: editingDraftSource || "desktop",
-          notes: editingDraftNotes || null,
-          lines,
-        },
+        draftId,
+        draftVersion,
+        input: { ...draft, source, notes },
         receiptPaths,
       });
       // If the approval fails, the form is still open and can be saved again.
-      editingDraftVersion = saved.updated_at;
+      if (editingDraftId === draftId) editingDraftVersion = saved.updated_at;
       // They are on the draft now, and must not be attached again. Ones picked meanwhile are not.
       pendingReceiptPaths = pendingReceiptPaths.filter((p) => !receiptPaths.includes(p));
       renderPendingReceipts();
       committed = await invoke("commit_staged_voucher", {
         ledgerPath,
-        stagedVoucherId: editingDraftId,
+        stagedVoucherId: draftId,
         draftVersion: saved.updated_at,
       });
     } else {
-      const draft = {
-        fiscal_year_id: fy.id,
-        series_code: $("v-series").value,
-        entry_date: entryDate,
-        description: $("v-desc").value.trim(),
-        reference: $("v-ref").value.trim() || null,
-        corrects_voucher_id: null,
-        lines,
-      };
       committed = await invoke("commit_voucher", { ledgerPath, draft, receiptPaths });
     }
     const receiptNote =
@@ -2367,6 +2389,11 @@ function renderDrafts() {
       ? `<div class="draft-notes draft-invoice-note">${escapeHtml(invoiceNote)}</div>`
       : "";
 
+    const vatWarnings = item.vat_warnings || [];
+    const vatWarningsHtml = vatWarnings.length
+      ? `<div class="draft-notes draft-vat-warnings"><strong>Tarkista ALV:</strong> ${vatWarnings.map(escapeHtml).join("<br>")}</div>`
+      : "";
+
     const receiptsHtml = receipts.length
       ? `<div class="voucher-receipts">
           <div class="voucher-receipts-title">Luonnoksen kuitit (${receipts.length})</div>
@@ -2411,6 +2438,7 @@ function renderDrafts() {
         </div>
       </div>
       ${invoiceNoteHtml}
+      ${vatWarningsHtml}
       ${notesHtml}
       <table class="ledger">
         ${LEDGER_COLS_HTML}
@@ -2422,9 +2450,11 @@ function renderDrafts() {
     `;
 
     card.querySelector(".btn-commit-draft").addEventListener("click", async () => {
+      const ledgerPath = snapshot.file_path;
       try {
+        if (!(await confirmVatWarnings(vatWarnings))) return;
         const committed = await invoke("commit_staged_voucher", {
-          ledgerPath: snapshot.file_path,
+          ledgerPath,
           stagedVoucherId: d.id,
           draftVersion: d.updated_at,
         });
@@ -2670,13 +2700,17 @@ $("btn-import-captures").addEventListener("click", async () => {
 });
 $("btn-commit-all-drafts").addEventListener("click", async () => {
   if (!snapshot) return;
-  const drafts = (snapshot.staged_vouchers || [])
-    .filter((it) => !it.validation_error)
-    .map(({ draft }) => ({ id: draft.id, updated_at: draft.updated_at }));
+  const ledgerPath = snapshot.file_path;
+  const ready = (snapshot.staged_vouchers || []).filter((it) => !it.validation_error);
+  const drafts = ready.map(({ draft }) => ({ id: draft.id, updated_at: draft.updated_at }));
   if (!drafts.length) return;
+  const vatWarnings = ready.flatMap((it) =>
+    (it.vat_warnings || []).map((w) => `${draftTitle(it.draft)}: ${w}`)
+  );
   let result;
   try {
-    result = await invoke("commit_all_staged_vouchers", { ledgerPath: snapshot.file_path, drafts });
+    if (!(await confirmVatWarnings(vatWarnings, "Kirjaa kaikki silti"))) return;
+    result = await invoke("commit_all_staged_vouchers", { ledgerPath, drafts });
   } catch (err) {
     showToast(String(err), true);
     return;
@@ -5325,6 +5359,12 @@ $("btn-csv-commit").addEventListener("click", async () => {
       events,
       bank_account: csvPreviewBankAccount,
     };
+    if (
+      events.some((ev) => ev.lines) &&
+      !(await confirmVatWarnings(await invoke("check_csv_events_vat", { events })))
+    ) {
+      return;
+    }
     // Marked rows were not matched to invoices or payroll, whatever has been edited since.
     const leftOut = rows.flatMap((tr, index) => (tr.possibleDuplicate ? [index] : []));
     const res = await bookStatement(
@@ -5359,6 +5399,12 @@ $("btn-run-check").addEventListener("click", async () => {
     $("audit-result").innerHTML = rep.ok
       ? `<strong style="color:var(--ok)">Eheystarkistus OK</strong> — ${Number(rep.vouchers_checked)} tositetta ja ${Number(rep.receipts_checked)} kuittia tarkistettu, ei poikkeamia.`
       : `<strong style="color:var(--err)">Virheitä havaittu (${Number(rep.issues.length)})</strong><pre class="report-pre">${escapeHtml(JSON.stringify(rep.issues, null, 2))}</pre>`;
+    const warnings = rep.warnings || [];
+    if (warnings.length) {
+      $("audit-result").innerHTML += `<div class="csv-warning"><strong>Tarkista nämä:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${warnings
+        .map((w) => `<li>${escapeHtml(w.message)}</li>`)
+        .join("")}</ul></div>`;
+    }
   } catch (err) {
     showToast(String(err), true);
   }

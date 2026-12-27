@@ -18,8 +18,8 @@ use kirja_core::{
     PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
     ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
     StagedVoucherInput, StagedVoucherStatus, StatementRow, TemplateKind, ValidationContext,
-    VatCode, VatDirection, Voucher, VoucherDraft, VoucherLine, VoucherSeries, MAX_RECEIPT_BYTES,
-    STATUTORY_LATE_INTEREST,
+    VatChecker, VatCode, VatDirection, VatWarning, Voucher, VoucherDraft, VoucherLine,
+    VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -1747,6 +1747,44 @@ impl LedgerStore {
         Ok(())
     }
 
+    /// What the user should know about the VAT of `draft` before booking it. It can be booked anyway.
+    pub fn vat_warnings(&self, draft: &VoucherDraft) -> Result<Vec<VatWarning>, StorageError> {
+        // An unknown voucher is refused when the draft is validated.
+        let corrected = match draft
+            .corrects_voucher_id
+            .as_deref()
+            .map(|id| self.get_voucher(id))
+        {
+            None | Some(Err(StorageError::NotFound(_))) => None,
+            Some(voucher) => Some(voucher?),
+        };
+        Ok(
+            VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
+                .warnings(draft, corrected.as_ref()),
+        )
+    }
+
+    /// Like [`Self::vat_warnings`], for a stored draft.
+    pub fn staged_vat_warnings(
+        &self,
+        draft: &StagedVoucher,
+    ) -> Result<Vec<VatWarning>, StorageError> {
+        let mut warnings = self.vat_warnings(&draft.to_voucher_draft())?;
+        // The last credit note of an invoice gets exactly the VAT that is left, so its lines can
+        // differ from the rate by some cents.
+        if !warnings.is_empty() && self.has_table("invoices")? {
+            let is_from_invoice: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invoices WHERE staged_voucher_id = ?1)",
+                [&draft.id],
+                |r| r.get(0),
+            )?;
+            if is_from_invoice {
+                warnings.retain(|w| !matches!(w, VatWarning::AmountNotOfRate { .. }));
+            }
+        }
+        Ok(warnings)
+    }
+
     fn validate_voucher_draft_internal(
         &self,
         draft: &VoucherDraft,
@@ -3429,6 +3467,7 @@ impl LedgerStore {
                     message,
                 })
                 .collect(),
+            warnings: Vec::new(),
         })
     }
 
@@ -3660,6 +3699,7 @@ impl LedgerStore {
         }
 
         let mut vouchers_checked = 0usize;
+        let mut all_vouchers = Vec::new();
         for fy in &fiscal_years {
             let vouchers = self.list_vouchers(&fy.id, None, None)?;
             let mut series_numbers: BTreeMap<String, Vec<u64>> = BTreeMap::new();
@@ -3798,7 +3838,20 @@ impl LedgerStore {
                     }
                 }
             }
+            all_vouchers.extend(vouchers);
         }
+
+        // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
+        // old ones can't be edited, so a difference is only a warning.
+        let warnings = VatChecker::new(self.list_accounts()?, self.list_vat_codes()?)
+            .report_differences(&all_vouchers)
+            .iter()
+            .map(|d| IntegrityIssue {
+                check: "vat_report".into(),
+                message: d.to_string(),
+            })
+            .collect();
+        drop(all_vouchers);
 
         // 5. Receipt vault SHA-256 verification (check BLOB size before loading into memory)
         let mut receipts_checked = 0usize;
@@ -3905,6 +3958,7 @@ impl LedgerStore {
             receipts_checked,
             triggers_verified,
             issues,
+            warnings,
         })
     }
 

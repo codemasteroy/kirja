@@ -818,7 +818,8 @@
       "suggested_lines": [],
       "total_credit": "49.90",
       "total_debit": "49.90",
-      "validation_error": null
+      "validation_error": null,
+      "vat_warnings": []
     }
   ],
   "vat_codes": [

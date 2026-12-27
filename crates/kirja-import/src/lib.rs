@@ -398,6 +398,17 @@ mod tests {
         assert_eq!(d1.lines[1].amount, dec("51.00"));
         assert_eq!(d1.lines[2].account_code, "1910");
         assert_eq!(d1.lines[2].side, Side::Credit);
+        let checker = kirja_core::VatChecker::new([], vat_codes.clone());
+        for rate in ["25.5", "0"] {
+            for cents in 1..500 {
+                for mut event in events.clone() {
+                    event.vat_rate = dec(rate);
+                    event.gross_amount = kirja_core::from_cents(cents);
+                    let draft = event.to_voucher_draft("fy-1", "PA", &vat_codes).unwrap();
+                    assert_eq!(checker.warnings(&draft, None), [], "{draft:?}");
+                }
+            }
+        }
         assert_eq!(d1.lines[2].amount, dec("251.00"));
     }
 

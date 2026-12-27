@@ -328,7 +328,11 @@ function installFakeTauri({ snapshot, opts }) {
       state.snapshot.contacts = state.snapshot.contacts.filter((c) => c.id !== contactId);
       return null;
     },
-    check_integrity: () => ({ ok: true, issues: [], triggers_verified: 0 }),
+    check_integrity: () => ({
+      ok: true, issues: [], warnings: clone(state.integrityWarnings ?? []), triggers_verified: 0,
+    }),
+    check_voucher_vat: () => clone(state.vatWarnings ?? []),
+    check_csv_events_vat: () => clone(state.vatWarnings ?? []),
     save_staged_voucher: ({ draftId, input }) => ({
       ...clone(input),
       id: draftId ?? "draft-test",

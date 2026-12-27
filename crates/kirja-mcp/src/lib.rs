@@ -468,7 +468,7 @@ impl McpServer {
             tool_def(
                 "check_integrity",
                 &format!(
-                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums.",
+                    "Run a full Kirjanpitolaki 1336/1997 integrity audit: SQLite integrity, foreign keys, {} immutability triggers (verifying trigger SQL definitions), double-entry zero-sum balances, gapless numbering, and receipt SHA-256 checksums. `warnings` names months and vouchers where the VAT report and the VAT accounts differ; they don't affect `ok`.",
                     REQUIRED_TRIGGERS.len()
                 ),
                 json!({
@@ -493,12 +493,12 @@ impl McpServer {
             ),
             tool_def(
                 "validate_voucher",
-                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger.",
+                "Dry-run validate a proposed double-entry voucher against the open fiscal year, VAT period locks, active postable accounts, and zero-sum balance without writing to the ledger. `vat_warnings` tells when the VAT codes don't match the VAT amounts or the VAT account lines: correct the lines, or explain in the notes of the draft why they are right.",
                 voucher_input_schema(false, false),
             ),
             tool_def(
                 "list_staged_vouchers",
-                "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status and attached staged receipts.",
+                "List mutable staging voucher drafts (tositeluonnokset) awaiting human review, including live Kirjanpitolaki validation status, VAT warnings (`vat_warnings`) and attached staged receipts.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -880,7 +880,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "commit_voucher",
-                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed. Requires --allow-direct-commit.",
+                    "Directly validate and commit an immutable voucher (tosite) into the statutory ledger, optionally embedding PDF/JPEG/PNG receipts. Cannot be edited or deleted once committed, and `vat_warnings` does not prevent it, so call validate_voucher first. Requires --allow-direct-commit.",
                     voucher_input_schema(true, allow_paths),
                 ),
                 tool_def(
@@ -1599,6 +1599,7 @@ impl McpServer {
         let store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
         let (debit, credit) = sum_draft_sides(&draft.lines);
+        let vat_warnings = texts(store.vat_warnings(&draft)?);
         match store.validate_voucher_draft(&draft) {
             Ok(()) => Ok(json!({
                 "valid": true,
@@ -1606,6 +1607,7 @@ impl McpServer {
                 "total_debit": format!("{:.2}", debit),
                 "total_credit": format!("{:.2}", credit),
                 "difference": format!("{:.2}", debit - credit),
+                "vat_warnings": vat_warnings,
                 "draft": draft,
             })),
             Err(e) => Ok(json!({
@@ -1614,6 +1616,7 @@ impl McpServer {
                 "total_debit": format!("{:.2}", debit),
                 "total_credit": format!("{:.2}", credit),
                 "difference": format!("{:.2}", debit - credit),
+                "vat_warnings": vat_warnings,
             })),
         }
     }
@@ -1825,11 +1828,16 @@ impl McpServer {
     fn tool_commit_staged_voucher(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "staged_voucher_id")?;
         let mut store = self.open_store()?;
-        let (voucher, invoices) = store.commit_staged_voucher_with_changes(id, None)?;
+        let draft = store.get_staged_voucher(id)?;
+        let vat_warnings = texts(store.staged_vat_warnings(&draft)?);
+        // The warnings are about the draft that was read.
+        let (voucher, invoices) =
+            store.commit_staged_voucher_with_changes(id, Some(draft.updated_at))?;
         let receipts = store.list_voucher_receipts(&voucher.id)?;
         Ok(json!({
             "staged_voucher_id": id,
             "display_number": voucher.display_number(),
+            "vat_warnings": vat_warnings,
             "receipts": receipts,
             "voucher": voucher,
             "invoices_changed": invoices,
@@ -1841,10 +1849,12 @@ impl McpServer {
 
         let mut store = self.open_store()?;
         let draft = parse_voucher_draft_from_args(&store, args)?;
+        let vat_warnings = texts(store.vat_warnings(&draft)?);
         let (voucher, attached) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
         Ok(json!({
             "display_number": voucher.display_number(),
+            "vat_warnings": vat_warnings,
             "receipts": attached,
             "voucher": voucher,
         }))
@@ -2610,6 +2620,10 @@ fn enrich_staged_voucher(store: &LedgerStore, draft: StagedVoucher) -> Result<Va
             Err(e) => json!({ "valid": false, "error": e.to_string() }),
         },
     };
+    let vat_warnings = match draft.status {
+        StagedVoucherStatus::Committed => Vec::new(),
+        StagedVoucherStatus::Pending => texts(store.staged_vat_warnings(&draft)?),
+    };
     let total_debit = format!("{:.2}", draft.total_debit());
     let total_credit = format!("{:.2}", draft.total_credit());
     let is_balanced = draft.is_balanced();
@@ -2620,8 +2634,13 @@ fn enrich_staged_voucher(store: &LedgerStore, draft: StagedVoucher) -> Result<Va
         "total_credit": total_credit,
         "is_balanced": is_balanced,
         "validation": validation,
+        "vat_warnings": vat_warnings,
         "receipts": receipts,
     }))
+}
+
+fn texts(warnings: Vec<impl ToString>) -> Vec<String> {
+    warnings.iter().map(ToString::to_string).collect()
 }
 
 fn sum_draft_sides(lines: &[VoucherLineDraft]) -> (Decimal, Decimal) {
@@ -4419,5 +4438,63 @@ mod tests {
         );
         assert_eq!(res["isError"], true, "{res}");
         assert!(res.to_string().contains("too many receipts"));
+    }
+
+    #[test]
+    fn mcp_returns_vat_warnings_and_still_books() {
+        let (_dir, path) = create_test_ledger();
+        let mut server = McpServer::new(McpServerConfig {
+            ledger_path: path,
+            read_only: false,
+            allow_direct_commit: true,
+            allowed_dirs: vec![],
+        });
+        let voucher = |vat: &str| {
+            json!({
+                "entry_date": "2026-03-10",
+                "description": "Myynti",
+                "lines": [
+                    { "account_code": "1910", "side": "debit", "amount": "125.50" },
+                    { "account_code": "3000", "side": "credit", "amount": "100.00",
+                      "vat_code": "ALV255", "vat_amount": vat },
+                    { "account_code": "2939", "side": "credit", "amount": "25.50" }
+                ]
+            })
+        };
+        let mut call = |name: &str, args: Value| {
+            let r = call_tool(&mut server, 1, name, args);
+            assert_ne!(r["isError"], true, "{name}: {r}");
+            r["structuredContent"].clone()
+        };
+        let count = |r: &Value| r["vat_warnings"].as_array().unwrap().len();
+
+        assert_eq!(count(&call("validate_voucher", voucher("25.50"))), 0);
+        let checked = call("validate_voucher", voucher("99.00"));
+        assert_eq!(checked["valid"], true);
+        assert_eq!(count(&checked), 2);
+        let mut unbalanced = voucher("99.00");
+        unbalanced["lines"][0]["amount"] = json!("1.00");
+        let checked = call("validate_voucher", unbalanced);
+        assert_eq!(checked["valid"], false);
+        assert_eq!(count(&checked), 2);
+
+        let staged = call("create_staged_voucher", voucher("99.00"));
+        assert_eq!(count(&staged), 2);
+        let id = staged["staged_voucher"]["id"].clone();
+        let mut fixed = voucher("25.50");
+        fixed["staged_voucher_id"] = id.clone();
+        assert_eq!(count(&call("update_staged_voucher", fixed)), 0);
+        let mut wrong = voucher("99.00");
+        wrong["staged_voucher_id"] = id.clone();
+        call("update_staged_voucher", wrong);
+        let id = json!({ "staged_voucher_id": id });
+        assert_eq!(count(&call("get_staged_voucher", id.clone())), 2);
+        assert_eq!(count(&call("commit_staged_voucher", id.clone())), 2);
+        assert_eq!(count(&call("get_staged_voucher", id)), 0);
+        assert_eq!(count(&call("commit_voucher", voucher("99.00"))), 2);
+
+        let report = call("check_integrity", json!({}));
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
     }
 }

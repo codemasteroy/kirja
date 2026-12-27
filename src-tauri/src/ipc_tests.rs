@@ -2541,6 +2541,67 @@ fn bulk_approval_reports_a_draft_refused_after_others_were_booked() {
 }
 
 #[test]
+fn vat_warnings_are_given_before_booking_over_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("ipc.kirja"));
+    let ledger = h.ok("get_ledger_snapshot", json!({}))["file_path"].clone();
+    let mut d = draft(&fy, "2026-02-01", "Ostos", "100.00");
+    d["lines"][0]["vat_code"] = json!("OSTO255");
+    d["lines"][0]["vat_rate"] = json!("25.5");
+    d["lines"][0]["vat_amount"] = json!("25.50");
+    let body = json!({ "ledgerPath": ledger, "draft": d });
+    let expected = json!([
+        "Vähennettävä ALV on ALV-koodien mukaan 25,50 €, mutta ALV-tileille on kirjattu 0,00 €."
+    ]);
+    assert_eq!(h.ok("check_voucher_vat", body.clone()), expected);
+    let err = h.err(
+        "check_voucher_vat",
+        json!({ "ledgerPath": "/muu/kopio.kirja", "draft": d }),
+    );
+    assert!(err.contains("Kirjanpito vaihtui"), "{err}");
+
+    let mut input = d.clone();
+    input["source"] = json!("mcp");
+    input["notes"] = Value::Null;
+    h.ok(
+        "save_staged_voucher",
+        json!({ "ledgerPath": ledger, "draftId": null, "draftVersion": null, "input": input,
+                "receiptPaths": [] }),
+    );
+    let item = h.ok("get_ledger_snapshot", json!({}))["staged_vouchers"][0].clone();
+    assert_eq!(item["vat_warnings"], expected);
+    assert_eq!(item["validation_error"], Value::Null);
+
+    let mut body = body;
+    body["receiptPaths"] = json!([]);
+    h.ok("commit_voucher", body);
+    let report = h.ok("check_integrity", json!({}));
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+
+    // Only events with edited lines can have wrong VAT.
+    let event = |lines: Value| {
+        json!({
+            "row_number": 3, "transaction_label": "Tilisiirto", "direction": "DBIT",
+            "entry_date": "2026-02-05", "gross_amount": "125,50", "vat_rate": "25,5",
+            "vat_code": null, "source_account": "1910", "target_account": "4000",
+            "vat_account": "1763", "description": "Ostos", "reference": null,
+            "matched_invoice_id": null, "lines": lines
+        })
+    };
+    let edited = json!([
+        { "account_code": "4000", "side": "debit", "amount": "125,50", "vat_code": "OSTO255" },
+        { "account_code": "1910", "side": "credit", "amount": "125,50" }
+    ]);
+    let events = json!({ "events": [event(Value::Null), event(edited)] });
+    assert_eq!(
+        h.ok("check_csv_events_vat", events),
+        json!(["Rivi 3: Vähennettävä ALV on ALV-koodien mukaan 32,00 €, mutta ALV-tileille on kirjattu 0,00 €."])
+    );
+}
+
+#[test]
 fn commands_without_an_open_ledger_fail_cleanly() {
     let h = Harness::new();
     for (cmd, body) in [

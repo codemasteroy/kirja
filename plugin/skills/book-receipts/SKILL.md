@@ -82,7 +82,7 @@ Several rates on one receipt: one net line per rate.
 
 ## 6. Validate and stage
 
-1. Call `validate_voucher` and fix what it rejects.
+1. Call `validate_voucher` and fix what it rejects. If it returns `vat_warnings`, correct the VAT code, VAT amount or VAT account line. If the voucher is right as it is, for example because only part of the VAT is deductible, say why in `notes`: the user sees the same warning before approving.
 2. Call `create_staged_voucher`. Leave out `series_code` when `organization.single_series_code` in the overview is set: such a ledger rejects every other series, even ones it lists. If it is null or missing, use `OS` if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
 3. Attach the original:
    - File in the allowed folder: pass its full path in `receipt_paths`.

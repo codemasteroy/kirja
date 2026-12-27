@@ -52,7 +52,10 @@ pub use statement::{
     StatementRow,
 };
 pub use validation::{validate_account, ValidatedVoucher, ValidationContext};
-pub use vat::{check_vat_code_rate, vat_code_for_rate};
+pub use vat::{
+    check_vat_code_rate, reported_vat, vat_code_for_rate, VatChecker, VatDifference, VatKind,
+    VatLine, VatReportDifference, VatTotals, VatWarning,
+};
 
 #[cfg(test)]
 mod tests {

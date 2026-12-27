@@ -7172,4 +7172,109 @@ mod tests {
         store.update_invoice(&note.id, &input).unwrap();
         book(&mut store, &note.id).unwrap();
     }
+
+    /// The VAT warnings of the pending drafts, and those of the integrity check.
+    fn vat_warnings(store: &LedgerStore) -> Vec<String> {
+        let drafts = store
+            .list_staged_vouchers(None, Some(kirja_core::StagedVoucherStatus::Pending))
+            .unwrap();
+        let staged = drafts
+            .iter()
+            .flat_map(|d| store.staged_vat_warnings(d).unwrap());
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok);
+        staged
+            .map(|w| w.to_string())
+            .chain(report.warnings.into_iter().map(|w| w.message))
+            .collect()
+    }
+
+    #[test]
+    fn vouchers_made_by_kirja_give_no_vat_warnings() {
+        let (mut store, fy) = test_ledger();
+        let day = date("2026-04-01");
+        let mixed = || {
+            vec![
+                line("33.33", "25.5"),
+                line("0.02", "25.5"),
+                line("99.99", "13.5"),
+                line("10.01", "10"),
+                with_code("50.00", "0", "ALV0"),
+            ]
+        };
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+            InvoiceBookingMode::None,
+        ] {
+            let id = store.create_invoice(&sales_input(&fy, mixed())).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let mut input = inv.build_credit_note_input(day, None);
+            input.lines.truncate(2);
+            let note = store.create_invoice(&input).unwrap().id;
+            store.finalize_invoice(&note, mode, None).unwrap();
+            pay(&mut store, &id, "2026-04-10");
+        }
+
+        // The last credit note gets the VAT that is left: 0.10 for 0.20, although the rate gives 0.05.
+        let cents = store
+            .create_invoice(&sales_input(&fy, vec![line("0.02", "25.5"); 10]))
+            .unwrap()
+            .id;
+        let inv = book(&mut store, &cents).unwrap().invoice;
+        let credit = credit_drafts(&mut store, &inv, vec![vec![line("0.20", "25.5")]]).remove(0);
+        let note = store
+            .finalize_invoice(&credit, InvoiceBookingMode::StageVoucher, None)
+            .unwrap()
+            .invoice;
+        assert_eq!(note.total_vat, dec("0.10"));
+
+        assert_eq!(vat_warnings(&store), Vec::<String>::new());
+        store.commit_pending_staged_vouchers(&fy).unwrap();
+        let mut vouchers = store.list_vouchers(&fy, None, None).unwrap();
+        // A payment is reversed before the credit note that it was made with, which has an earlier date.
+        vouchers.sort_by_key(|v| std::cmp::Reverse(v.entry_date));
+        for v in vouchers {
+            reverse(&mut store, &v.id, "2026-05-01");
+        }
+        assert_eq!(vat_warnings(&store), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_voucher_with_wrong_vat_is_booked_and_reported_as_a_warning() {
+        let (mut store, fy) = test_ledger();
+        let draft = |amount: &str, corrects: Option<String>| VoucherDraft {
+            fiscal_year_id: fy.clone(),
+            series_code: "MU".into(),
+            entry_date: date("2026-02-01"),
+            description: "Myynti".into(),
+            reference: None,
+            corrects_voucher_id: corrects,
+            lines: vec![
+                VoucherLineDraft::debit("1910", dec("1000")),
+                VoucherLineDraft::credit("3000", dec("1000")).with_vat(
+                    "ALV255",
+                    dec("25.5"),
+                    dec(amount),
+                ),
+            ],
+        };
+        assert_eq!(store.vat_warnings(&draft("99", None)).unwrap().len(), 2);
+        // An unknown original is the validation's to refuse.
+        let unknown = draft("255", Some("x".into()));
+        assert_eq!(store.vat_warnings(&unknown).unwrap().len(), 1);
+
+        let v = store.commit_voucher(draft("255", None)).unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok && report.issues.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(report.warnings[0].check, "vat_report");
+        assert!(report.warnings[0].message.contains("2/2026"));
+        assert!(report.warnings[0].message.contains("MU-0001"));
+
+        let reversal = v.build_reversal_draft(date("2026-03-01"), "MU", None);
+        assert!(store.vat_warnings(&reversal).unwrap().is_empty());
+        reverse(&mut store, &v.id, "2026-03-01");
+        assert_eq!(vat_warnings(&store), Vec::<String>::new());
+    }
 }

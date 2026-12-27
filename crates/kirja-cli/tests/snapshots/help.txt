@@ -215,6 +215,7 @@ Options:
       --fy <FY>             
       --line <LINES>        Posting line in `ACCOUNT:D|C:AMOUNT[:VAT_CODE[:VAT_AMOUNT]]` format (repeatable)
       --receipt <RECEIPTS>  Optional receipt files (PDF/JPEG/PNG) to store & attach
+  -y, --yes                 Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help                Print help
 
 ===== kirja voucher reverse --help =====
@@ -345,6 +346,7 @@ Options:
       --id <ID>  
       --all      Commit all pending drafts in the selected fiscal year; if one is refused, none is committed
       --fy <FY>  
+  -y, --yes      Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings go to stderr and the command goes on
   -h, --help     Print help
 
 ===== kirja draft delete --help =====

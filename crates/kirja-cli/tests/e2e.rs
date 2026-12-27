@@ -2523,3 +2523,84 @@ fn invoice_vat_given_as_a_rate_is_in_the_vat_report() {
         "{text}"
     );
 }
+
+#[test]
+fn cli_warns_about_vat_before_booking_but_never_asks_a_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = kirja_bin().args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {err}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
+    };
+    run(&["init", db, "--org", "A Oy", "--fy-start", "2026-01-01"]);
+    let add = |command: &str, vat: &str| {
+        let line = format!("3000:C:100.00:ALV255{vat}");
+        run(&[
+            command,
+            "add",
+            db,
+            "--date",
+            "2026-01-15",
+            "--desc",
+            "Myynti",
+            "--line",
+            "1910:D:125.50",
+            "--line",
+            &line,
+            "--line",
+            "2939:C:25.50",
+        ])
+    };
+    let (out, err) = add("voucher", "");
+    assert!(out.contains("Committed voucher MU-0001"), "{out}");
+    assert_eq!(err, "");
+    assert!(!run(&["check", db]).0.contains("NOTE"));
+
+    let (out, err) = add("voucher", ":99.00");
+    assert!(out.contains("Committed voucher MU-0002"), "{out}");
+    assert!(
+        err.contains("Check VAT: Vientirivi 2, tili 3000: ALV on 99,00 €"),
+        "{err}"
+    );
+    assert!(!err.contains("[y/N]"), "{err}");
+
+    let (_, err) = add("draft", ":99.00");
+    assert!(err.contains("Check VAT: "), "{err}");
+    let (out, _) = run(&["draft", "list", db, "--json"]);
+    let drafts: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = drafts[0]["id"].as_str().unwrap();
+    assert!(run(&["draft", "list", db]).0.contains("CHECK VAT"));
+    assert!(run(&["draft", "show", db, "--id", id])
+        .0
+        .contains("Check VAT:"));
+    let (out, _) = run(&["draft", "show", db, "--id", id, "--json"]);
+    let shown: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(shown["valid"], true);
+    assert_eq!(shown["vat_warnings"].as_array().unwrap().len(), 2);
+    let (out, err) = run(&["draft", "commit", db, "--id", id]);
+    assert!(
+        out.contains("MU-0003") && err.contains("Check VAT: "),
+        "{out}{err}"
+    );
+    add("draft", ":99.00");
+    let (out, err) = run(&["draft", "commit", db, "--all", "--yes"]);
+    assert!(
+        out.contains("MU-0004") && err.contains("Check VAT: Myynti (2026-01-15)"),
+        "{out}{err}"
+    );
+
+    // The ledger is intact, so the check succeeds.
+    let (out, _) = run(&["check", db]);
+    assert!(out.starts_with("OK"), "{out}");
+    assert!(
+        out.contains("1/2026. Tarkista tositteet: MU-0002, MU-0003, MU-0004."),
+        "{out}"
+    );
+    let (out, _) = run(&["check", db, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["warnings"][0]["check"], "vat_report");
+}

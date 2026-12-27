@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use std::str::FromStr;
@@ -499,6 +499,10 @@ enum VoucherCommands {
         /// Optional receipt files (PDF/JPEG/PNG) to store & attach
         #[arg(long = "receipt")]
         receipts: Vec<PathBuf>,
+        /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
 
     /// Create an explicit reversing voucher (korjaustosite) referencing an existing voucher
@@ -601,6 +605,10 @@ enum DraftCommands {
         all: bool,
         #[arg(long)]
         fy: Option<String>,
+        /// Commit without asking even if the VAT looks wrong. Scripts are never asked: the warnings
+        /// go to stderr and the command goes on
+        #[arg(long, short)]
+        yes: bool,
     },
 
     /// Discard and delete a pending staging draft
@@ -1843,6 +1851,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 fy,
                 lines,
                 receipts,
+                yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
                 let fy_id = resolve_fy_id(&store, fy.as_deref())?;
@@ -1880,18 +1889,22 @@ fn run_cli(cli: Cli) -> Result<()> {
                     Some(s) => s,
                     None => store.default_series("MU")?,
                 };
-                let (v, _) = store.commit_voucher_with_receipts(
-                    VoucherDraft {
-                        fiscal_year_id: fy_id,
-                        series_code: series,
-                        entry_date: date,
-                        description: desc,
-                        reference,
-                        corrects_voucher_id: None,
-                        lines: parsed_lines,
-                    },
-                    &prepared_receipts,
-                )?;
+                let draft = VoucherDraft {
+                    fiscal_year_id: fy_id,
+                    series_code: series,
+                    entry_date: date,
+                    description: desc,
+                    reference,
+                    corrects_voucher_id: None,
+                    lines: parsed_lines,
+                };
+                let vat_warnings = store.vat_warnings(&draft)?;
+                if !vat_warnings.is_empty() {
+                    // Don't ask about a voucher that is refused anyway.
+                    store.validate_voucher_draft(&draft)?;
+                    confirm_vat_warnings(&vat_warnings, yes)?;
+                }
+                let (v, _) = store.commit_voucher_with_receipts(draft, &prepared_receipts)?;
 
                 println!(
                     "Committed voucher {} (id={}) on {} — {} €",
@@ -2249,6 +2262,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 }
             }
             if !json {
+                for w in &report.warnings {
+                    println!("NOTE: {}", w.message);
+                }
                 for d in &differences {
                     print_opening_difference(d);
                 }
@@ -2428,6 +2444,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     format_fi_eur(draft.total_credit()),
                     validation_status
                 );
+                print_vat_warnings(&store.staged_vat_warnings(&draft)?);
             }
 
             DraftCommands::ImportCapture { file, packages } => {
@@ -2488,6 +2505,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                             ),
                             StagedVoucherStatus::Pending => {
                                 match store.validate_staged_voucher(d) {
+                                    Ok(()) if !store.staged_vat_warnings(d)?.is_empty() => {
+                                        "PENDING (READY, CHECK VAT)".to_string()
+                                    }
                                     Ok(()) => "PENDING (READY)".to_string(),
                                     Err(e) => format!("PENDING (INVALID: {e})"),
                                 }
@@ -2518,6 +2538,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                     StagedVoucherStatus::Committed => Ok(()),
                     StagedVoucherStatus::Pending => store.validate_staged_voucher(&draft),
                 };
+                let vat_warnings: Vec<String> = match draft.status {
+                    StagedVoucherStatus::Committed => Vec::new(),
+                    StagedVoucherStatus::Pending => store
+                        .staged_vat_warnings(&draft)?
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                };
                 if json {
                     println!(
                         "{}",
@@ -2526,6 +2554,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             "receipts": receipts,
                             "valid": validation.is_ok(),
                             "validation_error": validation.err().map(|e| e.to_string()),
+                            "vat_warnings": vat_warnings,
                         }))?
                     );
                 } else {
@@ -2574,13 +2603,36 @@ fn run_cli(cli: Cli) -> Result<()> {
                         Ok(()) => println!("  Validation:  OK (ready to commit)"),
                         Err(e) => println!("  Validation:  FAILED ({e})"),
                     }
+                    for warning in &vat_warnings {
+                        println!("  Check VAT:   {warning}");
+                    }
                 }
             }
 
-            DraftCommands::Commit { file, id, all, fy } => {
+            DraftCommands::Commit {
+                file,
+                id,
+                all,
+                fy,
+                yes,
+            } => {
                 let mut store = LedgerStore::open(&file)?;
                 if all {
                     let fy_id = resolve_fy_id(&store, fy.as_deref())?;
+                    let pending = || {
+                        store.list_staged_vouchers(Some(&fy_id), Some(StagedVoucherStatus::Pending))
+                    };
+                    let drafts = pending()?;
+                    let mut vat_warnings = Vec::new();
+                    for d in &drafts {
+                        for w in store.staged_vat_warnings(d)? {
+                            vat_warnings.push(format!("{} ({}): {w}", d.description, d.entry_date));
+                        }
+                    }
+                    // The question can stay open for long.
+                    if confirm_vat_warnings(&vat_warnings, yes)? && pending()? != drafts {
+                        bail!("the drafts changed meanwhile, so none was committed; run the command again");
+                    }
                     let result = store
                         .commit_pending_staged_vouchers(&fy_id)
                         .context("no drafts were committed")?;
@@ -2605,8 +2657,14 @@ fn run_cli(cli: Cli) -> Result<()> {
                     warn_if_carried_forward(&store, &vouchers);
                 } else {
                     let draft_id = id.ok_or_else(|| anyhow!("--id or --all is required"))?;
-                    let (v, invoices) =
-                        store.commit_staged_voucher_with_changes(&draft_id, None)?;
+                    let draft = store.get_staged_voucher(&draft_id)?;
+                    let vat_warnings = store.staged_vat_warnings(&draft)?;
+                    if draft.status == StagedVoucherStatus::Pending && !vat_warnings.is_empty() {
+                        store.validate_staged_voucher(&draft)?;
+                        confirm_vat_warnings(&vat_warnings, yes)?;
+                    }
+                    let (v, invoices) = store
+                        .commit_staged_voucher_with_changes(&draft_id, Some(draft.updated_at))?;
                     println!(
                         "Committed draft {} -> {} ({}) {} — {} € (id: {})",
                         draft_id,
@@ -3487,6 +3545,32 @@ fn commit_statement(
 
 /// Not an integrity error: the books of both years are sound, but the later one opened with other
 /// balances than the earlier one now ends with.
+fn print_vat_warnings(warnings: &[impl std::fmt::Display]) {
+    for warning in warnings {
+        eprintln!("Check VAT: {warning}");
+    }
+}
+
+/// Show the warnings and ask whether to commit anyway, if there is someone to ask. Returns whether
+/// the user was asked.
+fn confirm_vat_warnings(warnings: &[impl std::fmt::Display], yes: bool) -> Result<bool> {
+    print_vat_warnings(warnings);
+    let has_user = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if warnings.is_empty() || yes || !has_user {
+        return Ok(false);
+    }
+    eprint!("Commit anyway? A committed voucher cannot be edited. [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(
+        answer.trim().to_lowercase().as_str(),
+        "y" | "yes" | "k" | "kyllä"
+    ) {
+        bail!("nothing was committed");
+    }
+    Ok(true)
+}
+
 fn print_opening_difference(d: &OpeningDifference) {
     if d.from_fiscal_year_id.is_some() {
         println!(

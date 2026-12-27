@@ -133,7 +133,7 @@ kirja import-tlk tuotu.kirja --input tilikausi2025.tlk --create
 # 5. Lock a VAT period (irreversible)
 kirja lock-vat yritys.kirja --start 2026-01-01 --end 2026-01-31
 
-# 6. Verify balances, voucher numbering, database triggers and receipt hashes
+# 6. Verify balances, voucher numbering, database triggers and receipt hashes, and compare the VAT report with the VAT accounts
 kirja check yritys.kirja
 
 # 7. Reports as offline PDF or CSV (paivakirja, paakirja, tuloslaskelma, tase, alv), and the audit package
