@@ -41,7 +41,7 @@ use kirja_reports::{
     finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml, generate_invoice_pdf,
     generate_report_json, generate_report_pdf, generate_report_text, ReportKind,
 };
-use kirja_storage::{LedgerStore, REQUIRED_TRIGGERS};
+use kirja_storage::{LedgerStore, StorageError, REQUIRED_TRIGGERS};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -128,13 +128,21 @@ pub fn build_client_config_json(
 
 /// Run the JSON-RPC 2.0 MCP server over `stdin`/`stdout` (newline-delimited JSON).
 ///
-/// Validates that the `.kirja` ledger file exists and can be opened before entering the loop.
+/// Validates that the `.kirja` ledger file exists and can be opened before entering the loop. With
+/// the ledger of a newer version only `check_integrity` can read it: the other tools fail to open it.
 pub fn run_stdio_server(config: McpServerConfig) -> Result<()> {
     // Verify the ledger opens cleanly up front so misconfigured paths fail loudly on stderr.
-    let _ = if config.read_only {
+    let opened = if config.read_only {
         LedgerStore::open_read_only(&config.ledger_path)
     } else {
         LedgerStore::open(&config.ledger_path)
+    };
+    match opened {
+        Err(e @ StorageError::NewerLedger) => {
+            eprintln!("[kirja-mcp] {e}");
+            LedgerStore::open_for_check(&config.ledger_path)
+        }
+        opened => opened,
     }
     .with_context(|| {
         format!(
@@ -1097,11 +1105,13 @@ impl McpServer {
         } else {
             LedgerStore::open(&self.config.ledger_path)
         }
-        .with_context(|| {
-            format!(
+        .map_err(|e| match e {
+            // Only the outermost message reaches the client, and this one says what to do.
+            StorageError::NewerLedger => e.into(),
+            e => anyhow::Error::new(e).context(format!(
                 "failed to open .kirja ledger at '{}'",
                 self.config.ledger_path.display()
-            )
+            )),
         })
     }
 
@@ -3898,6 +3908,7 @@ mod tests {
             "create_invoice_draft",
             json!({
                 "buyer_name": "MCP Asiakas Oy",
+                "buyer_business_id": "1234567-1",
                 "issue_date": "2026-05-01",
                 "due_date": "2026-05-15",
                 "lines": [

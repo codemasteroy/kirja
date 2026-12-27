@@ -322,14 +322,17 @@ impl Ledger {
         self.store.update_organization(&update).unwrap();
     }
 
+    /// Linked to the saved customer with the same name, if there is one.
     fn input(&self, buyer: &str, lines: Vec<InvoiceLineInput>) -> InvoiceInput {
+        let contacts = self.store.list_contacts().unwrap();
+        let linked = contacts.into_iter().find(|c| c.name == buyer);
         InvoiceInput {
             fiscal_year_id: self.fy.clone(),
             invoice_number: None,
             kind: InvoiceKind::Invoice,
             language: InvoiceLanguage::Fi,
             credits_invoice_id: None,
-            contact_id: None,
+            contact_id: linked.map(|c| c.id),
             buyer_name: buyer.into(),
             buyer_business_id: None,
             buyer_vat_id: None,
@@ -424,6 +427,7 @@ fn minimal_and_full_invoices_in_every_language() {
         ];
         let input = InvoiceInput {
             language,
+            contact_id: None,
             buyer_business_id: Some("1234567-1".into()),
             buyer_vat_id: Some("FI12345671".into()),
             buyer_address: Some("Keskuskatu 5".into()),
@@ -675,7 +679,11 @@ fn a_customer_with_the_same_name_in_another_country_is_another_buyer() {
         bic: Some("NDEAFIHH".into()),
         ..Default::default()
     });
-    l.store.create_contact(&contact("Nordic AB")).unwrap();
+    let saved = ContactInput {
+        street_address: Some("Storgatan 1".into()),
+        ..contact("Nordic AB")
+    };
+    l.store.create_contact(&saved).unwrap();
     // Without a country, the VAT number tells it, and without that the buyer is Finnish.
     for (country, vat_id, is_found) in [
         (Some("DE"), Some("DE123456789"), false),
@@ -685,6 +693,8 @@ fn a_customer_with_the_same_name_in_another_country_is_another_buyer() {
         (None, None, true),
     ] {
         let input = InvoiceInput {
+            contact_id: None,
+            buyer_address: Some("Storgatan 1".into()),
             buyer_vat_id: vat_id.map(Into::into),
             buyer_country: country.map(Into::into),
             ..l.input("Nordic AB", vec![line("Työ", "1", "10", "25.5")])
@@ -697,6 +707,22 @@ fn a_customer_with_the_same_name_in_another_country_is_another_buyer() {
             assert!(buyer.contains("(maa: Saksa)"), "{buyer}");
         }
     }
+}
+
+#[test]
+fn a_name_alone_does_not_identify_the_buyer() {
+    let mut l = Ledger::new();
+    l.store.create_contact(&contact("Asiakas Oy")).unwrap();
+    let linked = l.input("Asiakas Oy", vec![line("Työ", "1", "10", "25.5")]);
+    let id = l.store.create_invoice(&linked).unwrap().id;
+    l.export("linked", &id);
+    let unlinked = InvoiceInput {
+        contact_id: None,
+        ..linked
+    };
+    let id = l.store.create_invoice(&unlinked).unwrap().id;
+    let buyer = l.missing(&id).buyer.unwrap();
+    assert!(buyer.contains("Valitse asiakas laskulle"), "{buyer}");
 }
 
 #[test]
@@ -732,6 +758,7 @@ fn a_linked_customer_is_not_used_for_another_buyer() {
     let linked = l.store.create_contact(&contact("Asiakas Oy")).unwrap().id;
     let input = InvoiceInput {
         contact_id: Some(linked),
+        buyer_address: Some("Keskuskatu 5".into()),
         ..l.input("Toinen Oy", vec![line("Työ", "1", "10", "25.5")])
     };
     let id = l.store.create_invoice(&input).unwrap().id;

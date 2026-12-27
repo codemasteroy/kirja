@@ -388,6 +388,8 @@ impl LedgerStore {
     /// neither can be corrected.
     pub fn opening_differences(&self) -> Result<Vec<OpeningDifference>, StorageError> {
         let conn = self.connection();
+        // `kirja check` also calls this for a ledger that other commands refuse to open.
+        crate::store::reject_unexpected_schema_objects(conn)?;
         let years = self.list_fiscal_years()?;
         let openings = opening_vouchers(conn, &years)?;
         if openings.is_empty() {

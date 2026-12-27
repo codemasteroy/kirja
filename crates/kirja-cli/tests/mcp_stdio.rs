@@ -184,6 +184,48 @@ fn startup_fails_loudly_on_a_bad_ledger_path() {
     );
 }
 
+#[test]
+fn a_ledger_of_a_newer_version_can_only_be_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    kirja_storage::LedgerStore::open(&db)
+        .unwrap()
+        .connection()
+        .execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (9999, '2030-01-01')",
+            [],
+        )
+        .unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let call = |name: &str, arguments: Value| {
+        line(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+    };
+    for mode in [&[][..], &["--read-only"], &["--allow-direct-commit"]] {
+        let input = [
+            call("check_integrity", json!({})),
+            call("get_ledger_overview", json!({})),
+            call("list_accounts", json!({})),
+            call("create_contact", json!({ "name": "Asiakas Oy" })),
+        ]
+        .concat();
+        let (resp, stderr, ok) = session(&db, mode, &input);
+        assert!(ok, "{mode:?}: {stderr}");
+        assert!(stderr.contains("uudemmalla"), "{stderr}");
+        assert_eq!(resp.len(), 4);
+        assert_ne!(resp[0]["result"]["isError"], true, "{}", resp[0]);
+        for refused in &resp[1..] {
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+        }
+        for refused in &resp[1..3] {
+            assert!(refused.to_string().contains("uudemmalla"), "{refused}");
+        }
+    }
+    assert!(std::fs::read(&db).unwrap() == before, "the ledger changed");
+}
+
 /// Two time zones 26 hours apart never have the same date, so with the UTC date at least one of
 /// them would be wrong. On Windows the time zone can't be set for one process.
 #[cfg(unix)]

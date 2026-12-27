@@ -146,6 +146,21 @@ pub enum StorageError {
         payment: String,
     },
 
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} maksun, mutta sen hyvityslasku #{credit_note} ei ole enää kirjanpidossa. Mitään ei kirjattu. Palauta ensin hyvityslaskun tosite, tai kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
+    RestoredPaymentLacksCredit {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+    },
+
+    #[error("Tosite {voucher} kirjaa hyvityslaskun #{credit_note}, jonka jälkeen laskusta #{invoice_number} on maksettu loput tositteella {payment}. Mitään ei kirjattu. Peru ensin tosite {payment}. Kun hyvityslaskunkin tosite on peruttu, kirjaa maksu uudelleen Laskutuksessa (F9), niin hyvitys tulee mukaan.")]
+    PaymentNeedsCredit {
+        voucher: String,
+        credit_note: i64,
+        invoice_number: i64,
+        payment: String,
+    },
+
     #[error("Kirjanpito on päivitetty uudemmalla kirja-versiolla. Päivitä kirja (sovellus, komentorivi ja MCP-palvelin), niin voit avata sen.")]
     NewerLedger,
 

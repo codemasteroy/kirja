@@ -4189,7 +4189,8 @@ mod tests {
         assert!(LedgerStore::open(&path).is_err());
 
         // Forensic read-only inspection still opens and reports both rogue objects.
-        let ro = LedgerStore::open_read_only(&path).unwrap();
+        assert!(LedgerStore::open_read_only(&path).is_err());
+        let ro = LedgerStore::open_for_check(&path).unwrap();
         let report = ro.verify_integrity().unwrap();
         assert!(!report.ok);
         let schema_issues: Vec<_> = report
@@ -4197,7 +4198,69 @@ mod tests {
             .iter()
             .filter(|i| i.check == "unexpected_schema_objects")
             .collect();
-        assert_eq!(schema_issues.len(), 2, "{:?}", report.issues);
+        // The third one says that the rest was not checked.
+        assert_eq!(schema_issues.len(), 3, "{:?}", report.issues);
+        for name in ["trg_evil", "v_evil"] {
+            assert!(schema_issues.iter().any(|i| i.message.contains(name)));
+        }
+    }
+
+    #[test]
+    fn an_endless_view_in_place_of_a_table_is_refused_and_never_read() {
+        let view = |table: &str| {
+            format!(
+                "DROP TABLE {table};
+                 CREATE VIEW {table} AS WITH RECURSIVE c(version) AS
+                     (SELECT 1 UNION ALL SELECT version + 1 FROM c) SELECT version FROM c;"
+            )
+        };
+        let virtual_table = "DROP TABLE schema_migrations;
+             CREATE VIRTUAL TABLE schema_migrations USING fts5(version);";
+        let disguised = format!(
+            "{virtual_table} PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = replace(sql, 'CREATE VIRTUAL', 'CREATE /**/ VIRTUAL');"
+        );
+        for (name, sql) in [
+            ("versio", view("schema_migrations")),
+            ("tilit", view("accounts")),
+            ("virtuaali", virtual_table.to_string()),
+            ("kommentti", disguised),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rogue.kirja");
+            let init = InitLedgerParams {
+                org_name: "Esimerkki Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: date("2026-01-01"),
+                fiscal_year_end: date("2026-12-31"),
+            };
+            drop(LedgerStore::create(&path, init).unwrap());
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql}"))
+                .unwrap();
+            drop(conn);
+
+            // On another thread, so that the test fails instead of hanging.
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let is_refused = LedgerStore::open(&path).is_err()
+                    && LedgerStore::open_read_only(&path).is_err();
+                let store = LedgerStore::open_for_check(&path).unwrap();
+                let is_reported = store
+                    .verify_integrity()
+                    .unwrap()
+                    .issues
+                    .iter()
+                    .any(|i| i.check == "unexpected_schema_objects");
+                let differences = store.opening_differences();
+                let _ = done.send((is_refused, is_reported, differences.is_err()));
+            });
+            let result = result.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(result, Ok((true, true, true)), "{name}");
+        }
     }
 
     #[test]
@@ -5200,18 +5263,67 @@ mod tests {
     }
 
     #[test]
-    fn a_credit_note_booked_before_the_payment_can_be_reversed_and_restored() {
+    fn a_payment_and_the_credit_note_it_was_made_with_stay_together() {
+        for mode in [
+            InvoiceBookingMode::CommitVoucher,
+            InvoiceBookingMode::StageVoucher,
+        ] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+            let day = "2026-04-01";
+            let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "0")]]);
+            let note = store.finalize_invoice(&ids[0], mode, None).unwrap();
+            let payment = pay(&mut store, &inv.id, day).payment_voucher.unwrap();
+            // Also a draft that is approved only after the payment.
+            let credit = match note.staged_voucher {
+                Some(draft) => store.commit_staged_voucher(&draft.id).unwrap(),
+                None => note.voucher.unwrap(),
+            };
+            let net_sale = expect(&[("1910", "80.00"), ("3000", "-80.00")]);
+            assert_eq!(posted(&store), net_sale);
+            // The payment is only for the rest, so the credit note must stay in the books.
+            assert!(matches!(
+                store.reverse_voucher(&credit.id, date(day), None, None),
+                Err(StorageError::PaymentNeedsCredit { .. })
+            ));
+
+            let undo_payment = reverse(&mut store, &payment.id, day);
+            let undo_credit = reverse(&mut store, &credit.id, day);
+            let before = posted(&store);
+            assert!(matches!(
+                store.reverse_voucher(&undo_payment.id, date(day), None, None),
+                Err(StorageError::RestoredPaymentLacksCredit { .. })
+            ));
+            assert_eq!(posted(&store), before);
+            assert_eq!(
+                store.get_invoice(&inv.id).unwrap().status,
+                InvoiceStatus::Issued
+            );
+
+            // Both ways out that the messages name give the right books.
+            if mode == InvoiceBookingMode::CommitVoucher {
+                reverse(&mut store, &undo_credit.id, day);
+                reverse(&mut store, &undo_payment.id, day);
+            } else {
+                pay(&mut store, &inv.id, day);
+            }
+            assert_eq!(posted(&store), net_sale, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_credit_note_made_after_the_payment_can_be_reversed_and_restored() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
         let day = "2026-04-01";
+        pay(&mut store, &inv.id, day);
         let ids = credit_drafts(&mut store, &inv, vec![vec![line("20.00", "0")]]);
         let credit = book(&mut store, &ids[0]).unwrap().voucher.unwrap();
-        pay(&mut store, &inv.id, day);
         let undo = reverse(&mut store, &credit.id, day);
         reverse(&mut store, &undo.id, day);
         assert_eq!(
             posted(&store),
-            expect(&[("1910", "80.00"), ("3000", "-80.00")])
+            expect(&[("1701", "-20.00"), ("1910", "100.00"), ("3000", "-80.00")])
         );
     }
 

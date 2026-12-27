@@ -442,11 +442,12 @@ impl LedgerStore {
                 "file is not a valid .kirja database".into(),
             ));
         }
+        reject_unexpected_schema_objects(&conn)?;
         refuse_newer_schema(&conn)?;
-        // Reject untrusted views or rogue/modified triggers before any write or migration runs:
+        // Reject rogue/modified triggers before any write or migration runs:
         // SQLITE_DBCONFIG_TRUSTED_SCHEMA=OFF stops non-innocuous functions, not ordinary DML
         // triggers embedded in a hostile `.kirja` file.
-        reject_untrusted_schema_objects(&conn)?;
+        reject_untrusted_triggers(&conn)?;
         check(&conn)?;
         configure_connection(&conn)?;
         ensure_latest_schema(&conn)?;
@@ -461,12 +462,13 @@ impl LedgerStore {
     /// for example an old invoice status.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let store = Self::open_for_check(path)?;
+        reject_unexpected_schema_objects(&store.conn)?;
         refuse_newer_schema(&store.conn)?;
         Ok(store)
     }
 
-    /// Like [`Self::open_read_only`], but opens the ledger of a newer version too. Only for
-    /// [`Self::verify_integrity`].
+    /// Like [`Self::open_read_only`], but also opens the ledger of a newer version and one with
+    /// views. Only for [`Self::verify_integrity`], which reads no tables of the latter.
     pub fn open_for_check(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if !path.exists() {
@@ -3400,9 +3402,42 @@ impl LedgerStore {
         Ok((voucher, invoices))
     }
 
+    /// The integrity report of a ledger whose tables are not safe to read.
+    fn report_unexpected_schema_objects(
+        &self,
+        unexpected: Vec<(String, String)>,
+    ) -> Result<IntegrityCheckReport, StorageError> {
+        let mut messages: Vec<String> = unexpected
+            .into_iter()
+            .map(|(name, kind)| format!("unexpected SQLite {kind} '{name}' present in database"))
+            .collect();
+        if let Err(e) = reject_untrusted_triggers(&self.conn) {
+            messages.push(e.to_string());
+        }
+        messages
+            .push("the rest of the ledger was not checked, because it is not safe to read".into());
+        Ok(IntegrityCheckReport {
+            ok: false,
+            vouchers_checked: 0,
+            receipts_checked: 0,
+            triggers_verified: 0,
+            issues: messages
+                .into_iter()
+                .map(|message| IntegrityIssue {
+                    check: "unexpected_schema_objects".into(),
+                    message,
+                })
+                .collect(),
+        })
+    }
+
     /// Run a comprehensive Kirjanpitolaki integrity audit across SQLite, triggers, double-entry
     /// zero-sum invariants, gapless numbering, fiscal year bounds, and receipt SHA-256 checksums.
     pub fn verify_integrity(&self) -> Result<IntegrityCheckReport, StorageError> {
+        let unexpected = unexpected_schema_objects(&self.conn)?;
+        if !unexpected.is_empty() {
+            return self.report_unexpected_schema_objects(unexpected);
+        }
         let mut issues = Vec::new();
 
         // 1. SQLite PRAGMA integrity_check
@@ -3553,7 +3588,7 @@ impl LedgerStore {
             }
         }
 
-        // 3c. Reject unexpected/rogue triggers or views embedded in an untrusted `.kirja` file
+        // 3c. Reject unexpected/rogue triggers embedded in an untrusted `.kirja` file
         let mut unexpected_triggers: Vec<&String> = existing_triggers
             .iter()
             .filter(|(name, sql)| {
@@ -3576,20 +3611,6 @@ impl LedgerStore {
                 check: "unexpected_schema_objects".into(),
                 message: format!("unexpected SQLite trigger '{name}' present in database"),
             });
-        }
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name ASC")?;
-            let views: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for view_name in views {
-                issues.push(IntegrityIssue {
-                    check: "unexpected_schema_objects".into(),
-                    message: format!("unexpected SQLite view '{view_name}' present in database"),
-                });
-            }
         }
 
         // 4. Fiscal years, double-entry zero-sum, gapless monotonic voucher numbering
@@ -5539,10 +5560,11 @@ fn check_restored_payments(
     Ok(())
 }
 
-/// Refuse a full reversal of `voucher_id` after which a credit note would be booked twice: by its
-/// own voucher and by a payment of the invoice. A payment books the credit notes that are not booked
-/// when it is recorded, see [`Invoice::build_payment_voucher_draft`].
-fn check_credits_booked_once(
+/// Refuse a full reversal of `voucher_id` after which a credit note would be booked twice, by its
+/// own voucher and by a payment of the invoice, or not at all although the payment is only for the
+/// rest. A payment books the credit notes that are not booked when it is recorded, see
+/// [`Invoice::build_payment_voucher_draft`].
+fn check_credit_bookings(
     conn: &Connection,
     voucher_id: &str,
     label: String,
@@ -5560,13 +5582,14 @@ fn check_credits_booked_once(
         "SELECT credits_invoice_id FROM invoices
          WHERE voucher_id = ?1 AND kind = 'credit_note' AND credits_invoice_id IS NOT NULL",
     )?;
-    for restored in now.difference(&then) {
-        for id in credited.query_map([restored], |r| r.get::<_, String>(0))? {
+    for changed in now.symmetric_difference(&then) {
+        for id in credited.query_map([changed], |r| r.get::<_, String>(0))? {
             ids.insert(id?);
         }
     }
     let mut find_row = conn.prepare(
-        "SELECT rowid, series_code, voucher_number, entry_date FROM vouchers WHERE id = ?1",
+        "SELECT rowid, series_code, voucher_number, entry_date, committed_at
+         FROM vouchers WHERE id = ?1",
     )?;
     for id in ids {
         let invoice = load_invoice_after(conn, &id, Some(voucher_id))?;
@@ -5574,15 +5597,43 @@ fn check_credits_booked_once(
             let Some(payment_id) = payment.voucher_id.as_deref() else {
                 continue;
             };
+            let (row, series, number, date, paid): (i64, String, i64, String, String) = find_row
+                .query_row([payment_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?;
+            let paid = parse_dt(&paid)?;
+            let cancelled_then = cancelled_vouchers_among(conn, None, Some(row))?;
+            let is_restored = now.contains(payment_id);
+            let missing = invoice.credit_notes.iter().find(|n| {
+                n.total_gross > Decimal::ZERO
+                    && n.issued_at.is_some_and(|issued| issued <= paid)
+                    && n.voucher_id.as_ref().is_some_and(|v| {
+                        then.contains(v)
+                            && !cancelled_then.contains(v)
+                            && (is_restored || !now.contains(v))
+                    })
+            });
+            if let Some(note) = missing {
+                let (credit_note, invoice_number) = (note.invoice_number, invoice.invoice_number);
+                return Err(if is_restored {
+                    StorageError::RestoredPaymentLacksCredit {
+                        voucher: label,
+                        credit_note,
+                        invoice_number,
+                    }
+                } else {
+                    StorageError::PaymentNeedsCredit {
+                        voucher: label,
+                        credit_note,
+                        invoice_number,
+                        payment: voucher_label(&series, number, parse_date(&date)?),
+                    }
+                });
+            }
             // Such a payment of a booked invoice only moves the money, so it has no credit notes.
             if invoice.is_accrual_booked() && posting_lines(conn, payment_id)?.len() == 2 {
                 continue;
             }
-            let (row, series, number, date): (i64, String, i64, String) = find_row
-                .query_row([payment_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?;
-            let cancelled_then = cancelled_vouchers_among(conn, None, Some(row))?;
             let twice = invoice.credit_notes.iter().find(|n| {
                 n.voucher_id
                     .as_ref()
@@ -6298,7 +6349,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
     let Some(first) = reversals.first() else {
         let label = voucher_label(&series, number, voucher_date);
         check_restored_payments(conn, orig_id, label.clone())?;
-        return check_credits_booked_once(conn, orig_id, label);
+        return check_credit_bookings(conn, orig_id, label);
     };
     let reversed_by = first.label.clone();
     // Name the last reversal in the chain: the earlier ones can't be reversed again either.
@@ -6708,18 +6759,43 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
-fn reject_untrusted_schema_objects(conn: &Connection) -> Result<(), StorageError> {
-    let mut view_stmt =
-        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name ASC")?;
-    let views: Vec<String> = view_stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(view_name) = views.first() {
-        return Err(StorageError::CorruptedData(format!(
-            "unexpected SQLite view '{view_name}' in .kirja database"
-        )));
-    }
+/// Views, virtual tables and anything else that kirja never makes, by name. A `.kirja` file has only
+/// ordinary tables, indexes and triggers. Anything else could take the place of a table and run
+/// endless SQL when it is read, so look for these before reading any table.
+fn unexpected_schema_objects(conn: &Connection) -> Result<Vec<(String, String)>, StorageError> {
+    // SQLite always begins `sql` like this. A virtual table also has the type 'table', and its `sql`
+    // may have been edited, so list what is allowed.
+    let mut stmt = conn.prepare(
+        "SELECT CAST(name AS TEXT), CASE type WHEN 'view' THEN 'view' ELSE 'object' END
+         FROM sqlite_master
+         WHERE sql IS NOT NULL AND NOT (
+             (type = 'table' AND sql LIKE 'CREATE TABLE%')
+             OR (type = 'trigger' AND sql LIKE 'CREATE TRIGGER%')
+             OR (type = 'index'
+                 AND (sql LIKE 'CREATE INDEX%' OR sql LIKE 'CREATE UNIQUE INDEX%')))
+         ORDER BY name",
+    )?;
+    let found = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                r.get(1)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
 
+pub(crate) fn reject_unexpected_schema_objects(conn: &Connection) -> Result<(), StorageError> {
+    match unexpected_schema_objects(conn)?.first() {
+        None => Ok(()),
+        Some((name, kind)) => Err(StorageError::CorruptedData(format!(
+            "unexpected SQLite {kind} '{name}' in .kirja database"
+        ))),
+    }
+}
+
+fn reject_untrusted_triggers(conn: &Connection) -> Result<(), StorageError> {
     let mut trg_stmt = conn.prepare(
         "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger' ORDER BY name ASC",
     )?;
@@ -6738,7 +6814,7 @@ fn reject_untrusted_schema_objects(conn: &Connection) -> Result<(), StorageError
 
 /// Ensures every statutory immutability and finalized-invoice guard trigger for the latest schema
 /// is installed with canonical SQL before returning a writable `LedgerStore`.
-/// Diagnostic callers can still open damaged ledgers via `LedgerStore::open_read_only`.
+/// Diagnostic callers can still open damaged ledgers via `LedgerStore::open_for_check`.
 fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
     let mut stmt =
         conn.prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger'")?;

@@ -170,6 +170,16 @@ fn same_id(a: Option<&str>, b: Option<&str>) -> Option<bool> {
     Some(key(a)? == key(b)?)
 }
 
+fn has_address(invoice: &Invoice) -> bool {
+    [
+        &invoice.buyer_address,
+        &invoice.buyer_postal_code,
+        &invoice.buyer_city,
+    ]
+    .into_iter()
+    .any(|part| clean(part.as_deref()).is_some())
+}
+
 /// The code of a country, or its text if it is not recognized. One that is missing is guessed from
 /// the VAT number, and without one it is Finland.
 fn country_or_guess(country: Option<&str>, vat_id: Option<&str>) -> String {
@@ -188,9 +198,10 @@ fn country_or_guess(country: Option<&str>, vat_id: Option<&str>) -> String {
 impl FinvoiceBuyer {
     /// Find the buyer among the saved customers. The buyer of a finalized invoice can't be changed,
     /// so a customer that was saved afterwards, or saved again after deleting, is found by its ID,
-    /// or by name, address and country if the ID is missing. A linked customer is not used if the
-    /// invoice was made out to someone else. One that is not linked and has the same business ID is
-    /// not used either if its VAT number, or its country when a VAT number is missing, is another one.
+    /// or by name, address and country if the ID is missing. A name alone is not enough. A linked
+    /// customer is not used if the invoice was made out to someone else. One that is not linked and
+    /// has the same business ID is not used either if its VAT number, or its country when a VAT
+    /// number is missing, is another one.
     pub fn find(invoice: &Invoice, contacts: &[Contact]) -> Self {
         let same_text = |a: Option<&str>, b: Option<&str>| {
             let key = |t: Option<&str>| t.unwrap_or("").trim().to_lowercase();
@@ -239,7 +250,9 @@ impl FinvoiceBuyer {
                 (_, Some(true)) => true,
                 // The same business ID in another country is another company.
                 (Some(true), None) => same_country(c),
-                (None, None) => same_name(c) && same_address(c) && same_country(c),
+                (None, None) => {
+                    has_address(invoice) && same_name(c) && same_address(c) && same_country(c)
+                }
             }
         };
         let found: Vec<&Contact> = contacts.iter().filter(|c| is_buyer(c)).collect();
@@ -317,6 +330,15 @@ fn buyer_missing(invoice: &Invoice, buyer: &FinvoiceBuyer) -> Option<String> {
                     missing.join(", ")
                 )
             })
+        }
+        FinvoiceBuyer::NotSaved
+            if invoice.buyer_business_id.is_none()
+                && invoice.buyer_vat_id.is_none()
+                && !has_address(invoice) =>
+        {
+            Some(format!(
+                "Laskulla ei ole ostajan ”{name}” Y-tunnusta, ALV-tunnusta eikä osoitetta, joten asiakasta ei voi tunnistaa varmasti pelkästä nimestä. Valitse asiakas laskulle tai lisää laskulle tunnus tai osoite. Viimeistellyn laskun voit lähettää PDF-tiedostona, tai hyvitä se ja tee uusi."
+            ))
         }
         FinvoiceBuyer::NotSaved => {
             let same = match (&invoice.buyer_business_id, &invoice.buyer_vat_id) {
