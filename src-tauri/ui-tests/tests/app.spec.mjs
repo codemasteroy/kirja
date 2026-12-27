@@ -3459,6 +3459,119 @@ test.describe("VAT in voucher entry", () => {
     expect(args.draft.lines[0]).toMatchObject({ amount: "20.00", vat_code: "OSTO255", vat_amount: "5.10" });
   });
 
+  test("the VAT of a refund is negative on its line", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const row = rowsOf(page).first();
+    await row.locator(".line-account").fill("7650");
+    await row.locator(".line-credit").fill("125,50");
+    await page.keyboard.press("Alt+v");
+    await expect.poll(() => values(page)).toEqual(["7650||100,00|OSTO255|-25,50", "1763||25,50||", "||||"]);
+  });
+
+  // The answer about the VAT lines comes only when the test says so.
+  const holdPosting = (page) =>
+    page.evaluate(() => {
+      window.__kirjaTest.beforePostVat = () => new Promise((done) => (window.__answerPosting = done));
+    });
+  const answerPosting = async (page) => {
+    await page.waitForFunction(() => window.__answerPosting);
+    await page.evaluate(() => window.__answerPosting());
+  };
+  const fillPurchase = async (page) => {
+    await rowsOf(page).nth(0).locator(".line-account").fill("7650");
+    await rowsOf(page).nth(0).locator(".line-debit").fill("125,50");
+    await rowsOf(page).nth(1).locator(".line-account").fill("1910");
+    await rowsOf(page).nth(1).locator(".line-credit").fill("125,50");
+    await rowsOf(page).nth(0).locator(".line-debit").focus();
+  };
+
+  for (const [name, command, press] of [
+    ["booking", "commit_voucher", (page) => page.keyboard.press("ControlOrMeta+Enter")],
+    ["saving a draft", "save_staged_voucher", (page) => page.locator("#btn-save-draft").click()],
+  ]) {
+    test(`${name} waits for the VAT lines`, async ({ app }) => {
+      const { page } = app;
+      await openEntry(app);
+      await holdPosting(page);
+      await fillPurchase(page);
+      await page.keyboard.press("Alt+v");
+      await press(page);
+      await page.waitForFunction(() => window.__answerPosting);
+      await page.waitForTimeout(100);
+      expect(await app.calls(command)).toHaveLength(0);
+      await answerPosting(page);
+      await expect.poll(async () => (await app.calls(command)).length).toBe(1);
+      const [{ args }] = await app.calls(command);
+      expect((args.draft ?? args.input).lines.map((l) => [l.account_code, l.amount, l.vat_amount])).toEqual([
+        ["7650", "100.00", "25.50"],
+        ["1763", "25.50", null],
+        ["1910", "125.50", null],
+      ]);
+    });
+  }
+
+  test("nothing is booked if the VAT lines could not be added", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    await holdPosting(page);
+    await fillPurchase(page);
+    // Refused by the backend.
+    await page.evaluate(() => (window.__kirjaTest.failPostVat = "Tili 1763 ei ole käytössä."));
+    await page.keyboard.press("Alt+v");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await answerPosting(page);
+    await expect(page.locator("#toast")).toHaveText("Tili 1763 ei ole käytössä.");
+    // The line was changed meanwhile.
+    await page.evaluate(() => {
+      window.__kirjaTest.failPostVat = null;
+      window.__answerPosting = null;
+    });
+    await page.keyboard.press("Alt+v");
+    await page.waitForFunction(() => window.__answerPosting);
+    await rowsOf(page).nth(0).locator(".line-debit").fill("251");
+    await rowsOf(page).nth(1).locator(".line-credit").fill("251");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await answerPosting(page);
+    await expect(page.locator("#toast")).toContainText("Rivi muuttui");
+    await page.waitForTimeout(100);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+    // Without the VAT help the voucher can be booked as it is.
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect.poll(async () => (await app.calls("commit_voucher")).length).toBe(1);
+  });
+
+  test("booking also waits for the VAT of a line that is edited meanwhile", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    await fillPurchase(page);
+    await expect(rowsOf(page).nth(0).locator(".line-vat-amount")).toHaveValue("32,00");
+    await page.evaluate(() => {
+      window.__waiting = [];
+      window.__kirjaTest.beforeLineVat = () => new Promise((done) => window.__waiting.push(done));
+    });
+    const waiting = (n) => page.waitForFunction((count) => window.__waiting.length === count, n);
+    await rowsOf(page).nth(0).locator(".line-debit").fill("100");
+    await waiting(1);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    // The bank line gets a code only now, and its answer comes last.
+    await rowsOf(page).nth(1).locator(".line-account").fill("3000");
+    await waiting(2);
+    await rowsOf(page).nth(1).locator(".line-credit").fill("100");
+    await page.evaluate(() => window.__waiting[0]());
+    await page.waitForTimeout(100);
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+    await page.evaluate(() => window.__waiting[1]());
+    await waiting(3);
+    await page.evaluate(() => window.__waiting[2]());
+    await expect.poll(async () => (await app.calls("commit_voucher")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_voucher");
+    expect(args.draft.lines.map((l) => [l.account_code, l.vat_code, l.vat_amount])).toEqual([
+      ["7650", "OSTO255", "25.50"],
+      ["3000", "ALV255", "25.50"],
+    ]);
+  });
+
   test("the VAT amount of the receipt can be typed", async ({ app }) => {
     const { page } = app;
     await openEntry(app);

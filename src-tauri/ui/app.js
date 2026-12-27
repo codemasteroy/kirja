@@ -1377,10 +1377,13 @@ function isEntryVatPending() {
   return [...$("v-lines-body").children].some((tr) => tr.vatRefresh);
 }
 
-/// Waits until the VAT of every line is up to date. False if another ledger was opened meanwhile.
+/// Waits until the VAT of every line is up to date, also of those edited during the wait. False if
+/// another ledger was opened meanwhile.
 async function settleEntryVat() {
   const ledgerPath = snapshot && snapshot.file_path;
-  await Promise.all([...$("v-lines-body").children].map((tr) => tr.vatRefresh));
+  while (isEntryVatPending()) {
+    await Promise.all([...$("v-lines-body").children].map((tr) => tr.vatRefresh));
+  }
   return Boolean(snapshot) && snapshot.file_path === ledgerPath;
 }
 
@@ -1415,22 +1418,43 @@ function postedVatRows(tr) {
   return (tr.vatRows || []).filter((row) => row.isConnected);
 }
 
-let postingEntryVat = false;
+// The running `postEntryVat`, which tells whether the lines are in the form.
+let entryVatPosting = null;
+
+function isEntryFormPending() {
+  return Boolean(entryVatPosting) || isEntryVatPending();
+}
+
+/// Waits before saving or booking until the form has its VAT, also the lines that are being added.
+/// False if they could not be added, or if another ledger was opened meanwhile.
+async function settleEntryForm() {
+  const ledgerPath = snapshot && snapshot.file_path;
+  while (isEntryFormPending()) {
+    if (entryVatPosting && !(await entryVatPosting)) return false;
+    if (!(await settleEntryVat())) return false;
+  }
+  return Boolean(snapshot) && snapshot.file_path === ledgerPath;
+}
+
+function postEntryVat(includesVat) {
+  if (!snapshot || entryVatPosting) return;
+  entryVatPosting = addEntryVatLines(includesVat).finally(() => {
+    entryVatPosting = null;
+  });
+}
 
 /// Adds the VAT account lines of the current row. If `includesVat`, its amount is the total, and
-/// the VAT is taken out of it.
-async function postEntryVat(includesVat) {
-  if (!snapshot || postingEntryVat) return;
-  postingEntryVat = true;
+/// the VAT is taken out of it. True if the row has its VAT lines.
+async function addEntryVatLines(includesVat) {
   try {
-    if (!(await settleEntryVat())) return;
+    if (!(await settleEntryVat())) return false;
     const tr = entryRowForVat();
-    if (!tr) return;
+    if (!tr) return false;
     const earlier = postedVatRows(tr);
     const line = entryLineInput(tr);
     if (earlier.length && tr.vatPostedFor === JSON.stringify(line)) {
       showToast("Rivin ALV on jo lisätty omalle rivilleen.");
-      return;
+      return true;
     }
     const others = [...$("v-lines-body").children].filter((row) => row !== tr && !earlier.includes(row));
     const posting = await invoke("post_entry_line_vat", {
@@ -1439,7 +1463,11 @@ async function postEntryVat(includesVat) {
       otherLines: others.map(entryLineInput),
       includesVat,
     });
-    if (!tr.isConnected || JSON.stringify(entryLineInput(tr)) !== JSON.stringify(line)) return;
+    if (!tr.isConnected) return false;
+    if (JSON.stringify(entryLineInput(tr)) !== JSON.stringify(line)) {
+      showToast("Rivi muuttui, joten ALV:tä ei lisätty. Yritä uudelleen.", true);
+      return false;
+    }
     for (const row of earlier) row.remove();
     tr.querySelector(`.line-${line.side}`).value = formatAmountInput(posting.amount);
     tr.querySelector(".line-vat-amount").value = formatAmountInput(posting.vat_amount);
@@ -1462,10 +1490,10 @@ async function postEntryVat(includesVat) {
       const deduction = posting.vat_lines[0].account_code;
       showToast(`Jos veroa ei saa vähentää, vaihda rivin ${deduction} tiliksi oston kulutili. Jos siitä saa vähentää osan, jaa rivi.`);
     }
+    return true;
   } catch (err) {
     showToast(String(err), true);
-  } finally {
-    postingEntryVat = false;
+    return false;
   }
 }
 
@@ -1584,7 +1612,7 @@ async function saveCurrentAsDraft() {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
-  if (isEntryVatPending() && !(await settleEntryVat())) return;
+  if (isEntryFormPending() && !(await settleEntryForm())) return;
   // An unfinished suggestion the user has not touched is not theirs to save: the draft stays
   // without lines, and its date or description can still be changed.
   const lines = entryRowsState() === unfinishedSuggestion ? [] : collectEntryFormLines();
@@ -1670,7 +1698,7 @@ async function bookEntryForm() {
     showToast("Avaa tai luo .kirja-tiedosto ensin.", true);
     return;
   }
-  if (isEntryVatPending() && !(await settleEntryVat())) return;
+  if (isEntryFormPending() && !(await settleEntryForm())) return;
   if (entryRowsState() === unfinishedSuggestion) {
     showToast("Täydennä tiliöinnit ennen hyväksymistä.", true);
     return;

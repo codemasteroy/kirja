@@ -365,7 +365,8 @@ function installFakeTauri({ snapshot, opts }) {
         vat_amount: code && cents > 0 ? lineVat(code, line.side, cents).toFixed(2) : null,
       };
     },
-    post_entry_line_vat: ({ line, otherLines, includesVat }) => {
+    post_entry_line_vat: async ({ line, otherLines, includesVat }) => {
+      if (state.beforePostVat) await state.beforePostVat();
       if (state.failPostVat) throw state.failPostVat;
       const code = state.snapshot.vat_codes.find((v) => v.code === line.vat_code);
       if (otherLines.some((l) => l.account_code === "1763")) throw "Tämä ALV on jo kirjattu ALV-tilille.";
@@ -377,10 +378,11 @@ function installFakeTauri({ snapshot, opts }) {
         : split
         ? Math.round((gross * 100 * code.rate) / (100 + Number(code.rate))) / 100
         : Math.abs(lineVat(code, line.side, Math.round(gross * 100)));
+      const sign = lineVat(code, line.side, Math.round(gross * 100)) < 0 ? "-" : "";
       const row = (account_code, side) => ({ account_code, side, amount: vat.toFixed(2) });
       return {
         amount: (split ? gross - vat : gross).toFixed(2),
-        vat_amount: vat.toFixed(2),
+        vat_amount: `${sign}${vat.toFixed(2)}`,
         vat_lines: reverse
           ? [row("1763", line.side), row(code.vat_account_code, opposite(line.side))]
           : [row(code.vat_account_code, line.side)],
