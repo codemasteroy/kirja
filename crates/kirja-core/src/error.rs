@@ -86,8 +86,8 @@ pub enum DomainError {
     #[error("Summa on liian suuri laskettavaksi.")]
     ArithmeticOverflow,
 
-    #[error("Tilikausi '{fiscal_year_id}' on lukittu, joten sille ei voi kirjata.")]
-    ClosedFiscalYear { fiscal_year_id: String },
+    #[error("Tilikausi '{name}' on lukittu, joten sille ei voi kirjata.")]
+    ClosedFiscalYear { name: String },
 
     #[error("Päivä {} ei ole tilikaudella {}–{}.", entry_date.format("%-d.%-m.%Y"), start_date.format("%-d.%-m.%Y"), end_date.format("%-d.%-m.%Y"))]
     DateOutsideFiscalYear {

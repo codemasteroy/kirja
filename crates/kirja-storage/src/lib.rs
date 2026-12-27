@@ -1039,7 +1039,7 @@ mod tests {
 
         let post_err = store
             .commit_voucher(VoucherDraft {
-                fiscal_year_id: fy_id,
+                fiscal_year_id: fy_id.clone(),
                 series_code: "MU".into(),
                 entry_date: NaiveDate::from_ymd_opt(2026, 2, 15).unwrap(),
                 description: "Lukitulle tilikaudelle".into(),
@@ -1051,10 +1051,12 @@ mod tests {
                 ],
             })
             .unwrap_err();
-        assert!(matches!(
-            post_err,
-            StorageError::Domain(kirja_core::DomainError::ClosedFiscalYear { .. })
-        ));
+        // The user knows the year by its name.
+        let name = store.get_fiscal_year(&fy_id).unwrap().name;
+        assert_eq!(
+            post_err.to_string(),
+            format!("Tilikausi '{name}' on lukittu, joten sille ei voi kirjata.")
+        );
     }
 
     #[test]
@@ -3229,6 +3231,14 @@ mod tests {
             let staged = InvoiceBookingMode::StageVoucher;
             let done = store.finalize_invoice(&id, staged, None).unwrap();
             let draft = done.staged_voucher.unwrap().id;
+            // The draft of another one was deleted before the upgrade, which saved nothing about it.
+            let other = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&other, staged, None).unwrap();
+            let payment = pay(&mut store, &other, "2026-04-01").payment_voucher;
+            let undo = reverse(&mut store, &payment.unwrap().id, "2026-04-01");
+            store
+                .delete_staged_voucher(&done.staged_voucher.unwrap().id)
+                .unwrap();
             // What the user has changed since version 14 stays.
             let mut travel = store.get_account("7800").unwrap().unwrap();
             store.connection().execute_batch(down).unwrap();
@@ -3269,6 +3279,10 @@ mod tests {
             assert!(deleted_draft_notices(&store).is_empty());
             store.delete_staged_voucher(&draft).unwrap();
             assert_eq!(deleted_draft_notices(&store).len(), 1);
+            assert!(matches!(
+                store.reverse_voucher(&undo.id, date("2026-04-01"), None, None),
+                Err(StorageError::RestoredPaymentLacksUnbookedSale { .. })
+            ));
         }
     }
 
@@ -5854,6 +5868,27 @@ mod tests {
         let undo = reverse(&mut store, &payment.id, day);
         reverse(&mut store, &undo.id, day);
         assert_eq!(posted(&store), paid);
+    }
+
+    #[test]
+    fn a_credit_of_the_receivable_does_not_prove_that_the_payment_has_the_sale() {
+        let day = "2026-04-01";
+        let (mut store, fy) = test_ledger();
+        let mut on_receivable = line("10.00", "0");
+        on_receivable.account_code = "1701".into();
+        let input = sales_input(&fy, vec![line("100.00", "25.5"), on_receivable]);
+        let id = store.create_invoice(&input).unwrap().id;
+        let staged = InvoiceBookingMode::StageVoucher;
+        let done = store.finalize_invoice(&id, staged, None).unwrap();
+        let payment = pay(&mut store, &id, day).payment_voucher.unwrap();
+        let undo = reverse(&mut store, &payment.id, day);
+        store
+            .delete_staged_voucher(&done.staged_voucher.unwrap().id)
+            .unwrap();
+        assert!(matches!(
+            store.reverse_voucher(&undo.id, date(day), None, None),
+            Err(StorageError::RestoredPaymentLacksUnbookedSale { .. })
+        ));
     }
 
     /// A bank payment of an invoice whose sale kirja has not booked.
@@ -8710,6 +8745,15 @@ mod tests {
             .execute(
                 "UPDATE accounts SET name = 'Myynnin ALV' WHERE code = '2940'",
                 [],
+            )
+            .unwrap();
+        assert_eq!(store.default_vat_payable_account().unwrap(), "2940");
+        // The VAT of sales doesn't go to an account of purchases that comes first.
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE accounts SET name = 'Myyntialv' WHERE code = '2940';
+                 UPDATE accounts SET name = 'Ostoalv' WHERE code = '2900';",
             )
             .unwrap();
         assert_eq!(store.default_vat_payable_account().unwrap(), "2940");

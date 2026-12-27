@@ -2345,14 +2345,21 @@ impl Invoice {
             if !can_add_codes {
                 return inv;
             }
-            for line in inv.lines.iter_mut().filter(|l| l.vat_code.is_none()) {
+            for line in &mut inv.lines {
+                // The code may be no longer in use since the invoice was made.
+                let is_usable = |c: &String| vat_codes.get(c).is_none_or(|v| v.is_active);
+                if line.vat_code.as_ref().is_some_and(is_usable) {
+                    continue;
+                }
                 let code = vat_code_for_rate(
                     vat_codes.values(),
                     VatDirection::Sales,
                     line.vat_rate,
                     paid_at,
                 );
-                line.vat_code = code.ok().flatten().map(|v| v.code.clone());
+                if let Ok(Some(code)) = code {
+                    line.vat_code = Some(code.code.clone());
+                }
             }
             inv
         };

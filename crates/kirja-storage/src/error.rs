@@ -51,9 +51,9 @@ pub enum StorageError {
     #[error("Kirjanpidon tiedosto on vioittunut, tai sitä on muutettu muulla ohjelmalla. Palauta se varmuuskopiosta. Tekninen syy: {0}")]
     CorruptedData(String),
 
-    #[error("Kuitti '{receipt_id}' on muuttunut tallentamisen jälkeen, joten sitä ei voi käyttää. Palauta kirjanpito varmuuskopiosta. SHA-256-tarkiste on {actual}, vaikka sen pitäisi olla {expected}.")]
+    #[error("Kuitti '{filename}' on muuttunut tallentamisen jälkeen, joten sitä ei voi käyttää. Palauta kirjanpito varmuuskopiosta. SHA-256-tarkiste on {actual}, vaikka sen pitäisi olla {expected}.")]
     ReceiptHashMismatch {
-        receipt_id: String,
+        filename: String,
         expected: String,
         actual: String,
     },

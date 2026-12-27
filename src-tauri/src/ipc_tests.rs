@@ -1066,7 +1066,11 @@ fn csv_payments_of_invoices_are_booked_with_the_lines_of_invoicing_over_ipc() {
     // The lines are only for the payment they were made for.
     let mut wrong = events[0].clone();
     wrong["gross_amount"] = json!("225.51");
-    h.err("commit_csv_events", commit(json!([wrong])));
+    let err = h.err("commit_csv_events", commit(json!([wrong])));
+    assert!(
+        err.ends_with("Laskun maksun viennit eivät vastaa riviä."),
+        "{err}"
+    );
 
     // An invoice match without the state it was made with can't be checked.
     let mut unchecked = events[1].clone();
@@ -1081,6 +1085,45 @@ fn csv_payments_of_invoices_are_booked_with_the_lines_of_invoicing_over_ipc() {
     let balance = |account: &str| snapshot["account_summaries"][account]["balance"].clone();
     assert_eq!(balance("1910"), "351.00");
     assert_eq!(balance("2939"), "51.00");
+
+    // The VAT code of an invoice has been taken out of use. The payment gets the one in use, from
+    // both formats and also when the user looks at the lines.
+    let retired = issue(json!([line("25.5")]));
+    kirja_storage::LedgerStore::open(&path)
+        .unwrap()
+        .connection()
+        .execute_batch(
+            "INSERT INTO vat_codes SELECT 'UUSI255', description, rate, direction, vat_account_code, 1
+                 FROM vat_codes WHERE code = 'ALV255';
+             UPDATE vat_codes SET is_active = 0 WHERE code = 'ALV255';",
+        )
+        .unwrap();
+    let reference = retired["reference_number"].as_str().unwrap();
+    let rows = format!("12.02.2026;125,50;Asiakas;{reference}\n");
+    let csv = preview_csv(&h, &dir.path().join("tili2.csv"), &rows);
+    let xml = dir.path().join("tili.xml");
+    std::fs::write(
+        &xml,
+        format!(
+            r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Ntry><Amt Ccy="EUR">125.50</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>2026-02-12</Dt></BookgDt>
+<NtryDtls><TxDtls><RmtInf><Strd><CdtrRefInf><Ref>{reference}</Ref></CdtrRefInf></Strd></RmtInf></TxDtls></NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>"#
+        ),
+    )
+    .unwrap();
+    h.approve_read(&xml);
+    let camt = h.ok(
+        "preview_camt_statement",
+        json!({ "req": camt_request(&xml) }),
+    );
+    for preview in [&csv, &camt] {
+        let event = &preview["events"][0];
+        assert_eq!(event["blocked"], Value::Null);
+        assert_eq!(event["matched_invoice_lines"][1]["vat_code"], "UUSI255");
+    }
+    let booked = h.ok("commit_csv_events", commit(csv["events"].clone()));
+    assert_eq!(booked["invoices_reconciled"], 1);
 }
 
 #[test]
@@ -1883,7 +1926,7 @@ fn payroll_csv_request(h: &Harness, dir: &Path, vat_rate: &str, rules: Value) ->
         json!({ "csvPath": path, "delimiter": null, "hasHeader": true }),
     );
     json!({ "req": {
-            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": "1910",
+            "csv_path": path, "mapping": info["suggested_mapping"], "bank_account": " 1910 ",
             "credit_account": "2990", "debit_account": "2990", "vat_debit_account": "1763",
             "vat_credit_account": "2939", "default_vat_rate": vat_rate, "rules": rules
     }})
@@ -2513,7 +2556,8 @@ fn camt_payment_is_split_over_the_payroll_liabilities() {
     )
     .unwrap();
     h.approve_read(&xml);
-    let request = camt_request(&xml);
+    let mut request = camt_request(&xml);
+    request["bank_account"] = json!(" 1910 ");
     let preview = || h.ok("preview_camt_statement", json!({ "req": request }));
     // An account from a keyword rule is not replaced, unless the match debits it
     for (account, matches) in [("4000", 0), ("2990", 0), ("2921", 1)] {

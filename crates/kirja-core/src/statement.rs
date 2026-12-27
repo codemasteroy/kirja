@@ -68,6 +68,7 @@ impl StatementRow {
         is_incoming: bool,
         text: &str,
     ) -> Option<Self> {
+        let bank_account = bank_account.trim();
         let net = |account: &str| {
             draft
                 .lines

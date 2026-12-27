@@ -2307,7 +2307,7 @@ impl LedgerStore {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         match found.as_slice() {
-            [] => Err(StorageError::NotFound(format!("voucher '{given}'"))),
+            [] => Err(StorageError::NotFound(format!("Tositetta '{given}'"))),
             [(id, _)] => Ok(id.clone()),
             _ if found.iter().any(|(id, _)| id == given) => Ok(given.to_string()),
             _ => Err(StorageError::AmbiguousVoucher {
@@ -2659,7 +2659,7 @@ impl LedgerStore {
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
             return Err(StorageError::ReceiptHashMismatch {
-                receipt_id: id,
+                filename,
                 expected: sha256_hex,
                 actual: computed,
             });
@@ -3313,7 +3313,7 @@ impl LedgerStore {
         let computed = compute_sha256_hex(&content);
         if computed != sha256_hex {
             return Err(StorageError::ReceiptHashMismatch {
-                receipt_id: id,
+                filename,
                 expected: sha256_hex,
                 actual: computed,
             });
@@ -4333,6 +4333,11 @@ impl LedgerStore {
                 return Ok(preferred.to_string());
             }
         }
+        // Sales VAT must not go to an account such as `Ostoalv`.
+        let is_for_purchases = |name: &str| {
+            let name = name.to_lowercase();
+            name.contains("osto") && !name.contains("myyn")
+        };
         accounts
             .into_iter()
             .find(|a| {
@@ -4340,6 +4345,7 @@ impl LedgerStore {
                     && !a.is_heading
                     && a.account_type == AccountType::Liability
                     && kirja_core::is_vat_account_name(&a.name)
+                    && !is_for_purchases(&a.name)
             })
             .map(|a| a.code)
             .ok_or_else(|| StorageError::NoSuitableAccount("ALV-velkatiliä"))
@@ -5547,7 +5553,7 @@ impl LedgerStore {
             .iter()
             .rfind(|fy| fy.status == PeriodStatus::Open)
             .or(years.last())
-            .ok_or_else(|| StorageError::NotFound("fiscal year".into()))?;
+            .ok_or(StorageError::NoOpenFiscalYear(date))?;
         self.fiscal_year_on(date, &latest.id)
     }
 }

@@ -2940,7 +2940,7 @@ fn commands_find_a_voucher_by_its_number_or_the_listed_id() {
                 &["voucher", command],
                 &[&["--id", unknown], &rest[..]].concat(),
             );
-            assert!(!ok && text.contains("not found"), "{unknown}: {text}");
+            assert!(!ok && text.contains("ei löydy"), "{unknown}: {text}");
         }
     }
 

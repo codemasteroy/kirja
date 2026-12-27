@@ -676,10 +676,7 @@ impl CsvStagingEvent {
                     l.side == Side::Debit && l.account_code == target && l.amount == gross
                 });
             if !is_payment {
-                return Err(ImportError::Csv(format!(
-                    "row {}: the lines of the invoice payment do not match the row",
-                    self.row_number
-                )));
+                return Err(self.row_error("Laskun maksun viennit eivät vastaa riviä."));
             }
             return self.voucher_with_lines(fiscal_year_id, series_code, lines.clone());
         }
