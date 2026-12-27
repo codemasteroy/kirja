@@ -460,3 +460,48 @@ fn statement_previews_mark_what_may_already_be_booked() {
     assert_eq!(camt["possible_duplicate_count"], 1, "{}", text(&res));
     assert!(camt["reconciled_entries"][0]["possible_duplicate"].is_object());
 }
+
+#[test]
+fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
+    let fx = Fixture::new();
+    let seed = seed(&fx);
+    let calls = calls(&fx, &seed);
+    let mut server = fx.server(Mode::DirectCommit);
+    for (tool, keys) in [
+        ("record_invoice_payment", &["bank_account"][..]),
+        ("create_invoice_draft", &["receivable_account_code"]),
+        ("preview_camt053", &["bank_account", "default_contra"]),
+        (
+            "preview_csv_statement",
+            &[
+                "bank_account",
+                "credit_account",
+                "debit_account",
+                "vat_debit_account",
+                "vat_credit_account",
+            ],
+        ),
+    ] {
+        let (_, args) = calls.iter().find(|(name, _)| *name == tool).unwrap();
+        for key in keys {
+            let mut args = args.clone();
+            args[*key] = json!(" ");
+            let res = call(&mut server, tool, args);
+            assert_eq!(res["isError"], true, "{tool} {key}");
+            let expected = format!("'{key}' is empty");
+            assert!(text(&res).contains(&expected), "{}", text(&res));
+        }
+    }
+    let (_, args) = calls
+        .iter()
+        .find(|(name, _)| *name == "create_invoice_draft")
+        .unwrap();
+    let mut args = args.clone();
+    args["lines"][0]["account_code"] = json!("");
+    let res = call(&mut server, "create_invoice_draft", args);
+    assert!(
+        text(&res).contains("'account_code' is empty"),
+        "{}",
+        text(&res)
+    );
+}

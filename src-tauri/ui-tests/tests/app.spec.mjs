@@ -1722,6 +1722,19 @@ test("the delivery date follows the invoice date until it is changed", async ({ 
   await expect(page.locator("#toast")).toContainText("Virheellinen toimituspäivä");
   expect(await app.calls("save_invoice_draft")).toHaveLength(1);
   await setDate(delivery, "");
+  // A blank account is not replaced by a default
+  for (const [field, message] of [
+    ["#inv-receivable-acc", "Saamistili puuttuu."],
+    [".inv-l-acc", "Laskurivin tili puuttuu."],
+  ]) {
+    const account = await page.locator(field).inputValue();
+    await page.locator(field).fill(" ");
+    await page.locator("#invoice-editor-card button[type=submit]").click();
+    await expect(page.locator("#toast")).toHaveText(message);
+    await expect(page.locator(field)).toBeFocused();
+    await page.locator(field).fill(account);
+  }
+  expect(await app.calls("save_invoice_draft")).toHaveLength(1);
   expect((await saved(2)).delivery_date).toBeNull();
 
   // Drafts and credit notes keep what was saved, also when the invoice date changes.
@@ -2261,6 +2274,23 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   await expect(page.locator("#pay-inv-error")).toHaveText("Tarkista maksupäivä (pp.kk.vvvv).");
   await expect(page.locator("#pay-inv-date")).toBeFocused();
   expect((await app.calls("record_invoice_payment_cmd")).length).toBe(sent);
+  await page.locator("#pay-inv-date").fill(validDate);
+
+  // So is a missing bank account, which would otherwise be 1910 without a word.
+  for (const blank of ["", " "]) {
+    await page.locator("#pay-inv-bank").fill(blank);
+    await page.locator("#pay-invoice-form button[type=submit]").click();
+    await expect(page.locator("#pay-inv-error")).toHaveText("Pankkitili puuttuu.");
+    await expect(page.locator("#pay-inv-bank")).toBeFocused();
+  }
+  expect((await app.calls("record_invoice_payment_cmd")).length).toBe(sent);
+  // Without a voucher no account is needed.
+  await page.locator("#pay-inv-create-voucher").uncheck();
+  await page.evaluate(() => (window.__kirjaTest.failPayment = "Ilman tositetta."));
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect(page.locator("#pay-inv-error")).toHaveText("Ilman tositetta.");
+  const { args: unbooked } = (await app.calls("record_invoice_payment_cmd")).at(-1);
+  expect([unbooked.createVoucher, unbooked.bankAccount]).toEqual([false, null]);
   await page.evaluate(() => (window.__kirjaTest.failPayment = "Toinen syy."));
   await page.locator("#pay-inv-date").fill(validDate);
   await page.locator("#pay-invoice-form button[type=submit]").click();
@@ -2921,6 +2951,42 @@ test.describe("payroll payments in a CSV statement", () => {
       await expect(page.locator("#toast")).toContainText("Kirjattiin 1 tiliotetapahtumaa");
       await expect(page.locator("#camt-duplicates")).toBeHidden();
     });
+  });
+
+  test("a statement is not read without its accounts", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    const refused = async (field, button, message) => {
+      const input = page.locator(field);
+      const account = await input.inputValue();
+      await input.fill(" ");
+      await page.locator(button).click();
+      await expect(page.locator("#toast")).toHaveText(message);
+      await expect(input).toBeFocused();
+      await input.fill(account);
+    };
+    await page.locator("#btn-browse-csv").click();
+    await refused("#csv-bank-acct", "#btn-csv-preview", "Pankkitili puuttuu.");
+    await refused("#csv-credit-acct", "#btn-csv-preview", "Kredit (tulotili) puuttuu.");
+    await refused("#csv-debit-acct", "#btn-csv-preview", "Debet (menotili) puuttuu.");
+    await page.locator("#csv-default-vat").fill("25,5");
+    await refused("#csv-vat-debit-acct", "#btn-csv-preview", "ALV-saamiset (osto) puuttuu.");
+    await refused("#csv-vat-credit-acct", "#btn-csv-preview", "ALV-velka (myynti) puuttuu.");
+    expect(await app.calls("preview_csv_statement")).toHaveLength(0);
+    // Without a default VAT rate the VAT accounts are not used
+    await page.locator("#csv-default-vat").fill("0,0");
+    await page.locator("#csv-vat-debit-acct").fill("");
+    await page.locator("#btn-csv-preview").click();
+    await expect.poll(async () => (await app.calls("preview_csv_statement")).length).toBe(1);
+
+    await page.locator('[data-import-tab="camt"]').click();
+    await page.evaluate(() => (document.getElementById("imp-camt-path").value = "/demo/a.xml"));
+    for (const button of ["#btn-camt-preview", "#btn-camt-commit"]) {
+      await refused("#imp-camt-bank", button, "Pankkitili puuttuu.");
+      await refused("#imp-camt-contra", button, "Vastatili puuttuu.");
+    }
+    expect(await app.calls("import_camt_file")).toHaveLength(0);
   });
 
   test("a CAMT statement is booked only as previewed", async ({ app }) => {

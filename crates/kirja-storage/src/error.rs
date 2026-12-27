@@ -21,6 +21,9 @@ pub enum StorageError {
     #[error("'{given}' could mean several vouchers, so give the whole ID of the right one. Nothing was done:\n{}", .matches.join("\n"))]
     AmbiguousVoucher { given: String, matches: Vec<String> },
 
+    #[error("Pankkitili puuttuu. Mitään ei kirjattu.")]
+    BankAccountMissing,
+
     #[error("unknown voucher series '{0}'")]
     UnknownSeries(String),
 

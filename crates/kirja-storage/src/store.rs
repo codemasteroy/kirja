@@ -5315,6 +5315,9 @@ impl LedgerStore {
     ///
     /// The payment is what is open after credit notes. `expected_open` is the amount the user was
     /// shown; nothing is written if it is no longer the open amount.
+    ///
+    /// Without a `bank_account` the voucher uses [`Self::default_bank_account`]. A blank one is an
+    /// error.
     pub fn record_invoice_payment(
         &mut self,
         id: &str,
@@ -5328,7 +5331,9 @@ impl LedgerStore {
         ensure_open(&inv)?;
 
         let validated_voucher: Option<VoucherDraft> = if create_voucher {
-            let bank = match bank_account.map(str::trim).filter(|s| !s.is_empty()) {
+            let bank = match bank_account.map(str::trim) {
+                // Not the default: the caller has a field for the account, and it is empty.
+                Some("") => return Err(StorageError::BankAccountMissing),
                 Some(b) => b.to_string(),
                 None => self.default_bank_account()?,
             };

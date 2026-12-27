@@ -2207,11 +2207,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     end_date: end,
                     carry_forward_from_fy_id: carry_from,
                     retained_earnings_account: match retained_earnings {
-                        Some(code) if !code.trim().is_empty() => RetainedEarningsAccount::Chosen {
+                        Some(code) => RetainedEarningsAccount::Chosen {
                             code,
                             seen_name: None,
                         },
-                        _ => RetainedEarningsAccount::Automatic,
+                        None => RetainedEarningsAccount::Automatic,
                     },
                 })
                 .map_err(|e| match e {

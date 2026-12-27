@@ -2109,7 +2109,7 @@ impl McpServer {
                 .ok_or_else(|| anyhow!("invalid language '{raw}'; use fi, en, or sv"))?,
             None => InvoiceLanguage::Fi,
         };
-        let receivable_account_code = match opt_str(args, "receivable_account_code") {
+        let receivable_account_code = match opt_account(args, "receivable_account_code")? {
             Some(code) => code,
             None => store.default_receivable_account()?,
         };
@@ -2170,13 +2170,8 @@ impl McpServer {
                     None => Decimal::ZERO,
                 },
             };
-            let account_code = item
-                .get("account_code")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&default_sales_acc)
-                .to_string();
+            let account_code =
+                opt_account(item, "account_code")?.unwrap_or_else(|| default_sales_acc.clone());
             lines.push(InvoiceLineInput {
                 description: desc,
                 quantity,
@@ -2319,7 +2314,7 @@ impl McpServer {
     fn tool_record_invoice_payment(&self, args: &Value) -> Result<Value> {
         let id = required_str(args, "invoice_id")?;
         let paid_at = parse_opt_date(args, "paid_at")?.unwrap_or_else(|| Local::now().date_naive());
-        let bank_account = opt_str(args, "bank_account");
+        let bank_account = opt_account(args, "bank_account")?;
         let create_voucher = args
             .get("create_voucher")
             .and_then(Value::as_bool)
@@ -2410,11 +2405,12 @@ impl McpServer {
         let rules = parse_rules_from_args(args)?;
 
         let defaults = CsvImportDefaults {
-            bank_account: opt_str(args, "bank_account").unwrap_or_else(|| "1910".into()),
-            credit_account: opt_str(args, "credit_account").unwrap_or_else(|| "2990".into()),
-            debit_account: opt_str(args, "debit_account").unwrap_or_else(|| "2990".into()),
-            vat_debit_account: opt_str(args, "vat_debit_account").unwrap_or_else(|| "1763".into()),
-            vat_credit_account: opt_str(args, "vat_credit_account")
+            bank_account: opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into()),
+            credit_account: opt_account(args, "credit_account")?.unwrap_or_else(|| "2990".into()),
+            debit_account: opt_account(args, "debit_account")?.unwrap_or_else(|| "2990".into()),
+            vat_debit_account: opt_account(args, "vat_debit_account")?
+                .unwrap_or_else(|| "1763".into()),
+            vat_credit_account: opt_account(args, "vat_credit_account")?
                 .unwrap_or_else(|| "2939".into()),
             default_vat_rate: vat_rate,
             rules,
@@ -2472,8 +2468,8 @@ impl McpServer {
         let store = self.open_store()?;
         let fys = store.list_fiscal_years()?;
         let fy_id = resolve_default_fy(&fys, None)?;
-        let bank_account = opt_str(args, "bank_account").unwrap_or_else(|| "1910".into());
-        let default_contra = opt_str(args, "default_contra").unwrap_or_else(|| "2990".into());
+        let bank_account = opt_account(args, "bank_account")?.unwrap_or_else(|| "1910".into());
+        let default_contra = opt_account(args, "default_contra")?.unwrap_or_else(|| "2990".into());
         let series_code = match opt_str(args, "series_code") {
             Some(s) => s,
             None => store.default_series("PA")?,
@@ -2732,6 +2728,15 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// An optional account code. A blank one is refused instead of using the default, which could be an
+/// account that the user did not mean.
+fn opt_account(args: &Value, key: &str) -> Result<Option<String>> {
+    match args.get(key).and_then(Value::as_str).map(str::trim) {
+        Some("") => Err(anyhow!("'{key}' is empty; leave it out to use the default")),
+        code => Ok(code.map(str::to_string)),
+    }
 }
 
 fn parse_required_date(args: &Value, key: &str) -> Result<NaiveDate> {

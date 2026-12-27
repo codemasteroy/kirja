@@ -3028,3 +3028,42 @@ fn output_has_plain_values() {
     let text = ledger.ok(&["report"], &["--type", "paivakirja"]);
     assert!(text.contains("Vuosi 2027"), "{text}");
 }
+
+#[test]
+fn a_blank_account_is_refused_and_not_replaced_by_the_default() {
+    let ledger = TwoYears::new();
+    #[rustfmt::skip]
+    let invoice = ["--buyer", "Asiakas Oy", "--date", "2026-04-01", "--due", "2026-04-15",
+        "--line", "Palvelu|1|kpl|100.00|ALV255|3000"];
+    let (ok, text) = ledger.run(
+        &["invoice", "create"],
+        &[&invoice[..], &["--receivable", " "]].concat(),
+    );
+    assert!(!ok, "{text}");
+    let text = ledger.ok(&["invoice", "create"], &invoice);
+    let id = text
+        .split("[id=")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap();
+    ledger.ok(
+        &["invoice", "finalize"],
+        &["--id", id, "--booking", "commit"],
+    );
+    let pay = ["--id", id, "--date", "2026-04-10", "--bank-account"];
+    let (ok, text) = ledger.run(&["invoice", "pay"], &[&pay[..], &[" "]].concat());
+    assert!(!ok && text.contains("Pankkitili puuttuu"), "{text}");
+    ledger.ok(&["invoice", "pay"], &[&pay[..], &["1910"]].concat());
+
+    // A result to carry over, for which the account is needed
+    let (ok, text) = ledger.add("voucher", &["--date", "2027-01-02"]);
+    assert!(ok, "{text}");
+    #[rustfmt::skip]
+    let (ok, text) = ledger.run(&["new-period"], &[
+        "--name", "Vuosi 2028", "--start", "2028-01-01", "--end", "2028-12-31", "--retained-earnings", " ",
+    ]);
+    assert!(!ok, "{text}");
+    assert_eq!(ledger.store().list_fiscal_years().unwrap().len(), 2);
+}

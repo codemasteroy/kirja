@@ -5984,6 +5984,13 @@ mod tests {
         let inv = issue(&mut store, &input);
         let sale = expect(&[("1910", "125.50"), ("2939", "-25.50"), ("3000", "-100.00")]);
         let day = date("2026-04-01");
+        // A blank account is not replaced by the default one.
+        for blank in ["", " "] {
+            let err = store
+                .record_invoice_payment(&inv.id, day, Some(blank), true, None)
+                .unwrap_err();
+            assert!(matches!(err, StorageError::BankAccountMissing), "{err}");
+        }
         let err = store
             .record_invoice_payment(&inv.id, day, Some(" 1910 "), true, None)
             .unwrap_err();

@@ -729,6 +729,17 @@ function optionalDateInputIso(el, label = "päivämäärä") {
   return iso;
 }
 
+// A missing account is never replaced by a default: the voucher would go to an account that the user
+// did not choose, and a committed voucher can't be changed.
+function requireAccountInput(el, label) {
+  const code = el.value.trim();
+  if (!code) {
+    el.focus();
+    throw new Error(`${label} puuttuu.`);
+  }
+  return code;
+}
+
 function requireDateInputIso(el, label = "päivämäärä") {
   const iso = optionalDateInputIso(el, label);
   if (!iso) {
@@ -5000,8 +5011,8 @@ async function runCamtImport(commit) {
   const xmlPath = $("imp-camt-path").value.trim();
   if (!xmlPath) return showToast("Syötä CAMT.053 XML -polku.", true);
   try {
-    const bankAccount = $("imp-camt-bank").value.trim() || "1910";
-    const defaultContra = $("imp-camt-contra").value.trim() || "2990";
+    const bankAccount = requireAccountInput($("imp-camt-bank"), "Pankkitili");
+    const defaultContra = requireAccountInput($("imp-camt-contra"), "Vastatili");
     const key = JSON.stringify([snapshot.file_path, xmlPath, fy.id, bankAccount, defaultContra]);
     // Refuse to book anything else than what was previewed
     if (commit && camtPreview && camtPreview.key !== key) {
@@ -5051,7 +5062,7 @@ async function runCamtImport(commit) {
       if (matched.length) showToast(`Esikatselu valmis — ${matched.join(", ")}.`);
     }
   } catch (err) {
-    showToast(String(err), true);
+    showToast(err instanceof Error ? err.message : String(err), true);
   }
 }
 
@@ -5415,8 +5426,8 @@ function appendCsvEventRow(ev) {
       vatAcctInput.value = "";
     } else if (!vatAcctInput.value.trim()) {
       vatAcctInput.value = isIncoming
-        ? $("csv-vat-credit-acct").value.trim() || "2939"
-        : $("csv-vat-debit-acct").value.trim() || "1763";
+        ? $("csv-vat-credit-acct").value.trim()
+        : $("csv-vat-debit-acct").value.trim();
     }
   });
 
@@ -5530,7 +5541,6 @@ $("btn-csv-preview").addEventListener("click", async () => {
   if (!csvPath || !csvInspection) {
     return showToast("Valitse ja lue CSV-tiedosto ensin.", true);
   }
-  const bankAccount = $("csv-bank-acct").value.trim() || "1910";
   const amountCol = parseOptionalIndex("csv-col-amount");
   const debitCol = parseOptionalIndex("csv-col-debit");
   const creditCol = parseOptionalIndex("csv-col-credit");
@@ -5554,16 +5564,23 @@ $("btn-csv-preview").addEventListener("click", async () => {
   };
 
   try {
+    const bankAccount = requireAccountInput($("csv-bank-acct"), "Pankkitili");
+    const creditAccount = requireAccountInput($("csv-credit-acct"), "Kredit (tulotili)");
+    const debitAccount = requireAccountInput($("csv-debit-acct"), "Debet (menotili)");
+    const defaultVat = $("csv-default-vat").value.trim() || "0";
+    // The VAT accounts are used only with a default VAT rate.
+    const vatAccount = (id, label) =>
+      /^0*([.,]0*)?$/.test(defaultVat) ? $(id).value.trim() : requireAccountInput($(id), label);
     const res = await invoke("preview_csv_statement", {
       req: {
         csv_path: csvPath,
         mapping,
         bank_account: bankAccount,
-        credit_account: $("csv-credit-acct").value.trim() || "2990",
-        debit_account: $("csv-debit-acct").value.trim() || "2990",
-        vat_debit_account: $("csv-vat-debit-acct").value.trim() || "1763",
-        vat_credit_account: $("csv-vat-credit-acct").value.trim() || "2939",
-        default_vat_rate: $("csv-default-vat").value.trim() || "0",
+        credit_account: creditAccount,
+        debit_account: debitAccount,
+        vat_debit_account: vatAccount("csv-vat-debit-acct", "ALV-saamiset (osto)"),
+        vat_credit_account: vatAccount("csv-vat-credit-acct", "ALV-velka (myynti)"),
+        default_vat_rate: defaultVat,
         rules: [],
       },
     });
@@ -5595,7 +5612,7 @@ $("btn-csv-preview").addEventListener("click", async () => {
     $("csv-staging-section").classList.remove("hidden");
     $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
-    showToast(String(err), true);
+    showToast(err instanceof Error ? err.message : String(err), true);
   }
 });
 
@@ -6131,7 +6148,10 @@ function addInvoiceLineRow(prefill = {}) {
 }
 
 function collectInvoiceLinesFromDom() {
-  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr"));
+  // A line without a description is not saved.
+  const rows = Array.from(document.querySelectorAll("#inv-lines-body tr")).filter((tr) =>
+    tr.querySelector(".inv-l-desc").value.trim()
+  );
   return rows.map((tr) => {
     const vatSel = tr.querySelector(".inv-l-vat");
     const opt = vatSel && vatSel.selectedOptions[0];
@@ -6143,7 +6163,7 @@ function collectInvoiceLinesFromDom() {
       unit_price_net: tr.querySelector(".inv-l-price").value.trim() || "0",
       vat_code: vatSel && vatSel.value ? vatSel.value : null,
       vat_rate: vatRate,
-      account_code: tr.querySelector(".inv-l-acc").value.trim() || ((snapshot && snapshot.default_sales_account) || "3000"),
+      account_code: requireAccountInput(tr.querySelector(".inv-l-acc"), "Laskurivin tili"),
     };
   });
 }
@@ -6997,15 +7017,21 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
     $("pay-inv-date").focus();
     return;
   }
-  const bankAcc = $("pay-inv-bank").value.trim() || "1910";
   const createVoucher = $("pay-inv-create-voucher").checked;
+  let bankAccount;
+  try {
+    bankAccount = createVoucher ? requireAccountInput($("pay-inv-bank"), "Pankkitili") : null;
+  } catch (err) {
+    showError(err.message);
+    return;
+  }
   const ledgerPath = snapshot.file_path;
   try {
     const res = await invoke("record_invoice_payment_cmd", {
       ledgerPath,
       invoiceId,
       paidAt: paidIso,
-      bankAccount: bankAcc,
+      bankAccount,
       createVoucher,
       expectedOpen: pendingPayOpenGross,
     });
@@ -7097,14 +7123,15 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
     showToast("Tarkista päivämäärät (muoto pp.kk.vvvv).", true);
     return;
   }
-  let deliveryIso;
+  let deliveryIso, receivableAccount, lines;
   try {
     deliveryIso = optionalDateInputIso($("inv-delivery-date"), "toimituspäivä");
+    receivableAccount = requireAccountInput($("inv-receivable-acc"), "Saamistili");
+    lines = collectInvoiceLinesFromDom();
   } catch (err) {
     showToast(err.message, true);
     return;
   }
-  const lines = collectInvoiceLinesFromDom().filter((l) => l.description);
   if (!lines.length) {
     showToast("Lisää vähintään yksi laskurivi.", true);
     return;
@@ -7140,7 +7167,7 @@ $("invoice-editor-card")?.addEventListener("submit", async (e) => {
         your_reference: $("inv-your-ref").value.trim() || null,
         reference_format: $("inv-ref-format").value || "finnish",
         reference_number: $("inv-custom-ref").value.trim() || null,
-        receivable_account_code: $("inv-receivable-acc").value.trim() || "1701",
+        receivable_account_code: receivableAccount,
         notes: $("inv-notes").value.trim() || null,
         lines,
       },
