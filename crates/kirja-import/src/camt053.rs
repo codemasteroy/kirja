@@ -81,28 +81,27 @@ impl CamtEntry {
     pub fn skip_reason(&self) -> Option<String> {
         if let Some(ref st) = self.status {
             if !st.eq_ignore_ascii_case("BOOK") {
-                return Some(format!("entry status is '{st}', not BOOK"));
+                return Some(format!(
+                    "tapahtumaa ei ole vielä kirjattu pankissa (tila '{st}')"
+                ));
             }
         }
         // The ledger is EUR-only: booking a foreign-currency amount 1:1 as EUR would silently
         // misstate the bank account.
         if !self.currency.trim().eq_ignore_ascii_case("EUR") {
-            return Some(format!(
-                "entry currency '{}' is not EUR",
-                self.currency.trim()
-            ));
+            return Some(format!("valuutta on '{}', ei EUR", self.currency.trim()));
         }
         if self.amount <= Decimal::ZERO {
-            return Some("entry amount is not positive".into());
+            return Some("summa ei ole suurempi kuin nolla".into());
         }
         if normalize_eur(self.amount).is_err() {
             return Some(format!(
-                "entry amount {} is not a valid EUR amount (max 2 decimals, max {MAX_EUR_AMOUNT})",
+                "summa {} ei kelpaa euroiksi (enintään 2 desimaalia, enintään {MAX_EUR_AMOUNT})",
                 self.amount
             ));
         }
         if self.booking_date.or(self.value_date).is_none() {
-            return Some("entry has no booking or value date".into());
+            return Some("kirjauspäivä ja arvopäivä puuttuvat".into());
         }
         None
     }
@@ -228,7 +227,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 text_buf.clear();
                 if path.len() >= MAX_XML_DEPTH {
                     return Err(ImportError::CamtXml(format!(
-                        "maximum XML element depth ({MAX_XML_DEPTH}) exceeded"
+                        "tiedostossa on yli {MAX_XML_DEPTH} sisäkkäistä tasoa."
                     )));
                 }
                 let name = local_name(e.name().as_ref());
@@ -257,7 +256,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 let chunk = e.xml_content(xml_version);
                 if text_buf.len().saturating_add(chunk.len()) > MAX_TEXT_BUF_BYTES {
                     return Err(ImportError::CamtXml(
-                        "XML text node exceeds maximum allowed length".into(),
+                        "tiedostossa on liian pitkä teksti.".into(),
                     ));
                 }
                 text_buf.push_str(&chunk);
@@ -266,16 +265,15 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                 let chunk = e.xml_content(xml_version);
                 if text_buf.len().saturating_add(chunk.len()) > MAX_TEXT_BUF_BYTES {
                     return Err(ImportError::CamtXml(
-                        "XML CDATA node exceeds maximum allowed length".into(),
+                        "tiedostossa on liian pitkä teksti.".into(),
                     ));
                 }
                 text_buf.push_str(&chunk);
             }
             Ok(Event::GeneralRef(e)) => {
-                let resolved = if let Some(ch) = e
-                    .resolve_char_ref()
-                    .map_err(|err| ImportError::CamtXml(err.to_string()))?
-                {
+                let resolved = if let Some(ch) = e.resolve_char_ref().map_err(|err| {
+                    ImportError::CamtXml(format!("tiedosto on vioittunut. Tekninen syy: {err}"))
+                })? {
                     ch
                 } else {
                     match e.xml_content(xml_version).as_ref() {
@@ -286,14 +284,14 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                         "apos" => '\'',
                         other => {
                             return Err(ImportError::CamtXml(format!(
-                                "unknown XML entity reference: &{other};"
+                                "tuntematon XML-merkintä &{other};."
                             )));
                         }
                     }
                 };
                 if text_buf.len().saturating_add(resolved.len_utf8()) > MAX_TEXT_BUF_BYTES {
                     return Err(ImportError::CamtXml(
-                        "XML text node exceeds maximum allowed length".into(),
+                        "tiedostossa on liian pitkä teksti.".into(),
                     ));
                 }
                 text_buf.push(resolved);
@@ -316,7 +314,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
                             .is_some_and(|prev| !prev.eq_ignore_ascii_case(&text))
                         {
                             return Err(ImportError::CamtXml(
-                                "file contains statements for more than one account (IBAN); import each account separately".into(),
+                                "tiedostossa on usean tilin (IBAN) tiliotteita. Tuo jokainen tili omana tiedostonaan.".into(),
                             ));
                         }
                         stmt.account_iban = Some(text);
@@ -442,19 +440,23 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
             Ok(Event::Eof) => {
                 if let Some(open) = path.last() {
                     return Err(ImportError::CamtXml(format!(
-                        "XML document is truncated: <{open}> is never closed"
+                        "tiedoston loppu puuttuu (<{open}>). Lataa se pankista uudelleen."
                     )));
                 }
                 break;
             }
-            Err(err) => return Err(ImportError::CamtXml(err.to_string())),
+            Err(err) => {
+                return Err(ImportError::CamtXml(format!(
+                    "tiedosto on vioittunut. Tekninen syy: {err}"
+                )))
+            }
             _ => {}
         }
     }
 
     if stmt.statement_id.is_none() && stmt.entries.is_empty() {
         return Err(ImportError::CamtXml(
-            "XML document does not contain a valid CAMT.053 <Stmt> block".into(),
+            "tiedostossa ei ole tiliotetta. Valitse toinen tiedosto.".into(),
         ));
     }
 

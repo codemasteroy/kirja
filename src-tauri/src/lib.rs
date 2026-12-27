@@ -613,13 +613,11 @@ const SKIPPED_WAS_MATCHED: &str = "Tapahtuma, joka nyt näyttää jo kirjatulta,
 fn statement_error(err: StorageError, entry: impl Fn(usize) -> String) -> String {
     match err {
         StorageError::BatchVoucherValidation { index, source, .. } => {
-            let reason = match *source {
-                StorageError::Domain(e) => e.to_string(),
-                e => e.to_string(),
-            };
+            let reason = source.to_string();
             format!(
-                "{}: {reason}. Yhtään tapahtumaa ei kirjattu.",
-                entry(index.saturating_sub(1))
+                "{}: {}. Yhtään tapahtumaa ei kirjattu.",
+                entry(index.saturating_sub(1)),
+                reason.trim_end_matches('.')
             )
         }
         e => e.to_string(),

@@ -1990,6 +1990,53 @@ fn preview_csv(h: &Harness, csv: &Path, rows: &str) -> Value {
 }
 
 #[test]
+fn csv_import_messages_are_in_finnish() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let csv = dir.path().join("tiliote.csv");
+    let preview = preview_csv(
+        &h,
+        &csv,
+        "31.12.2031;-10,00;Kauppa;\n;-5,00;Kauppa;\n32.1.2026;-5,00;Kauppa;\n\
+         1.2.2026;0;Kauppa;\n1.2.2026;5,001;Kauppa;\n",
+    );
+    let reasons: Vec<_> = preview["skipped_rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "päivä puuttuu",
+            "päivä '32.1.2026' ei kelpaa",
+            "summa puuttuu tai on nolla",
+            "summa '5,001' ei kelpaa"
+        ]
+    );
+
+    let mut events = preview["events"].clone();
+    let commit = |events: &Value| {
+        json!({ "req": { "fiscal_year_id": fy, "series_code": "MU", "events": events,
+                         "duplicate_choice": unasked(&h, events) } })
+    };
+    let err = h.err("commit_csv_events", commit(&events));
+    assert!(
+        err.starts_with("Rivi 2: Päivä 31.12.2031 ei ole tilikaudella "),
+        "{err}"
+    );
+    assert!(
+        err.ends_with("2026. Yhtään tapahtumaa ei kirjattu."),
+        "{err}"
+    );
+    events[0]["description"] = json!(" ");
+    let err = h.err("commit_csv_events", commit(&events));
+    assert_eq!(err, "Rivi 2: Selite puuttuu.");
+}
+
+#[test]
 fn csv_rows_that_look_booked_need_a_choice() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new();

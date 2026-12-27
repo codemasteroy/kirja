@@ -1039,7 +1039,7 @@ mod tests {
             skipped.iter().map(|s| s.index).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
-        assert!(skipped[0].reason.contains("USD"));
+        assert_eq!(skipped[0].reason, "valuutta on 'USD', ei EUR");
     }
 
     #[test]

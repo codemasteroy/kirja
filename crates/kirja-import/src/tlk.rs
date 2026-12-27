@@ -677,14 +677,14 @@ impl<'a> SexpParser<'a> {
         if self.pos >= self.bytes.len() {
             return Err(ImportError::TlkSyntax {
                 offset: self.pos,
-                message: "unexpected end of input".into(),
+                message: "tiedoston loppu puuttuu".into(),
             });
         }
         self.nodes += 1;
         if self.nodes > MAX_SEXP_NODES {
             return Err(ImportError::TlkSyntax {
                 offset: self.pos,
-                message: format!("file exceeds the maximum of {MAX_SEXP_NODES} S-expression nodes"),
+                message: format!("tiedostossa on yli {MAX_SEXP_NODES} kohtaa"),
             });
         }
         match self.bytes[self.pos] {
@@ -692,7 +692,7 @@ impl<'a> SexpParser<'a> {
             b'"' => self.parse_string(),
             b')' => Err(ImportError::TlkSyntax {
                 offset: self.pos,
-                message: "unexpected ')'".into(),
+                message: "ylimääräinen ')'".into(),
             }),
             _ => self.parse_atom(),
         }
@@ -703,7 +703,7 @@ impl<'a> SexpParser<'a> {
         if self.depth >= MAX_SEXP_DEPTH {
             return Err(ImportError::TlkSyntax {
                 offset: start,
-                message: format!("maximum S-expression nesting depth ({MAX_SEXP_DEPTH}) exceeded"),
+                message: format!("tiedostossa on yli {MAX_SEXP_DEPTH} sisäkkäistä tasoa"),
             });
         }
         self.depth += 1;
@@ -715,7 +715,7 @@ impl<'a> SexpParser<'a> {
                 self.depth -= 1;
                 return Err(ImportError::TlkSyntax {
                     offset: start,
-                    message: "unclosed '('".into(),
+                    message: "')' puuttuu".into(),
                 });
             }
             if self.bytes[self.pos] == b')' {
@@ -746,7 +746,7 @@ impl<'a> SexpParser<'a> {
                     if self.pos >= self.bytes.len() {
                         return Err(ImportError::TlkSyntax {
                             offset: start,
-                            message: "unterminated escape sequence".into(),
+                            message: "kenoviivan jälkeen puuttuu merkki".into(),
                         });
                     }
                     let esc = self.src[self.pos..].chars().next().unwrap();
@@ -765,7 +765,7 @@ impl<'a> SexpParser<'a> {
         }
         Err(ImportError::TlkSyntax {
             offset: start,
-            message: "unterminated string literal".into(),
+            message: "tekstin lopusta puuttuu lainausmerkki".into(),
         })
     }
 
@@ -789,7 +789,7 @@ impl<'a> SexpParser<'a> {
 
 fn parse_tlk_root(root: &Sexp) -> Result<TlkLedger, ImportError> {
     let items = root.as_list().ok_or_else(|| {
-        ImportError::TlkStructure("top-level TLK expression must be a list".into())
+        ImportError::TlkStructure("tiedosto ei ole Tappio-tiedosto (.tlk)".into())
     })?;
 
     if items.first().and_then(Sexp::as_str) == Some("fiscal-year") {
@@ -825,9 +825,9 @@ fn parse_tlk_root(root: &Sexp) -> Result<TlkLedger, ImportError> {
         }
     }
 
-    let fy_list = finances_node.and_then(Sexp::as_list).ok_or_else(|| {
-        ImportError::TlkStructure("missing 'finances' (fiscal-year ...) block".into())
-    })?;
+    let fy_list = finances_node
+        .and_then(Sexp::as_list)
+        .ok_or_else(|| ImportError::TlkStructure("tilikausi puuttuu".into()))?;
 
     parse_fiscal_year_node(identity, version, fy_list)
 }
@@ -839,23 +839,23 @@ fn parse_fiscal_year_node(
 ) -> Result<TlkLedger, ImportError> {
     if fy.len() < 6 || fy[0].as_str() != Some("fiscal-year") {
         return Err(ImportError::TlkStructure(
-            "expected (fiscal-year title start-date end-date chart-of-accounts journal)".into(),
+            "tilikaudelta puuttuu nimi, päivät, tilikartta tai päiväkirja".into(),
         ));
     }
 
     let title = fy[1]
         .as_str()
-        .ok_or_else(|| ImportError::TlkStructure("fiscal-year title must be a string".into()))?
+        .ok_or_else(|| ImportError::TlkStructure("tilikauden nimi puuttuu".into()))?
         .to_string();
     let start_date = parse_sexp_date(&fy[2])?;
     let end_date = parse_sexp_date(&fy[3])?;
 
     let accounts_raw = fy[4]
         .as_list()
-        .ok_or_else(|| ImportError::TlkStructure("chart of accounts must be a list".into()))?;
+        .ok_or_else(|| ImportError::TlkStructure("tilikartta puuttuu".into()))?;
     let journal_raw = fy[5]
         .as_list()
-        .ok_or_else(|| ImportError::TlkStructure("journal must be a list".into()))?;
+        .ok_or_else(|| ImportError::TlkStructure("päiväkirja puuttuu".into()))?;
 
     let mut accounts = Vec::new();
     let mut heading_counter = 1u32;
@@ -883,7 +883,7 @@ fn parse_fiscal_year_node(
             visited_account_nodes += 1;
             if visited_account_nodes > MAX_TLK_ACCOUNTS * 4 {
                 return Err(ImportError::TlkStructure(format!(
-                    "chart of accounts exceeds the maximum of {} account nodes",
+                    "tilikartassa on yli {} kohtaa",
                     MAX_TLK_ACCOUNTS * 4
                 )));
             }
@@ -891,7 +891,7 @@ fn parse_fiscal_year_node(
                 if !seen_codes.contains(&acc.code) {
                     if accounts.len() >= MAX_TLK_ACCOUNTS {
                         return Err(ImportError::TlkStructure(format!(
-                            "chart of accounts exceeds the maximum of {MAX_TLK_ACCOUNTS} accounts"
+                            "tilikartassa on yli {MAX_TLK_ACCOUNTS} tiliä"
                         )));
                     }
                     seen_codes.insert(acc.code.clone());
@@ -1136,13 +1136,13 @@ fn parse_tappio_account_tree(
 ) -> Result<(), ImportError> {
     if depth >= MAX_ACCOUNT_TREE_DEPTH {
         return Err(ImportError::TlkStructure(format!(
-            "maximum account tree nesting depth ({MAX_ACCOUNT_TREE_DEPTH}) exceeded"
+            "tilikartassa on yli {MAX_ACCOUNT_TREE_DEPTH} sisäkkäistä tasoa"
         )));
     }
     *visited_nodes += 1;
     if *visited_nodes > MAX_TLK_ACCOUNTS * 4 {
         return Err(ImportError::TlkStructure(format!(
-            "chart of accounts exceeds the maximum of {} account nodes",
+            "tilikartassa on yli {} kohtaa",
             MAX_TLK_ACCOUNTS * 4
         )));
     }
@@ -1156,7 +1156,7 @@ fn parse_tappio_account_tree(
     let acc_num = list[1].as_int();
     let name = list[2]
         .as_str()
-        .ok_or_else(|| ImportError::TlkStructure("Tappio account node missing name string".into()))?
+        .ok_or_else(|| ImportError::TlkStructure("tilikartassa on tili ilman nimeä".into()))?
         .to_string();
 
     let refined_ctx = ctx.refine_from_label(&name);
@@ -1205,7 +1205,7 @@ fn parse_tappio_account_tree(
     if !seen_codes.contains(&code) {
         if out.len() >= MAX_TLK_ACCOUNTS {
             return Err(ImportError::TlkStructure(format!(
-                "chart of accounts exceeds the maximum of {MAX_TLK_ACCOUNTS} accounts"
+                "tilikartassa on yli {MAX_TLK_ACCOUNTS} tiliä"
             )));
         }
         seen_codes.insert(code.clone());
@@ -1345,7 +1345,7 @@ fn parse_flat_account_node(
 
     if rest.len() < 2 {
         return Err(ImportError::TlkStructure(format!(
-            "account entry '{tag}' missing code or name"
+            "tilikartan kohdasta '{tag}' puuttuu tilinumero tai nimi"
         )));
     }
 
@@ -1354,13 +1354,13 @@ fn parse_flat_account_node(
         Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
         _ => {
             return Err(ImportError::TlkStructure(
-                "account code must be string or integer".into(),
+                "tilikartassa on virheellinen tilinumero".into(),
             ))
         }
     };
     let name = rest[1]
         .as_str()
-        .ok_or_else(|| ImportError::TlkStructure(format!("account {code} missing name")))?
+        .ok_or_else(|| ImportError::TlkStructure(format!("tililtä {code} puuttuu nimi")))?
         .to_string();
 
     let mut opening_balance = Decimal::ZERO;
@@ -1402,49 +1402,46 @@ fn parse_tlk_account_type(s: &str) -> AccountType {
     try_parse_tlk_account_type(s).unwrap_or(AccountType::Expense)
 }
 
+fn bad_date() -> ImportError {
+    ImportError::TlkStructure("tiedostossa on virheellinen päivä".into())
+}
+
 fn parse_sexp_date(node: &Sexp) -> Result<NaiveDate, ImportError> {
-    let list = node
-        .as_list()
-        .ok_or_else(|| ImportError::InvalidDate("expected (date Y M D)".into()))?;
+    let list = node.as_list().ok_or_else(bad_date)?;
     if list.len() != 4 || list[0].as_str() != Some("date") {
-        return Err(ImportError::InvalidDate(
-            "date must be (date YYYY MM DD)".into(),
-        ));
+        return Err(bad_date());
     }
     // Checked conversions: an `as` cast would silently wrap e.g. year 4294969322 to 2026.
     let y = list[1]
         .as_int()
         .and_then(|v| i32::try_from(v).ok())
         .filter(|v| (1900..=2200).contains(v))
-        .ok_or_else(|| ImportError::InvalidDate("invalid year".into()))?;
+        .ok_or_else(bad_date)?;
     let m = list[2]
         .as_int()
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| ImportError::InvalidDate("invalid month".into()))?;
+        .ok_or_else(bad_date)?;
     let d = list[3]
         .as_int()
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| ImportError::InvalidDate("invalid day".into()))?;
-    NaiveDate::from_ymd_opt(y, m, d)
-        .ok_or_else(|| ImportError::InvalidDate(format!("{y}-{m:02}-{d:02}")))
+        .ok_or_else(bad_date)?;
+    NaiveDate::from_ymd_opt(y, m, d).ok_or_else(bad_date)
+}
+
+fn bad_amount() -> ImportError {
+    ImportError::TlkStructure("tiedostossa on virheellinen summa".into())
 }
 
 fn parse_sexp_money(node: &Sexp) -> Result<Decimal, ImportError> {
-    let list = node
-        .as_list()
-        .ok_or_else(|| ImportError::InvalidDecimal("expected (money CENTS)".into()))?;
+    let list = node.as_list().ok_or_else(bad_amount)?;
     if list.len() != 2 || list[0].as_str() != Some("money") {
-        return Err(ImportError::InvalidDecimal(
-            "money must be (money CENTS)".into(),
-        ));
+        return Err(bad_amount());
     }
-    let cents = list[1]
-        .as_int()
-        .ok_or_else(|| ImportError::InvalidDecimal("money cents must be integer".into()))?;
+    let cents = list[1].as_int().ok_or_else(bad_amount)?;
     let amount = from_cents(cents);
     if amount.abs() > MAX_EUR_AMOUNT {
-        return Err(ImportError::InvalidDecimal(format!(
-            "money amount {amount} is outside the supported range"
+        return Err(ImportError::TlkStructure(format!(
+            "summa {amount} on liian suuri"
         )));
     }
     Ok(amount)
@@ -1511,9 +1508,8 @@ fn parse_document_node(
         *fallback_no += 1;
         n
     });
-    let date = date.ok_or_else(|| {
-        ImportError::TlkStructure(format!("document #{doc_no} missing (date Y M D)"))
-    })?;
+    let date = date
+        .ok_or_else(|| ImportError::TlkStructure(format!("tositteelta #{doc_no} puuttuu päivä")))?;
 
     Ok(Some(TlkDocument {
         original_number: doc_no,
@@ -1539,7 +1535,7 @@ fn parse_tappio_money_pair(el: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
         Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
         _ => {
             return Err(ImportError::TlkStructure(
-                "Tappio event posting account code must be integer or string".into(),
+                "tositteen viennissä on virheellinen tilinumero".into(),
             ))
         }
     };
@@ -1561,7 +1557,7 @@ fn parse_tappio_money_pair(el: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
 fn parse_tagged_entry_line(sub: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
     if sub.len() < 3 {
         return Err(ImportError::TlkStructure(
-            "entry requires account code and (money CENTS)".into(),
+            "viennistä puuttuu tilinumero tai summa".into(),
         ));
     }
     let account_code = match &sub[1] {
@@ -1569,7 +1565,7 @@ fn parse_tagged_entry_line(sub: &[Sexp]) -> Result<TlkEntryLine, ImportError> {
         Sexp::Str(s) | Sexp::Symbol(s) => s.trim().to_string(),
         _ => {
             return Err(ImportError::TlkStructure(
-                "entry account code must be string or integer".into(),
+                "viennissä on virheellinen tilinumero".into(),
             ))
         }
     };

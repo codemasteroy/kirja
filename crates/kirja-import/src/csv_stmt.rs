@@ -636,6 +636,13 @@ impl CsvStagingEvent {
         })
     }
 
+    fn row_error(&self, message: impl Into<String>) -> ImportError {
+        ImportError::CsvRow {
+            row: self.row_number,
+            message: message.into(),
+        }
+    }
+
     /// Convert this reviewed staging event into a balanced double-entry `VoucherDraft`.
     ///
     /// When `vat_rate > 0`, splits `gross_amount` into exact `(net, vat)` using
@@ -651,16 +658,12 @@ impl CsvStagingEvent {
         let gross = normalize_eur(self.gross_amount)
             .map_err(|_| ImportError::InvalidDecimal(self.gross_amount.to_string()))?;
         if gross <= Decimal::ZERO {
-            return Err(ImportError::Csv(format!(
-                "row {}: amount must be positive, got {gross}",
-                self.row_number
+            return Err(self.row_error(format!(
+                "Summa on {gross}. Sen on oltava suurempi kuin nolla."
             )));
         }
         if self.vat_rate < Decimal::ZERO {
-            return Err(ImportError::Csv(format!(
-                "row {}: VAT rate cannot be negative, got {}",
-                self.row_number, self.vat_rate
-            )));
+            return Err(self.row_error("ALV-prosentti ei voi olla negatiivinen."));
         }
 
         let source = self.source_account.trim();
@@ -694,22 +697,18 @@ impl CsvStagingEvent {
         };
 
         if source.is_empty() || target.is_empty() {
-            return Err(ImportError::Csv(format!(
-                "row {}: both source (Lähdetili) and target (Kohdetili) accounts are required",
-                self.row_number
-            )));
+            return Err(self.row_error("Lähdetili tai kohdetili puuttuu."));
         }
 
         let lines = if let Some(ref m) = self.matched_payroll {
             if self.direction != CamtDirection::Dbit || !self.vat_rate.is_zero() {
-                return Err(ImportError::Csv(format!(
-                    "row {}: a payroll payment must be outgoing and without VAT",
-                    self.row_number
-                )));
+                return Err(
+                    self.row_error("Palkkamaksun on oltava tililtä lähtevä maksu ilman ALV:tä.")
+                );
             }
             let mut lines = m
                 .debit_lines(gross)
-                .map_err(|e| ImportError::Csv(format!("row {}: {e}", self.row_number)))?;
+                .map_err(|e| self.row_error(e.to_string()))?;
             lines.push(VoucherLineDraft::credit(source, gross));
             lines
         } else if let Some(vc) = vat_code.filter(|vc| !vc.rate.is_zero()) {
@@ -727,10 +726,7 @@ impl CsvStagingEvent {
                     .filter(|s| !s.is_empty())
                     .or(vc.vat_account_code.as_deref())
                     .ok_or_else(|| {
-                        ImportError::Csv(format!(
-                            "row {}: VAT account (ALV-tili) is required when VAT rate is {}%",
-                            self.row_number, self.vat_rate
-                        ))
+                        self.row_error("ALV-tili puuttuu. Valitse se, tai aseta ALV-prosentiksi 0.")
                     })?;
 
                 let apply_vat_meta = |line: VoucherLineDraft| -> VoucherLineDraft {
@@ -820,23 +816,19 @@ impl CsvStagingEvent {
         vat_codes: &[VatCode],
     ) -> Result<VoucherDraft, ImportError> {
         if self.matched_payroll.is_some() {
-            return Err(ImportError::Csv(format!(
-                "row {}: edited lines cannot be combined with a payroll match",
-                self.row_number
-            )));
+            return Err(self
+                .row_error("Rivi on täsmäytetty palkkoihin, joten sen vientejä ei voi muuttaa."));
         }
         for line in &mut lines {
             let kept_vat = line.vat_amount.take();
             let kept_rate = line.vat_rate.take().filter(|r| *r > Decimal::ZERO);
             let vat_code = match line.vat_code {
-                Some(ref code) => {
-                    Some(vat_codes.iter().find(|v| v.code == *code).ok_or_else(|| {
-                        ImportError::Csv(format!(
-                            "row {}: unknown VAT code '{code}'",
-                            self.row_number
-                        ))
-                    })?)
-                }
+                Some(ref code) => Some(
+                    vat_codes
+                        .iter()
+                        .find(|v| v.code == *code)
+                        .ok_or_else(|| self.row_error(format!("ALV-koodia '{code}' ei ole.")))?,
+                ),
                 None => self.vat_code_of_rate(kept_rate.unwrap_or_default(), vat_codes)?,
             };
             let Some(vc) = vat_code else {
@@ -867,10 +859,7 @@ impl CsvStagingEvent {
     ) -> Result<VoucherDraft, ImportError> {
         let desc = self.description.trim();
         if desc.is_empty() {
-            return Err(ImportError::Csv(format!(
-                "row {}: description (Selite) cannot be empty",
-                self.row_number
-            )));
+            return Err(self.row_error("Selite puuttuu."));
         }
         Ok(VoucherDraft {
             fiscal_year_id: fiscal_year_id.to_string(),
@@ -921,7 +910,7 @@ pub fn inspect_csv_str(
     let records = parse_csv_records(text, delimiter)?;
     if records.is_empty() {
         return Err(ImportError::Csv(
-            "CSV file is empty or contains no data rows".into(),
+            "CSV-tiedosto on tyhjä. Valitse toinen tiedosto.".into(),
         ));
     }
 
@@ -979,7 +968,7 @@ pub fn parse_csv_statement_str(
         && mapping.credit_column.is_none()
     {
         return Err(ImportError::Csv(
-            "column mapping must specify either amount_column or debit/credit columns".into(),
+            "Summan sarake puuttuu. Valitse se, tai valitse debet- ja kredit-sarakkeet.".into(),
         ));
     }
 
@@ -987,7 +976,7 @@ pub fn parse_csv_statement_str(
     let records = parse_csv_records(text, delimiter)?;
     if records.is_empty() {
         return Err(ImportError::Csv(
-            "CSV file is empty or contains no data rows".into(),
+            "CSV-tiedosto on tyhjä. Valitse toinen tiedosto.".into(),
         ));
     }
 
@@ -1027,17 +1016,17 @@ pub fn parse_csv_statement_str(
         if date_raw.is_empty() {
             skipped_rows.push(CsvSkippedRow {
                 row_number,
-                reason: "empty date cell".into(),
+                reason: "päivä puuttuu".into(),
                 raw_preview,
             });
             continue;
         }
         let entry_date = match parse_csv_date(date_raw) {
             Ok(d) => d,
-            Err(err) => {
+            Err(_) => {
                 skipped_rows.push(CsvSkippedRow {
                     row_number,
-                    reason: err.to_string(),
+                    reason: format!("päivä '{date_raw}' ei kelpaa"),
                     raw_preview,
                 });
                 continue;
@@ -1050,7 +1039,7 @@ pub fn parse_csv_statement_str(
             Ok(None) => {
                 skipped_rows.push(CsvSkippedRow {
                     row_number,
-                    reason: "zero or empty amount".into(),
+                    reason: "summa puuttuu tai on nolla".into(),
                     raw_preview,
                 });
                 continue;
@@ -1058,7 +1047,7 @@ pub fn parse_csv_statement_str(
             Err(err) => {
                 skipped_rows.push(CsvSkippedRow {
                     row_number,
-                    reason: err.to_string(),
+                    reason: skipped_amount_reason(&err),
                     raw_preview,
                 });
                 continue;
@@ -1104,7 +1093,7 @@ pub fn parse_csv_statement_str(
 pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, ImportError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
-        return Err(ImportError::Csv("empty column specification".into()));
+        return Err(ImportError::Csv("Sarakkeen nimi puuttuu.".into()));
     }
 
     // 1. Exact case-insensitive header match
@@ -1122,7 +1111,7 @@ pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, Impo
             return Ok(idx);
         }
         return Err(ImportError::Csv(format!(
-            "column index {idx} out of range (CSV has {} columns)",
+            "Saraketta {idx} ei ole. Tiedostossa on {} saraketta, ja numerointi alkaa nollasta.",
             headers.len()
         )));
     }
@@ -1148,11 +1137,11 @@ pub fn resolve_column_spec(headers: &[String], spec: &str) -> Result<usize, Impo
         .join(", ");
     if matches.len() > 1 {
         return Err(ImportError::Csv(format!(
-            "ambiguous column '{trimmed}' matches multiple headers; available: [{available}]"
+            "Nimi '{trimmed}' sopii useaan sarakkeeseen. Tiedoston sarakkeet: {available}."
         )));
     }
     Err(ImportError::Csv(format!(
-        "unknown CSV column '{trimmed}'; available headers: [{available}]"
+        "Saraketta '{trimmed}' ei ole. Tiedoston sarakkeet: {available}."
     )))
 }
 
@@ -1163,7 +1152,7 @@ pub fn parse_delimiter_spec(raw: &str) -> Result<char, ImportError> {
         "," | "comma" => Ok(','),
         "\t" | "\\t" | "tab" => Ok('\t'),
         other => Err(ImportError::Csv(format!(
-            "unsupported CSV delimiter '{other}'; expected ';', ',', or 'tab'"
+            "Erotinmerkki '{other}' ei kelpaa. Mahdollisia ovat puolipiste (;), pilkku (,) ja sarkain (tab)."
         ))),
     }
 }
@@ -1315,6 +1304,14 @@ pub fn parse_csv_amount(raw: &str) -> Result<Decimal, ImportError> {
         return Err(ImportError::InvalidDecimal(raw.to_string()));
     }
     normalize_eur(parsed).map_err(|_| ImportError::InvalidDecimal(raw.to_string()))
+}
+
+/// Without a full stop, because the reasons are shown in a list.
+fn skipped_amount_reason(err: &ImportError) -> String {
+    match err {
+        ImportError::InvalidDecimal(raw) => format!("summa '{raw}' ei kelpaa"),
+        e => e.to_string(),
+    }
 }
 
 fn extract_amount_and_direction(
@@ -1506,13 +1503,13 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
         } else if ch == delimiter {
             if current_row.len() >= MAX_CSV_COLUMNS {
                 return Err(ImportError::Csv(format!(
-                    "CSV row has more than {MAX_CSV_COLUMNS} columns"
+                    "CSV-tiedoston rivillä on yli {MAX_CSV_COLUMNS} saraketta. Tarkista erotinmerkki."
                 )));
             }
             total_cells += 1;
             if total_cells > MAX_CSV_CELLS {
                 return Err(ImportError::Csv(format!(
-                    "CSV file has more than {MAX_CSV_CELLS} cells"
+                    "CSV-tiedosto on liian suuri (yli {MAX_CSV_CELLS} solua). Jaa se osiin."
                 )));
             }
             current_row.push(std::mem::take(&mut field));
@@ -1525,14 +1522,14 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
                 total_cells += 1;
                 if total_cells > MAX_CSV_CELLS {
                     return Err(ImportError::Csv(format!(
-                        "CSV file has more than {MAX_CSV_CELLS} cells"
+                        "CSV-tiedosto on liian suuri (yli {MAX_CSV_CELLS} solua). Jaa se osiin."
                     )));
                 }
                 current_row.push(std::mem::take(&mut field));
                 if current_row.iter().any(|c| !c.trim().is_empty()) {
                     if rows.len() >= MAX_CSV_ROWS {
                         return Err(ImportError::Csv(format!(
-                            "CSV file has more than {MAX_CSV_ROWS} rows"
+                            "CSV-tiedostossa on yli {MAX_CSV_ROWS} riviä. Jaa se osiin."
                         )));
                     }
                     rows.push(std::mem::take(&mut current_row));
@@ -1551,7 +1548,8 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
 
     if in_quotes {
         return Err(ImportError::Csv(
-            "unterminated quoted field in CSV file".into(),
+            "CSV-tiedoston lopusta puuttuu lainausmerkki. Lataa tiedosto pankista uudelleen."
+                .into(),
         ));
     }
 
@@ -1559,14 +1557,14 @@ pub fn parse_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>
         total_cells += 1;
         if total_cells > MAX_CSV_CELLS {
             return Err(ImportError::Csv(format!(
-                "CSV file has more than {MAX_CSV_CELLS} cells"
+                "CSV-tiedosto on liian suuri (yli {MAX_CSV_CELLS} solua). Jaa se osiin."
             )));
         }
         current_row.push(field);
         if current_row.iter().any(|c| !c.trim().is_empty()) {
             if rows.len() >= MAX_CSV_ROWS {
                 return Err(ImportError::Csv(format!(
-                    "CSV file has more than {MAX_CSV_ROWS} rows"
+                    "CSV-tiedostossa on yli {MAX_CSV_ROWS} riviä. Jaa se osiin."
                 )));
             }
             rows.push(current_row);
