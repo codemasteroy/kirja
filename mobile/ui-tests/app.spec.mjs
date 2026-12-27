@@ -782,10 +782,12 @@ test("meals are stored for the right days when the days are slow to come", async
   await page.locator("#trip-end_date").blur();
   await page.locator("#trip-start_date").fill("2026-03-04");
   await page.locator("#trip-start_date").blur();
-  await expect.poll(async () => (await stored())?.start_date).toBe("2026-03-04");
-  expect((await stored()).free_meals).toEqual(["2", "1"]);
+  // Stored only when the days are known: a restart gives the meals to the days in order.
+  await page.evaluate(() => new Promise((r) => { setTimeout(r, 500); }));
+  expect((await stored())?.start_date).not.toBe("2026-03-04");
   await page.evaluate(() => window.releaseDays.splice(0).forEach((r) => r()));
-  await expect.poll(async () => (await stored()).free_meals).toEqual(["1", ""]);
+  await expect.poll(async () => (await stored())?.start_date).toBe("2026-03-04");
+  expect((await stored()).free_meals).toEqual(["1", ""]);
 
   // The date changes again while saving waits for the days.
   await page.locator("#trip-start_date").fill("2026-03-03");

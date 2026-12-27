@@ -5130,13 +5130,39 @@ test.describe("travel claim", () => {
         return { ...res, days: res.days.map((d) => ({ ...d, start: later(d.start), end: later(d.end) })) };
       };
     });
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.releaseDays = [];
+      t.beforeTravelCalculation = () => new Promise((r) => { t.releaseDays.push(r); });
+    });
     await page.locator("#tr-end-date").fill("5.3.2026");
     await page.locator("#tr-start-date").fill("4.3.2026");
     // Saved before the new days are shown.
     await page.locator("#tr-submit").click();
+    await expect(page.locator("#tr-submit")).toBeDisabled();
+    await page.evaluate(() => new Promise((r) => { setTimeout(r, 100); }));
+    expect(await app.calls("save_travel_claim")).toHaveLength(0);
+    await page.evaluate(() => {
+      const t = window.__kirjaTest;
+      t.beforeTravelCalculation = null;
+      t.releaseDays.forEach((r) => r());
+    });
     await expect(page.locator("#travel-dialog")).toBeHidden();
     const [{ args }] = await app.calls("save_travel_claim");
     expect(args.claim.free_meals).toEqual(["1", ""]);
+  });
+
+  test("does not follow to another ledger that a Tappio import opens", async ({ app }) => {
+    const { page } = app;
+    await page.locator("#btn-travel-claim").click();
+    await fillTrip(page);
+    await page.locator("#btn-tr-add-cost").click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+    // As commit_tlk_review does it: the new ledger comes only as a snapshot.
+    await page.evaluate(() => applySnapshot({ ...snapshot, file_path: "/muu/toinen.kirja" }));
+    await expect(page.locator("#tr-traveller")).toHaveValue("");
+    await expect(page.locator("#tr-costs-body tr")).toHaveCount(0);
   });
 
   test("is not saved with an old VAT code when the code cannot be read", async ({ app }) => {

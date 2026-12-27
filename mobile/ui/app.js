@@ -425,10 +425,8 @@ async function updateDays() {
   if (question !== daysQuestion) return;
   if (days.length) {
     const keys = mealDayKeys(days.map(([start]) => start));
-    const moved = mealDays.length && keys.join() !== mealDays.join();
     if (!mealDays.length) keys.forEach((key, i) => mealsByDay.set(key, restoredMeals[i] ?? ""));
     mealDays = keys;
-    if (moved) storeDetailsInBackground(); // The dates may have been stored with the old days.
   }
   $("days-missing").textContent = missing;
   $("days-missing").hidden = missing === "";
@@ -484,7 +482,18 @@ function storeDetails(values = details()) {
   return detailsWritten;
 }
 
-function storeDetailsInBackground() {
+/** The dates and the meals must be for the same days. The dates can change during the wait. */
+async function daysSettled() {
+  for (let shown; shown !== daysShown;) {
+    shown = daysShown;
+    await shown;
+  }
+}
+
+async function storeDetailsInBackground() {
+  await daysSettled();
+  // Saving has started meanwhile, and stores the details itself.
+  if ($("details-fields").disabled) return;
   storeDetails().catch((e) => toast(String(e), true));
 }
 
@@ -501,11 +510,7 @@ async function save() {
     toast("Tarkista aiemmin kirjoittamasi tiedot ja tallenna uudelleen.");
     return;
   }
-  // The meals follow the days. The dates can still change during the wait.
-  for (let shown; shown !== daysShown;) {
-    shown = daysShown;
-    await shown;
-  }
+  await daysSettled();
   const values = details();
   // Whatever was typed while saving would end up in neither package.
   setFieldsDisabled(true);

@@ -1107,6 +1107,7 @@ function applySnapshot(data, opts = {}) {
     pendingReceiptPaths = [];
     clearDraftEditingState();
     renderPendingReceipts();
+    resetTravelForm(); // Its traveller and receipts belong to the other organization.
     closeAccountDetail();
   } else if (fyChanged && selectedAccountCode) {
     setDateInputIso($("ad-start-date"), "");
@@ -3831,7 +3832,6 @@ function hasUnsavedInput(ignoredDialogId = "") {
 // is committed to whichever ledger is active.
 function resetLedgerInput() {
   closeInvoiceEditor();
-  resetTravelForm();
   $("csv-events-tbody").innerHTML = "";
   $("csv-staging-section").classList.add("hidden");
   tlkReviewState = null;
