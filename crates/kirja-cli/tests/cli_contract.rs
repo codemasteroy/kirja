@@ -666,3 +666,115 @@ fn cli_security_hardening_regression_checks() {
         "failed receipt load should not leave behind an orphaned staged voucher"
     );
 }
+
+#[test]
+fn a_report_template_moves_between_ledgers_and_makes_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let (first, second) = (init_ledger(&a), init_ledger(&b));
+    let (first, second) = (first.to_str().unwrap(), second.to_str().unwrap());
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (written, exported) = (path("oma.json"), path("viety.json"));
+    std::fs::write(
+        &written,
+        r#"{ "kirja_report_template": 1, "name": "Kuukausi", "rows": [
+            { "name": "Myynti", "source": "accounts", "items": "3000-3999, 9999" },
+            { "name": "Vero", "source": "vat", "items": "ALV255", "turn_sign": true },
+            { "name": "Summa", "source": "rows", "items": "1-2" } ] }"#,
+    )
+    .unwrap();
+    assert_ok(&run(&[
+        "report-template",
+        "import",
+        first,
+        "--input",
+        &written,
+    ]));
+    let again = run(&["report-template", "import", first, "--input", &written]);
+    assert_clean_failure(&again, &["'Kuukausi' on jo olemassa"]);
+    let export = ["report-template", "export", first, "--template", "Kuukausi"];
+    assert_ok(&run(&[&export[..], &["--output", &exported]].concat()));
+    assert_ok(&run(&[
+        "report-template",
+        "import",
+        second,
+        "--input",
+        &exported,
+    ]));
+    assert!(stdout(&run(&["report-template", "list", second])).contains("Kuukausi"));
+
+    assert_ok(&run(&[
+        "voucher",
+        "add",
+        second,
+        "--date",
+        "2026-02-10",
+        "--desc",
+        "Myynti",
+        "--line",
+        "1910:D:125.50",
+        "--line",
+        "3000:C:100.00:ALV255:25.50",
+        "--line",
+        "2939:C:25.50",
+    ]));
+    let report = |extra: &[&str]| {
+        let base = ["report", second, "--template", "Kuukausi"];
+        run(&[&base[..], extra].concat())
+    };
+    let february = [
+        "--start",
+        "2026-02-01",
+        "--end",
+        "2026-02-28",
+        "--compare-start",
+        "2026-01-01",
+        "--compare-end",
+        "2026-01-31",
+    ];
+    let text = report(&february);
+    assert_ok(&text);
+    let text = stdout(&text);
+    let summa = text.lines().find(|l| l.starts_with("Summa")).unwrap();
+    let words: Vec<&str> = summa.split_whitespace().collect();
+    assert_eq!(words, ["Summa", "74,50", "0,00"]);
+    assert!(text.contains("ei ole tilikartassa: 9999"), "{text}");
+
+    let csv = report(&["--format", "csv"]);
+    assert_ok(&csv);
+    assert!(stdout(&csv).ends_with("Myynti;100,00\nVero;-25,50\nSumma;74,50\n"));
+    assert!(stderr(&csv).contains("9999"));
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout(&report(&["--format", "json"]))).unwrap();
+    assert_eq!(json["rows"][2]["amount"], "74.50");
+    let pdf = path("oma.pdf");
+    assert_ok(&report(&["--format", "pdf", "--output", &pdf]));
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+
+    assert_clean_failure(&report(&["--format", "pdf"]), &["--output"]);
+    assert_clean_failure(
+        &report(&["--compare-end", "2024-01-01"]),
+        &["Vertailukauden"],
+    );
+    assert_clean_failure(
+        &run(&["report", second, "--template", "Toinen"]),
+        &["Raporttipohjaa 'Toinen' ei löydy"],
+    );
+    std::fs::write(&written, "{}").unwrap();
+    assert_clean_failure(
+        &run(&["report-template", "import", second, "--input", &written]),
+        &["ei ole raporttipohja"],
+    );
+    assert_ok(&run(&[
+        "report-template",
+        "delete",
+        second,
+        "--template",
+        "Kuukausi",
+    ]));
+    assert_clean_failure(&report(&[]), &["ei löydy"]);
+    let none = run(&["report", second]);
+    assert_eq!(none.status.code(), Some(2), "{}", stderr(&none));
+}

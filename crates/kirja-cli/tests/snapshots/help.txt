@@ -4,27 +4,28 @@ Open-source, local-first Finnish double-entry bookkeeping CLI (Kirjanpitolaki 13
 Usage: kirja <COMMAND>
 
 Commands:
-  init          Initialize a new self-contained .kirja accounting file
-  import-tlk    Import a legacy Windows-1252 Tappio .tlk file
-  import-camt   Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
-  import-csv    Inspect, preview, or commit a configurable CSV bank statement
-  voucher       Create, reverse, or list immutable vouchers (tositteet)
-  draft         Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable commit
-  mcp           Start a local stdio Model Context Protocol (MCP) server for AI assistants
-  accounts      List the chart of accounts (tilikartta)
-  account       Add, update, or list accounts in the chart of accounts (tilikartta)
-  receipt       Manage SHA-256 verified receipt attachments inside .kirja
-  org           Show or update organization profile & seller billing details (IBAN, BIC, address, VAT ID)
-  contact       Manage saved customer contacts (asiakkaat) for invoicing
-  invoice       Create, finalize, export PDF, mark paid, or credit Finnish invoices with virtual barcode & reference number
-  ref           Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, 54-digit virtual barcodes, and EPC SEPA QR payloads
-  new-period    Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
-  lock-period   Irreversibly lock a fiscal year (tilikausi)
-  lock-vat      Irreversibly lock a VAT reporting period (ALV-verokausi)
-  check         Verify Kirjanpitolaki invariants, triggers, zero-sum balances, gapless numbering, and SHA-256 receipts
-  report        Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma)
-  export-audit  Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
-  help          Print this message or the help of the given subcommand(s)
+  init             Initialize a new self-contained .kirja accounting file
+  import-tlk       Import a legacy Windows-1252 Tappio .tlk file
+  import-camt      Parse and optionally commit an ISO 20022 CAMT.053 XML bank statement
+  import-csv       Inspect, preview, or commit a configurable CSV bank statement
+  voucher          Create, reverse, or list immutable vouchers (tositteet)
+  draft            Manage mutable staging voucher drafts (tositeluonnokset) prior to immutable commit
+  mcp              Start a local stdio Model Context Protocol (MCP) server for AI assistants
+  accounts         List the chart of accounts (tilikartta)
+  account          Add, update, or list accounts in the chart of accounts (tilikartta)
+  receipt          Manage SHA-256 verified receipt attachments inside .kirja
+  org              Show or update organization profile & seller billing details (IBAN, BIC, address, VAT ID)
+  contact          Manage saved customer contacts (asiakkaat) for invoicing
+  invoice          Create, finalize, export PDF, mark paid, or credit Finnish invoices with virtual barcode & reference number
+  ref              Offline calculator for Finnish reference numbers (viitenumero), ISO 11649 RF, 54-digit virtual barcodes, and EPC SEPA QR payloads
+  new-period       Start a new fiscal year (tilikausi), optionally carrying forward closing balances (tilinavaus)
+  lock-period      Irreversibly lock a fiscal year (tilikausi)
+  lock-vat         Irreversibly lock a VAT reporting period (ALV-verokausi)
+  check            Verify Kirjanpitolaki invariants, triggers, zero-sum balances, gapless numbering, and SHA-256 receipts
+  report           Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma) or a report of your own from a template
+  report-template  Manage templates of your own reports, which `kirja report --template` makes
+  export-audit     Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
+  help             Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help
@@ -1009,21 +1010,87 @@ Options:
   -h, --help  Print help
 
 ===== kirja report --help =====
-Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma)
+Generate statutory Finnish reports (Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma) or a report of your own from a template
 
-Usage: kirja report [OPTIONS] --type <REPORT_TYPE> <FILE>
+Usage: kirja report [OPTIONS] <FILE>
 
 Arguments:
   <FILE>  
 
 Options:
-      --type <REPORT_TYPE>  Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
-      --format <FORMAT>     Output format: text, json, or offline embedded Typst pdf [default: text] [possible values: text, json, pdf, csv]
-  -o, --output <OUTPUT>     Output file path (required for pdf, optional for text/json)
-      --fy <FY>             Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
-      --start <START>       Inclusive period start date (YYYY-MM-DD)
-      --end <END>           Inclusive period end date (YYYY-MM-DD)
-  -h, --help                Print help
+      --type <REPORT_TYPE>             Report type: paivakirja, paakirja, tuloslaskelma, tase, alv
+      --template <TEMPLATE>            Template of a report of your own, by its name or ID (see `kirja report-template`)
+      --format <FORMAT>                Output format: text, json, offline embedded Typst pdf, or csv (paivakirja and templates) [default: text] [possible values: text, json, pdf, csv]
+  -o, --output <OUTPUT>                Output file path (required for pdf, optional for text/json)
+      --fy <FY>                        Fiscal year ID (defaults to latest open fiscal year, or the latest one if none is open)
+      --start <START>                  Inclusive period start date (YYYY-MM-DD)
+      --end <END>                      Inclusive period end date (YYYY-MM-DD)
+      --compare-start <COMPARE_START>  First day of a comparison period, in any fiscal year (defaults to the start of the year of --compare-end). Only with --template
+      --compare-end <COMPARE_END>      Last day of a comparison period (defaults to the end of the year of --compare-start). Only with --template
+  -h, --help                           Print help
+
+===== kirja report-template --help =====
+Manage templates of your own reports, which `kirja report --template` makes
+
+Usage: kirja report-template <COMMAND>
+
+Commands:
+  list    List saved report templates
+  import  Save a template file in the ledger. Refused if there already is a template with its name
+  export  Write a template to a file, for editing or another ledger
+  delete  Delete a saved report template
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+===== kirja report-template list --help =====
+List saved report templates
+
+Usage: kirja report-template list <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+  -h, --help  Print help
+
+===== kirja report-template import --help =====
+Save a template file in the ledger. Refused if there already is a template with its name
+
+Usage: kirja report-template import --input <INPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --input <INPUT>  Template file (.json), exported from the app or another ledger or written by hand
+  -h, --help           Print help
+
+===== kirja report-template export --help =====
+Write a template to a file, for editing or another ledger
+
+Usage: kirja report-template export --template <TEMPLATE> --output <OUTPUT> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --template <TEMPLATE>  Name or ID of the template
+  -o, --output <OUTPUT>      
+  -h, --help                 Print help
+
+===== kirja report-template delete --help =====
+Delete a saved report template
+
+Usage: kirja report-template delete --template <TEMPLATE> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --template <TEMPLATE>  Name or ID of the template
+  -h, --help                 Print help
 
 ===== kirja export-audit --help =====
 Export a complete fiscal-year audit package ZIP (5 PDFs, CSV/JSON data, integrity report, & SHA-256 receipts)
