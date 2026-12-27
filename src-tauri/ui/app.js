@@ -2474,6 +2474,8 @@ function loadDraftIntoEntryForm(item) {
       debit: l.side === "debit" ? amount : "",
       credit: l.side === "credit" ? amount : "",
       vat: l.vat_code || "",
+      vatRate: l.vat_rate,
+      vatAmount: l.vat_amount,
       desc: l.description || "",
     });
   }

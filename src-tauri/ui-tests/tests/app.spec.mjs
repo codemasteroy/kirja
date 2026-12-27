@@ -3396,6 +3396,60 @@ test.describe("VAT in voucher entry", () => {
     await expect.poll(() => values(page)).toEqual(["7650|100,01||OSTO255|25,49", "1763|25,49|||", "||||"]);
   });
 
+  const line = (account_code, side, amount, vat = {}) => ({
+    account_code, side, amount, description: null, vat_code: null, vat_rate: null, vat_amount: null, ...vat,
+  });
+  const openDraft = async (app, lines) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.evaluate((l) => {
+      window.__kirjaTest.snapshot.staged_vouchers[0].draft.lines = l;
+    }, lines);
+    await page.keyboard.press("F8");
+    await page.locator(".btn-edit-draft").first().click();
+    await expect(rowsOf(page)).toHaveCount(lines.length);
+  };
+  const savedLines = async (app) => {
+    const before = (await app.calls("save_staged_voucher")).length;
+    await app.page.locator("#btn-save-draft").click();
+    await expect.poll(async () => (await app.calls("save_staged_voucher")).length).toBe(before + 1);
+    return (await app.calls("save_staged_voucher")).at(-1).args.input.lines;
+  };
+  const partlyDeductible = [
+    line("7650", "debit", "100.00", { vat_code: "OSTO255", vat_rate: "25.5", vat_amount: "12.75" }),
+    line("4000", "credit", "10.00", { vat_code: "OSTO255", vat_rate: "25.5", vat_amount: "-2.50" }),
+    line("3000", "credit", "102.75", { vat_amount: "1.00" }),
+    line("1763", "debit", "12.75"),
+  ];
+
+  test("a draft keeps the VAT amounts it gave", async ({ app }) => {
+    await openDraft(app, partlyDeductible);
+    const row = rowsOf(app.page).first();
+    await expect(row.locator(".line-vat-amount")).toHaveValue("12,75");
+    await row.locator(".line-desc").fill("Puhelin");
+    const lines = await savedLines(app);
+    expect(lines).toEqual([{ ...partlyDeductible[0], description: "Puhelin" }, ...partlyDeductible.slice(1)]);
+    expect(await app.calls("entry_line_vat")).toHaveLength(0);
+  });
+
+  test("changing a draft line recalculates its VAT and tells what it was", async ({ app }) => {
+    await openDraft(app, partlyDeductible);
+    const [purchase, , sale] = await rowsOf(app.page).all();
+    await purchase.locator(".line-debit").fill("200");
+    await expect(purchase.locator(".line-vat-amount")).toHaveValue("51,00");
+    await expect(purchase.locator(".line-vat-note")).toHaveText("oli 12,75");
+    await purchase.locator(".line-vat").selectOption("OSTO135");
+    await expect(purchase.locator(".line-vat-amount")).toHaveValue("27,00");
+    await expect(purchase.locator(".line-vat-note")).toHaveText("oli 12,75");
+    // A line without a code does not get one when only its amount changes.
+    await sale.locator(".line-credit").fill("50");
+    await expect(sale.locator(".line-vat-note")).toHaveText("oli 1,00");
+    const lines = await savedLines(app);
+    expect(lines[0]).toMatchObject({ amount: "200.00", vat_code: "OSTO135", vat_rate: "13.5", vat_amount: "27.00" });
+    expect(lines[1]).toEqual(partlyDeductible[1]);
+    expect(lines[2]).toMatchObject({ vat_code: null, vat_rate: null, vat_amount: null });
+  });
+
   for (const width of [1024, 1280]) {
     test(`the form fits in ${width} px`, async ({ app }) => {
       const { page } = app;
