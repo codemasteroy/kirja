@@ -213,6 +213,31 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    /// Since 1 January 2025 only newspapers and magazines have the 10 % rate. Travel, accommodation,
+    /// books and the rest moved to 14 %, and to 13.5 % on 1 January 2026.
+    /// Source: vero.fi, Arvonlisäverovelvollisen opas, 5.2 and 5.3.
+    #[test]
+    fn default_vat_codes_of_accounts_have_current_rates() {
+        for kind in [
+            TemplateKind::Liikekirjuri,
+            TemplateKind::Yhdistys,
+            TemplateKind::AsuntoOy,
+            TemplateKind::Vuokraustoiminta,
+        ] {
+            for account in accounts_for_template(kind) {
+                let code = account.default_vat_code.as_deref().unwrap_or_default();
+                assert!(
+                    !code.ends_with("14") && !code.ends_with("24"),
+                    "{} in {kind:?} has {code}",
+                    account.code
+                );
+                if code.ends_with("10") {
+                    assert!(account.name.ends_with("10 %"), "{}", account.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn all_templates_have_unique_codes_and_valid_parents_and_vat_codes() {
         let vat_codes: HashSet<String> = default_vat_codes().into_iter().map(|v| v.code).collect();

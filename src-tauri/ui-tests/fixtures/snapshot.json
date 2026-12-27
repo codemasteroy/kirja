@@ -607,7 +607,7 @@
     {
       "account_type": "expense",
       "code": "7800",
-      "default_vat_code": "OSTO10",
+      "default_vat_code": "OSTO135",
       "is_active": true,
       "is_heading": false,
       "name": "Matkakulut ja päivärahat",

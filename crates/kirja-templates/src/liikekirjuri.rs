@@ -448,7 +448,7 @@ pub fn accounts() -> Vec<Account> {
             "Matkakulut ja päivärahat",
             Expense,
             "7000H",
-            Some("OSTO10"),
+            Some("OSTO135"),
             OtherOperatingExpenses,
         ),
         a(

@@ -758,6 +758,8 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
 /// Schema version 14: VAT codes that tell EU services, EU goods and services from outside the EU
 /// apart, as the VAT return asks for them. Codes that the ledger already has stay as they are. New
 /// ledgers have no codes yet at this point and get all of them from `default_vat_codes()`.
+///
+/// Travel costs also get their current rate: they have not had 10 % since the end of 2024.
 const MIGRATION_V14_VAT_CODES: &str = r#"
 INSERT OR IGNORE INTO vat_codes (code, description, rate, direction, vat_account_code, is_active)
 SELECT n.column1, n.column2, '25.5', 'reverse_charge', old.vat_account_code, 1
@@ -782,6 +784,11 @@ UPDATE accounts SET default_vat_code = 'EU-PALV0'
 WHERE code = '3300' AND name = 'EU-palvelumyynti (käännetty ALV)' AND account_type = 'revenue'
   AND default_vat_code = 'ALV0'
   AND EXISTS (SELECT 1 FROM vat_codes WHERE code = 'EU-PALV0' AND direction = 'exempt');
+
+UPDATE accounts SET default_vat_code = 'OSTO135'
+WHERE code = '7800' AND name = 'Matkakulut ja päivärahat' AND account_type = 'expense'
+  AND default_vat_code = 'OSTO10'
+  AND EXISTS (SELECT 1 FROM vat_codes WHERE code = 'OSTO135' AND direction = 'purchase');
 "#;
 
 /// Part of schema version 14: the accounts of the new VAT codes in the company chart, as number,

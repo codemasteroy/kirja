@@ -3119,6 +3119,7 @@ mod tests {
     const DOWN_TO_V13: &str = "
         DELETE FROM accounts WHERE code IN ('3310', '4110', '4120', '4130');
         UPDATE accounts SET default_vat_code = 'ALV0' WHERE code = '3300';
+        UPDATE accounts SET default_vat_code = 'OSTO10' WHERE code = '7800';
         INSERT INTO accounts SELECT '4100', 'EU-palvelu- ja tavaraostot (käännetty ALV)', account_type,
             parent_code, 0, 'EU-OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
         DELETE FROM vat_codes
@@ -3192,8 +3193,13 @@ mod tests {
         account.name = "Tavarat Ruotsista".into();
         account.default_vat_code = None;
         store.update_account(&account).unwrap();
+        let mut travel = store.get_account("7800").unwrap().unwrap();
+        assert_eq!(travel.default_vat_code.as_deref(), Some("OSTO135"));
+        travel.default_vat_code = Some("OSTO10".into());
+        store.update_account(&travel).unwrap();
         crate::migrations::apply_migrations(store.connection()).unwrap();
         assert_eq!(store.list_accounts().unwrap().len(), accounts.len() + 1);
+        assert_eq!(store.get_account("7800").unwrap(), Some(travel));
         assert_eq!(store.get_account("4120").unwrap(), Some(account));
     }
 
@@ -3207,6 +3213,7 @@ mod tests {
             .connection()
             .execute_batch(
                 "UPDATE accounts SET name = 'Myynti Ruotsiin' WHERE code = '3300';
+                 UPDATE accounts SET name = 'Lehdet' WHERE code = '7800';
                  INSERT INTO accounts SELECT '4110', 'Rahdit', account_type, parent_code, 0,
                      'OSTO255', report_group, 1 FROM accounts WHERE code = '4000';
                  INSERT INTO accounts SELECT '4500', 'EU-Tavaraostot (käännetty alv)', account_type,
@@ -3245,6 +3252,31 @@ mod tests {
         let code = new_codes.iter().find(|c| c.code == "EU-PALV255").unwrap();
         assert_eq!(code.vat_account_code.as_deref(), Some("2990"));
         assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn upgrading_to_v14_changes_only_the_original_vat_code_of_travel_costs() {
+        for change in [
+            "default_vat_code = NULL",
+            "default_vat_code = 'OSTO255'",
+            "default_vat_code = 'OSTO14'",
+            "name = 'Sanoma- ja aikakauslehdet'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("matkat.kirja");
+            let store = ledger_file(&path, TemplateKind::Liikekirjuri);
+            store.connection().execute_batch(DOWN_TO_V13).unwrap();
+            store
+                .connection()
+                .execute_batch(&format!(
+                    "UPDATE accounts SET {change} WHERE code = '7800';"
+                ))
+                .unwrap();
+            let own = store.get_account("7800").unwrap();
+            drop(store);
+            let store = LedgerStore::open(&path).unwrap();
+            assert_eq!(store.get_account("7800").unwrap(), own, "{change}");
+        }
     }
 
     #[test]
