@@ -2130,21 +2130,29 @@ input.fi-date.invalid-date {
 .inv-table-wrap {
   overflow-x: auto;
 }
+/* At 1280 px the table must also fit beside a scroll bar, and on Linux, where the characters of the
+   mono font are rounded up to whole pixels. */
 .inv-table th,
 .inv-table td {
   white-space: nowrap;
-  padding: 8px 6px;
+  padding: 8px 5px;
   font-size: 12.5px;
+}
+.inv-table .inv-credited {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  font-variant-numeric: normal;
 }
 .inv-table td:nth-child(3) {
   white-space: normal;
   overflow-wrap: anywhere;
-  min-width: 125px;
+  min-width: 120px;
 }
 /* A long reference number wraps between its groups when the table is short of space. */
 .inv-table td:nth-child(6) {
   white-space: normal;
-  min-width: 104px;
+  min-width: 96px;
 }
 /* The actions stay in view also when a narrow window has to scroll the table. */
 .inv-actions-td {

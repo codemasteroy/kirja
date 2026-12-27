@@ -1899,6 +1899,19 @@ for (const width of [1280, 960]) {
     await page.keyboard.press("F9");
     const rows = page.locator("#inv-list-body tr");
     await expect(rows).toHaveCount(5);
+    // Also with what this computer may not have: a scroll bar of 15 px, and a mono font whose
+    // characters are rounded up to whole pixels, as on Linux. 10 px are left for other fonts.
+    await page.addStyleTag({ content: ".content { border-right: 25px solid transparent !important; }" });
+    await page.locator(".inv-table-wrap").evaluate((wrap) => {
+      const context = document.createElement("canvas").getContext("2d");
+      for (const el of wrap.querySelectorAll("td, td *")) {
+        const { font, fontFamily } = getComputedStyle(el);
+        context.font = font;
+        const char = context.measureText("0".repeat(100)).width / 100;
+        const isMono = /^"?Spline Sans Mono/.test(fontFamily);
+        el.style.letterSpacing = isMono ? `${Math.ceil(char - 0.01) - char}px` : "0";
+      }
+    });
     if (width === 1280) {
       expect(await page.locator(".inv-table-wrap").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     }

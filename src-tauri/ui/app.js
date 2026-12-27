@@ -6193,7 +6193,7 @@ function renderInvoices() {
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.issue_date))}</td>
       <td style="font-family: var(--mono);">${escapeHtml(formatDateFi(inv.due_date))}</td>
       <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(refText)}</td>
-      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €${creditedText ? `<div class="muted inv-credited" style="font-size: 11.5px; font-weight: 400;">${escapeHtml(creditedText)}</div>` : ""}</td>
+      <td class="num money-lead money-end" style="font-weight: 600;">${escapeHtml(grossText)} €${creditedText ? `<div class="muted inv-credited">${escapeHtml(creditedText)}</div>` : ""}</td>
       <td class="inv-actions-td"><div class="inv-actions-cell">${actionsHtml}</div></td>
     `;
 
