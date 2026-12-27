@@ -2245,6 +2245,19 @@ test("a partly credited invoice shows and pays what is open", async ({ app }) =>
   await page.locator("#pay-inv-cancel").click();
   await rows.nth(2).locator(".inv-act-paid").click();
   await expect(page.locator("#pay-inv-error")).toBeHidden();
+
+  // An invalid date is refused in the dialog too, before anything is sent.
+  const sent = (await app.calls("record_invoice_payment_cmd")).length;
+  const validDate = await page.locator("#pay-inv-date").inputValue();
+  await page.locator("#pay-inv-date").fill("32.1.2026");
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect(page.locator("#pay-inv-error")).toHaveText("Tarkista maksupäivä (pp.kk.vvvv).");
+  await expect(page.locator("#pay-inv-date")).toBeFocused();
+  expect((await app.calls("record_invoice_payment_cmd")).length).toBe(sent);
+  await page.evaluate(() => (window.__kirjaTest.failPayment = "Toinen syy."));
+  await page.locator("#pay-inv-date").fill(validDate);
+  await page.locator("#pay-invoice-form button[type=submit]").click();
+  await expect(page.locator("#pay-inv-error")).toHaveText("Toinen syy.");
 });
 
 test("open invoices of another year are labelled and paid today", async ({ app }) => {

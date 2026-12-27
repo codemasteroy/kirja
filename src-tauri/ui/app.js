@@ -6899,10 +6899,16 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
   if (!invoiceId) return;
   // The dialog may be closed and opened for another invoice before the answer comes.
   const ownsDialog = () => $("pay-invoice-dialog").open && pendingPayInvoiceId === invoiceId;
+  // A toast would be behind the dialog.
+  const showError = (message) => {
+    $("pay-inv-error").textContent = message;
+    $("pay-inv-error").classList.remove("hidden");
+  };
   $("pay-inv-error").classList.add("hidden");
   const paidIso = parseFiDateToIso($("pay-inv-date").value);
   if (!paidIso) {
-    showToast("Tarkista maksupäivä (pp.kk.vvvv).", true);
+    showError("Tarkista maksupäivä (pp.kk.vvvv).");
+    $("pay-inv-date").focus();
     return;
   }
   const bankAcc = $("pay-inv-bank").value.trim() || "1910";
@@ -6927,10 +6933,8 @@ $("pay-invoice-form")?.addEventListener("submit", async (e) => {
       showToast(`Lasku #${res.invoice.invoice_number} merkitty maksetuksi.`);
     }
   } catch (err) {
-    // A toast would be behind the dialog.
     if (ownsDialog()) {
-      $("pay-inv-error").textContent = String(err);
-      $("pay-inv-error").classList.remove("hidden");
+      showError(String(err));
     } else {
       showToast(String(err), true);
     }
