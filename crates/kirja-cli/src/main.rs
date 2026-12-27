@@ -1889,7 +1889,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = store.fiscal_year_for_entry(date, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, known_fy(&store, fy.as_deref())?)?;
                 let vat_codes: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -2192,6 +2192,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             no_carry_forward,
         } => {
             let mut store = LedgerStore::open(&file)?;
+            known_fy(&store, from_fy.as_deref())?;
             let carry_from = if no_carry_forward {
                 None
             } else if from_fy.is_some() {
@@ -2270,7 +2271,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             end,
         } => {
             let store = LedgerStore::open(&file)?;
-            let fy_id = store.fiscal_year_for_entry(start, fy.as_deref())?;
+            let fy_id = store.fiscal_year_for_entry(start, known_fy(&store, fy.as_deref())?)?;
             let lock = lock_vat_period(&store, &fy_id, start, end, None)?;
             println!(
                 "Locked VAT period {}..={} (id={}), net VAT payable: {} €",
@@ -2419,7 +2420,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 receipts,
             } => {
                 let mut store = LedgerStore::open(&file)?;
-                let fy_id = store.fiscal_year_for_entry(date, fy.as_deref())?;
+                let fy_id = store.fiscal_year_for_entry(date, known_fy(&store, fy.as_deref())?)?;
                 let vat_map: std::collections::HashMap<_, _> = store
                     .list_vat_codes()?
                     .into_iter()
@@ -2533,7 +2534,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } else {
                     Some(StagedVoucherStatus::Pending)
                 };
-                let drafts = store.list_staged_vouchers(fy.as_deref(), status)?;
+                let drafts =
+                    store.list_staged_vouchers(known_fy(&store, fy.as_deref())?, status)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&drafts)?);
                 } else if drafts.is_empty() {
@@ -2660,6 +2662,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 yes,
             } => {
                 let mut store = LedgerStore::open(&file)?;
+                known_fy(&store, fy.as_deref())?;
                 if all {
                     let fy_id = resolve_fy_id_for_good(&store, fy.as_deref())?;
                     let drafts = store
@@ -3002,7 +3005,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     })?),
                     None => None,
                 };
-                let invoices = store.list_invoices(fy.as_deref(), st)?;
+                let invoices = store.list_invoices(known_fy(&store, fy.as_deref())?, st)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&invoices)?);
                 } else if invoices.is_empty() {
@@ -3147,7 +3150,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } = *args;
                 let mut store = LedgerStore::open(&file)?;
                 let issue_date = date.unwrap_or_else(|| Local::now().date_naive());
-                let fy_id = store.fiscal_year_for_entry(issue_date, fy.as_deref())?;
+                let fy_id =
+                    store.fiscal_year_for_entry(issue_date, known_fy(&store, fy.as_deref())?)?;
                 let org = store.organization()?;
                 let loaded_contact = match contact.as_deref() {
                     Some(cid) => Some(store.get_contact(cid)?),
@@ -3378,7 +3382,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } => {
                 let store = LedgerStore::open(&file)?;
                 let date = as_of.unwrap_or_else(|| Local::now().date_naive());
-                let summary = store.receivables_summary(fy.as_deref(), date)?;
+                let summary = store.receivables_summary(known_fy(&store, fy.as_deref())?, date)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
                 } else {
@@ -3714,8 +3718,32 @@ fn warn_if_carried_forward(store: &LedgerStore, booked: &[Voucher]) {
     }
 }
 
-fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+/// The fiscal year ID that the user gave, if any. An unknown one is refused with a list of the years,
+/// because a filter by it would only show an empty list.
+fn known_fy<'a>(store: &LedgerStore, explicit: Option<&'a str>) -> Result<Option<&'a str>> {
     if let Some(id) = explicit {
+        let years = store.list_fiscal_years()?;
+        if !years.iter().any(|f| f.id == id) {
+            bail!(
+                "unknown fiscal year '{id}'. The ledger has these, with the ID first:\n{}",
+                fy_lines(&years)
+            );
+        }
+    }
+    Ok(explicit)
+}
+
+/// One line for each fiscal year, with the ID that `--fy` takes.
+fn fy_lines(years: &[FiscalYear]) -> String {
+    let lines: Vec<String> = years
+        .iter()
+        .map(|f| format!("  {}  {} ({}..={})", f.id, f.name, f.start_date, f.end_date))
+        .collect();
+    lines.join("\n")
+}
+
+fn resolve_fy_id(store: &LedgerStore, explicit: Option<&str>) -> Result<String> {
+    if let Some(id) = known_fy(store, explicit)? {
         return Ok(id.to_string());
     }
     let fys = store.list_fiscal_years()?;
@@ -3735,13 +3763,9 @@ fn resolve_fy_id_for_good(store: &LedgerStore, explicit: Option<&str>) -> Result
         let mut open = store.list_fiscal_years()?;
         open.retain(|f| f.status == PeriodStatus::Open);
         if open.len() > 1 {
-            let years: Vec<String> = open
-                .iter()
-                .map(|f| format!("  {}  {} ({}..={})", f.id, f.name, f.start_date, f.end_date))
-                .collect();
             bail!(
                 "several fiscal years are open and this can't be undone, so choose one with --fy <ID>. Nothing was changed:\n{}",
-                years.join("\n")
+                fy_lines(&open)
             );
         }
     }
