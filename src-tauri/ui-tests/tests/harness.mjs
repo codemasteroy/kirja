@@ -541,6 +541,11 @@ function installFakeTauri({ snapshot, opts }) {
       },
       convertFileSrc: (p, protocol) => `${protocol}://localhost/${p}`,
     },
+    webview: {
+      getCurrentWebview: () => ({
+        setZoom: async (value) => { state.calls.push({ cmd: "setZoom", args: { value } }); },
+      }),
+    },
     event: {
       listen: async (event, handler) => {
         if (!state.listeners.has(event)) state.listeners.set(event, []);

@@ -193,28 +193,30 @@
               </label>
             </div>
 
-            <table class="entry-table">
-              <thead>
-                <tr>
-                  <th style="width: 18%">Tili</th>
-                  <th class="num money-lead" style="width: 13%">Debet €</th>
-                  <th class="num money money-end" style="width: 13%">Kredit €</th>
-                  <th style="width: 18%">ALV-koodi</th>
-                  <th class="num" style="width: 15%">ALV €</th>
-                  <th style="width: 18%">Riviselite</th>
-                  <th style="width: 5%"></th>
-                </tr>
-              </thead>
-              <tbody id="v-lines-body"></tbody>
-              <tfoot>
-                <tr>
-                  <td>Yhteensä</td>
-                  <td class="num money-lead" id="v-total-debit">0,00</td>
-                  <td class="num money money-end" id="v-total-credit">0,00</td>
-                  <td colspan="4"></td>
-                </tr>
-              </tfoot>
-            </table>
+            <div class="narrow-scroll">
+              <table class="entry-table">
+                <thead>
+                  <tr>
+                    <th style="width: 18%">Tili</th>
+                    <th class="num money-lead" style="width: 13%">Debet €</th>
+                    <th class="num money money-end" style="width: 13%">Kredit €</th>
+                    <th style="width: 18%">ALV-koodi</th>
+                    <th class="num" style="width: 15%">ALV €</th>
+                    <th style="width: 18%">Riviselite</th>
+                    <th style="width: 5%"></th>
+                  </tr>
+                </thead>
+                <tbody id="v-lines-body"></tbody>
+                <tfoot>
+                  <tr>
+                    <td>Yhteensä</td>
+                    <td class="num money-lead" id="v-total-debit">0,00</td>
+                    <td class="num money money-end" id="v-total-credit">0,00</td>
+                    <td colspan="4"></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
 
             <datalist id="account-datalist"></datalist>
 
@@ -270,7 +272,7 @@
               </div>
             </div>
           </div>
-          <div id="journal-list"></div>
+          <div id="journal-list" class="narrow-scroll"></div>
         </section>
 
         <!-- VIEW 3: Chart of Accounts (Tilikartta) -->
@@ -1015,21 +1017,23 @@
               Viivästyskorko: tyhjä = korkolain mukainen, 0 = korkoa ei peritä. Kuluttajan laskuun kirjoita voimassa oleva korko, enintään korkolain mukainen.
             </p>
 
-            <table class="entry-table" style="margin-top: 8px;">
-              <thead>
-                <tr>
-                  <th style="width: 31%">Kuvaus</th>
-                  <th class="num" style="width: 9%">Määrä</th>
-                  <th style="width: 8%">Yks.</th>
-                  <th class="num" style="width: 13%">à-hinta (0%)</th>
-                  <th style="width: 15%">ALV-koodi</th>
-                  <th style="width: 11%">Myyntitili</th>
-                  <th class="num money-lead" style="width: 10%">Yhteensä €</th>
-                  <th style="width: 3%"></th>
-                </tr>
-              </thead>
-              <tbody id="inv-lines-body"></tbody>
-            </table>
+            <div class="narrow-scroll">
+              <table class="entry-table" style="margin-top: 8px;">
+                <thead>
+                  <tr>
+                    <th style="width: 31%">Kuvaus</th>
+                    <th class="num" style="width: 9%">Määrä</th>
+                    <th style="width: 8%">Yks.</th>
+                    <th class="num" style="width: 13%">à-hinta (0%)</th>
+                    <th style="width: 15%">ALV-koodi</th>
+                    <th style="width: 11%">Myyntitili</th>
+                    <th class="num money-lead" style="width: 10%">Yhteensä €</th>
+                    <th style="width: 3%"></th>
+                  </tr>
+                </thead>
+                <tbody id="inv-lines-body"></tbody>
+              </table>
+            </div>
             <p id="inv-vat-code-error" class="hidden" role="alert" style="color: var(--err);"></p>
 
             <div class="inv-preview-grid">
@@ -1280,19 +1284,21 @@
         Raportin nimi
         <input type="text" id="tpl-name" required maxlength="100" placeholder="esim. Kuukausiraportti" autocomplete="off" />
       </label>
-      <table class="data-table template-table">
-        <thead>
-          <tr>
-            <th class="num">Nro</th>
-            <th>Rivin nimi</th>
-            <th>Mitä lasketaan</th>
-            <th>Tilit, koodit tai rivit</th>
-            <th>Käännä etumerkki</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="tpl-rows"></tbody>
-      </table>
+      <div class="narrow-scroll">
+        <table class="data-table template-table">
+          <thead>
+            <tr>
+              <th class="num">Nro</th>
+              <th>Rivin nimi</th>
+              <th>Mitä lasketaan</th>
+              <th>Tilit, koodit tai rivit</th>
+              <th>Käännä etumerkki</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="tpl-rows"></tbody>
+        </table>
+      </div>
       <button type="button" class="btn btn-ghost btn-sm" id="tpl-add-row">+ Lisää rivi</button>
       <p id="tpl-error" class="hidden" role="alert"></p>
       <div class="form-footer">
@@ -1463,18 +1469,20 @@
         <button type="submit" class="btn btn-primary btn-sm" id="ct-submit-btn">+ Tallenna asiakas</button>
       </div>
     </form>
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th>Nimi</th>
-          <th>Y-tunnus</th>
-          <th>Osoite</th>
-          <th>Sähköposti / Verkkolasku</th>
-          <th style="text-align: right;">Toiminnot</th>
-        </tr>
-      </thead>
-      <tbody id="contacts-list-body"></tbody>
-    </table>
+    <div class="narrow-scroll">
+      <table class="data-table contacts-table">
+        <thead>
+          <tr>
+            <th>Nimi</th>
+            <th>Y-tunnus</th>
+            <th>Osoite</th>
+            <th>Sähköposti / Verkkolasku</th>
+            <th style="text-align: right;">Toiminnot</th>
+          </tr>
+        </thead>
+        <tbody id="contacts-list-body"></tbody>
+      </table>
+    </div>
   </dialog>
 
   <!-- Modal: Finalize Invoice (Viimeistele lasku) -->

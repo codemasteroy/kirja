@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-29
+
+### Added
+- **Larger Text in the Desktop App:** `Ctrl` or `Cmd` with `+` and `-` changes the text size from 100% to 200%, and with `0` sets it back. kirja remembers the size. All views and dialogs also fit the smallest window at 200%: the menu then shows only icons and keys, and wide tables scroll sideways (#261).
+
 ## [0.23.7] - 2026-12-29
 
 ### Fixed

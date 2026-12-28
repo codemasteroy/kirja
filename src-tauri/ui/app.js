@@ -121,6 +121,47 @@ function cycleThemePreference() {
 }
 
 // =========================================================================
+// Text size: Ctrl/Cmd and +, - or 0 zoom the window from 100 % to 200 %
+// =========================================================================
+// Not Tauri's own zoom shortcuts: they forget the size and go up to 1000 %.
+const ZOOM_STORAGE_KEY = "kirja-zoom";
+const ZOOM_LEVELS = [1, 1.1, 1.25, 1.5, 1.75, 2];
+
+function readSavedZoom() {
+  try {
+    const saved = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
+    if (ZOOM_LEVELS.includes(saved)) return saved;
+  } catch (_) {
+    /* ignore storage errors */
+  }
+  return 1;
+}
+
+let zoomLevel = readSavedZoom();
+
+function applyZoom() {
+  // Not through `invoke`, which is for kirja's own commands.
+  window.__TAURI__?.webview?.getCurrentWebview().setZoom(zoomLevel).catch(() => {});
+}
+
+// Whether the key changed the text size. `=` is `+` without Shift on a US keyboard, and a French
+// keyboard types 0 only with Shift. AltGr is Ctrl+Alt on Windows.
+function zoomWithKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+  const at = ZOOM_LEVELS.indexOf(zoomLevel);
+  const next = { "+": at + 1, "=": at + 1, "-": at - 1, 0: 0 }[e.key] ?? (e.code === "Digit0" ? 0 : undefined);
+  if (next === undefined) return false;
+  zoomLevel = ZOOM_LEVELS[Math.min(Math.max(next, 0), ZOOM_LEVELS.length - 1)];
+  try {
+    localStorage.setItem(ZOOM_STORAGE_KEY, String(zoomLevel));
+  } catch (_) {
+    /* ignore storage errors */
+  }
+  applyZoom();
+  return true;
+}
+
+// =========================================================================
 // Topbar File Menu (Tiedosto)
 // =========================================================================
 function setLedgerMenuOpen(open) {
@@ -802,6 +843,8 @@ function positionFiDatePicker() {
   if (top + dpH > window.innerHeight - 8 && rect.top - dpH - 4 >= 8) {
     top = rect.top - dpH - 4;
   }
+  // With large text there may be room neither below nor above the field.
+  top = Math.max(8, Math.min(top, window.innerHeight - dpH - 8));
   fiDpEl.style.left = `${Math.round(left)}px`;
   fiDpEl.style.top = `${Math.round(top)}px`;
 }
@@ -2787,12 +2830,14 @@ function renderDrafts() {
       ${invoiceNoteHtml}
       ${vatWarningsHtml}
       ${notesHtml}
-      <table class="ledger">
-        ${LEDGER_COLS_HTML}
-        ${ledgerHeadHtml("Tili")}
-        <tbody>${ledgerLineRowsHtml(d.lines, accMap)}</tbody>
-        ${ledgerTotalRowHtml("Yhteensä", item.total_debit, item.total_credit)}
-      </table>
+      <div class="narrow-scroll">
+        <table class="ledger">
+          ${LEDGER_COLS_HTML}
+          ${ledgerHeadHtml("Tili")}
+          <tbody>${ledgerLineRowsHtml(d.lines, accMap)}</tbody>
+          ${ledgerTotalRowHtml("Yhteensä", item.total_debit, item.total_credit)}
+        </table>
+      </div>
       ${receiptsHtml}
     `;
 
@@ -6606,15 +6651,17 @@ function renderOpeningDifferences() {
          <button type="button" class="btn btn-primary btn-draft-opening">${d.pending_draft_id ? "Päivitä ja avaa luonnos" : "Tee luonnos erotuksesta"}</button>`;
     const table = `
       <p class="muted">Tilikauden ${escapeHtml(d.from_fiscal_year_name)} loppusaldot ovat muuttuneet tilinavauksen jälkeen.</p>
-      <table class="data-table">
-        <thead><tr><th>Tili</th><th class="num">Loppusaldo €</th><th class="num">Avattu saldo €</th><th class="num">Erotus €</th></tr></thead>
-        <tbody>${d.rows
-          .map(
-            (r) =>
-              `<tr><td>${escapeHtml(`${r.account_code} ${r.account_name}`.trim())}</td><td class="num">${money(r.closing)}</td><td class="num">${money(r.opened)}</td><td class="num">${money(r.difference)}</td></tr>`,
-          )
-          .join("")}</tbody>
-      </table>`;
+      <div class="narrow-scroll">
+        <table class="data-table">
+          <thead><tr><th>Tili</th><th class="num">Loppusaldo €</th><th class="num">Avattu saldo €</th><th class="num">Erotus €</th></tr></thead>
+          <tbody>${d.rows
+            .map(
+              (r) =>
+                `<tr><td>${escapeHtml(`${r.account_code} ${r.account_name}`.trim())}</td><td class="num">${money(r.closing)}</td><td class="num">${money(r.opened)}</td><td class="num">${money(r.difference)}</td></tr>`,
+            )
+            .join("")}</tbody>
+        </table>
+      </div>`;
     card.innerHTML = `
       <h2>Tilinavauksen erotus: ${escapeHtml(d.from_fiscal_year_name)} → ${escapeHtml(d.to_fiscal_year_name)}</h2>
       ${d.from_fiscal_year_id ? table : ""}
@@ -6790,6 +6837,11 @@ function isAltLetter(e, letter) {
 }
 
 window.addEventListener("keydown", (e) => {
+  // The text size can be changed everywhere, also in a dialog.
+  if (zoomWithKey(e)) {
+    e.preventDefault();
+    return;
+  }
   // An open dialog is about something else than the view behind it, so shortcuts must not switch
   // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
@@ -8218,6 +8270,7 @@ $("finalize-invoice-form")?.addEventListener("submit", async (e) => {
 
 // Initialize theme, app version metadata, Finnish date inputs & blank entry rows on load
 applyThemePreference(readSavedTheme(), false);
+if (zoomLevel !== 1) applyZoom();
 loadAppInfo();
 loadCountries();
 initFiDateInputs();
