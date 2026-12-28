@@ -6,8 +6,10 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    compute_vat_from_net, find_country, normalize_eur, round_eur, vat_code_for_rate, AccountType,
-    DomainError, Organization, VatCode, VatDirection, VatReason, VoucherDraft, VoucherLineDraft,
+    check_contact_texts, check_invoice_lines, compute_vat_from_net, find_country, normalize_eur,
+    round_eur, shorten, vat_code_for_rate, AccountType, DomainError, Organization, VatCode,
+    VatDirection, VatReason, VoucherDraft, VoucherLineDraft, MAX_CONTACT_TEXT_CHARS,
+    MAX_INVOICE_LINE_CHARS, MAX_INVOICE_UNIT_CHARS, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 
 /// Reference number format supported on Finnish invoices.
@@ -1290,6 +1292,25 @@ pub struct ContactInput {
     pub vat_id: Option<String>,
 }
 
+impl ContactInput {
+    pub fn check_lengths(&self) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Asiakkaan nimi", Some(self.name.as_str())),
+            ("Y-tunnus", self.business_id.as_deref()),
+            ("Katuosoite", self.street_address.as_deref()),
+            ("Postinumero", self.postal_code.as_deref()),
+            ("Postitoimipaikka", self.city.as_deref()),
+            ("Maa", self.country.as_deref()),
+            ("Sähköposti", self.email.as_deref()),
+            ("Puhelin", self.phone.as_deref()),
+            ("Viitetieto", self.reference_note.as_deref()),
+            ("Verkkolaskuosoite", self.einvoice_address.as_deref()),
+            ("Välittäjätunnus", self.einvoice_operator.as_deref()),
+            ("ALV-tunniste", self.vat_id.as_deref()),
+        ])
+    }
+}
+
 /// Saved customer/buyer record stored in the `.kirja` ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {
@@ -1465,6 +1486,32 @@ pub struct InvoiceInput {
     pub receivable_account_code: String,
     pub notes: Option<String>,
     pub lines: Vec<InvoiceLineInput>,
+}
+
+impl InvoiceInput {
+    /// `credited_lines` is the number of lines of the invoice that this credits.
+    pub fn check_size(&self, credited_lines: usize) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Ostajan nimi", Some(self.buyer_name.as_str())),
+            ("Y-tunnus", self.buyer_business_id.as_deref()),
+            ("ALV-tunniste", self.buyer_vat_id.as_deref()),
+            ("Katuosoite", self.buyer_address.as_deref()),
+            ("Postinumero", self.buyer_postal_code.as_deref()),
+            ("Postitoimipaikka", self.buyer_city.as_deref()),
+            ("Maa", self.buyer_country.as_deref()),
+            ("Sähköposti", self.buyer_email.as_deref()),
+            ("Viivästyskorko", self.late_interest_pct.as_deref()),
+            ("Viitteemme", self.our_reference.as_deref()),
+            ("Viitteenne", self.your_reference.as_deref()),
+            ("Viitenumero", self.reference_number.as_deref()),
+        ])?;
+        let lines = self.lines.iter();
+        check_invoice_lines(
+            lines.map(|l| (l.description.as_str(), l.unit.as_str())),
+            self.notes.as_deref(),
+            credited_lines,
+        )
+    }
 }
 
 /// VAT summary row grouped by rate (for Finnish *ALV-erittely* on invoices).
@@ -1754,6 +1801,28 @@ pub struct Invoice {
 }
 
 impl Invoice {
+    /// The same limits as in [`InvoiceInput::check_size`], for a draft that an earlier version saved.
+    pub fn check_size(&self, credited_lines: usize) -> Result<(), DomainError> {
+        check_contact_texts([
+            ("Ostajan nimi", Some(self.buyer_name.as_str())),
+            ("Y-tunnus", self.buyer_business_id.as_deref()),
+            ("ALV-tunniste", self.buyer_vat_id.as_deref()),
+            ("Katuosoite", self.buyer_address.as_deref()),
+            ("Postinumero", self.buyer_postal_code.as_deref()),
+            ("Postitoimipaikka", self.buyer_city.as_deref()),
+            ("Maa", self.buyer_country.as_deref()),
+            ("Sähköposti", self.buyer_email.as_deref()),
+            ("Viitteemme", self.our_reference.as_deref()),
+            ("Viitteenne", self.your_reference.as_deref()),
+        ])?;
+        let lines = self.lines.iter();
+        check_invoice_lines(
+            lines.map(|l| (l.description.as_str(), l.unit.as_str())),
+            self.notes.as_deref(),
+            credited_lines,
+        )
+    }
+
     /// Derive the status and the open amount from the stored row, `payments` and the finalized
     /// credit notes of this invoice. This is the only place that decides what is open.
     ///
@@ -1965,13 +2034,15 @@ impl Invoice {
         let mut lines = Vec::new();
 
         // 1. Receivable / bank line for total gross
-        let rec_desc = format!("{} — {}", self.display_title(), self.buyer_name);
+        // An invoice can have longer texts than a voucher.
+        let voucher_text = |text: &str| shorten(text, MAX_VOUCHER_DESCRIPTION_CHARS);
+        let rec_desc = voucher_text(&format!("{} — {}", self.display_title(), self.buyer_name));
         let receivable_line = if is_credit_note {
             VoucherLineDraft::credit(&self.receivable_account_code, self.total_gross)
-                .with_description(rec_desc)
+                .with_description(&rec_desc)
         } else {
             VoucherLineDraft::debit(&self.receivable_account_code, self.total_gross)
-                .with_description(rec_desc)
+                .with_description(&rec_desc)
         };
         lines.push(receivable_line);
 
@@ -1986,7 +2057,7 @@ impl Invoice {
             } else {
                 VoucherLineDraft::credit(&item.account_code, item.line_net)
             }
-            .with_description(item.description.clone());
+            .with_description(voucher_text(&item.description));
 
             if let Some(ref vc) = item.vat_code {
                 // A credit note reduces reported sales VAT, so its VAT amount is negative.
@@ -2038,7 +2109,7 @@ impl Invoice {
             fiscal_year_id: self.fiscal_year_id.clone(),
             series_code: series_code.to_string(),
             entry_date: self.issue_date,
-            description: format!("{} — {}", self.display_title(), self.buyer_name),
+            description: rec_desc,
             reference: Some(self.reference_number.clone()),
             corrects_voucher_id: None,
             lines,
@@ -2055,6 +2126,10 @@ impl Invoice {
             .flat_map(|n| &n.lines)
             .map(|l| (l, l.line_net))
             .collect();
+        // The credit note has a long text shortened.
+        let is_same_text = |line: &str, credit: &str| {
+            line == credit || shorten(line, MAX_INVOICE_LINE_CHARS) == credit
+        };
         for pass in 0..3 {
             for (credit, amount) in &mut credited {
                 for (line, left) in self.lines.iter().zip(&mut left) {
@@ -2062,7 +2137,7 @@ impl Invoice {
                         && line.vat_code == credit.vat_code;
                     if line.vat_rate == credit.vat_rate
                         && (pass > 1 || same_posting)
-                        && (pass > 0 || line.description == credit.description)
+                        && (pass > 0 || is_same_text(&line.description, &credit.description))
                     {
                         // A damaged file may have negative amounts.
                         let part = (*left).min(*amount).max(Decimal::ZERO);
@@ -2090,9 +2165,9 @@ impl Invoice {
                         .map_or((Decimal::ONE, left), |q| (q, l.unit_price_net))
                 };
                 InvoiceLineInput {
-                    description: l.description.clone(),
+                    description: shorten(&l.description, MAX_INVOICE_LINE_CHARS),
                     quantity,
-                    unit: l.unit.clone(),
+                    unit: shorten(&l.unit, MAX_INVOICE_UNIT_CHARS),
                     unit_price_net,
                     vat_code: l.vat_code.clone(),
                     vat_rate: l.vat_rate,
@@ -2131,6 +2206,8 @@ impl Invoice {
             self.invoice_number,
             self.formatted_reference()
         );
+        // Longer in an invoice of an earlier version, which must be possible to credit.
+        let text = |t: &Option<String>| t.as_deref().map(|t| shorten(t, MAX_CONTACT_TEXT_CHARS));
         InvoiceInput {
             fiscal_year_id: self.fiscal_year_id.clone(),
             invoice_number: None,
@@ -2138,21 +2215,21 @@ impl Invoice {
             language: self.language,
             credits_invoice_id: Some(self.id.clone()),
             contact_id: self.contact_id.clone(),
-            buyer_name: self.buyer_name.clone(),
-            buyer_business_id: self.buyer_business_id.clone(),
+            buyer_name: shorten(&self.buyer_name, MAX_CONTACT_TEXT_CHARS),
+            buyer_business_id: text(&self.buyer_business_id),
             buyer_vat_id: self.buyer_vat_id.clone(),
-            buyer_address: self.buyer_address.clone(),
-            buyer_postal_code: self.buyer_postal_code.clone(),
-            buyer_city: self.buyer_city.clone(),
-            buyer_country: self.buyer_country.clone(),
-            buyer_email: self.buyer_email.clone(),
+            buyer_address: text(&self.buyer_address),
+            buyer_postal_code: text(&self.buyer_postal_code),
+            buyer_city: text(&self.buyer_city),
+            buyer_country: text(&self.buyer_country),
+            buyer_email: text(&self.buyer_email),
             issue_date,
             due_date: issue_date,
             delivery_date: self.delivery_date,
             payment_terms_days: 0,
             late_interest_pct: None,
-            our_reference: self.our_reference.clone(),
-            your_reference: self.your_reference.clone(),
+            our_reference: text(&self.our_reference),
+            your_reference: text(&self.your_reference),
             reference_format: self.reference_format,
             reference_number: None,
             receivable_account_code: self.receivable_account_code.clone(),
@@ -2291,12 +2368,15 @@ impl Invoice {
         }
 
         self.check_payment_account(bank)?;
-        if self.is_accrual_booked() {
-            let desc = format!(
+        let desc = shorten(
+            &format!(
                 "Maksusuoritus {} — {}",
                 self.display_title(),
                 self.buyer_name
-            );
+            ),
+            MAX_VOUCHER_DESCRIPTION_CHARS,
+        );
+        if self.is_accrual_booked() {
             let mut receivable = self.open_gross;
             let mut credited = Vec::new();
             for note in &self.credit_notes {
@@ -2384,11 +2464,7 @@ impl Invoice {
                 series_code,
             )?);
         }
-        draft.description = format!(
-            "Maksusuoritus {} — {}",
-            self.display_title(),
-            self.buyer_name
-        );
+        draft.description = desc;
         Ok(draft)
     }
 

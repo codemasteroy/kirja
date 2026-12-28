@@ -3098,7 +3098,7 @@ fn output_has_plain_values() {
         // Not as such to the terminal
         (
             "<Id>S'1\u{1b}[2J</Id>",
-            "CAMT.053 Statement S'1\\u001b[2J | IBAN: - | 0 ",
+            "CAMT.053 Statement S'1 [2J | IBAN: - | 0 ",
         ),
     ] {
         let xml = write("t.xml", &statement(ids));
@@ -3175,7 +3175,7 @@ fn texts_from_a_statement_cannot_control_the_terminal() {
         assert!(is_safe(&text), "{extra:?}: {text:?}");
     }
     let text = ledger.ok(&["import-csv"], &input);
-    assert!(text.contains("Kahvila\\u001b[2J"), "{text}");
+    assert!(text.contains("Kahvila [2J"), "{text}");
     let (_, text) = ledger.run(&["voucher", "list"], &["--fy", evil]);
     assert!(text.contains("unknown fiscal year") && is_safe(&text));
     for (command, input) in [("import-csv", input[1]), ("import-camt", "t.xml")] {
@@ -3255,4 +3255,42 @@ fn an_unknown_fiscal_year_is_refused_with_a_list_of_the_years() {
             );
         }
     }
+}
+
+#[test]
+fn each_booked_statement_row_and_voucher_is_on_one_line() {
+    let ledger = TwoYears::new();
+    let dir = std::path::Path::new(&ledger.db).parent().unwrap();
+    let xml = dir.join("t.xml");
+    std::fs::write(&xml, r#"<Document><BkToCstmrStmt><Stmt><Id>S1</Id><Ntry><Amt Ccy="EUR">6.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-03-01</Dt></BookgDt><NtryDtls><TxDtls><RmtInf><Ustrd>viesti&#10;  Committed MU-9999 (2026-03-02) Asiakas</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt></Document>"#).unwrap();
+    let text = ledger.ok(
+        &["import-camt"],
+        &["--input", xml.to_str().unwrap(), "--commit"],
+    );
+    let committed = |text: &str| {
+        text.lines()
+            .filter(|l| l.starts_with("  Committed"))
+            .count()
+    };
+    assert_eq!(committed(&text), 1, "{text}");
+
+    // A description that has the line break in the ledger
+    ledger.ok(
+        &["voucher", "add"],
+        &[
+            "--date",
+            "2026-04-01",
+            "--desc",
+            "eka\nMU-9999 toka",
+            "--line",
+            "4000:D:1.00",
+            "--line",
+            "1910:C:1.00",
+            "-y",
+        ],
+    );
+    let fy = ledger.years()[0].id.clone();
+    let text = ledger.ok(&["voucher", "list"], &["--fy", &fy]);
+    assert!(text.contains("eka MU-9999 toka"), "{text}");
 }

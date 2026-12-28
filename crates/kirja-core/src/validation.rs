@@ -3,9 +3,132 @@ use std::collections::HashMap;
 use rust_decimal::Decimal;
 
 use crate::{
-    money::normalize_eur, Account, DomainError, FiscalYear, PeriodLock, PeriodStatus, Side,
-    VatCode, VoucherDraft, VoucherLineDraft,
+    money::normalize_eur, travel::is_unsafe_char, Account, DomainError, FiscalYear, PeriodLock,
+    PeriodStatus, Side, VatCode, VoucherDraft, VoucherLineDraft,
 };
+
+/// Limits of new vouchers and drafts, far above what bookkeeping needs. Vouchers that are already in
+/// a ledger can be larger, and must still open and be possible to correct.
+pub const MAX_VOUCHER_DESCRIPTION_CHARS: usize = 1_000;
+pub const MAX_VOUCHER_REFERENCE_CHARS: usize = 200;
+pub const MAX_DRAFT_NOTES_CHARS: usize = 20_000;
+pub const MAX_VOUCHER_LINES: usize = 10_000;
+
+/// Limits of new invoices, invoice drafts and customers.
+pub const MAX_INVOICE_LINES: usize = 1_000;
+pub const MAX_INVOICE_LINE_CHARS: usize = 1_000;
+pub const MAX_INVOICE_UNIT_CHARS: usize = 100;
+pub const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
+
+/// `text` on one line: line breaks, tabs, other control characters and the characters that turn the
+/// direction of text become spaces.
+pub fn one_line(text: &str) -> String {
+    text.replace(
+        |c| is_unsafe_char(c) || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    )
+}
+
+/// `text` cut to `max_chars` characters, with `…` at the end if something was left out.
+pub fn shorten(text: &str, max_chars: usize) -> String {
+    if text.chars().nth(max_chars).is_none() {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+fn check_length(field: &'static str, text: &str, max_chars: usize) -> Result<(), DomainError> {
+    if text.chars().nth(max_chars).is_some() {
+        return Err(DomainError::VoucherTextTooLong { field, max_chars });
+    }
+    Ok(())
+}
+
+/// Check the lengths of the texts of a new voucher or draft.
+pub fn check_voucher_texts(
+    description: &str,
+    reference: Option<&str>,
+    lines: &[VoucherLineDraft],
+) -> Result<(), DomainError> {
+    check_length("Selite", description, MAX_VOUCHER_DESCRIPTION_CHARS)?;
+    check_length(
+        "Viite",
+        reference.unwrap_or_default(),
+        MAX_VOUCHER_REFERENCE_CHARS,
+    )?;
+    for text in lines.iter().filter_map(|l| l.description.as_deref()) {
+        check_length("Rivin selite", text, MAX_VOUCHER_DESCRIPTION_CHARS)?;
+    }
+    Ok(())
+}
+
+/// Check the lengths of the texts that only a draft has.
+pub fn check_draft_texts(source: Option<&str>, notes: Option<&str>) -> Result<(), DomainError> {
+    check_length(
+        "Lähde",
+        source.unwrap_or_default(),
+        MAX_VOUCHER_REFERENCE_CHARS,
+    )?;
+    check_length(
+        "Muistiinpano",
+        notes.unwrap_or_default(),
+        MAX_DRAFT_NOTES_CHARS,
+    )
+}
+
+/// Check the number of lines of a new voucher or draft. `corrected` is the number of lines of the
+/// voucher that it corrects: a larger voucher from an earlier version can still be reversed.
+pub fn check_voucher_line_count(lines: usize, corrected: usize) -> Result<(), DomainError> {
+    if lines > MAX_VOUCHER_LINES.max(corrected) {
+        return Err(DomainError::TooManyLines(lines));
+    }
+    Ok(())
+}
+
+/// Check the lengths of the names, addresses and other short texts of a customer or an invoice.
+pub fn check_contact_texts<'a>(
+    texts: impl IntoIterator<Item = (&'static str, Option<&'a str>)>,
+) -> Result<(), DomainError> {
+    texts.into_iter().try_for_each(|(field, text)| {
+        check_length(field, text.unwrap_or_default(), MAX_CONTACT_TEXT_CHARS)
+    })
+}
+
+/// Check the number of invoice lines and the lengths of their texts and of the notes. `credited` is
+/// the number of lines of the credited invoice: a larger invoice from an earlier version can still
+/// be credited.
+pub fn check_invoice_lines<'a>(
+    lines: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+    notes: Option<&str>,
+    credited: usize,
+) -> Result<(), DomainError> {
+    let max_lines = MAX_INVOICE_LINES.max(credited);
+    if lines.len() > max_lines {
+        return Err(DomainError::InvalidInvoice(format!(
+            "Laskulla on {} riviä. Rivejä voi olla enintään {max_lines}.",
+            lines.len()
+        )));
+    }
+    check_length(
+        "Laskun lisätieto",
+        notes.unwrap_or_default(),
+        MAX_DRAFT_NOTES_CHARS,
+    )?;
+    for (description, unit) in lines {
+        check_length("Laskurivin kuvaus", description, MAX_INVOICE_LINE_CHARS)?;
+        check_length("Laskurivin yksikkö", unit, MAX_INVOICE_UNIT_CHARS)?;
+    }
+    Ok(())
+}
+
+/// Refuse a receipt filename with characters that could make it look like another one.
+pub fn check_receipt_filename(filename: &str) -> Result<(), DomainError> {
+    if one_line(filename) != filename {
+        return Err(DomainError::InvalidReceiptFilename(one_line(filename)));
+    }
+    Ok(())
+}
 
 /// Context required to validate a `VoucherDraft` against all Kirjanpitolaki invariants.
 pub struct ValidationContext<'a> {
@@ -17,6 +140,7 @@ pub struct ValidationContext<'a> {
 
 /// A voucher draft that has passed every domain-level accounting invariant:
 /// - non-empty description and valid series code
+/// - texts within the length limits, and at most [`MAX_VOUCHER_LINES`] lines
 /// - open fiscal year containing `entry_date`
 /// - `entry_date` not inside any locked VAT period
 /// - either 0 lines (zero-sum memo/placeholder voucher with total 0.00 EUR) OR >= 2 lines
@@ -48,6 +172,11 @@ impl VoucherDraft {
     pub fn validate(self, ctx: &ValidationContext<'_>) -> Result<ValidatedVoucher, DomainError> {
         if self.description.trim().is_empty() {
             return Err(DomainError::EmptyDescription);
+        }
+        check_voucher_texts(&self.description, self.reference.as_deref(), &self.lines)?;
+        // For a correction the storage compares with the corrected voucher.
+        if self.corrects_voucher_id.is_none() {
+            check_voucher_line_count(self.lines.len(), 0)?;
         }
 
         let series = self.series_code.trim();
@@ -185,16 +314,20 @@ impl VoucherDraft {
     }
 }
 
+/// Whether `code` can be the number of an account.
+pub fn is_valid_account_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 16
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Validate and normalize an `Account` definition before inserting or updating it in the chart
 /// of accounts.
 pub fn validate_account(account: &Account) -> Result<Account, DomainError> {
     let code = account.code.trim();
-    if code.is_empty()
-        || code.len() > 16
-        || !code
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !is_valid_account_code(code) {
         return Err(DomainError::InvalidAccountCode(account.code.clone()));
     }
 

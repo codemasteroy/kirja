@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::NaiveDate;
 use kirja_core::{
-    Account, AccountType, DomainError, FiscalYear, PeriodLock, PeriodStatus, Side, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, VoucherLineDraft,
+    shorten, Account, AccountType, DomainError, FiscalYear, PeriodLock, PeriodStatus, Side,
+    StagedVoucher, StagedVoucherInput, StagedVoucherStatus, VoucherLineDraft,
+    MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 use rusqlite::Connection;
 use rust_decimal::Decimal;
@@ -33,11 +34,13 @@ pub(crate) const DIFFERENCE_SOURCE: &str = "tilinavaus";
 /// Description of the opening voucher with the balances of `from`. If another of `years` has the
 /// same name, the dates tell which one it is.
 pub(crate) fn opening_description(from: &FiscalYear, years: &[FiscalYear]) -> String {
-    if years.iter().any(|y| y.id != from.id && y.name == from.name) {
+    let text = if years.iter().any(|y| y.id != from.id && y.name == from.name) {
         dated_description(from)
     } else {
         format!("{OPENING_DESCRIPTION}{})", from.name)
-    }
+    };
+    // The name can be longer than the description of a new voucher.
+    shorten(&text, MAX_VOUCHER_DESCRIPTION_CHARS)
 }
 
 fn dated_description(from: &FiscalYear) -> String {
@@ -411,13 +414,17 @@ impl LedgerStore {
             if cancelled.contains(opening_id) {
                 continue;
             }
+            let is_text = |text: String| {
+                *description == text
+                    || *description == shorten(&text, MAX_VOUCHER_DESCRIPTION_CHARS)
+            };
             let sources: Vec<&FiscalYear> = years
                 .iter()
                 .rev()
                 .filter(|y| {
                     y.start_date < to.start_date
-                        && (*description == format!("{OPENING_DESCRIPTION}{})", y.name)
-                            || *description == dated_description(y))
+                        && (is_text(format!("{OPENING_DESCRIPTION}{})", y.name))
+                            || is_text(dated_description(y)))
                 })
                 .collect();
             if sources.is_empty()
@@ -711,7 +718,7 @@ impl LedgerStore {
             ));
         };
         self.ensure_voucher_series(&series_code, "Tilinpäätöstosite")?;
-        let from = &difference.from_fiscal_year_name;
+        let from = shorten(&difference.from_fiscal_year_name, 500);
         let input = StagedVoucherInput {
             fiscal_year_id: fiscal_year_id.to_string(),
             series_code,

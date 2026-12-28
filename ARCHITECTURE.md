@@ -20,7 +20,7 @@ For installation, features and the user guide, see the [README](README.md) and [
 
 3. **Defense-in-Depth Immutability (*Muuttumattomuusvaatimus*):**
    - Committed vouchers, voucher lines, stored receipts, receipt links, locked fiscal years, locked VAT periods, and finalized invoices cannot be updated or deleted.
-   - Enforced at **both** the domain API boundary (`kirja-core` / `kirja-storage` expose append-only commit & reversal operations) and the database layer (20 mandatory statutory SQLite triggers verified by `verify_integrity()`, plus 5 finalized-invoice immutability triggers = 25 triggers raising `ABORT`).
+   - Enforced at **both** the domain API boundary (`kirja-core` / `kirja-storage` expose append-only commit & reversal operations) and the database layer (20 mandatory statutory SQLite triggers verified by `verify_integrity()`, plus the triggers for new rows, finalized invoices and drafts listed in §4).
    - Corrections must be booked as a separate reversing/adjusting voucher (*korjaustosite*) referencing `corrects_voucher_id` (or credit note for finalized invoices).
 
 4. **Single-File Portability & 100% Offline Execution:**
@@ -83,7 +83,7 @@ flowchart TD
 | `kirja-core` | `crates/kirja-core` | Pure domain models, exact `Decimal` EUR/VAT arithmetic, `VoucherDraft` validation, reversal builders, Finnish reference numbers (`viitenumero` / ISO `RF`), 54-digit virtual barcodes, Code 128C & ISO/IEC 18004 QR encoders, EPC SEPA QR payload, receivables aging | *(none)* |
 | `kirja-capture` | `crates/kirja-capture` | Receipt package (`.kuitti`) format for receipts and work trips recorded on a phone: encoding, decoding, limits ([specification](docs/CAPTURE_FORMAT.md)) | `kirja-core` |
 | `kirja-templates` | `crates/kirja-templates` | Embedded Finnish charts of accounts (`Liikekirjuri`, `Yhdistys`, `AsuntoOy`, `Vuokraustoiminta`), VAT codes, default voucher series | `kirja-core` |
-| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v10), 20 statutory + 5 invoice triggers + 1 draft trigger, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
+| `kirja-storage` | `crates/kirja-storage` | `.kirja` SQLite lifecycle, schema migrations (v1–v17), immutability triggers for vouchers, receipts, locked periods and finalized invoices, SHA-256 receipt vault, staging drafts, invoicing/contacts (with OVT e-invoice routing), single- or multi-series voucher numbering, fiscal year carry-forward, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | `crates/kirja-import` | Legacy Windows-1252 Tappio `.tlk` parser, ISO 20022 `CAMT.053` XML parser, configurable CSV bank statement inspector/parser/stager, automatic invoice reference reconciliation | `kirja-core` |
 | `kirja-reports` | `crates/kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*), Excel-compatible CSV/JSON/text renderers, audit ZIP exporter, offline Finvoice 3.0 XML generator, offline embedded Typst PDF engine (reports, vouchers, travel claims, & invoices with Code 128C + EPC SEPA QR), travel claim drafts, also from the trips of receipt packages | `kirja-core`, `kirja-capture`, `kirja-storage` |
 | `kirja-mcp` | `crates/kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting, mutable staging drafts (`F8`), invoice drafts, and opt-in direct commits | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
@@ -133,14 +133,14 @@ Every `.kirja` file is configured on open/create with:
 A `.kirja` file may come from someone else, so its schema is treated as untrusted. Every connection also sets `trusted_schema = OFF`, `SQLITE_DBCONFIG_DEFENSIVE` and `cell_size_check = ON`. Read-only connections add `query_only = ON` and leave the journal mode unchanged.
 
 ### Schema Overview (`migrations.rs`)
-- `schema_migrations` — tracks applied schema versions (currently `v16`).
+- `schema_migrations` — tracks applied schema versions (currently `v17`).
 - `organization` — singleton row (`id = 1`) storing name, optional Finnish Business ID (*Y-tunnus*), domicile (*Kotipaikka*), `template_kind`, currency (`EUR`), seller billing profile (address, IBAN, BIC, VAT ID, default payment terms, late interest, invoice footer, bank name), `single_series_code` (v9, `NULL` = several series), and optional Finvoice 3.0 e-invoice routing (`einvoice_address`, `einvoice_operator`).
 - `vat_codes` — rate (`TEXT`), `direction` (`sales`, `purchase`, `reverse_charge`, `exempt`), and default VAT ledger account.
 - `accounts` — hierarchical chart of accounts (`parent_code`), `account_type`, `is_heading`, `default_vat_code`, `report_group`, `is_active`.
 - `fiscal_years` — financial periods with `status` (`open` | `locked`) and `locked_at`.
 - `vat_periods` — VAT reporting period locks with stored `net_vat_payable`.
 - `voucher_series` — voucher types (`MU`, `MY`, `OS`, `PA`, `KA`, `KO`, `TP`, etc.). See *Voucher Series Mode* below.
-- `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`).
+- `vouchers` & `voucher_lines` — immutable journal headers and posting lines (`UNIQUE (fiscal_year_id, series_code, voucher_number)`). `vouchers.line_count` (v17) is the number of lines the voucher was saved with. It is `NULL` for vouchers of earlier versions, and those take no more lines.
 - `receipts` & `voucher_receipts` — content-addressed binary attachments (`application/pdf`, `image/jpeg`, `image/png`) deduplicated by `UNIQUE(sha256_hex)`.
 - `staged_vouchers`, `staged_voucher_lines` & `staged_voucher_receipts` (v2) — mutable staging drafts (*tositeluonnokset*) living cleanly outside the immutable ledger until explicitly approved and committed. `updated_at` is the version of a draft, so everything that changes the draft or its receipts must make it later (`next_draft_version`); the desktop app approves and deletes only the version it showed. The `source` value `tappio-tlk` is reserved for Tappio imports: it marks an earlier import, so it cannot be set or removed by editing a draft, and such a draft cannot be moved to another fiscal year. `tilinavaus` is reserved in the same way for the drafts of `draft_opening_difference`. A committed draft stays in the table with its `committed_voucher_id`, so the source also tells which vouchers are opening corrections, whatever their description says.
 - `capture_imports` (v10) — which receipt package each phone draft came from, so a package is imported only once and its draft is not committed without posting lines.
@@ -156,7 +156,7 @@ A `.kirja` file may come from someone else, so its schema is treated as untruste
 2. Takes the write lock via `BEGIN IMMEDIATE` and checks the series mode, series and `corrects_voucher_id` again. The period-guard triggers re-check the fiscal year and VAT locks on insert.
 3. Allocates the next strictly monotonic voucher number:
    `SELECT COALESCE(MAX(voucher_number), 0) + 1 FROM vouchers WHERE fiscal_year_id = ?1 AND series_code = ?2`.
-4. Inserts the `vouchers` header and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
+4. Inserts the `vouchers` header with its `line_count` and ordered `voucher_lines` rows (`line_no = 1..=N`) with canonical 2-decimal `TEXT` amounts.
 5. Commits the transaction (or rolls back atomically on any domain or trigger failure).
 
 `import_tappio_year` runs a whole Tappio import (the check for an earlier import, fiscal year, accounts, vouchers and drafts) in one `BEGIN IMMEDIATE` transaction. Every new ledger is built under a temporary name and gets its final name only when it is complete, without replacing an existing file (on drives that offer no safe move, such as exFAT on macOS, another program that writes the same name at the same moment can still lose its file). For a first import, that is after the import has succeeded (`create_provisional`). If the process is killed before that, the hidden temporary file `.<uuid>.kirja-tmp` stays in the same folder. It can hold bookkeeping data, and kirja does not delete it, because another process could be using it. `commit_vouchers_batch` validates every draft first and then commits them all in one transaction. CSV and CAMT.053 imports also validate the whole file first, but then commit each voucher in its own transaction.
@@ -179,11 +179,22 @@ All 20 mandatory statutory triggers in `REQUIRED_TRIGGERS` are created at migrat
 - `trg_accounts_referenced_no_reclassify`, `trg_accounts_referenced_no_delete`
 - `trg_vat_codes_referenced_no_mutate`
 
-Schema v4 adds 5 finalized-invoice immutability triggers (`26` triggers total in current schemas, with the v10 one below):
+Schema v4 adds 5 finalized-invoice immutability triggers:
 - `trg_invoices_issued_no_delete`, `trg_invoices_issued_no_mutate`
 - `trg_invoice_lines_issued_no_insert`, `trg_invoice_lines_issued_no_update`, `trg_invoice_lines_issued_no_delete`
 
 Schema v13 adds `trg_invoices_issued_vat_id_no_update`, which protects the buyer's VAT number of a finalized invoice.
+
+Schema v17 adds triggers for new rows. A voucher takes only the lines it is saved with, and a new or changed row can't take the place of an existing one that is final:
+- `trg_voucher_lines_saved_no_insert`, `trg_vouchers_no_replace`
+- `trg_fiscal_years_no_replace`, `trg_vat_periods_no_replace`
+- `trg_receipts_no_replace`, `trg_voucher_receipts_no_replace`
+- `trg_accounts_no_replace`, `trg_vat_codes_no_replace` (only the ones that vouchers use)
+- `trg_invoices_no_replace`, `trg_invoice_lines_no_replace` (only finalized invoices), `trg_invoice_payments_no_replace`
+- `trg_…_no_update_replace` for the tables whose rows can be updated: the same for `UPDATE OR REPLACE`
+- `trg_…_row_number_insert` and `trg_…_row_number_update` in the same tables: the rowids -1 and 9223372036854775807 are not used
+
+`verify_integrity` checks them in ledgers on v17 or later. In every ledger it also checks that the lines of each voucher were saved together (`voucher_lines_added`): lines are stored in the order they were saved, so a line that comes after the lines of a later voucher was added afterwards. It also checks that the protected tables have no rows with a rowid that kirja never makes, below 1 or the largest one (`unknown_row`).
 
 Schema v10 adds `trg_staged_vouchers_capture_needs_lines`, which stops older kirja versions from committing a phone receipt draft as a voucher without posting lines. `verify_integrity` checks it in ledgers on v10 or later.
 

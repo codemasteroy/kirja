@@ -1010,7 +1010,7 @@ mod tests {
         let report = store.verify_integrity().unwrap();
         assert!(report.ok, "issues: {:?}", report.issues);
         assert_eq!(report.vouchers_checked, 3);
-        assert_eq!(report.triggers_verified, REQUIRED_TRIGGERS.len());
+        assert_eq!(report.triggers_verified, trigger_count(&store));
     }
 
     #[test]
@@ -2420,7 +2420,7 @@ mod tests {
         assert!(report.ok, "issues: {:?}", report.issues);
         assert_eq!(report.vouchers_checked, 1);
         assert_eq!(report.receipts_checked, 1);
-        assert_eq!(report.triggers_verified, REQUIRED_TRIGGERS.len());
+        assert_eq!(report.triggers_verified, trigger_count(&store));
     }
 
     #[test]
@@ -2524,13 +2524,22 @@ mod tests {
         assert!(vat_mut_err.to_string().contains("rate or direction"));
 
         // Lock fiscal year -> inserting new voucher_lines onto existing voucher must be blocked!
+        // A voucher that still waits for its lines, so that only the lock stops them.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at, line_count)
+                 VALUES ('v-half', ?1, 'MY', 2, '2026-01-15', 'Kesken', '2026-01-15T12:00:00Z', 2)",
+                [&fy_id],
+            )
+            .unwrap();
         store.lock_fiscal_year(&fy_id).unwrap();
         let insert_line_err = store
             .connection()
             .execute(
                 "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
-                 VALUES ('vl-tamper', ?1, 3, '1910', 'debit', '50.00')",
-                [&v.id],
+                 VALUES ('vl-tamper', 'v-half', 1, '1910', 'debit', '50.00')",
+                [],
             )
             .unwrap_err();
         assert!(insert_line_err.to_string().contains("open fiscal year"));
@@ -4121,8 +4130,8 @@ mod tests {
         store
             .connection()
             .execute_batch(&format!(
-                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at)
-                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at
+                "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, corrects_voucher_id, committed_at, line_count)
+                 SELECT 'v-old', fiscal_year_id, series_code, 2, entry_date, description, corrects_voucher_id, committed_at, line_count
                  FROM vouchers WHERE corrects_voucher_id = '{id}';
                  INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount)
                  SELECT 'old-' || l.line_no, 'v-old', l.line_no, l.account_code, l.side, l.amount
@@ -4680,6 +4689,31 @@ mod tests {
                 schema_issues.iter().any(|i| i.message == message),
                 "{schema_issues:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_ledger_of_an_earlier_version_cannot_have_a_trigger_with_the_name_of_a_later_one() {
+        for (since, name) in [
+            (4, "trg_invoices_issued_no_delete"),
+            (10, "trg_staged_vouchers_capture_needs_lines"),
+            (11, "trg_invoices_issued_no_downgrade"),
+            (17, "trg_vouchers_no_replace"),
+        ] {
+            let (store, _) = test_ledger();
+            let change = |sql: &str| store.connection().execute_batch(sql).unwrap();
+            let is_reported = || {
+                let issues = store.verify_integrity().unwrap().issues;
+                issues.iter().any(|i| i.message.contains(name))
+            };
+            change(&format!(
+                "DELETE FROM schema_migrations WHERE version >= {since}; DROP TRIGGER {name};"
+            ));
+            assert!(!is_reported(), "{name}");
+            change(&format!(
+                "CREATE TRIGGER {name} BEFORE INSERT ON vouchers BEGIN SELECT 1; END;"
+            ));
+            assert!(is_reported(), "{name}");
         }
     }
 
@@ -7683,7 +7717,7 @@ mod tests {
         let raw = rusqlite::Connection::open(&path).unwrap();
         raw.execute(
             "INSERT INTO vouchers SELECT 'v-old', fiscal_year_id, series_code, voucher_number + 100,
-                    entry_date, description, reference, ?1, committed_at FROM vouchers WHERE id = ?1",
+                    entry_date, description, reference, ?1, committed_at, line_count FROM vouchers WHERE id = ?1",
             [&undo.id],
         )
         .unwrap();
@@ -9308,5 +9342,481 @@ mod tests {
             .staged_voucher
             .unwrap();
         assert!(store.staged_vat_warnings(&staged).unwrap().is_empty());
+    }
+
+    fn trigger_count(store: &LedgerStore) -> usize {
+        store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap() as usize
+    }
+
+    /// Turns the ledger into what version 16 left, which had nothing against added lines.
+    fn downgrade_to_v16(conn: &rusqlite::Connection) {
+        let triggers: String = crate::migrations::V17_TRIGGER_DEFS
+            .iter()
+            .map(|(name, _)| format!("DROP TRIGGER {name};"))
+            .collect();
+        conn.execute_batch(&format!(
+            "{triggers} ALTER TABLE vouchers DROP COLUMN line_count;
+             DELETE FROM schema_migrations WHERE version >= 17;"
+        ))
+        .unwrap();
+    }
+
+    const ADD_LINES: &str = "INSERT INTO voucher_lines (id, voucher_id, line_no, account_code, side, amount) VALUES
+         ('vl-a', ?1, (SELECT COUNT(*) + 1 FROM voucher_lines WHERE voucher_id = ?1), '1910', 'debit', '5.00'),
+         ('vl-b', ?1, (SELECT COUNT(*) + 2 FROM voucher_lines WHERE voucher_id = ?1), '3000', 'credit', '5.00')";
+
+    #[test]
+    fn a_saved_voucher_takes_no_new_lines_and_nothing_takes_its_place() {
+        let (mut store, fy_id) = test_ledger();
+        let v = store.commit_voucher(simple_draft(&fy_id, "MU", 1)).unwrap();
+        let mut memo = simple_draft(&fy_id, "MU", 2);
+        memo.lines.clear();
+        let memo = store.commit_voucher(memo).unwrap();
+        store
+            .store_and_attach_receipt(&v.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4\n%%EOF\n")
+            .unwrap();
+        // The same receipt again changes nothing.
+        store
+            .store_and_attach_receipt(&v.id, "a.pdf", ReceiptMimeType::Pdf, b"%PDF-1.4\n%%EOF\n")
+            .unwrap();
+        store
+            .lock_vat_period(
+                &fy_id,
+                NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+            )
+            .unwrap();
+
+        let conn = store.connection();
+        for id in [&v.id, &memo.id] {
+            let err = conn.execute(ADD_LINES, [id]).unwrap_err().to_string();
+            assert!(err.contains("Lines cannot be added"), "{err}");
+        }
+        for sql in [
+            "INSERT OR REPLACE INTO voucher_lines SELECT * FROM voucher_lines",
+            "INSERT OR REPLACE INTO voucher_lines SELECT 'x', voucher_id, 1.5, account_code, side,
+                 amount, description, vat_code, vat_rate, vat_amount FROM voucher_lines",
+            "INSERT OR REPLACE INTO voucher_lines (rowid, id, voucher_id, line_no, account_code, side, amount)
+                 SELECT rowid, 'x', voucher_id, line_no, '1910', side, '9.00' FROM voucher_lines",
+            "INSERT OR REPLACE INTO vouchers SELECT * FROM vouchers",
+            "INSERT OR REPLACE INTO vouchers SELECT 'v-x', fiscal_year_id, series_code, voucher_number,
+                 entry_date, 'Toinen', reference, corrects_voucher_id, committed_at, 4 FROM vouchers",
+            "INSERT OR REPLACE INTO fiscal_years SELECT * FROM fiscal_years",
+            "INSERT OR REPLACE INTO vat_periods SELECT * FROM vat_periods",
+            "INSERT OR REPLACE INTO receipts SELECT * FROM receipts",
+            "INSERT OR REPLACE INTO voucher_receipts (rowid, voucher_id, receipt_id, attached_at)
+                 SELECT rowid, voucher_id, receipt_id, '' FROM voucher_receipts",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be"), "{sql}: {err}");
+        }
+        assert_eq!(store.get_voucher(&v.id).unwrap().lines, v.lines);
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+
+        // Without the trigger, the number of lines tells.
+        let conn = store.connection();
+        conn.execute_batch("DROP TRIGGER trg_voucher_lines_saved_no_insert")
+            .unwrap();
+        conn.execute(ADD_LINES, [&v.id]).unwrap();
+        let issues = store.verify_integrity().unwrap().issues;
+        let found: Vec<&str> = issues.iter().map(|i| i.check.as_str()).collect();
+        assert_eq!(found, ["immutability_triggers", "voucher_lines_added"]);
+        assert!(issues[1].message.contains("eri määrä rivejä"));
+    }
+
+    #[test]
+    fn nothing_takes_the_place_of_an_invoice_an_account_or_a_vat_code() {
+        let (mut store, fy) = test_ledger();
+        let input = sales_input(&fy, vec![line("100.00", "25.5")]);
+        let id = store.create_invoice(&input).unwrap().id;
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::CommitVoucher, None)
+            .unwrap();
+        pay(&mut store, &id, "2026-04-01");
+        let draft = store.create_invoice(&input).unwrap();
+        let conn = store.connection();
+        conn.execute(
+            "INSERT INTO invoice_payments (invoice_id, paid_at, created_at) VALUES (?1, '2026-04-01', '')",
+            [&id],
+        )
+        .unwrap();
+        let before = store.get_invoice(&id).unwrap();
+        for table in [
+            "accounts",
+            "vat_codes",
+            "invoices",
+            "invoice_lines",
+            "invoice_payments",
+        ] {
+            let issued = match table {
+                "invoices" => "WHERE status != 'draft'",
+                "invoice_lines" => {
+                    "WHERE invoice_id IN (SELECT id FROM invoices WHERE status != 'draft')"
+                }
+                _ => "",
+            };
+            let sql = format!("INSERT OR REPLACE INTO {table} SELECT * FROM {table} {issued}");
+            let err = conn.execute(&sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be replaced"), "{table}: {err}");
+        }
+        for sql in [
+            "UPDATE OR REPLACE accounts SET code = '3000' WHERE code = '3010'",
+            "UPDATE OR REPLACE accounts SET rowid = (SELECT rowid FROM accounts WHERE code = '3000') WHERE code != '3000'",
+            "UPDATE OR REPLACE vat_codes SET code = 'ALV255' WHERE code = 'ALV0'",
+            "UPDATE OR REPLACE invoices SET invoice_number = (SELECT invoice_number FROM invoices WHERE status != 'draft') WHERE status = 'draft'",
+            "UPDATE OR REPLACE invoice_lines SET id = (SELECT l.id FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id WHERE i.status != 'draft')
+                 WHERE invoice_id = (SELECT id FROM invoices WHERE status = 'draft')",
+        ] {
+            let err = conn.execute(sql, []).unwrap_err().to_string();
+            assert!(err.contains("cannot be replaced"), "{sql}: {err}");
+        }
+        assert_eq!(
+            serde_json::to_value(store.get_invoice(&id).unwrap()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+
+        // What is not final yet is saved as before.
+        store.update_invoice(&draft.id, &input).unwrap();
+        let mut account = store.get_account("3000").unwrap().unwrap();
+        account.name = "Oma nimi".into();
+        store.upsert_account(&account).unwrap();
+        assert_eq!(store.get_account("3000").unwrap().unwrap().name, "Oma nimi");
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        assert_eq!(report.triggers_verified, trigger_count(&store));
+    }
+
+    #[test]
+    fn a_row_that_kirja_never_makes_is_reported_and_stops_nothing() {
+        for number in [-1, 0, i64::MAX] {
+            let (mut store, fy) = test_ledger();
+            let conn = store.connection();
+            // As in a ledger of an earlier version.
+            downgrade_to_v16(conn);
+            conn.execute(
+                "INSERT INTO vouchers (rowid, id, fiscal_year_id, series_code, voucher_number, entry_date, description, committed_at)
+                 VALUES (?1, 'x', ?2, 'MU', 1, '2026-01-01', 'x', '2026-01-01T00:00:00Z')",
+                rusqlite::params![number, fy],
+            )
+            .unwrap();
+            crate::migrations::apply_migrations(conn).unwrap();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+            pay(&mut store, &inv.id, "2026-04-01");
+            let report = store.verify_integrity().unwrap();
+            assert!(
+                report.issues.iter().any(|i| i.check == "unknown_row"),
+                "{:?}",
+                report.issues
+            );
+        }
+    }
+
+    #[test]
+    fn no_final_row_can_have_the_number_that_means_none() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "25.5")]));
+        let paid = pay(&mut store, &inv.id, "2026-04-01")
+            .payment_voucher
+            .unwrap();
+        store
+            .store_and_attach_receipt(
+                &paid.id,
+                "a.pdf",
+                ReceiptMimeType::Pdf,
+                b"%PDF-1.4\n%%EOF\n",
+            )
+            .unwrap();
+        store
+            .lock_vat_period(&fy, date("2026-01-01"), date("2026-01-31"))
+            .unwrap();
+        let conn = store.connection();
+        conn.execute(
+            "INSERT INTO invoice_payments (invoice_id, paid_at, created_at) VALUES (?1, '2026-04-01', '')",
+            [&inv.id],
+        )
+        .unwrap();
+        for number in [-1, i64::MAX] {
+            for table in [
+                "vouchers",
+                "voucher_lines",
+                "receipts",
+                "voucher_receipts",
+                "fiscal_years",
+                "vat_periods",
+                "accounts",
+                "vat_codes",
+                "invoices",
+                "invoice_lines",
+                "invoice_payments",
+            ] {
+                let sql = format!("UPDATE {table} SET rowid = {number} WHERE rowid = (SELECT MAX(rowid) FROM {table})");
+                assert!(conn.execute(&sql, []).is_err(), "{sql}");
+            }
+            for (table, columns, values) in [
+                (
+                    "fiscal_years",
+                    "id, name, start_date, end_date, status",
+                    "'x', 'x', '2030-01-01', '2030-12-31', 'open'",
+                ),
+                (
+                    "vat_codes",
+                    "code, description, rate, direction, is_active",
+                    "'x', 'x', '0', 'exempt', 1",
+                ),
+            ] {
+                let sql = format!(
+                    "INSERT OR REPLACE INTO {table} (rowid, {columns}) VALUES ({number}, {values})"
+                );
+                let err = conn.execute(&sql, []).unwrap_err().to_string();
+                assert!(err.contains("row number"), "{sql}: {err}");
+            }
+        }
+        assert!(store.verify_integrity().unwrap().ok);
+    }
+
+    #[test]
+    fn invoices_and_customers_have_limits() {
+        let (mut store, fy) = test_ledger();
+        let good = sales_input(&fy, vec![line("1.00", "25.5"); 1_000]);
+        let id = store.create_invoice(&good).unwrap().id;
+        let change = |f: fn(&mut InvoiceInput)| {
+            let mut input = good.clone();
+            input.lines.truncate(1);
+            f(&mut input);
+            input
+        };
+        for bad in [
+            change(|i| i.lines = vec![i.lines[0].clone(); 1_001]),
+            change(|i| i.lines[0].description = "a".repeat(1_001)),
+            change(|i| i.lines[0].unit = "a".repeat(101)),
+            change(|i| i.buyer_name = "a".repeat(1_001)),
+            change(|i| i.buyer_address = Some("a".repeat(1_001))),
+            change(|i| i.notes = Some("a".repeat(20_001))),
+        ] {
+            assert!(store.create_invoice(&bad).is_err());
+            assert!(store.update_invoice(&id, &bad).is_err());
+        }
+
+        // A draft that an earlier version saved is checked before it is final.
+        store
+            .connection()
+            .execute(
+                "UPDATE invoices SET notes = ?1 WHERE id = ?2",
+                [&"a".repeat(20_001), &id],
+            )
+            .unwrap();
+        assert!(store.prepare_invoice_for_pdf(&id).is_err());
+        assert!(store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .is_err());
+        store.update_invoice(&id, &good).unwrap();
+        store
+            .finalize_invoice(&id, InvoiceBookingMode::None, None)
+            .unwrap();
+
+        // A larger invoice from an earlier version can be credited.
+        let conn = store.connection();
+        conn.execute_batch("DROP TRIGGER trg_invoice_lines_issued_no_insert")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_lines SELECT 'extra', invoice_id, 1001, printf('%.*c', 2500, 'x'), quantity, unit, unit_price_net, vat_code, vat_rate, account_code, line_net, line_vat, line_gross, reverse_charge, vat_reason
+             FROM invoice_lines WHERE line_no = 1",
+            [],
+        )
+        .unwrap();
+        let note = store
+            .create_credit_note_draft(&id, date("2026-05-01"), None)
+            .unwrap();
+        assert_eq!(note.lines.len(), 1_001);
+        assert_eq!(note.lines[1_000].description.chars().count(), 1_000);
+        // A part of the long line is taken from it and not from another line.
+        let mut part = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_credit_note_input(date("2026-05-01"), None);
+        part.lines.drain(..1_000);
+        part.lines[0].unit_price_net = dec("0.40");
+        store.update_invoice(&note.id, &part).unwrap();
+        store
+            .finalize_invoice(&note.id, InvoiceBookingMode::None, None)
+            .unwrap();
+        let left = store
+            .get_invoice(&id)
+            .unwrap()
+            .build_credit_note_input(date("2026-05-02"), None)
+            .lines;
+        assert_eq!(left[0].unit_price_net, dec("1.00"));
+        assert_eq!(left[1_000].unit_price_net, dec("0.60"));
+
+        let contact = ContactInput {
+            name: "a".repeat(1_001),
+            business_id: None,
+            street_address: None,
+            postal_code: None,
+            city: None,
+            country: None,
+            email: None,
+            phone: None,
+            reference_note: None,
+            payment_terms_days: None,
+            einvoice_address: None,
+            einvoice_operator: None,
+            vat_id: None,
+        };
+        assert!(store.create_contact(&contact).is_err());
+    }
+
+    #[test]
+    fn a_v16_ledger_with_large_vouchers_is_upgraded_and_can_be_corrected() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanha.kirja");
+        let mut store = LedgerStore::create(
+            &path,
+            InitLedgerParams {
+                org_name: "Vanha Oy".into(),
+                business_id: None,
+                domicile: None,
+                template: TemplateKind::Liikekirjuri,
+                fiscal_year_name: "V".repeat(1_500),
+                fiscal_year_start: day(2026, 1, 1),
+                fiscal_year_end: day(2026, 12, 31),
+            },
+        )
+        .unwrap();
+        let fy = store.list_fiscal_years().unwrap()[0].id.clone();
+        store.commit_voucher(simple_draft(&fy, "MU", 1)).unwrap();
+        let conn = store.connection();
+        downgrade_to_v16(conn);
+        conn.execute_batch(&format!(
+            "INSERT INTO vouchers VALUES ('v-old', '{fy}', 'MU', 2, '2026-03-02',
+                 printf('%.*c', 5000, 'x'), printf('%.*c', 900, 'y'), NULL, '2026-03-02T12:00:00Z');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10002)
+             INSERT INTO voucher_lines SELECT 'old-' || i, 'v-old', i,
+                 CASE i % 2 WHEN 1 THEN '1910' ELSE '3000' END,
+                 CASE i % 2 WHEN 1 THEN 'debit' ELSE 'credit' END,
+                 '1.00', printf('%.*c', 1500, 'z'), NULL, NULL, NULL FROM n;"
+        ))
+        .unwrap();
+        drop(store);
+
+        // The check opens the file as it is.
+        let old = LedgerStore::open_read_only(&path).unwrap();
+        let report = old.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+        drop(old);
+
+        let mut store = LedgerStore::open(&path).unwrap();
+        assert!(store.verify_integrity().unwrap().ok);
+        assert!(store.connection().execute(ADD_LINES, ["v-old"]).is_err());
+        crate::migrations::apply_migrations(store.connection()).unwrap();
+
+        let undo = store
+            .reverse_voucher("v-old", day(2026, 3, 3), None, None)
+            .unwrap();
+        assert_eq!(undo.lines.len(), 10_002);
+        assert_eq!(undo.description.chars().count(), 1_000);
+        assert!(undo
+            .description
+            .starts_with("Korjaustosite (peruutus): MU-0002 — xxx"));
+        store
+            .open_new_fiscal_year(OpenNewFiscalYearParams {
+                name: "2027".into(),
+                start_date: day(2027, 1, 1),
+                end_date: day(2027, 12, 31),
+                carry_forward_from_fy_id: Some(fy.clone()),
+                retained_earnings_account: RetainedEarningsAccount::Automatic,
+            })
+            .unwrap();
+        // The opening voucher still tells which year it is from.
+        assert!(store.opening_differences().unwrap().is_empty());
+        store.commit_voucher(simple_draft(&fy, "MU", 4)).unwrap();
+        let differences = store.opening_differences().unwrap();
+        assert_eq!(differences.len(), 1);
+        let to = differences[0].to_fiscal_year_id.clone();
+        store.draft_opening_difference(&to).unwrap();
+        let report = store.verify_integrity().unwrap();
+        assert!(report.ok, "{:?}", report.issues);
+    }
+
+    #[test]
+    fn lines_added_with_an_earlier_version_are_found() {
+        for (memo, expected) in [(false, "MU-0001"), (true, "MU-0002")] {
+            let (mut store, fy_id) = test_ledger();
+            let first = store.commit_voucher(simple_draft(&fy_id, "MU", 1)).unwrap();
+            let mut empty = simple_draft(&fy_id, "MU", 2);
+            empty.lines.clear();
+            let empty = store.commit_voucher(empty).unwrap();
+            store.commit_voucher(simple_draft(&fy_id, "MU", 3)).unwrap();
+            let conn = store.connection();
+            downgrade_to_v16(conn);
+            assert!(store.verify_integrity().unwrap().ok);
+            let conn = store.connection();
+            conn.execute(ADD_LINES, [if memo { &empty.id } else { &first.id }])
+                .unwrap();
+            conn.execute_batch("VACUUM").unwrap();
+            crate::migrations::apply_migrations(conn).unwrap();
+            let issues = store.verify_integrity().unwrap().issues;
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].check, "voucher_lines_added");
+            assert!(issues[0].message.contains(expected), "{issues:?}");
+        }
+    }
+
+    #[test]
+    fn drafts_have_the_limits_of_vouchers_and_receipts_plain_names() {
+        let (mut store, fy_id) = test_ledger();
+        let input = |description: &str, notes: &str, pairs: usize| kirja_core::StagedVoucherInput {
+            fiscal_year_id: fy_id.clone(),
+            series_code: "MU".into(),
+            entry_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+            description: description.into(),
+            reference: None,
+            corrects_voucher_id: None,
+            source: None,
+            notes: Some(notes.into()),
+            lines: std::iter::repeat_n(simple_draft(&fy_id, "MU", 1).lines, pairs)
+                .flatten()
+                .collect(),
+        };
+        for bad in [
+            input(&"a".repeat(1_001), "", 1),
+            input("a", &"b".repeat(20_001), 1),
+            input("a", "", 5_001),
+        ] {
+            assert!(store.create_staged_voucher(bad).is_err());
+        }
+        let mut padded = simple_draft(&fy_id, "MU", 1);
+        padded.lines[0].description = Some(format!("a{}", " ".repeat(1_000)));
+        assert!(store.commit_voucher(padded).is_err());
+        assert!(store.list_staged_vouchers(None, None).unwrap().is_empty());
+        let draft = store
+            .create_staged_voucher(input("a", &"b".repeat(20_000), 5_000))
+            .unwrap();
+        let v = store.commit_staged_voucher(&draft.id).unwrap();
+        let pdf = b"%PDF-1.4\n%%EOF\n";
+        let other = store.create_staged_voucher(input("b", "", 1)).unwrap();
+        for name in ["a\nb.pdf", "lasku\u{202e}fdp.pdf"] {
+            let mime = ReceiptMimeType::Pdf;
+            assert!(store
+                .attach_staged_receipt(&other.id, name, mime, pdf)
+                .is_err());
+            assert!(store
+                .store_and_attach_receipt(&v.id, name, mime, pdf)
+                .is_err());
+            let receipts = [(name.to_string(), mime, pdf.to_vec())];
+            assert!(store
+                .commit_voucher_with_receipts(simple_draft(&fy_id, "MU", 2), &receipts)
+                .is_err());
+        }
+        assert_eq!(store.list_vouchers(&fy_id, None, None).unwrap().len(), 1);
     }
 }

@@ -1,25 +1,41 @@
 use std::fmt::Write;
 
-use kirja_core::format_fi_eur;
+use kirja_core::{format_fi_eur, is_unsafe_char};
 
 use crate::calc::{
     AlvLaskelmaReport, PaakirjaReport, PaivakirjaReport, ReportHeader, TaseReport,
     TuloslaskelmaReport,
 };
 
+/// Text of the ledger as a report shows it: on one line, so that it can't look like a line of the
+/// report, and with other control characters escaped as in the output of the CLI.
+pub(crate) fn safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if is_unsafe_char(c) => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub(crate) fn write_header(buf: &mut String, h: &ReportHeader) {
     let _ = writeln!(
         buf,
         "================================================================================"
     );
-    let _ = writeln!(buf, "{} — {}", h.title, h.organization_name);
+    let _ = writeln!(buf, "{} — {}", h.title, safe(&h.organization_name));
     if let Some(ref bid) = h.business_id {
-        let _ = writeln!(buf, "Y-tunnus: {bid}");
+        let _ = writeln!(buf, "Y-tunnus: {}", safe(bid));
     }
     let _ = writeln!(
         buf,
         "Tilikausi: {} | Kausi: {} – {} | Valuutta: {}",
-        h.fiscal_year_name,
+        safe(&h.fiscal_year_name),
         h.period_start.format("%d.%m.%Y"),
         h.period_end.format("%d.%m.%Y"),
         h.currency
@@ -48,7 +64,7 @@ pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
             "{:<10} {:<10} {}",
             v.display_number,
             v.entry_date.format("%d.%m.%Y"),
-            v.description
+            safe(&v.description)
         );
         let _ = writeln!(out, "  Tosite-ID: {}", v.voucher_id);
         if v.lines.is_empty() {
@@ -56,7 +72,7 @@ pub fn render_paivakirja_text(r: &PaivakirjaReport) -> String {
             continue;
         }
         for l in &v.lines {
-            let label = format!("{} {}", l.account_code, l.account_name);
+            let label = safe(&format!("{} {}", l.account_code, l.account_name));
             let deb = if l.debit.is_zero() {
                 String::new()
             } else {
@@ -88,7 +104,11 @@ pub fn render_paakirja_text(r: &PaakirjaReport) -> String {
     let mut out = String::new();
     write_header(&mut out, &r.header);
     for acc in &r.accounts {
-        let _ = writeln!(out, "{} {}", acc.account_code, acc.account_name);
+        let _ = writeln!(
+            out,
+            "{}",
+            safe(&format!("{} {}", acc.account_code, acc.account_name))
+        );
         let _ = writeln!(
             out,
             "  {:<10} {:<10} {:<26} {:>10} {:>10} {:>10}",
@@ -100,7 +120,7 @@ pub fn render_paakirja_text(r: &PaakirjaReport) -> String {
                 "  {:<10} {:<10} {:<26} {:>10} {:>10} {:>10}",
                 e.entry_date.format("%d.%m.%Y"),
                 e.voucher_number,
-                truncate(&e.description, 26),
+                truncate(&safe(&e.description), 26),
                 if e.debit.is_zero() {
                     "".into()
                 } else {
@@ -138,8 +158,8 @@ pub fn render_tuloslaskelma_text(r: &TuloslaskelmaReport) -> String {
             let _ = writeln!(
                 out,
                 "  {:<8} {:<52} {:>16}",
-                l.account_code,
-                l.account_name,
+                safe(&l.account_code),
+                safe(&l.account_name),
                 format_fi_eur(l.amount)
             );
         }
@@ -162,8 +182,8 @@ pub fn render_tuloslaskelma_text(r: &TuloslaskelmaReport) -> String {
             let _ = writeln!(
                 out,
                 "  {:<8} {:<52} {:>16}",
-                l.account_code,
-                l.account_name,
+                safe(&l.account_code),
+                safe(&l.account_name),
                 format_fi_eur(l.amount)
             );
         }
@@ -180,8 +200,8 @@ pub fn render_tuloslaskelma_text(r: &TuloslaskelmaReport) -> String {
             let _ = writeln!(
                 out,
                 "  {:<8} {:<52} {:>16}",
-                l.account_code,
-                l.account_name,
+                safe(&l.account_code),
+                safe(&l.account_name),
                 format_fi_eur(l.amount)
             );
         }
@@ -212,8 +232,8 @@ pub fn render_tase_text(r: &TaseReport) -> String {
             let _ = writeln!(
                 out,
                 "    {:<8} {:<50} {:>16}",
-                l.account_code,
-                l.account_name,
+                safe(&l.account_code),
+                safe(&l.account_name),
                 format_fi_eur(l.amount)
             );
         }
@@ -241,8 +261,8 @@ pub fn render_tase_text(r: &TaseReport) -> String {
             let _ = writeln!(
                 out,
                 "    {:<8} {:<50} {:>16}",
-                l.account_code,
-                l.account_name,
+                safe(&l.account_code),
+                safe(&l.account_name),
                 format_fi_eur(l.amount)
             );
         }
@@ -287,8 +307,8 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
         let _ = writeln!(
             out,
             "{:<12} {:<34} {:>5}% {:>12} {:>12}",
-            row.vat_code,
-            truncate(&row.description, 34),
+            safe(&row.vat_code),
+            truncate(&safe(&row.description), 34),
             row.rate.normalize(),
             format_fi_eur(row.tax_base),
             format_fi_eur(row.vat_amount)
@@ -303,7 +323,7 @@ pub fn render_alv_text(r: &AlvLaskelmaReport) -> String {
         let _ = writeln!(out, "{:<64} {:>14}", row.label, format_fi_eur(row.amount));
     }
     for note in &r.notes {
-        let _ = writeln!(out, "\nHuom! {note}");
+        let _ = writeln!(out, "\nHuom! {}", safe(note));
     }
     out
 }

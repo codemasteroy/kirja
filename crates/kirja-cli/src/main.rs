@@ -1265,7 +1265,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 "Initialized '{}' ({} accounts, fiscal year '{}' [{}..={}])",
                 file.display(),
                 acc_count,
-                fy.name,
+                printable(&fy.name),
                 fy.start_date,
                 fy.end_date
             );
@@ -1305,7 +1305,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let review = tlk.build_review_plan(&series, options);
                 println!(
                     "Tappio .tlk preview '{}' ({}..={}): {} accounts, {} documents ({} ready, {} need attention, order: {})",
-                    review.title,
+                    printable(&review.title),
                     review.start_date,
                     review.end_date,
                     review.accounts_count,
@@ -1315,7 +1315,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     review.sort_order.as_str()
                 );
                 for w in &review.warnings {
-                    eprintln!("  warning: {w}");
+                    eprintln!("  warning: {}", printable(w));
                 }
                 for item in &review.items {
                     let tag = item.reference.as_deref().unwrap_or("AVAUS");
@@ -1326,7 +1326,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let note = item
                         .issue
                         .as_deref()
-                        .map(|s| format!(" — {s}"))
+                        .map(|s| format!(" — {}", printable(s)))
                         .unwrap_or_default();
                     println!(
                         "  [{status}] {series_code:<2} {tag:<9} {date} | D {debit:>10.2} / K {credit:>10.2} | {desc}{note}",
@@ -1334,7 +1334,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         date = item.entry_date,
                         debit = item.total_debit,
                         credit = item.total_credit,
-                        desc = item.description
+                        desc = printable(&item.description)
                     );
                 }
                 return Ok(());
@@ -1439,10 +1439,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                     series_summary.join(", "),
                     staged.len(),
                     review.sort_order.as_str(),
-                    fy.name
+                    printable(&fy.name)
                 );
                 for w in &review.warnings {
-                    eprintln!("  warning: {w}");
+                    eprintln!("  warning: {}", printable(w));
                 }
                 return Ok(());
             }
@@ -1472,10 +1472,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                 series_summary.join(", "),
                 plan.skipped.len(),
                 plan.sort_order.as_str(),
-                fy.name
+                printable(&fy.name)
             );
             for w in &plan.warnings {
-                eprintln!("  warning: {w}");
+                eprintln!("  warning: {}", printable(w));
             }
             if !plan.skipped.is_empty() {
                 eprintln!("Skipped {} Tappio document(s):", plan.skipped.len());
@@ -1484,10 +1484,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         "  - TLK-{} ({}) \"{}\" [{} lines, {} non-zero]: {}",
                         s.original_number,
                         s.date,
-                        s.description,
+                        printable(&s.description),
                         s.line_count,
                         s.nonzero_line_count,
-                        s.reason
+                        printable(&s.reason)
                     );
                 }
             }
@@ -1553,7 +1553,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         .as_deref()
                         .map(|r| format!(" ({r})"))
                         .unwrap_or_default(),
-                    skipped.reason
+                    printable(&skipped.reason)
                 );
             }
 
@@ -1582,7 +1582,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     };
                     let match_tag = match ev.invoice_match.as_ref() {
                         Some(m) if m.confidence == MatchConfidence::Exact => {
-                            format!(" [MATCH Lasku #{} ({})]", m.invoice_number, m.buyer_name)
+                            format!(
+                                " [MATCH Lasku #{} ({})]",
+                                m.invoice_number,
+                                printable(&m.buyer_name)
+                            )
                         }
                         Some(m) => format!(
                             " [REF MATCH Lasku #{} AMOUNT DIFF {} €]",
@@ -1773,7 +1777,9 @@ fn run_cli(cli: Cli) -> Result<()> {
             for sk in &stmt.skipped_rows {
                 println!(
                     "  [SKIPPED row {}] {} ({})",
-                    sk.row_number, sk.reason, sk.raw_preview
+                    sk.row_number,
+                    printable(&sk.reason),
+                    printable(&sk.raw_preview)
                 );
             }
 
@@ -1945,7 +1951,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         v.display_number(),
                         v.entry_date,
                         short_id,
-                        v.description,
+                        printable(&v.description),
                         format_fi_eur(v.total_debit())
                     );
                 }
@@ -2017,7 +2023,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 println!(
                     "Created account {} — {} ({}, group={}, vat={})",
                     created.code,
-                    created.name,
+                    printable(&created.name),
                     if created.is_heading {
                         "HEADING"
                     } else {
@@ -2088,7 +2094,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 println!(
                     "Updated account {} — {} ({}, group={}, active={})",
                     updated.code,
-                    updated.name,
+                    printable(&updated.name),
                     if updated.is_heading {
                         "HEADING"
                     } else {
@@ -2111,7 +2117,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let meta = attach_receipt_file(&mut store, &voucher, &input)?;
                 println!(
                     "Attached receipt '{}' (id={}, sha256={}, {} bytes) to voucher {}",
-                    meta.filename, meta.id, meta.sha256_hex, meta.byte_size, voucher
+                    printable(&meta.filename),
+                    meta.id,
+                    meta.sha256_hex,
+                    meta.byte_size,
+                    voucher
                 );
             }
             ReceiptCommands::List { file, voucher } => {
@@ -2120,7 +2130,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 for r in store.list_voucher_receipts(&voucher)? {
                     println!(
                         "{} | {} ({}, {} bytes) | sha256:{}",
-                        r.id, r.filename, r.mime_type, r.byte_size, r.sha256_hex
+                        r.id,
+                        printable(&r.filename),
+                        r.mime_type,
+                        r.byte_size,
+                        r.sha256_hex
                     );
                 }
             }
@@ -2130,7 +2144,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 write_export_file(&file, &output, &receipt.content, true)?;
                 println!(
                     "Exported receipt '{}' ({}, {} bytes, sha256:{}) to {}",
-                    receipt.meta.filename,
+                    printable(&receipt.meta.filename),
                     receipt.meta.mime_type,
                     receipt.content.len(),
                     receipt.meta.sha256_hex,
@@ -2182,7 +2196,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             if let Some(ref ov) = opened.opening_voucher {
                 println!(
                     "Started new fiscal year '{}' (id={}, {}..={}) with opening voucher {} ({} €).",
-                    opened.fiscal_year.name,
+                    printable(&opened.fiscal_year.name),
                     opened.fiscal_year.id,
                     opened.fiscal_year.start_date,
                     opened.fiscal_year.end_date,
@@ -2192,7 +2206,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             } else {
                 println!(
                     "Started new fiscal year '{}' (id={}, {}..={}) with no opening balances.",
-                    opened.fiscal_year.name,
+                    printable(&opened.fiscal_year.name),
                     opened.fiscal_year.id,
                     opened.fiscal_year.start_date,
                     opened.fiscal_year.end_date
@@ -2201,7 +2215,8 @@ fn run_cli(cli: Cli) -> Result<()> {
             if let Some(acc) = &opened.retained_earnings_account {
                 println!(
                     "Booked the previous year's result to account {} {}.",
-                    acc.code, acc.name
+                    acc.code,
+                    printable(&acc.name)
                 );
             }
         }
@@ -2212,7 +2227,7 @@ fn run_cli(cli: Cli) -> Result<()> {
             let locked = store.lock_fiscal_year(&fy_id)?;
             println!(
                 "Locked fiscal year '{}' ({}) at {}",
-                locked.name,
+                printable(&locked.name),
                 locked.id,
                 locked
                     .locked_at
@@ -2259,12 +2274,12 @@ fn run_cli(cli: Cli) -> Result<()> {
             } else {
                 eprintln!("INTEGRITY CHECK FAILED for '{}':", file.display());
                 for issue in &report.issues {
-                    eprintln!("  [{}] {}", issue.check, issue.message);
+                    eprintln!("  [{}] {}", issue.check, printable(&issue.message));
                 }
             }
             if !json {
                 for w in &report.warnings {
-                    println!("NOTE: {}", w.message);
+                    println!("NOTE: {}", printable(&w.message));
                 }
                 for d in &differences {
                     print_opening_difference(d);
@@ -2368,14 +2383,18 @@ fn run_cli(cli: Cli) -> Result<()> {
                     println!("No saved report templates.");
                 }
                 for t in templates {
-                    println!("{}  {}", t.id, t.name);
+                    println!("{}  {}", t.id, printable(&t.name));
                 }
             }
             ReportTemplateCommands::Import { file, input } => {
                 let bytes = read_bounded_file(&input, MAX_TEMPLATE_BYTES, "template file")?;
                 let template = parse_report_template(&bytes)?;
                 let saved = LedgerStore::open(&file)?.save_report_template(None, &template)?;
-                println!("Saved report template '{}' (id={}).", saved.name, saved.id);
+                println!(
+                    "Saved report template '{}' (id={}).",
+                    printable(&saved.name),
+                    saved.id
+                );
             }
             ReportTemplateCommands::Export {
                 file,
@@ -2386,7 +2405,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                 let json = report_template_json(&template)?;
                 write_export_file(&file, &output, json.as_bytes(), false)?;
                 let name = &template.template().name;
-                println!("Wrote report template '{name}' to '{}'", output.display());
+                println!(
+                    "Wrote report template '{}' to '{}'",
+                    printable(name),
+                    output.display()
+                );
             }
             ReportTemplateCommands::Delete { file, template } => {
                 let store = LedgerStore::open(&file)?;
@@ -2482,7 +2505,8 @@ fn run_cli(cli: Cli) -> Result<()> {
                 for meta in store.list_staged_voucher_receipts(&draft.id)? {
                     println!(
                         "  Attached staged receipt '{}' (SHA-256: {})",
-                        meta.filename, meta.sha256_hex
+                        printable(&meta.filename),
+                        meta.sha256_hex
                     );
                 }
 
@@ -2495,7 +2519,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     draft.id,
                     draft.series_code,
                     draft.entry_date,
-                    draft.description,
+                    printable(&draft.description),
                     format_fi_eur(draft.total_debit()),
                     format_fi_eur(draft.total_credit()),
                     validation_status
@@ -2515,7 +2539,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             path.display(),
                             d.id,
                             d.entry_date,
-                            d.description
+                            printable(&d.description)
                         ),
                         Ok(CaptureImportOutcome::AlreadyImported { staged_voucher_id }) => {
                             println!(
@@ -2570,13 +2594,13 @@ fn run_cli(cli: Cli) -> Result<()> {
                                 }
                             }
                         };
-                        let src = d.source.as_deref().unwrap_or("-");
+                        let src = printable(d.source.as_deref().unwrap_or("-"));
                         println!(
                             "{} | {} | {} | {} | D: {} € / C: {} € | src={} | receipts={} | {}",
                             d.id,
                             d.entry_date,
                             d.series_code,
-                            d.description,
+                            printable(&d.description),
                             format_fi_eur(d.total_debit()),
                             format_fi_eur(d.total_credit()),
                             src,
@@ -2622,15 +2646,15 @@ fn run_cli(cli: Cli) -> Result<()> {
                         draft.status.as_str()
                     );
                     println!("  Date:        {}", draft.entry_date);
-                    println!("  Description: {}", draft.description);
+                    println!("  Description: {}", printable(&draft.description));
                     if let Some(ref r) = draft.reference {
-                        println!("  Reference:   {r}");
+                        println!("  Reference:   {}", printable(r));
                     }
                     if let Some(ref s) = draft.source {
-                        println!("  Source:      {s}");
+                        println!("  Source:      {}", printable(s));
                     }
                     if let Some(ref n) = draft.notes {
-                        println!("  Notes:       {n}");
+                        println!("  Notes:       {}", n.replace('\n', "\n               "));
                     }
                     println!("  Lines:");
                     for l in &draft.lines {
@@ -2643,7 +2667,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             l.vat_code.as_deref().unwrap_or(""),
                             l.description
                                 .as_deref()
-                                .map(|d| format!(" — {d}"))
+                                .map(|d| format!(" — {}", printable(d)))
                                 .unwrap_or_default()
                         );
                     }
@@ -2652,7 +2676,10 @@ fn run_cli(cli: Cli) -> Result<()> {
                         for r in &receipts {
                             println!(
                                 "    {} ({}, {} bytes, SHA-256: {})",
-                                r.filename, r.mime_type, r.byte_size, r.sha256_hex
+                                printable(&r.filename),
+                                r.mime_type,
+                                r.byte_size,
+                                r.sha256_hex
                             );
                         }
                     }
@@ -2682,7 +2709,11 @@ fn run_cli(cli: Cli) -> Result<()> {
                     let mut vat_warnings = Vec::new();
                     for d in &drafts {
                         for w in store.staged_vat_warnings(d)? {
-                            vat_warnings.push(format!("{} ({}): {w}", d.description, d.entry_date));
+                            vat_warnings.push(format!(
+                                "{} ({}): {w}",
+                                printable(&d.description),
+                                d.entry_date
+                            ));
                         }
                     }
                     confirm_vat_warnings(&vat_warnings, yes, COMMIT_ANYWAY)?;
@@ -2702,7 +2733,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             "Committed draft {id} -> {} ({}) {} — {} €",
                             v.display_number(),
                             v.entry_date,
-                            v.description,
+                            printable(&v.description),
                             format_fi_eur(v.total_debit())
                         );
                     }
@@ -2725,7 +2756,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         draft_id,
                         v.display_number(),
                         v.entry_date,
-                        v.description,
+                        printable(&v.description),
                         format_fi_eur(v.total_debit()),
                         v.id
                     );
@@ -2786,7 +2817,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 if json {
                     println!("{}", serde_json::to_string_pretty(&org)?);
                 } else {
-                    println!("Organization: {}", org.name);
+                    println!("Organization: {}", printable(&org.name));
                     if let Some(ref y) = org.business_id {
                         println!("Y-tunnus:     {y}");
                     }
@@ -2890,7 +2921,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 })?;
                 println!(
                     "Updated organization '{}' (IBAN: {}, terms: {} d)",
-                    updated.name,
+                    printable(&updated.name),
                     updated.iban.as_deref().unwrap_or("—"),
                     updated.default_payment_terms_days
                 );
@@ -2911,9 +2942,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         println!(
                             "{}  {:<28} {:<12} {}",
                             c.id,
-                            c.name,
-                            c.business_id.as_deref().unwrap_or("—"),
-                            c.city.as_deref().unwrap_or("")
+                            printable(&c.name),
+                            printable(c.business_id.as_deref().unwrap_or("—")),
+                            printable(c.city.as_deref().unwrap_or(""))
                         );
                     }
                 }
@@ -2951,7 +2982,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     einvoice_operator,
                     vat_id,
                 })?;
-                println!("Created contact '{}' [id={}]", c.name, c.id);
+                println!("Created contact '{}' [id={}]", printable(&c.name), c.id);
             }
             ContactCommands::Update(args) => {
                 let ContactUpdateArgs {
@@ -2991,7 +3022,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                         vat_id: vat_id.or(existing.vat_id),
                     },
                 )?;
-                println!("Updated contact '{}' [id={}]", c.name, c.id);
+                println!("Updated contact '{}' [id={}]", printable(&c.name), c.id);
                 if let Some(issue) = c.business_id_issue() {
                     eprintln!("Note: {issue}");
                 }
@@ -3030,7 +3061,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             inv.status.as_str(),
                             inv.issue_date,
                             inv.due_date,
-                            inv.buyer_name,
+                            printable(&inv.buyer_name),
                             format_fi_eur(inv.total_gross),
                             invoice_tags(&inv),
                             inv.formatted_reference(),
@@ -3066,12 +3097,12 @@ fn run_cli(cli: Cli) -> Result<()> {
                 } else {
                     println!("{} [{}]", inv.display_title(), inv.status.as_str());
                     println!("ID:         {}", inv.id);
-                    println!("Buyer:      {}", inv.buyer_name);
+                    println!("Buyer:      {}", printable(&inv.buyer_name));
                     if let Some(ref vat_id) = inv.buyer_vat_id {
-                        println!("Buyer VAT:  {vat_id}");
+                        println!("Buyer VAT:  {}", printable(vat_id));
                     }
                     if let Some(ref country) = inv.buyer_country {
-                        println!("Country:    {country}");
+                        println!("Country:    {}", printable(country));
                     }
                     println!(
                         "Dates:      {} -> {} ({} d)",
@@ -3089,7 +3120,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                     }
                     println!("Reference:  {}", inv.formatted_reference());
                     if let Some(ref bc) = inv.virtual_barcode {
-                        println!("Barcode:    {bc}");
+                        println!("Barcode:    {}", printable(bc));
                     }
                     if let Some(ref qr) = epc_qr {
                         println!("EPC QR:     {}", qr.replace('\n', " | "));
@@ -3111,9 +3142,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                         println!(
                             "  {}. {} | {} {} x {} EUR (ALV {}%) = {} EUR [{}]{}",
                             l.line_no,
-                            l.description,
+                            printable(&l.description),
                             l.quantity,
-                            l.unit,
+                            printable(&l.unit),
                             format_fi_eur(l.unit_price_net),
                             l.vat_rate,
                             format_fi_eur(l.line_gross),
@@ -3262,7 +3293,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                 println!(
                     "Created draft {} for {} — total {} EUR, ref {} [id={}]",
                     inv.display_title(),
-                    inv.buyer_name,
+                    printable(&inv.buyer_name),
                     format_fi_eur(inv.total_gross),
                     inv.formatted_reference(),
                     inv.id
@@ -3436,7 +3467,7 @@ fn run_cli(cli: Cli) -> Result<()> {
                             item.invoice_number,
                             status_tag,
                             item.due_date,
-                            item.buyer_name,
+                            printable(&item.buyer_name),
                             format_fi_eur(item.open_gross),
                             item.formatted_reference,
                             item.invoice_id
@@ -3542,9 +3573,10 @@ fn terminal_safe(text: &str) -> String {
     out
 }
 
-/// Text from a bank statement, on one line so that it can't look like a line of kirja's own.
+/// Text of a ledger or an imported file, on one line so that it can't look like a line of kirja's
+/// own. Other control characters are escaped when it is printed.
 fn printable(text: &str) -> String {
-    text.replace(['\r', '\n', '\t'], " ")
+    text.replace(['\r', '\n', '\t', '\u{2028}', '\u{2029}'], " ")
 }
 
 /// The column options of `import-csv` that choose the same columns as `mapping`.
@@ -3578,10 +3610,10 @@ fn describe_duplicate(d: &PossibleDuplicate) -> String {
     format!(
         "  {} | {} | {} € -> {} {}",
         d.date,
-        d.text,
+        printable(&d.text),
         format_fi_eur(d.amount),
         d.voucher,
-        d.voucher_description
+        printable(&d.voucher_description)
     )
 }
 
@@ -3660,7 +3692,7 @@ fn statement_vouchers(
 fn blocked_tag(ev: &CsvStagingEvent) -> String {
     ev.blocked
         .as_ref()
-        .map(|reason| format!(" [CANNOT BE BOOKED: {reason}]"))
+        .map(|reason| format!(" [CANNOT BE BOOKED: {}]", printable(reason)))
         .unwrap_or_default()
 }
 
@@ -3787,7 +3819,7 @@ fn commit_statement(
             "  Committed {} ({}) {} — {} €{tag}",
             v.display_number(),
             v.entry_date,
-            v.description,
+            printable(&v.description),
             format_fi_eur(v.total_debit())
         );
     }
@@ -3840,12 +3872,14 @@ fn print_opening_difference(d: &OpeningDifference) {
     if d.from_fiscal_year_id.is_some() {
         println!(
             "NOTE: the opening balances of '{}' differ from the closing balances of '{}':",
-            d.to_fiscal_year_name, d.from_fiscal_year_name
+            printable(&d.to_fiscal_year_name),
+            printable(&d.from_fiscal_year_name)
         );
     } else {
         println!(
             "NOTE: the opening balances of '{}' may differ from the closing balances of '{}':",
-            d.to_fiscal_year_name, d.from_fiscal_year_name
+            printable(&d.to_fiscal_year_name),
+            printable(&d.from_fiscal_year_name)
         );
     }
     for r in &d.rows {
@@ -3873,14 +3907,14 @@ fn warn_if_carried_forward(store: &LedgerStore, booked: &[Voucher]) {
         let Some(from) = &d.from_fiscal_year_id else {
             eprintln!(
                 "Note: the opening balances of '{}' may no longer match '{}'. Run `kirja check` to see why.",
-                d.to_fiscal_year_name, d.from_fiscal_year_name
+                printable(&d.to_fiscal_year_name), printable(&d.from_fiscal_year_name)
             );
             continue;
         };
         if booked.iter().any(|v| v.fiscal_year_id == *from) {
             eprintln!(
                 "Note: the balances of '{}' were already carried forward to '{}', which no longer matches. Run `kirja check` to see the difference.",
-                d.from_fiscal_year_name, d.to_fiscal_year_name
+                printable(&d.from_fiscal_year_name), printable(&d.to_fiscal_year_name)
             );
         }
     }
@@ -3905,7 +3939,15 @@ fn known_fy<'a>(store: &LedgerStore, explicit: Option<&'a str>) -> Result<Option
 fn fy_lines(years: &[FiscalYear]) -> String {
     let lines: Vec<String> = years
         .iter()
-        .map(|f| format!("  {}  {} ({}..={})", f.id, f.name, f.start_date, f.end_date))
+        .map(|f| {
+            format!(
+                "  {}  {} ({}..={})",
+                f.id,
+                printable(&f.name),
+                f.start_date,
+                f.end_date
+            )
+        })
         .collect();
     lines.join("\n")
 }
@@ -4335,7 +4377,7 @@ fn print_accounts_table(file: &Path, all: bool) -> Result<()> {
             "{:<8} {:<10} {:<44} {}{}",
             acc.code,
             kind,
-            acc.name,
+            printable(&acc.name),
             acc.default_vat_code.as_deref().unwrap_or(""),
             status
         );

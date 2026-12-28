@@ -5,10 +5,11 @@ use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
     canonical_reference_keys, compute_vat_from_net, format_fi_eur, match_reference_to_open_invoice,
-    normalize_eur, split_gross_to_net_and_vat, vat_code_for_rate, Invoice, InvoicePaymentMatch,
-    InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables, PayrollPaymentMatch,
-    PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow, StatementVoucher, VatCode,
-    VatDirection, VoucherDraft, VoucherLineDraft,
+    normalize_eur, one_line, shorten, split_gross_to_net_and_vat, vat_code_for_rate, Invoice,
+    InvoicePaymentMatch, InvoiceToPay, MatchConfidence, OutgoingPayment, PayrollPayables,
+    PayrollPaymentMatch, PayrollPaymentOutcome, PossibleDuplicate, Side, StatementRow,
+    StatementVoucher, VatCode, VatDirection, VoucherDraft, VoucherLineDraft,
+    MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_REFERENCE_CHARS,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -339,6 +340,8 @@ impl CsvImportDefaults {
                 &self.vat_debit_account,
             ),
         };
+        // The other party and the message together can be too long.
+        let text = shorten(&tx.text, MAX_VOUCHER_DESCRIPTION_CHARS);
         CsvStagingEvent {
             row_number: tx.row_number,
             transaction_label: tx.transaction_label,
@@ -350,9 +353,11 @@ impl CsvImportDefaults {
             source_account,
             target_account,
             vat_account: (self.default_vat_rate > Decimal::ZERO).then(|| vat_account.clone()),
-            statement_text: tx.text.clone(),
-            description: tx.text,
-            reference: tx.reference,
+            statement_text: text.clone(),
+            description: text,
+            reference: tx
+                .reference
+                .map(|r| shorten(&r, MAX_VOUCHER_REFERENCE_CHARS)),
             matched_invoice_id: None,
             matched_invoice_basis: None,
             matched_invoice_lines: None,
@@ -503,8 +508,10 @@ pub fn annotate_csv_events_with_open_invoices(
                         }
                     }
                 }
-                ev.description =
-                    format!("Maksusuoritus {} — {}", inv.display_title(), inv.buyer_name);
+                ev.description = shorten(
+                    &format!("Maksusuoritus {} — {}", inv.display_title(), inv.buyer_name),
+                    MAX_VOUCHER_DESCRIPTION_CHARS,
+                );
                 ev.reference = Some(inv.reference_number.clone());
                 let payment = inv.build_payment_voucher_draft(
                     "",
@@ -548,9 +555,12 @@ pub fn annotate_csv_events_with_open_invoices(
                 } else {
                     ""
                 };
-                ev.description = format!(
-                    "Osasuoritus/erotus Lasku #{} — {}",
-                    m.invoice_number, m.buyer_name
+                ev.description = shorten(
+                    &format!(
+                        "Osasuoritus/erotus Lasku #{} — {}",
+                        m.invoice_number, m.buyer_name
+                    ),
+                    MAX_VOUCHER_DESCRIPTION_CHARS,
                 );
                 ev.match_note = Some(format!(
                     "Viite täsmää laskuun #{} ({}), mutta summa eroaa ({}{} €)",
@@ -610,7 +620,7 @@ pub fn annotate_csv_events_with_payroll(
                 ev.vat_rate = Decimal::ZERO;
                 ev.vat_code = None;
                 ev.vat_account = None;
-                ev.description = m.payment_description();
+                ev.description = shorten(&m.payment_description(), MAX_VOUCHER_DESCRIPTION_CHARS);
                 ev.match_note = Some(m.note());
                 ev.matched_payroll = Some(m);
                 matches += 1;
@@ -1081,6 +1091,12 @@ pub fn parse_csv_statement_str(
             reference_number,
         });
     }
+    // Both have texts of the row.
+    for skipped in &mut skipped_rows {
+        for text in [&mut skipped.reason, &mut skipped.raw_preview] {
+            *text = shorten(&one_line(text), 300);
+        }
+    }
 
     Ok(CsvStatement {
         delimiter,
@@ -1347,14 +1363,12 @@ fn extract_amount_and_direction(
         return Ok(Some((val.abs(), dir)));
     }
 
-    let debit_val = match mapping.debit_column.and_then(|c| non_empty_cell(row, c)) {
-        Some(raw) => Some(parse_csv_amount(&raw)?),
-        None => None,
+    let amount_in = |column: Option<usize>| {
+        let raw = column.map(|c| get_cell(row, c)).filter(|c| !c.is_empty());
+        raw.map(parse_csv_amount).transpose()
     };
-    let credit_val = match mapping.credit_column.and_then(|c| non_empty_cell(row, c)) {
-        Some(raw) => Some(parse_csv_amount(&raw)?),
-        None => None,
-    };
+    let debit_val = amount_in(mapping.debit_column)?;
+    let credit_val = amount_in(mapping.credit_column)?;
 
     match (debit_val, credit_val) {
         (Some(d), None) if !d.is_zero() => Ok(Some((d.abs(), CamtDirection::Dbit))),
@@ -1409,12 +1423,28 @@ fn get_cell(row: &[String], col: usize) -> &str {
 }
 
 fn non_empty_cell(row: &[String], col: usize) -> Option<String> {
-    let v = get_cell(row, col);
-    if v.is_empty() {
-        None
-    } else {
-        Some(v.to_string())
-    }
+    statement_text(get_cell(row, col))
+}
+
+/// Text of a statement as a voucher can have it: on one line, and cut if it is too long, because a
+/// row must not be left out for its text. `None` if there is none.
+pub(crate) fn statement_text(raw: &str) -> Option<String> {
+    let text = one_line(raw);
+    let text = text.trim();
+    (!text.is_empty()).then(|| shorten(text, MAX_VOUCHER_DESCRIPTION_CHARS))
+}
+
+/// A code, date or amount of a statement. Characters that a text could not have become `�`, so that the
+/// value is refused and not read as another one, or as missing.
+pub(crate) fn statement_value(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let line = one_line(raw);
+    let value: String = raw
+        .chars()
+        .zip(line.chars())
+        .map(|(c, shown)| if c == shown { c } else { '\u{FFFD}' })
+        .collect();
+    (!value.is_empty()).then(|| shorten(&value, 200))
 }
 
 /// Detect the most likely CSV delimiter (`';'`, `','`, or `'\t'`) across the first few lines.

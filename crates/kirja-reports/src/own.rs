@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::calc::{make_header, ReportHeader};
 use crate::export::{csv_escape_text_field, format_csv_decimal_fi};
-use crate::text::{truncate, write_header};
+use crate::text::{safe, truncate, write_header};
 use crate::typst_engine::{compile_typst_to_pdf, esc, esc_typst_string, typst_preamble};
 use crate::ReportError;
 
@@ -156,7 +156,7 @@ pub fn render_own_report_text(r: &OwnReport) -> String {
     let columns = r.columns();
     let name_width = 80 - 24 * columns.len();
     let line = |out: &mut String, name: &str, cells: Vec<String>| {
-        let _ = write!(out, "{:<name_width$}", truncate(name, name_width));
+        let _ = write!(out, "{:<name_width$}", truncate(&safe(name), name_width));
         for cell in cells {
             let _ = write!(out, " {cell:>23}");
         }
@@ -172,7 +172,7 @@ pub fn render_own_report_text(r: &OwnReport) -> String {
         );
     }
     for note in &r.notes {
-        let _ = writeln!(out, "\nHuom! {note}");
+        let _ = writeln!(out, "\nHuom! {}", safe(note));
     }
     out
 }

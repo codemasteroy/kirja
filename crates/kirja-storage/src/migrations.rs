@@ -757,6 +757,154 @@ pub const INVOICE_V13_TRIGGER_DEF: (&str, &str) = (
     "CREATE TRIGGER IF NOT EXISTS trg_invoices_issued_vat_id_no_update BEFORE UPDATE ON invoices WHEN OLD.status != 'draft' AND OLD.buyer_vat_id IS NOT NEW.buyer_vat_id BEGIN SELECT RAISE(ABORT, 'Finalized invoice core fields are immutable; create a credit note instead'); END",
 );
 
+/// Part of schema version 17: rows that can't be changed can't get new content through an INSERT or
+/// `UPDATE OR REPLACE` of another row either. A voucher takes only the lines it is saved with,
+/// `vouchers.line_count`, which vouchers of earlier versions don't have, and no row can take the place
+/// of another one.
+///
+/// Name and SQL, as in [`REQUIRED_TRIGGER_DEFS`]; kept apart because ledgers on earlier versions,
+/// which the check opens as they are, do not have them. In a BEFORE
+/// INSERT trigger `NEW.rowid` is -1 if it was not given, so the `row_number` triggers keep that number
+/// free. After the largest number SQLite would not number the rows in order.
+pub const V17_TRIGGER_DEFS: &[(&str, &str)] = &[
+    (
+        "trg_voucher_lines_saved_no_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_saved_no_insert BEFORE INSERT ON voucher_lines WHEN typeof(NEW.line_no) != 'integer' OR NOT EXISTS (SELECT 1 FROM vouchers WHERE id = NEW.voucher_id AND line_count >= NEW.line_no) OR EXISTS (SELECT 1 FROM voucher_lines WHERE id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid) OR (voucher_id = NEW.voucher_id AND line_no = NEW.line_no)) BEGIN SELECT RAISE(ABORT, 'Lines cannot be added to a committed voucher (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vouchers_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vouchers_no_replace BEFORE INSERT ON vouchers WHEN EXISTS (SELECT 1 FROM vouchers WHERE id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid) OR (fiscal_year_id = NEW.fiscal_year_id AND series_code = NEW.series_code AND voucher_number = NEW.voucher_number)) BEGIN SELECT RAISE(ABORT, 'Committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_fiscal_years_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_no_replace BEFORE INSERT ON fiscal_years WHEN EXISTS (SELECT 1 FROM fiscal_years WHERE id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'Fiscal years cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_no_replace BEFORE INSERT ON vat_periods WHEN EXISTS (SELECT 1 FROM vat_periods WHERE id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'VAT periods cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_receipts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_receipts_no_replace BEFORE INSERT ON receipts WHEN EXISTS (SELECT 1 FROM receipts WHERE id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid) OR sha256_hex = NEW.sha256_hex) BEGIN SELECT RAISE(ABORT, 'Stored receipts cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_voucher_receipts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_no_replace BEFORE INSERT ON voucher_receipts WHEN EXISTS (SELECT 1 FROM voucher_receipts WHERE (NEW.rowid != -1 AND rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'Voucher receipt links cannot be replaced'); END",
+    ),
+    (
+        "trg_accounts_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_no_replace BEFORE INSERT ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE (code = NEW.code OR (NEW.rowid != -1 AND rowid = NEW.rowid)) AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_codes_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_no_replace BEFORE INSERT ON vat_codes WHEN EXISTS (SELECT 1 FROM vat_codes WHERE (code = NEW.code OR (NEW.rowid != -1 AND rowid = NEW.rowid)) AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = vat_codes.code)) BEGIN SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_invoices_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_no_replace BEFORE INSERT ON invoices WHEN EXISTS (SELECT 1 FROM invoices WHERE (id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid) OR invoice_number = NEW.invoice_number) AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_lines_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_no_replace BEFORE INSERT ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoice_lines WHERE (id = NEW.id OR (NEW.rowid != -1 AND rowid = NEW.rowid) OR (invoice_id = NEW.invoice_id AND line_no = NEW.line_no)) AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = invoice_lines.invoice_id AND i.status != 'draft')) BEGIN SELECT RAISE(ABORT, 'Finalized invoice lines cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_payments_no_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_no_replace BEFORE INSERT ON invoice_payments WHEN EXISTS (SELECT 1 FROM invoice_payments WHERE NEW.id != -1 AND id = NEW.id) BEGIN SELECT RAISE(ABORT, 'Recorded invoice payments cannot be replaced'); END",
+    ),
+    (
+        "trg_fiscal_years_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_no_update_replace BEFORE UPDATE ON fiscal_years WHEN EXISTS (SELECT 1 FROM fiscal_years WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'Fiscal years cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_periods_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_no_update_replace BEFORE UPDATE ON vat_periods WHEN EXISTS (SELECT 1 FROM vat_periods WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid)) BEGIN SELECT RAISE(ABORT, 'VAT periods cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_accounts_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_no_update_replace BEFORE UPDATE ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE rowid != OLD.rowid AND (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)) BEGIN SELECT RAISE(ABORT, 'Accounts referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_vat_codes_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_no_update_replace BEFORE UPDATE ON vat_codes WHEN EXISTS (SELECT 1 FROM vat_codes WHERE rowid != OLD.rowid AND (code = NEW.code OR rowid = NEW.rowid) AND EXISTS (SELECT 1 FROM voucher_lines WHERE vat_code = vat_codes.code)) BEGIN SELECT RAISE(ABORT, 'VAT codes referenced by committed vouchers cannot be replaced (Kirjanpitolaki)'); END",
+    ),
+    (
+        "trg_invoices_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_no_update_replace BEFORE UPDATE ON invoices WHEN EXISTS (SELECT 1 FROM invoices WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid OR invoice_number = NEW.invoice_number) AND status != 'draft') BEGIN SELECT RAISE(ABORT, 'Finalized invoices cannot be replaced'); END",
+    ),
+    (
+        "trg_invoice_lines_no_update_replace",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_no_update_replace BEFORE UPDATE ON invoice_lines WHEN EXISTS (SELECT 1 FROM invoice_lines WHERE rowid != OLD.rowid AND (id = NEW.id OR rowid = NEW.rowid OR (invoice_id = NEW.invoice_id AND line_no = NEW.line_no)) AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = invoice_lines.invoice_id AND i.status != 'draft')) BEGIN SELECT RAISE(ABORT, 'Finalized invoice lines cannot be replaced'); END",
+    ),
+    (
+        "trg_vouchers_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vouchers_row_number_insert AFTER INSERT ON vouchers WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_voucher_lines_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_lines_row_number_insert AFTER INSERT ON voucher_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_receipts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_receipts_row_number_insert AFTER INSERT ON receipts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_voucher_receipts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_voucher_receipts_row_number_insert AFTER INSERT ON voucher_receipts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_fiscal_years_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_row_number_insert AFTER INSERT ON fiscal_years WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_periods_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_row_number_insert AFTER INSERT ON vat_periods WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_accounts_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_row_number_insert AFTER INSERT ON accounts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_codes_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_row_number_insert AFTER INSERT ON vat_codes WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoices_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_row_number_insert AFTER INSERT ON invoices WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_lines_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_row_number_insert AFTER INSERT ON invoice_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_payments_row_number_insert",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_payments_row_number_insert AFTER INSERT ON invoice_payments WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_fiscal_years_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_fiscal_years_row_number_update BEFORE UPDATE ON fiscal_years WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_periods_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_periods_row_number_update BEFORE UPDATE ON vat_periods WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_accounts_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_accounts_row_number_update BEFORE UPDATE ON accounts WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_vat_codes_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_vat_codes_row_number_update BEFORE UPDATE ON vat_codes WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoices_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoices_row_number_update BEFORE UPDATE ON invoices WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+    (
+        "trg_invoice_lines_row_number_update",
+        "CREATE TRIGGER IF NOT EXISTS trg_invoice_lines_row_number_update BEFORE UPDATE ON invoice_lines WHEN NEW.rowid IN (-1, 9223372036854775807) BEGIN SELECT RAISE(ABORT, 'This row number is not allowed'); END",
+    ),
+];
+
 /// Schema version 14: VAT codes for every field of the VAT return, such as EU services, EU goods,
 /// imports and construction services. Codes that the ledger already has stay as they are. New
 /// ledgers have no codes yet at this point and get all of them from `default_vat_codes()`.
@@ -954,12 +1102,13 @@ pub fn is_canonical_trigger(name: &str, sql: &str) -> bool {
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
+        .chain(V17_TRIGGER_DEFS.iter())
         .any(|&(expected_name, expected_sql)| {
             expected_name == name && norm == normalize_trigger_sql(expected_sql)
         })
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 16;
+pub const LATEST_SCHEMA_VERSION: i64 = 17;
 
 /// Hardening applied to every connection before any statement touches the file.
 ///
@@ -1287,6 +1436,19 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StorageError> {
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
+
+    // Schema version 17: how many lines a voucher was saved with. Unknown for earlier vouchers,
+    // whose rows can't be changed.
+    let tx = crate::store::begin_immediate(conn)?;
+    add_column_if_missing(&tx, "vouchers", "line_count", "INTEGER")?;
+    for (_, sql) in V17_TRIGGER_DEFS {
+        tx.execute_batch(sql)?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()?;
 
     Ok(())
 }

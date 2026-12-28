@@ -185,7 +185,11 @@ fn is_unsafe_filename_char(c: char) -> bool {
 fn clean_filename(raw: &str) -> String {
     let replaced: String = raw
         .chars()
-        .map(|c| if is_unsafe_filename_char(c) { '_' } else { c })
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => '_',
+            c if is_unsafe_filename_char(c) => '_',
+            c => c,
+        })
         .collect();
     let name = replaced
         .trim()
@@ -1399,6 +1403,7 @@ mod tests {
             ("...   .pdf", "pdf.jpg"),
             (" . . ", "kuitti.jpg"),
             ("a\u{202E}gpj.exe", "a_gpj.exe.jpg"),
+            ("a\u{2028}b.jpg", "a_b.jpg"),
         ] {
             let r = CapturedReceipt::new(raw, JPEG.to_vec()).unwrap();
             assert_eq!(r.filename(), want, "{raw:?}");

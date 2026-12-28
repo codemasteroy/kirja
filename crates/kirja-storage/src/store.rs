@@ -6,21 +6,23 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
-    canonical_reference_keys, check_vat_code_rate, compute_receivables_summary, derive_fi_vat_id,
+    canonical_reference_keys, check_draft_texts, check_receipt_filename, check_vat_code_rate,
+    check_voucher_line_count, check_voucher_texts, compute_receivables_summary, derive_fi_vat_id,
     find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
     is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
     normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
-    normalize_vat_id, parse_late_interest, round_eur, validate_account, vat_code_for_rate,
-    vat_code_on_date, zero_rate_without_code, Account, AccountType, BookedTransaction, Contact,
-    ContactInput, CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue,
-    Invoice, InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage,
-    InvoiceLine, InvoicePayment, InvoiceStatus, InvoiceToPay, Organization,
-    OrganizationBillingUpdate, PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate,
-    Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side,
-    StagedReceipt, StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus,
-    StatementRow, StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode,
-    VatDirection, VatLine, VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine,
-    VoucherLineDraft, VoucherSeries, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    normalize_vat_id, one_line, parse_late_interest, round_eur, validate_account,
+    vat_code_for_rate, vat_code_on_date, zero_rate_without_code, Account, AccountType,
+    BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
+    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
+    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
+    InvoiceToPay, Organization, OrganizationBillingUpdate, PayrollPayables, PeriodLock,
+    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
+    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
+    StagedVoucherInput, StagedVoucherStatus, StatementRow, StatementVoucher, TemplateKind,
+    ValidationContext, VatChecker, VatCode, VatDirection, VatLine, VatPosting, VatReason,
+    VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft, VoucherSeries,
+    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -35,6 +37,7 @@ use crate::migrations::{
     harden_connection, is_canonical_trigger, normalize_trigger_sql, refuse_newer_schema,
     CAPTURE_GUARD_TRIGGER_DEF, INVOICE_V11_TRIGGER_DEF, INVOICE_V12_TRIGGER_DEFS,
     INVOICE_V13_TRIGGER_DEF, INVOICE_V4_TRIGGER_DEFS, KIRJA_APPLICATION_ID, REQUIRED_TRIGGER_DEFS,
+    V17_TRIGGER_DEFS,
 };
 use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
@@ -922,28 +925,30 @@ impl LedgerStore {
 
     /// Insert or update an account in the chart of accounts (e.g. during `.tlk` import or customization).
     pub fn upsert_account(&self, account: &Account) -> Result<(), StorageError> {
-        self.conn.execute(
+        // Not ON CONFLICT: the trigger against replacing accounts would refuse it.
+        for sql in [
+            "UPDATE accounts SET name = ?2, account_type = ?3, parent_code = ?4, is_heading = ?5,
+                 default_vat_code = ?6, report_group = ?7, is_active = ?8 WHERE code = ?1",
             "INSERT INTO accounts (code, name, account_type, parent_code, is_heading, default_vat_code, report_group, is_active)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(code) DO UPDATE SET
-                name = excluded.name,
-                account_type = excluded.account_type,
-                parent_code = excluded.parent_code,
-                is_heading = excluded.is_heading,
-                default_vat_code = excluded.default_vat_code,
-                report_group = excluded.report_group,
-                is_active = excluded.is_active",
-            params![
-                account.code,
-                account.name,
-                account.account_type.as_str(),
-                account.parent_code,
-                i32::from(account.is_heading),
-                account.default_vat_code,
-                account.report_group.as_str(),
-                i32::from(account.is_active),
-            ],
-        )?;
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        ] {
+            let saved = self.conn.execute(
+                sql,
+                params![
+                    account.code,
+                    account.name,
+                    account.account_type.as_str(),
+                    account.parent_code,
+                    i32::from(account.is_heading),
+                    account.default_vat_code,
+                    account.report_group.as_str(),
+                    i32::from(account.is_active),
+                ],
+            )?;
+            if saved > 0 {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -2138,6 +2143,7 @@ impl LedgerStore {
     ) -> Result<(Voucher, Vec<ReceiptMeta>), StorageError> {
         let v = self.validate_voucher_draft_internal(&draft)?;
         for (filename, mime, bytes) in receipts {
+            check_receipt_filename(filename)?;
             mime.validate_content(filename, bytes)?;
         }
         let tx = self
@@ -2566,6 +2572,7 @@ impl LedgerStore {
         mime_type: ReceiptMimeType,
         bytes: &[u8],
     ) -> Result<ReceiptMeta, StorageError> {
+        check_receipt_filename(filename)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2789,7 +2796,13 @@ impl LedgerStore {
             insert_staged_receipt_in_tx(&tx, &draft.id, filename, *mime, bytes)?;
         }
         for r in &capture.receipts {
-            insert_staged_receipt_in_tx(&tx, &draft.id, r.filename(), r.mime_type(), r.content())?;
+            insert_staged_receipt_in_tx(
+                &tx,
+                &draft.id,
+                &one_line(r.filename()),
+                r.mime_type(),
+                r.content(),
+            )?;
         }
         tx.execute(
             "INSERT INTO capture_imports (capture_id, staged_voucher_id, imported_at)
@@ -3697,13 +3710,14 @@ impl LedgerStore {
                 .collect::<Result<HashMap<_, _>, _>>()?;
             rows
         };
-        let mut triggers_verified = 0usize;
+        let triggers_verified = existing_triggers
+            .iter()
+            .filter(|(name, sql)| is_canonical_trigger(name, sql))
+            .count();
         for &(req_name, expected_sql) in REQUIRED_TRIGGER_DEFS {
             match existing_triggers.get(req_name) {
                 Some(actual_sql) => {
-                    if normalize_trigger_sql(actual_sql) == normalize_trigger_sql(expected_sql) {
-                        triggers_verified += 1;
-                    } else {
+                    if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql) {
                         issues.push(IntegrityIssue {
                             check: "immutability_triggers".into(),
                             message: format!(
@@ -3729,37 +3743,28 @@ impl LedgerStore {
             [],
             |r| r.get(0),
         )?;
-        if schema_version >= 4 {
-            for &(req_name, expected_sql) in INVOICE_V4_TRIGGER_DEFS {
-                match existing_triggers.get(req_name) {
-                    Some(actual_sql) => {
-                        if normalize_trigger_sql(actual_sql) != normalize_trigger_sql(expected_sql)
-                        {
-                            issues.push(IntegrityIssue {
-                                check: "invoice_triggers".into(),
-                                message: format!(
-                                    "Laskujen muuttamisen estävää suojausta '{req_name}' on muutettu."
-                                ),
-                            });
-                        }
-                    }
-                    None => {
-                        issues.push(IntegrityIssue {
-                            check: "invoice_triggers".into(),
-                            message: format!(
-                                "Laskujen muuttamisen estävä suojaus '{req_name}' puuttuu."
-                            ),
-                        });
-                    }
-                }
+        // An older ledger doesn't have the trigger yet, but another one can't have its name.
+        let is_missing_or_changed = |since: i64, name: &str, expected_sql: &str| {
+            existing_triggers
+                .get(name)
+                .map_or(schema_version >= since, |sql| {
+                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
+                })
+        };
+        for &(name, expected_sql) in INVOICE_V4_TRIGGER_DEFS {
+            if is_missing_or_changed(4, name, expected_sql) {
+                issues.push(IntegrityIssue {
+                    check: "invoice_triggers".into(),
+                    message: if existing_triggers.contains_key(name) {
+                        format!("Laskujen muuttamisen estävää suojausta '{name}' on muutettu.")
+                    } else {
+                        format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu.")
+                    },
+                });
             }
         }
         let (guard, guard_sql) = CAPTURE_GUARD_TRIGGER_DEF;
-        if schema_version >= 10
-            && existing_triggers
-                .get(guard)
-                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(guard_sql))
-        {
+        if is_missing_or_changed(10, guard, guard_sql) {
             issues.push(IntegrityIssue {
                 check: "draft_triggers".into(),
                 message: format!(
@@ -3768,11 +3773,7 @@ impl LedgerStore {
             });
         }
         let (inv_v11_guard, inv_v11_sql) = INVOICE_V11_TRIGGER_DEF;
-        if schema_version >= 11
-            && existing_triggers
-                .get(inv_v11_guard)
-                .is_none_or(|sql| normalize_trigger_sql(sql) != normalize_trigger_sql(inv_v11_sql))
-        {
+        if is_missing_or_changed(11, inv_v11_guard, inv_v11_sql) {
             issues.push(IntegrityIssue {
                 check: "invoice_triggers".into(),
                 message: format!(
@@ -3786,14 +3787,19 @@ impl LedgerStore {
             .map(|def| (12, def))
             .chain([(13, &INVOICE_V13_TRIGGER_DEF)]);
         for (since, &(name, expected_sql)) in since_v12.clone() {
-            if schema_version >= since
-                && existing_triggers.get(name).is_none_or(|sql| {
-                    normalize_trigger_sql(sql) != normalize_trigger_sql(expected_sql)
-                })
-            {
+            if is_missing_or_changed(since, name, expected_sql) {
                 issues.push(IntegrityIssue {
                     check: "invoice_triggers".into(),
                     message: format!("Laskujen muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
+                });
+            }
+        }
+
+        for &(name, expected_sql) in V17_TRIGGER_DEFS {
+            if is_missing_or_changed(17, name, expected_sql) {
+                issues.push(IntegrityIssue {
+                    check: "immutability_triggers".into(),
+                    message: format!("Kirjausten muuttamisen estävä suojaus '{name}' puuttuu tai sitä on muutettu."),
                 });
             }
         }
@@ -3811,6 +3817,7 @@ impl LedgerStore {
                     && name.as_str() != guard
                     && name.as_str() != inv_v11_guard
                     && !since_v12.clone().any(|(_, &(n, _))| n == name.as_str())
+                    && !V17_TRIGGER_DEFS.iter().any(|&(n, _)| n == name.as_str())
                     && !is_canonical_trigger(name, sql)
             })
             .map(|(name, _)| name)
@@ -4014,6 +4021,9 @@ impl LedgerStore {
             }
             all_vouchers.extend(vouchers);
         }
+
+        issues.extend(added_line_issues(&self.conn)?);
+        issues.extend(unknown_row_issues(&self.conn)?);
 
         // 4b. The VAT report against the VAT accounts. Vouchers can be right and still differ, and
         // old ones can't be edited, so a difference is only a warning.
@@ -4221,6 +4231,7 @@ impl LedgerStore {
         if name.is_empty() {
             return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
+        input.check_lengths()?;
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
@@ -4278,6 +4289,7 @@ impl LedgerStore {
         if name.is_empty() {
             return Err(DomainError::InvalidInvoice("Asiakkaan nimi puuttuu.".into()).into());
         }
+        input.check_lengths()?;
         if let Some(days) = input.payment_terms_days {
             if !(0..=365).contains(&days) {
                 return Err(DomainError::InvalidInvoice(
@@ -4547,6 +4559,11 @@ impl LedgerStore {
                 DomainError::InvalidInvoice("Maksuehdon on oltava 0–365 päivää.".into()).into(),
             );
         }
+
+        input.check_size(credited_line_count(
+            &self.conn,
+            input.credits_invoice_id.as_deref(),
+        )?)?;
 
         // Verify fiscal year exists
         let _fy = self.get_fiscal_year(&input.fiscal_year_id)?;
@@ -4985,6 +5002,16 @@ impl LedgerStore {
         Ok(())
     }
 
+    /// Refuse a draft with too many lines or too long texts, which an earlier version may have saved.
+    /// Finalized invoices are not checked: they must stay usable.
+    pub fn check_invoice_size(&self, inv: &Invoice) -> Result<(), StorageError> {
+        if inv.status == InvoiceStatus::Draft {
+            let credited = inv.credits_invoice_id.as_deref();
+            inv.check_size(credited_line_count(&self.conn, credited)?)?;
+        }
+        Ok(())
+    }
+
     /// Return a preview copy of an invoice with refreshed virtual barcode (from current seller IBAN)
     /// ready for offline Typst PDF rendering right before [`Self::finalize_invoice`].
     pub fn prepare_invoice_for_pdf(&self, id: &str) -> Result<Invoice, StorageError> {
@@ -5002,6 +5029,7 @@ impl LedgerStore {
                     .ok();
                 }
             }
+            self.check_invoice_size(&inv)?;
             settle_late_interest(&mut inv)?;
             check_printed_details(&self.conn, &org, &inv)?;
             inv.status = InvoiceStatus::Issued;
@@ -5044,6 +5072,7 @@ impl LedgerStore {
         if inv.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
+        self.check_invoice_size(&inv)?;
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
@@ -7488,6 +7517,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
     };
 
     let original_lines = posting_lines(conn, orig_id)?;
+    check_voucher_line_count(v.lines.len(), original_lines.len())?;
     let draft_lines = v
         .lines
         .iter()
@@ -7787,8 +7817,8 @@ fn commit_validated_voucher_in_tx(
     let voucher_id = format!("v-{}", Uuid::new_v4());
     let committed_at = Utc::now();
     tx.execute(
-        "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO vouchers (id, fiscal_year_id, series_code, voucher_number, entry_date, description, reference, corrects_voucher_id, committed_at, line_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             voucher_id,
             v.fiscal_year_id,
@@ -7799,6 +7829,7 @@ fn commit_validated_voucher_in_tx(
             v.reference,
             v.corrects_voucher_id,
             committed_at.to_rfc3339(),
+            v.lines.len() as i64,
         ],
     )?;
 
@@ -7921,6 +7952,104 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
+/// How many lines the invoice that a credit note credits has.
+fn credited_line_count(conn: &Connection, invoice_id: Option<&str>) -> Result<usize, StorageError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?1",
+        [invoice_id.map(str::trim)],
+        |r| r.get(0),
+    )?;
+    Ok(count as usize)
+}
+
+/// Final rows that kirja did not save: SQLite numbers the rows of a table from 1
+/// and does not get to the largest number.
+fn unknown_row_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageError> {
+    let mut issues = Vec::new();
+    // Fixed names. A ledger of an earlier version doesn't have all of the tables.
+    for table in [
+        "vouchers",
+        "voucher_lines",
+        "receipts",
+        "voucher_receipts",
+        "fiscal_years",
+        "vat_periods",
+        "accounts",
+        "vat_codes",
+        "invoices",
+        "invoice_lines",
+        "invoice_payments",
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid < 1 OR rowid = {})",
+            i64::MAX
+        );
+        if exists && conn.query_row(&sql, [], |r| r.get(0))? {
+            issues.push(IntegrityIssue {
+                check: "unknown_row".into(),
+                message: format!("Taulussa {table} on rivi, jota kirja ei ole tallentanut."),
+            });
+        }
+    }
+    Ok(issues)
+}
+
+/// Vouchers whose lines are not the ones they were saved with.
+fn added_line_issues(conn: &Connection) -> Result<Vec<IntegrityIssue>, StorageError> {
+    let issue = |message: String| IntegrityIssue {
+        check: "voucher_lines_added".into(),
+        message,
+    };
+    // A voucher and its lines are saved in one transaction and never deleted, so in the order they
+    // were saved in, lines never go back to an earlier voucher. VACUUM keeps the order.
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT series_code, voucher_number, entry_date FROM (
+             SELECT v.rowid AS voucher, v.series_code, v.voucher_number, v.entry_date,
+                    MAX(v.rowid) OVER (ORDER BY l.rowid) AS latest
+             FROM voucher_lines l JOIN vouchers v ON v.id = l.voucher_id)
+         WHERE voucher < latest ORDER BY entry_date, series_code, voucher_number",
+    )?;
+    let mut issues = stmt
+        .query_map([], |r| {
+            Ok(issue(format!(
+                "Tositteeseen {}-{:04} on lisätty rivejä sen tallentamisen jälkeen.",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?
+            )))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let has_line_count: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('vouchers') WHERE name = 'line_count')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_line_count {
+        let mut stmt = conn.prepare(
+            "SELECT series_code, voucher_number FROM vouchers v
+             WHERE line_count IS NOT NULL
+               AND line_count != (SELECT COUNT(*) FROM voucher_lines WHERE voucher_id = v.id)
+             ORDER BY entry_date, series_code, voucher_number",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(issue(format!(
+                "Tositteella {}-{:04} on eri määrä rivejä kuin tallennettaessa.",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?
+            )))
+        })?;
+        for row in rows {
+            issues.push(row?);
+        }
+    }
+    Ok(issues)
+}
+
 /// Views, virtual tables and anything else that kirja never makes, by name. A `.kirja` file has only
 /// ordinary tables, indexes and triggers. Anything else could take the place of a table and run
 /// endless SQL when it is read, so look for these before reading any table.
@@ -8012,6 +8141,7 @@ fn require_canonical_triggers(conn: &Connection) -> Result<(), StorageError> {
         .chain(std::iter::once(&INVOICE_V11_TRIGGER_DEF))
         .chain(INVOICE_V12_TRIGGER_DEFS.iter())
         .chain(std::iter::once(&INVOICE_V13_TRIGGER_DEF))
+        .chain(V17_TRIGGER_DEFS.iter())
     {
         match present.get(name) {
             None => {
@@ -8135,6 +8265,9 @@ pub(crate) fn normalize_staged_input(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    check_voucher_texts(&input.description, input.reference.as_deref(), &input.lines)?;
+    check_draft_texts(input.source.as_deref(), input.notes.as_deref())?;
+    let mut corrected_lines = 0;
     if let Some(ref orig_id) = input.corrects_voucher_id {
         let orig_exists: bool = store.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
@@ -8146,7 +8279,9 @@ pub(crate) fn normalize_staged_input(
                 "Korjattavaa tositetta '{orig_id}'"
             )));
         }
+        corrected_lines = posting_lines(&store.conn, orig_id)?.len();
     }
+    check_voucher_line_count(input.lines.len(), corrected_lines)?;
 
     for (idx, line) in input.lines.iter_mut().enumerate() {
         line.account_code = line.account_code.trim().to_string();
@@ -8294,6 +8429,7 @@ fn insert_staged_receipt_in_tx(
     mime_type: ReceiptMimeType,
     bytes: &[u8],
 ) -> Result<StagedReceiptMeta, StorageError> {
+    check_receipt_filename(filename)?;
     mime_type.validate_content(filename, bytes)?;
     let id = format!("srcpt-{}", Uuid::new_v4());
     let sha256_hex = compute_sha256_hex(bytes);

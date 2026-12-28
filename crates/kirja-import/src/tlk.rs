@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use chrono::NaiveDate;
 use encoding_rs::WINDOWS_1252;
 use kirja_core::{
-    from_cents, Account, AccountType, FiscalYear, ReportGroup, Side, VoucherDraft,
-    VoucherLineDraft, MAX_EUR_AMOUNT,
+    from_cents, is_valid_account_code, one_line, shorten, Account, AccountType, FiscalYear,
+    ReportGroup, Side, VoucherDraft, VoucherLineDraft, MAX_EUR_AMOUNT,
+    MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -636,6 +637,8 @@ const MAX_SEXP_DEPTH: usize = 128;
 const MAX_SEXP_NODES: usize = 2_000_000;
 /// Upper bound on chart-of-accounts entries accepted from one `.tlk` file.
 const MAX_TLK_ACCOUNTS: usize = 20_000;
+/// Of the fiscal year and the accounts.
+const MAX_TLK_NAME_CHARS: usize = 500;
 const MAX_ACCOUNT_TREE_DEPTH: usize = 128;
 
 struct SexpParser<'a> {
@@ -832,6 +835,42 @@ fn parse_tlk_root(root: &Sexp) -> Result<TlkLedger, ImportError> {
     parse_fiscal_year_node(identity, version, fy_list)
 }
 
+/// Refuse an account that could not be added to a ledger by hand either. Only dots are allowed too,
+/// because old books can have codes such as `19.10`.
+fn check_account(code: &str, name: &str) -> Result<(), ImportError> {
+    if !is_valid_account_code(&code.replace('.', "-")) {
+        return Err(ImportError::TlkStructure(format!(
+            "tilinumero '{}' ei kelpaa. Siinä voi olla 1–16 kirjainta (a–z), numeroa, väliviivaa, alaviivaa tai pistettä",
+            shorten(&one_line(code), 40)
+        )));
+    }
+    check_name("tilin nimi", name)
+}
+
+fn check_name(what: &str, name: &str) -> Result<(), ImportError> {
+    if name.chars().nth(MAX_TLK_NAME_CHARS).is_some() {
+        return Err(ImportError::TlkStructure(format!(
+            "{what} '{}' on yli {MAX_TLK_NAME_CHARS} merkkiä pitkä",
+            shorten(&one_line(name), 40)
+        )));
+    }
+    Ok(())
+}
+
+/// Cut the texts of a document that are too long for a voucher. Returns whether any was.
+fn shorten_texts(doc: &mut TlkDocument) -> bool {
+    let mut is_cut = false;
+    let line_texts = doc.lines.iter_mut().filter_map(|l| l.description.as_mut());
+    for text in std::iter::once(&mut doc.description).chain(line_texts) {
+        let short = shorten(text.trim(), MAX_VOUCHER_DESCRIPTION_CHARS);
+        if short != text.trim() {
+            *text = short;
+            is_cut = true;
+        }
+    }
+    is_cut
+}
+
 fn parse_fiscal_year_node(
     identity: String,
     version: Option<String>,
@@ -847,6 +886,7 @@ fn parse_fiscal_year_node(
         .as_str()
         .ok_or_else(|| ImportError::TlkStructure("tilikauden nimi puuttuu".into()))?
         .to_string();
+    check_name("tilikauden nimi", &title)?;
     let start_date = parse_sexp_date(&fy[2])?;
     let end_date = parse_sexp_date(&fy[3])?;
 
@@ -888,6 +928,7 @@ fn parse_fiscal_year_node(
                 )));
             }
             if let Some(acc) = parse_flat_account_node(node, &mut heading_counter)? {
+                check_account(&acc.code, &acc.name)?;
                 if !seen_codes.contains(&acc.code) {
                     if accounts.len() >= MAX_TLK_ACCOUNTS {
                         return Err(ImportError::TlkStructure(format!(
@@ -912,7 +953,13 @@ fn parse_fiscal_year_node(
     }
     let mut fallback_doc_no = 1u64;
     for (idx, node) in journal_raw.iter().enumerate() {
-        if let Some(doc) = parse_document_node(node, &mut fallback_doc_no)? {
+        if let Some(mut doc) = parse_document_node(node, &mut fallback_doc_no)? {
+            if shorten_texts(&mut doc) {
+                warnings.push(format!(
+                    "Tositteen #{} selite lyhennettiin, koska siinä oli yli {MAX_VOUCHER_DESCRIPTION_CHARS} merkkiä.",
+                    doc.original_number
+                ));
+            }
             documents.push(doc);
         } else if let Some(list) = node.as_list() {
             let tag = list
@@ -1201,6 +1248,7 @@ fn parse_tappio_account_tree(
         }
     }
 
+    check_account(&code, &name)?;
     // Avoid duplicate codes if a `.tlk` file defines the same number twice (O(1) via HashSet)
     if !seen_codes.contains(&code) {
         if out.len() >= MAX_TLK_ACCOUNTS {

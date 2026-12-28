@@ -656,3 +656,88 @@ fn a_saved_template_is_calculated_replaced_and_exported() {
         );
     }
 }
+
+#[test]
+fn statement_previews_come_in_parts_with_the_counts_of_the_whole_file() {
+    let fx = Fixture::new();
+    let mut csv = String::from("Pvm;Summa;Nimi\n");
+    let mut xml = String::from("<Document><BkToCstmrStmt><Stmt><Id>1</Id>");
+    for i in 0..250 {
+        // Every fifth can't be booked.
+        let (amount, status) = if i % 5 == 0 {
+            ("", "PDNG")
+        } else {
+            ("-1,00", "BOOK")
+        };
+        csv.push_str(&format!("01.03.2026;{amount};Nimi {i}\n"));
+        xml.push_str(&format!(
+            r#"<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>{status}</Sts><BookgDt><Dt>2026-03-01</Dt></BookgDt><NtryRef>r{i}</NtryRef></Ntry>"#
+        ));
+    }
+    xml.push_str("</Stmt></BkToCstmrStmt></Document>");
+    let csv_path = fx.allowed.join("a.csv");
+    let xml_path = fx.allowed.join("a.xml");
+    std::fs::write(&csv_path, csv).unwrap();
+    std::fs::write(&xml_path, xml).unwrap();
+    let mut server = fx.server(Mode::StagingAllowDir);
+    let mut preview = |tool: &str, page: Value| {
+        let mut args = page;
+        match tool {
+            "preview_camt053" => args["xml_path"] = json!(xml_path),
+            _ => args["csv_path"] = json!(csv_path),
+        }
+        let res = call(&mut server, tool, args);
+        assert_eq!(res["isError"], false, "{}", text(&res));
+        res["structuredContent"].clone()
+    };
+    let len = |v: &Value| v.as_array().unwrap().len();
+
+    let first = preview("preview_csv_statement", json!({}));
+    assert_eq!(
+        (&first["event_count"], &first["skipped_row_count"]),
+        (&json!(200), &json!(50))
+    );
+    assert_eq!(
+        (len(&first["events"]), len(&first["skipped_rows"])),
+        (100, 50)
+    );
+    let last = preview(
+        "preview_csv_statement",
+        json!({ "offset": 190, "limit": 500 }),
+    );
+    assert_eq!(
+        (&last["event_count"], &last["returned"]),
+        (&json!(200), &json!(10))
+    );
+    assert_eq!((len(&last["events"]), len(&last["skipped_rows"])), (10, 0));
+    assert_eq!(last["events"][9]["description"], "Nimi 249");
+    let none = preview("preview_csv_statement", json!({ "offset": i64::MAX }));
+    assert_eq!(
+        (&none["event_count"], len(&none["events"])),
+        (&json!(200), 0)
+    );
+
+    let mut entries = 0;
+    let mut drafts = 0;
+    let mut skipped = 0;
+    for offset in [0, 100, 200] {
+        let page = preview("preview_camt053", json!({ "offset": offset }));
+        assert_eq!(page["entry_count"], 250);
+        assert_eq!(page["suggested_draft_count"], 200);
+        assert_eq!(page["skipped_entry_count"], 50);
+        assert_eq!(page["returned"], len(&page["statement"]["entries"]));
+        assert_eq!(
+            page["statement"]["entries"][0]["entry_reference"],
+            format!("r{offset}")
+        );
+        assert_eq!(page["skipped_entries"][0]["index"], offset);
+        assert_eq!(
+            len(&page["reconciled_entries"]),
+            len(&page["suggested_drafts"])
+        );
+        entries += len(&page["statement"]["entries"]);
+        drafts += len(&page["suggested_drafts"]);
+        skipped += len(&page["skipped_entries"]);
+    }
+    assert_eq!((entries, drafts, skipped), (250, 200, 50));
+}

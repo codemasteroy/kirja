@@ -1246,4 +1246,127 @@ mod tests {
             .collect();
         assert_eq!(codes, ["2960", "1910"]);
     }
+
+    #[test]
+    fn skipped_csv_rows_have_short_texts_on_one_line() {
+        let long = "q".repeat(20_000);
+        let csv =
+            format!("Päivä;Summa;Viesti\n\"{long}\na\";1,00;v\n01.03.2026;\"1\nz{long}\";v\n");
+        let inspection = inspect_csv_bytes(csv.as_bytes(), None, true).unwrap();
+        let stmt =
+            parse_csv_statement_bytes(csv.as_bytes(), &inspection.suggested_mapping).unwrap();
+        assert_eq!(stmt.skipped_rows.len(), 2);
+        for skipped in &stmt.skipped_rows {
+            for text in [&skipped.reason, &skipped.raw_preview] {
+                assert!(
+                    text.chars().count() <= 300 && !text.contains('\n'),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn statement_texts_are_on_one_line_and_not_too_long() {
+        let long = "x".repeat(5_000);
+        let csv = format!(
+            "Pvm;Summa;Nimi;Viesti;Viite\n01.03.2026;-10,00;Kauppa;\"rivi 1\nrivi 2\u{1b}[2J\";123\n02.03.2026;-10,00;{long};{long};{long}\n"
+        );
+        let mapping = inspect_csv_str(&csv, "UTF-8", None, true)
+            .unwrap()
+            .suggested_mapping;
+        let camt = |text: &str| {
+            format!(
+                r#"<Document><BkToCstmrStmt><Stmt><Ntry><Amt Ccy="EUR">10.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-03-01</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Kauppa</Nm></Cdtr></RltdPties>
+<RmtInf><Ustrd>{text}</Ustrd><Ustrd>{text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt></Document>"#
+            )
+        };
+        let camt = |text: &str| {
+            parse_camt053(&camt(text))
+                .unwrap()
+                .to_staging_events("1910", "2990", &[])
+        };
+        let events = parse_csv_statement_str(&csv, "UTF-8", &mapping)
+            .unwrap()
+            .to_staging_events(&CsvImportDefaults::default());
+        assert_eq!(events[0].description, "Kauppa — rivi 1 rivi 2 [2J");
+        assert_eq!(camt("a&#10;  b")[0].description, "Kauppa — a   b a   b");
+        assert_eq!(events[1].reference.as_ref().unwrap().chars().count(), 200);
+        for event in [&events[1], &camt(&long)[0]] {
+            assert_eq!(event.description.chars().count(), 1_000);
+            assert!(event.description.ends_with('…'));
+            assert_eq!(event.statement_text, event.description);
+        }
+    }
+
+    #[test]
+    fn hidden_characters_in_amounts_and_codes_are_not_ignored() {
+        let csv = "Pvm;Otto;Pano;Viesti\n01.03.2026;\"1\n00\";;a\n02.03.2026;;2,00;b\n";
+        let mapping = inspect_csv_str(csv, "UTF-8", None, true)
+            .unwrap()
+            .suggested_mapping;
+        assert!(mapping.debit_column.is_some());
+        let stmt = parse_csv_statement_str(csv, "UTF-8", &mapping).unwrap();
+        assert_eq!((stmt.entries.len(), stmt.skipped_rows.len()), (1, 1));
+
+        let ok = camt_with_entries(&camt_entry("100.00", "EUR"));
+        assert!(ok.contains("<Sts>BOOK</Sts>"));
+        let amount = ok.replace("100.00</Amt>", "&#x202E;</Amt>");
+        assert!(parse_camt053(&amount).is_err());
+        let status = ok.replace("<Sts>BOOK</Sts>", "<Sts>&#x202E;</Sts>");
+        let stmt = parse_camt053(&status).unwrap();
+        assert_eq!(stmt.skipped_entries().len(), 1);
+    }
+
+    #[test]
+    fn tappio_accounts_need_a_number_that_a_ledger_can_have() {
+        let file = |account: &str| {
+            format!(
+                r#"(identity "Tappio" version "0.22" finances (fiscal-year "2025" (date 2025 1 1) (date 2025 12 31) ({account}) ()))"#
+            )
+        };
+        let long = "1".repeat(17);
+        for code in ["", long.as_str(), "19 10", "19\u{1b}[2J\n10", "tili#1"] {
+            let flat = file(&format!(r#"(asset "{code}" "Pankki")"#));
+            let err = parse_tlk_str(&flat).unwrap_err().to_string();
+            assert!(
+                err.contains("ei kelpaa") && !err.contains(['\u{1b}', '\n']),
+                "{err}"
+            );
+            // In a tree, an account without a number is a heading.
+            if !code.is_empty() {
+                let tree = file(&format!(r#"account-map (account "{code}" "Pankki" ())"#));
+                assert!(parse_tlk_str(&tree).is_err(), "{code:?}");
+            }
+        }
+        let dotted = file(r#"(asset "19.10" "Pankki")"#);
+        assert_eq!(parse_tlk_str(&dotted).unwrap().accounts[0].code, "19.10");
+        let name =
+            |n: usize| parse_tlk_str(&file(&format!(r#"(asset "1910" "{}")"#, "a".repeat(n))));
+        assert_eq!(name(500).unwrap().accounts.len(), 1);
+        assert!(name(501)
+            .unwrap_err()
+            .to_string()
+            .contains("yli 500 merkkiä"));
+    }
+
+    #[test]
+    fn long_tappio_texts_are_shortened_with_a_warning() {
+        let long = "y".repeat(1_200);
+        let ledger = parse_tlk_str(&format!(
+            r#"(identity "Tappio" version "0.22" finances (fiscal-year "2025" (date 2025 1 1) (date 2025 12 31)
+                 ((asset "1910" "Pankki") (income "3000" "Myynti"))
+                 ((document 7 (date 2025 2 1) "{long}" (entry "1910" (money 100)) (entry "3000" (money -100) "{long}")))))"#
+        ))
+        .unwrap();
+        assert_eq!(ledger.warnings.len(), 1);
+        assert!(ledger.warnings[0].contains("#7"));
+        let draft = &ledger.to_voucher_drafts("fy", "MU")[0];
+        assert_eq!(draft.description.chars().count(), 1_000);
+        assert_eq!(
+            draft.lines[1].description.as_ref().unwrap().chars().count(),
+            1_000
+        );
+    }
 }

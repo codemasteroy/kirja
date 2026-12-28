@@ -565,7 +565,7 @@ fn long_and_special_texts_fit_and_nothing_is_lost() {
         ..Default::default()
     });
     l.store.create_contact(&contact(&buyer)).unwrap();
-    let description = long("Kuvaus]]>", 200);
+    let description = long("Kuvaus]]>", 100);
     let mut lines = vec![
         line(&description, "1", "10", "25.5"),
         line(&"X".repeat(300), "0.333333333333333", "10", "25.5"),

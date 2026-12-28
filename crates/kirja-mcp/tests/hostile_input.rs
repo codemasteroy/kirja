@@ -784,3 +784,164 @@ fn hostile_report_templates_are_refused() {
     assert_eq!(listed["structuredContent"]["count"], 0);
     assert_integrity(&mut server);
 }
+
+#[test]
+fn receipt_content_that_is_not_base64_is_refused() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    for content in ["ééé", "äääää", "dataé", "data:é", "€", "data:;base64,ä"] {
+        let receipt = json!({ "filename": "a.pdf", "content_base64": content });
+        let mut args = json!({
+            "entry_date": "2026-03-01", "description": "Kuitti", "receipts": [receipt],
+            "lines": [
+                { "account_code": "4000", "side": "debit", "amount": "5.00" },
+                { "account_code": "1910", "side": "credit", "amount": "5.00" }
+            ]
+        });
+        for tool in ["create_staged_voucher", "commit_voucher"] {
+            let r = call(&mut server, tool, args.clone());
+            assert_eq!(r["isError"], true, "{tool} {content}");
+        }
+        args = receipt;
+        for (tool, key) in [
+            ("attach_staged_receipt", "staged_voucher_id"),
+            ("attach_receipt", "voucher_id"),
+        ] {
+            let mut args = args.clone();
+            args[key] = json!("x");
+            assert_eq!(call(&mut server, tool, args)["isError"], true, "{tool}");
+        }
+    }
+    assert_eq!(committed_count(&mut server), 0);
+}
+
+#[test]
+fn ledgers_are_not_read_as_statements_under_any_name() {
+    let fx = Fixture::new();
+    std::fs::copy(&fx.ledger, fx.allowed.join("other.kirja")).unwrap();
+    std::fs::copy(&fx.ledger, fx.allowed.join("other.csv")).unwrap();
+    std::fs::hard_link(&fx.ledger, fx.allowed.join("same.csv")).unwrap();
+    let mut log = vec![0x37, 0x7F, 0x06, 0x82];
+    log.extend(b";a;b\n");
+    std::fs::write(fx.allowed.join("log.csv"), log).unwrap();
+    let mut server = fx.server(Mode::StagingAllowDir);
+    for name in ["other.kirja", "other.csv", "same.csv", "log.csv"] {
+        let path = fx.allowed.join(name).display().to_string();
+        for (tool, key) in [
+            ("inspect_csv_statement", "csv_path"),
+            ("preview_csv_statement", "csv_path"),
+            ("preview_camt053", "xml_path"),
+            ("attach_staged_receipt", "file_path"),
+        ] {
+            let mut args = json!({ key: path });
+            if key == "file_path" {
+                args["staged_voucher_id"] = json!("x");
+            }
+            let r = call(&mut server, tool, args);
+            assert_eq!(r["isError"], true, "{tool} {name}");
+            assert!(
+                text(&r).contains("access denied"),
+                "{tool} {name}: {}",
+                text(&r)
+            );
+        }
+    }
+}
+
+#[test]
+fn receipt_names_are_checked_on_both_routes() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let pdf = b"%PDF-1.4\n%%EOF\n";
+    let voucher = json!({
+        "entry_date": "2026-03-01", "description": "Kuitti",
+        "lines": [
+            { "account_code": "4000", "side": "debit", "amount": "5.00" },
+            { "account_code": "1910", "side": "credit", "amount": "5.00" }
+        ]
+    });
+    let r = call(&mut server, "create_staged_voucher", voucher);
+    let id = r["structuredContent"]["staged_voucher"]["id"].clone();
+    let mut names = vec!["lasku\u{202e}fdp.exe.pdf"];
+    if cfg!(unix) {
+        names.push("a\nb.pdf");
+    }
+    for name in names {
+        let path = fx.allowed.join(name);
+        std::fs::write(&path, pdf).unwrap();
+        for args in [
+            json!({ "staged_voucher_id": id, "file_path": path.display().to_string() }),
+            json!({ "staged_voucher_id": id, "filename": name, "content_base64": B64.encode(pdf) }),
+        ] {
+            let r = call(&mut server, "attach_staged_receipt", args);
+            assert_eq!(r["isError"], true, "{name:?}");
+        }
+    }
+}
+
+#[test]
+fn a_long_csv_header_can_be_given_back_as_a_column() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let header = "D".repeat(300);
+    let path = fx.allowed.join("tiliote.csv");
+    let csv = format!("Pvm;Summa;Viesti;{header}\n01.03.2026;-5,00;a;b\n");
+    std::fs::write(&path, csv).unwrap();
+    let path = path.display().to_string();
+    let r = call(
+        &mut server,
+        "inspect_csv_statement",
+        json!({ "csv_path": path }),
+    );
+    let shown = r["structuredContent"]["headers"][3].clone();
+    assert_eq!(shown.as_str().unwrap().chars().count(), 200, "{r}");
+    for column in [shown, json!(header)] {
+        let r = call(
+            &mut server,
+            "preview_csv_statement",
+            json!({ "csv_path": path, "desc_col": column }),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        assert_eq!(
+            r["structuredContent"]["events"][0]["description"], "b",
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn voucher_texts_and_lines_have_limits() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let long = "a".repeat(30_000);
+    let args = |field: &str, lines: usize| {
+        let line = |side: &str| json!({ "account_code": "1910", "side": side, "amount": "1.00" });
+        let mut args = json!({
+            "entry_date": "2026-03-01", "description": "Tosite",
+            "lines": (0..lines).map(|i| line(["debit", "credit"][i % 2])).collect::<Vec<_>>()
+        });
+        match field {
+            "" => {}
+            "line" => args["lines"][0]["description"] = json!(long),
+            field => args[field] = json!(long),
+        }
+        args
+    };
+    for (field, lines) in [
+        ("description", 2),
+        ("reference", 2),
+        ("line", 2),
+        ("", 20_000),
+    ] {
+        for tool in ["commit_voucher", "create_staged_voucher"] {
+            let r = call(&mut server, tool, args(field, lines));
+            assert_eq!(r["isError"], true, "{tool} {field}");
+        }
+    }
+    let r = call(&mut server, "create_staged_voucher", args("notes", 2));
+    assert_eq!(r["isError"], true);
+    let r = call(&mut server, "list_staged_vouchers", json!({}));
+    assert_eq!(r["structuredContent"]["staged_vouchers"], json!([]));
+    assert_eq!(committed_count(&mut server), 0);
+    assert_integrity(&mut server);
+}
