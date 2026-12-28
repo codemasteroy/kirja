@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Guide for Contributors:** `CONTRIBUTING.md` tells how to report a bug, suggest a feature and send a change, and `CODE_OF_CONDUCT.md` says what behaviour is expected. New issues start from a bug report or feature request form, which reminds never to attach a real ledger and sends security problems to private reporting.
+- **Guide for Contributors:** `CONTRIBUTING.md` tells how to report a bug, suggest a feature and send a change, and `CODE_OF_CONDUCT.md` says what behaviour is expected. Bug reports and feature requests now have forms, which remind never to post real bookkeeping data. The bug form also sends security problems to private reporting.
 
 ## [0.23.5] - 2026-12-28
 

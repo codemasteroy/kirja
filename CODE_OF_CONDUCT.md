@@ -25,11 +25,10 @@ This code applies in the kirja repository (issues, pull requests, reviews and ot
 
 ## Reporting
 
-Report unacceptable behaviour through GitHub. Open the `…` menu on the comment, issue or pull request, choose **Report content**, and then **Report to repository admins**. Only the maintainer sees the report, not the person you report.
+Report unacceptable behaviour through GitHub. Open the `…` menu on the comment, issue or pull request and choose **Report content**. There are two routes:
 
-GitHub shows **Report to repository admins** only to people who have contributed to the repository before. If you do not see it, or if the behaviour also breaks GitHub's own rules, such as threats or spam, choose **Report abuse to GitHub Support** in the same menu.
-
-Reports are kept confidential. The maintainer will review each report as soon as possible.
+- **Report to repository admins** goes to the kirja maintainer, who reviews each report as soon as possible and keeps it confidential. The person you report does not see it. GitHub shows this option only to people who have contributed to the repository before.
+- **Report abuse to GitHub Support** goes to GitHub's staff, not to the maintainer. Use it if you do not see the first option, if your report is about the maintainer, or if the behaviour also breaks GitHub's own rules, such as threats or spam. GitHub decides what to do with these reports, and the maintainer does not see them.
 
 ## Enforcement
 

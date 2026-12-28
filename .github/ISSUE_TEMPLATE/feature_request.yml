@@ -7,6 +7,8 @@ body:
       value: |
         Thank you for the suggestion. You can write in English or Finnish.
 
+        **Issues are public.** Describe your task with made-up names and amounts, and never attach a real ledger, bank statement, receipt or invoice.
+
         kirja works offline, keeps everything in one local file and follows Finnish bookkeeping rules. Hosted services, cloud sync and rules of other countries are out of scope.
   - type: textarea
     id: task
