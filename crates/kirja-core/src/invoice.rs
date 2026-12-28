@@ -2036,7 +2036,7 @@ impl Invoice {
         let mut parts = parts.filter(|p| !p.is_cancelled && p.amount > Decimal::ZERO);
         if self.is_accrual_booked() {
             let mut notes = self.credit_notes.iter();
-            let is_missing = |n: &Invoice| n.total_gross > Decimal::ZERO && !n.is_accrual_booked();
+            let is_missing = |n: &Invoice| n.total_gross > Decimal::ZERO && !n.is_booked_credit();
             // If they paid more than was left, recording the last one again would lose the rest of it.
             let owed = self.total_gross.checked_sub(self.credited_gross);
             let is_exact = owed.is_some_and(|owed| self.partially_paid_gross <= owed);
@@ -2471,7 +2471,7 @@ impl Invoice {
     }
 
     /// What the postings of a payment depend on, besides the open amount: whether the sale and each
-    /// credit note have been booked. If this changes, a payment voucher made earlier is wrong.
+    /// credit note have been booked, and on what accounts partial payments of an unbooked sale are. If this changes, a payment voucher made earlier is wrong.
     pub fn payment_basis(&self) -> String {
         let sale = if self.is_accrual_booked() {
             "booked"
@@ -2489,6 +2489,13 @@ impl Invoice {
                 .iter()
                 .map(|p| format!(";{}={}", p.voucher_id, !p.is_cancelled)),
         );
+        for p in self.partial_payments.iter().filter(|p| !p.is_cancelled) {
+            notes.extend(p.contra_lines.iter().map(|l| {
+                let vat = l.vat_code.as_deref().unwrap_or_default();
+                let (account, side, amount) = (&l.account_code, l.side.as_str(), l.amount);
+                format!(";{} {account} {side} {amount} {vat}", p.voucher_id)
+            }));
+        }
         let in_force = self.payments.iter().filter(|p| !p.is_cancelled);
         notes.extend(in_force.map(|p| {
             let voucher = p.voucher_id.as_deref().unwrap_or_default();

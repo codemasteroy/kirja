@@ -233,7 +233,7 @@ fn paid_receivable(
     Ok((booked, paid))
 }
 
-/// The corrections of a voucher that change it. None if it is itself cancelled.
+/// The corrections of a voucher that change it, and their corrections. None if it is itself cancelled.
 fn corrections_in_force(
     conn: &Connection,
     voucher_id: &str,
@@ -242,12 +242,22 @@ fn corrections_in_force(
     if cancelled.contains(voucher_id) {
         return Ok(Vec::new());
     }
-    let mut corrections = conn
-        .prepare("SELECT id FROM vouchers WHERE corrects_voucher_id = ?1 ORDER BY rowid")?
-        .query_map([voucher_id], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    corrections.retain(|id| !cancelled.contains(id));
-    Ok(corrections)
+    let mut stmt =
+        conn.prepare("SELECT id FROM vouchers WHERE corrects_voucher_id = ?1 ORDER BY rowid")?;
+    let mut found = vec![voucher_id.to_string()];
+    let mut next = 0;
+    while let Some(id) = found.get(next).cloned() {
+        for correction in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+            let correction = correction?;
+            // A damaged file could have a loop.
+            if !cancelled.contains(&correction) && !found.contains(&correction) {
+                found.push(correction);
+            }
+        }
+        next += 1;
+    }
+    found.remove(0);
+    Ok(found)
 }
 
 /// What a partial payment put on the bank account, first alone and then with its later corrections,

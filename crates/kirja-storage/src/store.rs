@@ -6389,20 +6389,21 @@ fn invoices_after_reversal(
         find("SELECT invoice_id FROM invoice_payments WHERE voucher_id = ?1")?;
     }
     if with_partial_payments {
-        // A correction changes the amount of the payment that it corrects.
+        // A correction changes the amount of the payment that it corrects, maybe through another one.
         let mut changed: HashSet<String> = now.symmetric_difference(&then).cloned().collect();
         let mut corrected = conn.prepare(
             "SELECT corrects_voucher_id FROM vouchers
              WHERE id = ?1 AND corrects_voucher_id IS NOT NULL",
         )?;
-        let originals = changed
-            .iter()
-            .filter_map(|id| {
-                let id = corrected.query_row([id], |r| r.get::<_, String>(0));
-                id.optional().transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        changed.extend(originals);
+        let mut waiting: Vec<String> = changed.iter().cloned().collect();
+        while let Some(id) = waiting.pop() {
+            let original = corrected.query_row([id], |r| r.get::<_, String>(0));
+            if let Some(original) = original.optional()? {
+                if changed.insert(original.clone()) {
+                    waiting.push(original);
+                }
+            }
+        }
         let partial = find_partial_vouchers(conn, None)?.into_iter();
         ids.extend(
             partial
@@ -6459,6 +6460,41 @@ fn check_restored_payments(
             invoice_number: after.invoice_number,
             payment: stored_voucher_label(conn, payment.unwrap_or_default())?,
         });
+    }
+    Ok(())
+}
+
+/// Refuse a full reversal of `voucher_id` that would bring back the sale of an invoice that has been
+/// credited since. The credit note was not booked, because the ledger did not have the sale, see
+/// [`credits_unbooked_sale`].
+fn check_restored_sales(
+    conn: &Connection,
+    voucher_id: &str,
+    label: &str,
+) -> Result<(), StorageError> {
+    let now = cancelled_vouchers(conn)?;
+    let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
+    let reversed_at = voucher_committed_at(conn, voucher_id)?;
+    let mut stmt =
+        conn.prepare("SELECT id FROM invoices WHERE voucher_id = ?1 AND kind = 'invoice'")?;
+    for sale in now.difference(&then) {
+        for id in stmt.query_map([sale], |r| r.get::<_, String>(0))? {
+            let invoice = load_invoice_after(conn, &id?, Some(voucher_id))?;
+            let mut notes = invoice.credit_notes.iter();
+            let left_out = notes.find(|n| {
+                n.total_gross > Decimal::ZERO
+                    && !n.is_accrual_booked()
+                    && n.issued_at.is_some_and(|at| at >= reversed_at)
+            });
+            // A payment of what is still open would book the credit note.
+            if let Some(note) = left_out.filter(|_| invoice.open_gross.is_zero()) {
+                return Err(StorageError::RestoredSaleLacksCredit {
+                    voucher: label.to_string(),
+                    invoice_number: invoice.invoice_number,
+                    credit_note: note.invoice_number,
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -7937,6 +7973,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
     let Some(first) = reversals.first() else {
         let label = voucher_label(&series, number, voucher_date);
         check_restored_payments(conn, orig_id, label.clone())?;
+        check_restored_sales(conn, orig_id, &label)?;
         return check_credit_bookings(conn, orig_id, label);
     };
     let reversed_by = first.label.clone();

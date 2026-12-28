@@ -10478,6 +10478,108 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_sale_is_not_brought_back_when_it_has_been_credited_since() {
+        for (net, is_refused) in [("100.00", true), ("40.00", false)] {
+            let (mut store, fy) = test_ledger();
+            let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+            let sale = inv.voucher_id.clone().unwrap();
+            let undo = reverse(&mut store, &sale, "2026-04-20").id;
+            let mode = if is_refused {
+                InvoiceBookingMode::CommitVoucher
+            } else {
+                InvoiceBookingMode::None
+            };
+            credit(&mut store, &inv.id, net, mode);
+            assert_eq!(posted(&store), expect(&[]));
+            let again = store.reverse_voucher(&undo, date("2026-04-26"), None, None);
+            if is_refused {
+                assert!(
+                    matches!(again, Err(StorageError::RestoredSaleLacksCredit { .. })),
+                    "{again:?}"
+                );
+                assert_eq!(posted(&store), expect(&[]));
+            } else {
+                // The payment of the rest books the credit note.
+                again.unwrap();
+                pay(&mut store, &inv.id, "2026-04-27");
+                assert_eq!(
+                    posted(&store),
+                    expect(&[("1910", "60.00"), ("3000", "-60.00")])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_correction_of_a_correction_changes_the_partial_payment() {
+        for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("200.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let inv = store.finalize_invoice(&id, mode, None).unwrap().invoice;
+            let account = if inv.is_accrual_booked() {
+                "1701"
+            } else {
+                "3000"
+            };
+            let part = pay_part_to(&mut store, &inv, account, "100.00");
+            let down = [(account, "D", "50.00"), ("1910", "C", "50.00")];
+            let first = correct(&mut store, &part, &down);
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("150")));
+            let up = [("1910", "D", "20.00"), (account, "C", "20.00")];
+            let second = correct(&mut store, &first, &up);
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("130")));
+            // Bringing the second one back after the rest was paid would pay too much.
+            let undo = reverse(&mut store, &second, "2026-04-12").id;
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("150")));
+            pay(&mut store, &id, "2026-04-13");
+            let err = store.reverse_voucher(&undo, date("2026-04-14"), None, None);
+            assert!(
+                matches!(err, Err(StorageError::InvoicePaidAgain { .. })),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn moving_a_partial_payment_to_another_account_changes_the_payment_basis() {
+        let (mut store, fy) = test_ledger();
+        let inv = unbooked_invoice(&mut store, &fy);
+        let part = pay_part_to(&mut store, &inv, "2990", "100.00");
+        let before = store.get_invoice(&inv.id).unwrap();
+        correct(
+            &mut store,
+            &part,
+            &[("2990", "D", "100.00"), ("2939", "C", "100.00")],
+        );
+        let after = store.get_invoice(&inv.id).unwrap();
+        assert_eq!(before.open_gross, after.open_gross);
+        assert_ne!(before.payment_basis(), after.payment_basis());
+    }
+
+    #[test]
+    fn a_reversed_credit_note_that_partial_payments_leave_out_is_told() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        credit(
+            &mut store,
+            &inv.id,
+            "20.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        pay_part(&mut store, &inv, "2026-04-26", "30.00");
+        pay_part(&mut store, &inv, "2026-04-26", "50.00");
+        assert!(missing_sales(&store).is_empty());
+        let note = store.get_invoice(&inv.id).unwrap().credit_notes[0].clone();
+        reverse(
+            &mut store,
+            note.voucher_id.as_deref().unwrap(),
+            "2026-04-27",
+        );
+        assert_eq!(missing_sales(&store).len(), 1);
+    }
+
+    #[test]
     fn a_payment_of_more_than_a_credit_note_left_is_told() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
