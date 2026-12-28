@@ -14,12 +14,21 @@ function el(tag, props = {}, ...children) {
 }
 
 let toastTimer;
-function toast(text, isError = false) {
+let toastTime;
+function hideToastLater() {
   clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, toastTime);
+}
+// With large text a long message scrolls, and it stays while it is being read.
+$("toast").addEventListener("scroll", hideToastLater);
+
+function toast(text, isError = false) {
   $("toast").textContent = text;
   $("toast").classList.toggle("error", isError);
   $("toast").hidden = false;
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, isError ? 8000 : 4000);
+  $("toast").scrollTop = 0;
+  toastTime = isError ? 8000 : 4000;
+  hideToastLater();
 }
 
 /**

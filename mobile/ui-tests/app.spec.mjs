@@ -1130,6 +1130,174 @@ test("the button that deletes a cost follows what is typed in it", async ({ page
   await expect(page.getByRole("button", { name: "Poista kulu 1, Hotelli, 113,50 €" })).toBeVisible();
 });
 
+/** The text size of the phone. On an iPhone it is the font size of the root element. */
+const setTextSize = (page, scale) => page.addStyleTag({ content: `html { font-size: ${17 * scale}px !important; }` });
+
+test("all text follows the text size of the phone", async ({ page }) => {
+  await open(page, { packages: [pkg("a", purchase), pkg("b")] });
+  await page.locator("#input-files").setInputFiles(pdf);
+  await expect(page.locator("#receipts li")).toHaveCount(1);
+  await page.evaluate(() => { $("costs").append(costRow()); toast("Valmis"); });
+  const sizes = () => page.evaluate(() => [...document.querySelectorAll("body, body *:not(script, [type=radio], [type=file])")].map((e) => (
+    [`${e.tagName} ${e.id} ${e.className}`, parseFloat(getComputedStyle(e).fontSize)])));
+  const normal = await sizes();
+  // As before the text size was followed.
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontSize)).toBe("17px");
+  await setTextSize(page, 2);
+  const large = await sizes();
+  for (const [i, [name, size]] of normal.entries()) expect.soft(large[i][1], name).toBeCloseTo(2 * size, 1);
+  // Smaller text in a field would make an iPhone zoom the page.
+  await setTextSize(page, 0.8);
+  await expect(page.locator("[name=description]")).toHaveCSS("font-size", "16px");
+});
+
+for (const width of [320, 360, 412]) {
+  test(`everything can be used with text at 200% on a phone ${width} px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await open(page, { packages: [
+      pkg("a", { ...purchase, amount: "999 999 999 999,99", description: "x".repeat(200) }),
+      pkg("b", { shared: true }),
+      pkg("c", { editable: false }),
+    ] });
+    await setTextSize(page, 2);
+    /** Nothing goes over the side of the page, and no button or label is cut or split inside a word. */
+    const check = async (what) => expect.soft(await page.evaluate(() => {
+      const faults = [];
+      for (const e of document.querySelectorAll("main, main *, .tabs, .tabs *, #toast, dialog[open], dialog[open] *")) {
+        const { left, right, width: w } = e.getBoundingClientRect();
+        if (w && !e.matches(".file") && (left < -0.5 || right > innerWidth + 0.5)) faults.push(`outside: ${e.outerHTML.slice(0, 80)}`);
+      }
+      for (const e of document.querySelectorAll(".btn, .tabs button, .receipts button, .kind span, label")) {
+        if (!e.getClientRects().length) continue;
+        if (e.scrollWidth > e.clientWidth + 1) faults.push(`cut: ${e.textContent}`);
+        const text = [...e.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.data.trim());
+        for (const word of text?.data.matchAll(/\S+/g) ?? []) {
+          const range = document.createRange();
+          range.setStart(text, word.index);
+          range.setEnd(text, word.index + word[0].length);
+          if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) faults.push(`split: ${word[0]}`);
+        }
+      }
+      return faults;
+    }), what).toEqual([]);
+
+    await page.locator("#input-files").setInputFiles([photo, pdf, photo]);
+    await expect(page.locator("#receipts li")).toHaveCount(3);
+    await check("a purchase");
+    await fillTrip(page);
+    await page.getByLabel("Paluuaika").fill("12:05");
+    await page.getByLabel("Hae päivärahat").check();
+    await expect(page.locator("#days label")).toHaveCount(2);
+    await page.getByRole("button", { name: "Lisää kulu" }).click();
+    await page.locator(".cost-amount").fill("1 113,50");
+    await check("a trip");
+    const top = (id) => page.locator(id).evaluate((e) => e.getBoundingClientRect().top);
+    expect(await top("#trip-start_time")).toBeGreaterThan(await top("#trip-start_date"));
+
+    await openPackages(page);
+    await check("packages");
+    await page.locator("#packages .btn", { hasText: "Poista" }).first().click();
+    await check("the question before deleting");
+    // The question is longer than the screen, so it scrolls to its buttons.
+    await page.locator("#confirm-ok").scrollIntoViewIfNeeded();
+    await expect(page.locator("#confirm-ok")).toBeInViewport({ ratio: 1 });
+    await page.locator("#confirm-cancel").click();
+    await page.evaluate(() => toast("Kuvaa ei voi avata. Vain PDF-, JPEG- ja PNG-tiedostot käyvät.", true));
+    await check("a message");
+    const [toastBottom, tabsTop] = await page.evaluate(() => [
+      $("toast").getBoundingClientRect().bottom, document.querySelector(".tabs").getBoundingClientRect().top]);
+    expect(toastBottom).toBeLessThan(tabsTop);
+    await page.getByRole("button", { name: "Uusi" }).click();
+    await page.locator("#btn-save").click();
+    await expect(page.locator("#packages li")).toHaveCount(4);
+  });
+}
+
+// Seen on an iPhone 12, where these were cut or split at sizes up to 200%.
+test("amounts, package titles and dialogs have room for large text", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, { packages: [pkg("a", { ...purchase, description: "Toimistotarvikkeet", amount: "1 234,50" })] });
+  const date = page.getByLabel("Kuitin päivä");
+  const amount = page.getByLabel("Summa, €");
+  const top = (field) => field.evaluate((e) => e.getBoundingClientRect().top);
+  await amount.fill("1 234,50");
+  expect(await top(amount)).toBeCloseTo(await top(date), 0); // Side by side at the normal size.
+
+  for (const scale of [1.35, 1.94]) {
+    await setTextSize(page, scale);
+    expect.soft(await amount.evaluate((e) => e.scrollWidth - e.clientWidth), `${scale}`).toBeLessThanOrEqual(0);
+  }
+  const lines = (locator, word) => locator.evaluate((e, word) => {
+    const text = e.firstChild;
+    const range = document.createRange();
+    range.setStart(text, text.data.indexOf(word));
+    range.setEnd(text, text.data.indexOf(word) + word.length);
+    return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+  }, word);
+  for (const scale of [1.35, 1.94]) {
+    await setTextSize(page, scale);
+    await openPackages(page);
+    expect.soft(await lines(page.locator("#packages .head span").first(), "Toimistotarvikkeet"), `${scale}`).toBe(1);
+    await page.evaluate(() => { confirmDelete("Hylätäänkö?", { ok: "Hylkää muutokset", cancel: "Jatka muokkausta" }); });
+    expect.soft(await lines(page.locator("#confirm-cancel"), "muokkausta"), `${scale}`).toBe(1);
+    expect.soft(await page.locator("#confirm").evaluate((e) => e.offsetWidth), `${scale}`).toBe(350);
+    await page.locator("#confirm-cancel").click();
+  }
+});
+
+test("a date and an amount are never cut between the normal size and 200%", async ({ page }) => {
+  await open(page);
+  const fields = [page.getByLabel("Kuitin päivä"), page.getByLabel("Summa, €")];
+  await fields[0].fill("2026-12-29");
+  await fields[1].fill("1 234,50");
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 640 });
+    for (const scale of [1, 1.12, 1.24, 1.35, 1.5, 1.65, 1.8, 2]) {
+      await setTextSize(page, scale);
+      const [date, amount] = await Promise.all(fields.map((f) => f.evaluate((e) => {
+        const text = document.createElement("canvas").getContext("2d");
+        const style = getComputedStyle(e);
+        text.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room = e.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return { spare: room - text.measureText(e.type === "date" ? "29.12.2026" : e.value).width, top: e.getBoundingClientRect().top };
+      })));
+      expect.soft(date.spare, `date, ${width} px, ${scale}`).toBeGreaterThanOrEqual(20); // Android has an icon there.
+      expect.soft(amount.spare, `amount, ${width} px, ${scale}`).toBeGreaterThanOrEqual(0);
+      if (scale === 1) expect.soft(amount.top, `${width} px`).toBeCloseTo(date.top, 0);
+    }
+  }
+});
+
+test("a long file name is whole above its button", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page);
+  await page.locator("#input-files").setInputFiles({ ...pdf, name: "lasku-2026-12-toimistotarvikkeet-ja-tulostuspaperi.pdf" });
+  for (const scale of [1, 2, 3]) {
+    await setTextSize(page, scale);
+    const [text, button] = await page.locator("#receipts li").evaluate((li) => {
+      const range = document.createRange();
+      range.selectNodeContents(li.querySelector(".pdf"));
+      return [range.getBoundingClientRect().bottom, li.querySelector("button").getBoundingClientRect().top];
+    });
+    expect(text, `${scale}`).toBeLessThanOrEqual(button);
+  }
+});
+
+test("a long message stays while it is scrolled", async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  await page.evaluate(() => toast("Pitkä viesti. ".repeat(200), true));
+  await page.clock.runFor(7000);
+  await page.locator("#toast").evaluate((e) => new Promise((resolve) => {
+    e.addEventListener("scroll", resolve, { once: true });
+    e.scrollTop = 100;
+  }));
+  await page.clock.runFor(7000);
+  await expect(page.locator("#toast")).toBeVisible();
+  await page.clock.runFor(2000);
+  await expect(page.locator("#toast")).toBeHidden();
+});
+
 /** Scan what is shown now. The page must have no faults that axe can see. */
 async function scan(page, what) {
   await expect(page.locator("body")).not.toHaveClass(/busy/); // Its buttons are faded.
