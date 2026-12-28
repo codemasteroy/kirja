@@ -97,7 +97,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
    cargo test --workspace
    cargo run -p kirja-cli -- --help
    ```
-6. Review your diff for security problems ([AGENTS.md §5](AGENTS.md)). In Claude Code, run `/security-review`.
+6. Commit, and before you push, review your diff for security problems and bugs ([AGENTS.md §5 and §6](AGENTS.md)). In Claude Code, run `/security-review` and `/code-review`. Run also the local CodeRabbit review if you have its CLI.
 7. Open the PR and fill in the template. PRs are squash-merged. Never push a `v*` tag: that publishes a release.
 
 Report security issues privately, as described in [.github/SECURITY.md](.github/SECURITY.md), never in a public issue.
