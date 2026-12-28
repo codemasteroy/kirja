@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.4] - 2026-12-28
+
 ### Changed
 - **Rules for Contributors:** `AGENTS.md` and `ONBOARDING.md` now ask for a security check, a code review and a local CodeRabbit review before every push, and for Conventional Commits in commit messages and PR titles.
+
+### Security
+- **Pinned Build Tools:** All GitHub Actions and the image of `Dockerfile.linux` are now pinned to exact versions, so a changed tag can't get into a build. The iPhone build no longer installs `xcodegen` and `libimobiledevice`, which it didn't use.
 
 ## [0.23.3] - 2026-12-27
 

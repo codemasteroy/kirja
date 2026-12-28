@@ -122,7 +122,7 @@ After committing and before every push, agents MUST review the full branch diff 
    - **Ledger integrity:** no way around the immutability triggers, period locks, gapless numbering or receipt SHA-256 checks.
    - **MCP permissions:** `--read-only`, `--allow-dir` and `--allow-direct-commit` still hold, and period locks are never exposed.
    - **Output and UI:** SQL parameters, Typst and HTML escaping, CSV formula neutralization, Tauri path approval and CSP.
-   - **Supply chain:** new dependencies are justified, GitHub Actions are pinned to commit SHAs where third-party, and signing secrets stay out of reach of build scripts.
+   - **Supply chain:** new dependencies are justified, all GitHub Actions are pinned to commit SHAs, and signing secrets stay out of reach of build scripts.
    - **Private data:** no secrets, real ledgers, receipts or personal data in code, fixtures, screenshots or logs.
 3. **Fix confirmed findings before pushing.** If one cannot be fixed, stop and ask the user. Do not describe an unfixed vulnerability in a public PR or issue; follow [.github/SECURITY.md](.github/SECURITY.md).
 4. **Record it in the PR** by ticking the security item in the template. If the check was not run, say so and leave it unticked.
