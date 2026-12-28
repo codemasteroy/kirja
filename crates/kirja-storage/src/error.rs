@@ -329,7 +329,7 @@ fn sqlite_error_text(error: &rusqlite::Error) -> String {
         Some(ErrorCode::NotADatabase) => StorageError::NotALedger.to_string(),
         // Reading a ledger needs its `-shm` file, so a folder without write permission stops that
         // too. `immutable=1` would open the file, but leave out what is only in the `-wal` file.
-        Some(ErrorCode::ReadOnly) => "Kirjanpidon kansio tai tiedosto on kirjoitussuojattu, joten kirjanpitoa ei voi käyttää siellä. Kopioi tiedosto kansioon, johon voit tallentaa. Jos sen vieressä on samanniminen tiedosto, jonka lopussa on -wal, kopioi myös se.".into(),
+        Some(ErrorCode::ReadOnly) => "Kirjanpidon kansio tai tiedosto on kirjoitussuojattu, joten kirjanpitoa ei voi käyttää siellä. Sulje kirjanpito ensin kaikista ohjelmista ja kopioi tiedosto sitten kansioon, johon voit tallentaa. Jos sen vieressä on samanniminen tiedosto, jonka lopussa on -wal, kopioi myös se.".into(),
         Some(ErrorCode::CannotOpen) => format!("Kirjanpidon tiedostoa ei voi avata. Tarkista, että sinulla on oikeus tiedostoon ja lupa tallentaa sen kansioon. Tekninen syy: {error}"),
         Some(ErrorCode::DiskFull) => "Levy on täynnä. Vapauta tilaa ja yritä uudelleen.".into(),
         _ => format!("Kirjanpidon tiedoston käsittely epäonnistui. Tekninen syy: {error}"),

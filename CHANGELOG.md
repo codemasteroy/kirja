@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.23.2] - 2026-12-27
 
 ### Fixed
-- **Pääkirja for Part of a Year Starts from the Right Balance:** *Pääkirja* for a period that starts after the first day of the fiscal year now has an *Alkusaldo* row for each account, so the balances are those of *Tase* and the account view (`F4`). Before, every account started from zero. An account that has a balance but no entries in the period is now listed too. As in the account view, income and expense accounts have their sum from the start of the fiscal year. JSON has the new field `opening_balance`.
+- **Pääkirja for Part of a Year Starts from the Right Balance:** *Pääkirja* for a period that starts after the first day of the fiscal year now has an *Alkusaldo* row for each account that has a balance before the period, so the balances are those of *Tase* and the account view (`F4`). Before, every account started from zero. An account that has a balance but no entries in the period is now listed too. As in the account view, income and expense accounts have their sum from the start of the fiscal year. JSON has the new field `opening_balance`.
 - **Amounts with Misplaced Thousands Separators Are Not Booked:** When a CSV statement has an amount such as `12,34,56`, `1.2.3` or `1 23,45`, the row is now left out with a notice. Before, kirja read it as `123456,00`, `123,00` or `123,45`. Thousands separators must make groups of three digits, as in `1 234 567,89`, `1.234.567,89` and `1,234,567.89`.
 - **Typed Amounts with Misplaced Spaces:** An amount such as `1 2 3,4` is now refused. Before, it was read as `123,40`. Spaces must make groups of three digits, as in `1 234,50`.
 - **CAMT.053 Entries Without an Amount or a Direction Are Listed:** An entry that has no amount, or whose debit/credit indicator is missing or wrong, is now listed among the skipped entries with the reason. Before, it was left out without a notice.
@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Zero in the CSV of Your Own Report:** Zero is now `0,00` like the other amounts, not `0`.
 - **Upper and Lower Case Ä, Ö and Å:** The MCP searches of vouchers and accounts and the keyword rules of statement imports now find `sähkölasku` with `SÄHKÖ` too.
 - **MCP Voucher Lines:** `vat_rate` must be between 0 and 100, as in `compute_vat`. The amounts in the responses have two decimals, like the stored ones.
-- **MCP Batches Get an Answer:** The MCP server answers the requests of a batch (at most 50 messages) in one list, and a message that is not a request with the error `-32600`. Before, it did not answer, and the client could wait for ever.
+- **MCP Batches Get an Answer:** The MCP server answers the requests of a batch (at most 50 messages) in one list, and an invalid message with the error `-32600`. Notifications don't get an answer. Before, it did not answer, and the client could wait for ever.
 - **Ledger in a Write-Protected Folder:** The error now says that the folder or the file is write-protected and what to do. kirja can't read a ledger in such a folder.
 
 ## [0.23.1] - 2026-12-27
