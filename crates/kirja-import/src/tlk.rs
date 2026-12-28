@@ -863,10 +863,8 @@ fn shorten_texts(doc: &mut TlkDocument) -> bool {
     let line_texts = doc.lines.iter_mut().filter_map(|l| l.description.as_mut());
     for text in std::iter::once(&mut doc.description).chain(line_texts) {
         let short = shorten(text.trim(), MAX_VOUCHER_DESCRIPTION_CHARS);
-        if short != text.trim() {
-            *text = short;
-            is_cut = true;
-        }
+        is_cut |= short != text.trim();
+        *text = short;
     }
     is_cut
 }
@@ -1004,7 +1002,7 @@ impl Default for TreeContext {
 
 impl TreeContext {
     fn refine_from_label(self, label: &str) -> Self {
-        let low = label.to_ascii_lowercase();
+        let low = label.to_lowercase();
         let low = low.as_str();
 
         // Top-level balance sheet & income statement roots

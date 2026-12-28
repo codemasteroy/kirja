@@ -114,6 +114,16 @@ pub fn render_paakirja_text(r: &PaakirjaReport) -> String {
             "  {:<10} {:<10} {:<26} {:>10} {:>10} {:>10}",
             "Pvm", "Tosite", "Selite", "Debet", "Kredit", "Saldo"
         );
+        if !acc.opening_balance.is_zero() {
+            let _ = writeln!(
+                out,
+                "  {:<48} {:>10} {:>10} {:>10}",
+                "Alkusaldo",
+                "",
+                "",
+                format_fi_eur(acc.opening_balance)
+            );
+        }
         for e in &acc.entries {
             let _ = writeln!(
                 out,

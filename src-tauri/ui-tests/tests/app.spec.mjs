@@ -5223,3 +5223,17 @@ test.describe("travel claim", () => {
     });
   });
 });
+
+test("typed amounts with misplaced spaces are not accepted", async ({ app }) => {
+  const { page } = app;
+  const read = (text) =>
+    page.evaluate((t) => [parseCents(t), String(parseEurToCentsExact(t))], text);
+  for (const [text, cents] of [
+    ["1 234,50", 123450], ["1\u00a0234 567,8", 123456780], ["- 1 234", -123400], ["1234,5", 123450], [" 12,30 ", 1230],
+  ]) {
+    expect(await read(text), text).toEqual([cents, String(cents)]);
+  }
+  for (const text of ["1 2 3,4", "1 23,45", "1234 567", "12,3 4", "1 234.567,89"]) {
+    expect(await read(text), text).toEqual([NaN, "null"]);
+  }
+});

@@ -20,6 +20,12 @@ pub const MAX_INVOICE_LINE_CHARS: usize = 1_000;
 pub const MAX_INVOICE_UNIT_CHARS: usize = 100;
 pub const MAX_CONTACT_TEXT_CHARS: usize = 1_000;
 
+/// Lower case for finding a text in another. Unlike [`str::to_lowercase`], it doesn't depend on the
+/// letters around, which matters for the Greek sigma: a part of a text is also a part of the result.
+pub fn search_key(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
 /// `text` on one line: line breaks, tabs, other control characters and the characters that turn the
 /// direction of text become spaces.
 pub fn one_line(text: &str) -> String {

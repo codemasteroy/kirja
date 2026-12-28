@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(stmt.entries.len(), 2);
 
-        assert_eq!(stmt.entries[0].direction, CamtDirection::Crdt);
+        assert_eq!(stmt.entries[0].direction, Some(CamtDirection::Crdt));
         assert_eq!(
             stmt.entries[0].counterparty_name.as_deref(),
             Some("Asiakas Ab")
@@ -266,7 +266,7 @@ mod tests {
             Some("RF18539007547034")
         );
 
-        assert_eq!(stmt.entries[1].direction, CamtDirection::Dbit);
+        assert_eq!(stmt.entries[1].direction, Some(CamtDirection::Dbit));
         assert_eq!(
             stmt.entries[1].counterparty_name.as_deref(),
             Some("Elisa Oyj")
@@ -1126,6 +1126,161 @@ mod tests {
     }
 
     #[test]
+    fn csv_thousands_separators_must_make_groups_of_three() {
+        for (ok, expected) in [
+            ("1234567,89", "1234567.89"),
+            ("1 234 567,89", "1234567.89"),
+            ("1\u{a0}234\u{202f}567,89", "1234567.89"),
+            ("1.234.567,89", "1234567.89"),
+            ("1,234,567.89", "1234567.89"),
+            ("1,234,567", "1234567.00"),
+            ("1 234.56", "1234.56"),
+            ("+1 234,56 €", "1234.56"),
+            ("- 1 234,56", "-1234.56"),
+            ("1 234,56 -", "-1234.56"),
+            ("(12 345.60)", "-12345.60"),
+            (",5", "0.50"),
+        ] {
+            assert_eq!(parse_csv_amount(ok).unwrap(), dec(expected), "{ok}");
+        }
+        for bad in [
+            "12,34,56",
+            "1.2.3",
+            "1.234.56",
+            "1234.567.890",
+            "1.23,45",
+            "1,2345.00",
+            "12,34,567.89",
+            ".234.567",
+            "1..234,00",
+            "1 23,45",
+            "1 2 3",
+            "1234 567,00",
+            "1 234.567,89",
+            "1,234.567,89",
+            "1.234,567.89",
+            "1 234,5 6",
+        ] {
+            assert!(parse_csv_amount(bad).is_err(), "'{bad}' must be rejected");
+        }
+
+        let info = inspect_csv_bytes(b"Pvm;Summa\n1.3.2026;5,00\n", None, true).unwrap();
+        let csv = b"Pvm;Summa\n1.3.2026;5,00\n2.3.2026;12,34,56\n3.3.2026;1.2.3\n";
+        let stmt = parse_csv_statement_bytes(csv, &info.suggested_mapping).unwrap();
+        assert_eq!(stmt.entries.len(), 1);
+        assert_eq!(stmt.skipped_rows.len(), 2);
+    }
+
+    #[test]
+    fn camt_tells_about_entries_without_an_amount_or_a_direction() {
+        let ok = camt_entry("100.00", "EUR");
+        let xml = camt_with_entries(&format!(
+            "{}{}{}{}<Ntry/>{ok}",
+            ok.replace("CRDT", "XXXX"),
+            ok.replace("<CdtDbtInd>CRDT</CdtDbtInd>", ""),
+            ok.replace(r#"<Amt Ccy="EUR">100.00</Amt>"#, ""),
+            ok.replace("100.00</Amt>", "</Amt>"),
+        ));
+        let stmt = parse_camt053(&xml).unwrap();
+        let skipped: Vec<_> = stmt
+            .skipped_entries()
+            .into_iter()
+            .map(|s| (s.index, s.reason))
+            .collect();
+        let direction = "tapahtuman suunta (CdtDbtInd) puuttuu tai ei kelpaa";
+        let expected = [
+            direction,
+            direction,
+            "summa puuttuu",
+            "summa puuttuu",
+            "summa puuttuu",
+        ];
+        assert_eq!(
+            skipped,
+            expected
+                .map(String::from)
+                .into_iter()
+                .enumerate()
+                .collect::<Vec<_>>()
+        );
+        let events = stmt.to_staging_events("1910", "2940", &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].row_number, 6);
+    }
+
+    #[test]
+    fn rule_keywords_ignore_the_case_of_finnish_letters() {
+        let xml = camt_with_entries(&camt_entry("100.00", "EUR").replace(
+            "</Ntry>",
+            "<NtryDtls><TxDtls><RmtInf><Ustrd>SÄHKÖLASKU</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>",
+        ));
+        let rule = CamtMappingRule {
+            keyword: "sähkö".into(),
+            contra_account: "7300".into(),
+        };
+        let events = parse_camt053(&xml)
+            .unwrap()
+            .to_staging_events("1910", "2940", &[rule]);
+        assert_eq!(events[0].source_account, "7300");
+    }
+
+    #[test]
+    fn tlk_headings_mean_the_same_in_upper_case() {
+        let tlk = r#"(identity "Tappio" version "versio 0.22" finances
+  (fiscal-year "X" (date 2025 1 1) (date 2025 12 31) (account-map
+    (account -1 "Vastaavaa" (
+      (account -1 "Pysyvät vastaavat" ((account 1000 "Kone" ())))))
+    (account -1 "Vastattavaa" (
+      (account -1 "Oma pääoma" ((account 2010 "Osakepääoma" ())))
+      (account -1 "Vieras pääoma" (
+        (account -1 "Pitkäaikainen" ((account 2300 "Laina" ())))))))
+    (account -1 "Tulos" (
+      (account -1 "Henkilöstökulut" ((account 5000 "Palkat" ())))
+      (account -1 "Välittömät verot" ((account 9900 "Tuloverot" ()))))))
+  ()))"#;
+        let groups = |text: &str| -> Vec<_> {
+            let ledger = parse_tlk_str(text).unwrap();
+            ledger
+                .accounts
+                .into_iter()
+                .filter(|a| !a.is_heading)
+                .map(|a| (a.code, a.account_type, a.report_group))
+                .collect()
+        };
+        let mut upper = tlk.to_string();
+        for heading in [
+            "Vastaavaa",
+            "Pysyvät vastaavat",
+            "Vastattavaa",
+            "Oma pääoma",
+            "Vieras pääoma",
+            "Pitkäaikainen",
+            "Tulos",
+            "Henkilöstökulut",
+            "Välittömät verot",
+        ] {
+            let quoted = format!("\"{heading}\"");
+            assert!(tlk.contains(&quoted), "{heading}");
+            upper = upper.replace(&quoted, &quoted.to_uppercase());
+        }
+        use kirja_core::{AccountType, ReportGroup};
+        let expected = [
+            ("1000", AccountType::Asset, ReportGroup::FixedAssets),
+            ("2010", AccountType::Equity, ReportGroup::Equity),
+            (
+                "2300",
+                AccountType::Liability,
+                ReportGroup::LongTermLiabilities,
+            ),
+            ("5000", AccountType::Expense, ReportGroup::PersonnelExpenses),
+            ("9900", AccountType::Expense, ReportGroup::IncomeTaxes),
+        ]
+        .map(|(code, kind, group)| (code.to_string(), kind, group));
+        assert_eq!(groups(tlk), expected);
+        assert_eq!(groups(&upper), expected);
+    }
+
+    #[test]
     fn tlk_rejects_wrapped_dates_and_node_floods() {
         // 4294969322 == 2^32 + 2026: an `as i32` cast would accept it as year 2026.
         let wrapped = r#"(identity "Tappio" version "versio 0.22" finances (fiscal-year "X" (date 4294969322 1 1) (date 2026 12 31) (account-map) ()))"#;
@@ -1317,6 +1472,13 @@ mod tests {
         let status = ok.replace("<Sts>BOOK</Sts>", "<Sts>&#x202E;</Sts>");
         let stmt = parse_camt053(&status).unwrap();
         assert_eq!(stmt.skipped_entries().len(), 1);
+        // The currency of the account is not read as missing, which would mean euros.
+        let currency = ok
+            .replace("<Ccy>EUR</Ccy>", "<Ccy>&#x202E;</Ccy>")
+            .replace(" Ccy=\"EUR\"", "");
+        assert!(currency.contains("<Ccy>&#x202E;") && !currency.contains("EUR"));
+        let stmt = parse_camt053(&currency).unwrap();
+        assert!(stmt.skipped_entries()[0].reason.contains("valuutta"));
     }
 
     #[test]
@@ -1368,5 +1530,18 @@ mod tests {
             draft.lines[1].description.as_ref().unwrap().chars().count(),
             1_000
         );
+
+        // Spaces around a text don't count.
+        let padded = format!(" {} ", "y".repeat(1_000));
+        let ledger = parse_tlk_str(&format!(
+            r#"(identity "Tappio" version "0.22" finances (fiscal-year "2025" (date 2025 1 1) (date 2025 12 31)
+                 ((asset "1910" "Pankki") (income "3000" "Myynti"))
+                 ((document 7 (date 2025 2 1) "{padded}" (entry "1910" (money 100)) (entry "3000" (money -100) "{padded}")))))"#
+        ))
+        .unwrap();
+        assert!(ledger.warnings.is_empty());
+        let draft = &ledger.to_voucher_drafts("fy", "MU")[0];
+        assert_eq!(draft.description, padded.trim());
+        assert_eq!(draft.lines[1].description.as_deref(), Some(padded.trim()));
     }
 }

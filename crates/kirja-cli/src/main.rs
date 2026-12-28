@@ -1719,8 +1719,9 @@ fn run_cli(cli: Cli) -> Result<()> {
                 mapping.reference_column = Some(resolve_column_spec(&info.headers, s)?);
             }
 
-            let default_vat_rate =
-                parse_eur(&vat_rate).with_context(|| format!("invalid --vat-rate '{vat_rate}'"))?;
+            let default_vat_rate = parse_eur(&vat_rate)
+                .with_context(|| format!("invalid --vat-rate '{vat_rate}'"))?
+                .normalize();
             let parsed_rules: Vec<CamtMappingRule> = rules
                 .iter()
                 .map(|r| {

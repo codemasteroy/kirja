@@ -138,15 +138,39 @@ fn malformed_json_rpc_messages_get_errors_not_panics() {
     assert_eq!(resp["id"], weird_id);
     assert_eq!(resp["result"], json!({}));
 
-    // Messages that are not objects carry no id: they may be dropped, but never succeed.
-    for msg in [json!([]), json!("tools/list"), json!(42)] {
-        if let Some(resp) = server.handle_message(msg.clone()) {
-            assert!(
-                resp.get("error").is_some(),
-                "{msg}: expected an error, got {resp}"
-            );
-        }
+    // An object that is neither a request nor a notification.
+    for msg in [json!({}), json!({ "jsonrpc": "2.0", "method": 5 })] {
+        let resp = server.handle_message(msg.clone()).unwrap();
+        assert_eq!(resp["error"]["code"], -32600, "{msg}: {resp}");
+        assert_eq!(resp["id"], Value::Null, "{msg}: {resp}");
     }
+
+    // Messages that are not objects, and batches with no messages or too many, are refused as a whole.
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    for msg in [
+        json!([]),
+        Value::Array(vec![ping.clone(); 51]),
+        json!("ping"),
+        json!(42),
+        Value::Null,
+    ] {
+        let resp = server
+            .handle_message(msg.clone())
+            .unwrap_or_else(|| panic!("{msg}: no response"));
+        assert_eq!(resp["error"]["code"], -32600, "{msg}: {resp}");
+        assert_eq!(resp["id"], Value::Null, "{msg}: {resp}");
+    }
+
+    // Each request of a batch is answered, and the notifications are not.
+    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let resp = server
+        .handle_message(json!([ping, note, [ping], 5]))
+        .unwrap();
+    let resp = resp.as_array().unwrap();
+    assert_eq!(resp.len(), 3, "{resp:?}");
+    assert_eq!(resp[0]["result"], json!({}));
+    assert!(resp[1..].iter().all(|r| r["error"]["code"] == -32600));
+    assert!(server.handle_message(json!([note])).is_none());
 
     // Notifications (no id) must not be answered, even for unknown methods.
     assert!(server
@@ -944,4 +968,31 @@ fn voucher_texts_and_lines_have_limits() {
     assert_eq!(r["structuredContent"]["staged_vouchers"], json!([]));
     assert_eq!(committed_count(&mut server), 0);
     assert_integrity(&mut server);
+}
+
+#[test]
+fn a_vat_rate_outside_0_to_100_is_refused() {
+    let fx = Fixture::new();
+    let mut server = fx.server(Mode::DirectCommit);
+    let voucher = |rate: &str| {
+        json!({ "entry_date": "2026-02-01", "description": "Myynti", "lines": [
+            { "account_code": "1910", "side": "debit", "amount": "125.50" },
+            { "account_code": "3000", "side": "credit", "amount": "125.50",
+              "vat_code": "ALV255", "vat_rate": rate }
+        ]})
+    };
+    for rate in ["1000", "-25.5", "100.01"] {
+        for tool in ["commit_voucher", "create_staged_voucher"] {
+            let r = call(&mut server, tool, voucher(rate));
+            assert_eq!(r["isError"], true, "{tool} {rate}: {r}");
+            let message = text(&r);
+            assert!(
+                message.contains("vat_rate must be between 0 and 100"),
+                "{tool} {rate}: {message}"
+            );
+        }
+    }
+    assert_eq!(committed_count(&mut server), 0);
+    let r = call(&mut server, "commit_voucher", voucher("25,5"));
+    assert_ne!(r["isError"], true, "{r}");
 }

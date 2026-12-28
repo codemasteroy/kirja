@@ -268,6 +268,10 @@ pub fn render_paivakirja_pdf(r: &PaivakirjaReport) -> Result<Vec<u8>, ReportErro
 }
 
 pub fn render_paakirja_pdf(r: &PaakirjaReport) -> Result<Vec<u8>, ReportError> {
+    compile_typst_to_pdf(build_paakirja_typst_source(r))
+}
+
+pub(crate) fn build_paakirja_typst_source(r: &PaakirjaReport) -> String {
     let mut doc = typst_preamble(&r.header);
     for acc in &r.accounts {
         let _ = writeln!(
@@ -285,6 +289,13 @@ pub fn render_paakirja_pdf(r: &PaakirjaReport) -> Result<Vec<u8>, ReportError> {
   table.header([*Pvm*], [*Tosite*], [*Selite*], [*Debet €*], [*Kredit €*], [*Saldo €*]),
 "#,
         );
+        if !acc.opening_balance.is_zero() {
+            let _ = writeln!(
+                doc,
+                "  [], [], [Alkusaldo], [], [], [{}],",
+                esc(&format_fi_eur(acc.opening_balance)),
+            );
+        }
         for e in &acc.entries {
             let deb = if e.debit.is_zero() {
                 String::new()
@@ -315,7 +326,7 @@ pub fn render_paakirja_pdf(r: &PaakirjaReport) -> Result<Vec<u8>, ReportError> {
             esc(&format_fi_eur(acc.closing_balance)),
         );
     }
-    compile_typst_to_pdf(doc)
+    doc
 }
 
 pub fn render_tuloslaskelma_pdf(r: &TuloslaskelmaReport) -> Result<Vec<u8>, ReportError> {

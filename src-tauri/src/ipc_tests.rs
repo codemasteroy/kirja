@@ -1811,6 +1811,12 @@ fn repeated_tappio_import_changes_nothing_until_confirmed() {
         h.err("commit_tlk_review", json!({ "req": bad }));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
+    // Not saved as a draft without the line either.
+    let mut draft = req.clone();
+    draft["items"][0]["action"] = json!("stage_draft");
+    draft["items"][0]["lines"][0]["amount"] = json!("25 00,00");
+    let err = h.err("commit_tlk_review", json!({ "req": draft }));
+    assert!(err.contains("Virheellinen summa rivillä 1"), "{err}");
     let res = h.ok("commit_tlk_review", json!({ "req": req }));
     assert_eq!(res["summary"]["vouchers_committed"], 1, "{res}");
     assert_eq!(voucher_count(&h), 1);

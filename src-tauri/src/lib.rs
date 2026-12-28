@@ -2180,23 +2180,32 @@ fn commit_tlk_review(
             }
             TlkReviewAction::StageDraft => {
                 let mut lines = Vec::new();
-                for l in &item.lines {
-                    if let Ok(amt) = parse_eur(&l.amount) {
-                        if amt > Decimal::ZERO {
-                            lines.push(VoucherLineDraft {
-                                account_code: l.account_code.trim().to_string(),
-                                side: l.side,
-                                amount: amt,
-                                description: l
-                                    .description
-                                    .as_ref()
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty()),
-                                vat_code: None,
-                                vat_rate: None,
-                                vat_amount: None,
-                            });
-                        }
+                for (l_idx, l) in item.lines.iter().enumerate() {
+                    // A draft can be unfinished.
+                    if l.amount.trim().is_empty() {
+                        continue;
+                    }
+                    let amt = parse_eur(&l.amount).map_err(|e| {
+                        format!(
+                            "Virheellinen summa rivillä {} ({}): {e}",
+                            l_idx + 1,
+                            ref_label
+                        )
+                    })?;
+                    if amt > Decimal::ZERO {
+                        lines.push(VoucherLineDraft {
+                            account_code: l.account_code.trim().to_string(),
+                            side: l.side,
+                            amount: amt,
+                            description: l
+                                .description
+                                .as_ref()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            vat_code: None,
+                            vat_rate: None,
+                            vat_amount: None,
+                        });
                     }
                 }
                 let note = match &item.issue {
@@ -2558,6 +2567,7 @@ fn preview_csv_statement(
     } else {
         parse_eur(&req.default_vat_rate)
             .map_err(|e| format!("Virheellinen ALV-prosentti '{}': {e}", req.default_vat_rate))?
+            .normalize()
     };
     let stmt = parse_csv_statement_bytes(&bytes, &req.mapping).map_err(|e| e.to_string())?;
     let bank_account = req.bank_account.clone();
@@ -2603,12 +2613,14 @@ fn csv_event_voucher(
     let vat_rate = if ev.vat_rate.trim().is_empty() {
         rust_decimal::Decimal::ZERO
     } else {
-        parse_eur(&ev.vat_rate).map_err(|_| {
-            format!(
-                "Rivi {}: virheellinen ALV-% '{}'",
-                ev.row_number, ev.vat_rate
-            )
-        })?
+        parse_eur(&ev.vat_rate)
+            .map_err(|_| {
+                format!(
+                    "Rivi {}: virheellinen ALV-% '{}'",
+                    ev.row_number, ev.vat_rate
+                )
+            })?
+            .normalize()
     };
     let staging = CsvStagingEvent {
         row_number: ev.row_number,

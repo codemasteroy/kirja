@@ -62,8 +62,8 @@ pub use travel::{
 };
 pub use validation::{
     check_contact_texts, check_draft_texts, check_invoice_lines, check_receipt_filename,
-    check_voucher_line_count, check_voucher_texts, is_valid_account_code, one_line, shorten,
-    validate_account, ValidatedVoucher, ValidationContext, MAX_CONTACT_TEXT_CHARS,
+    check_voucher_line_count, check_voucher_texts, is_valid_account_code, one_line, search_key,
+    shorten, validate_account, ValidatedVoucher, ValidationContext, MAX_CONTACT_TEXT_CHARS,
     MAX_DRAFT_NOTES_CHARS, MAX_INVOICE_LINES, MAX_INVOICE_LINE_CHARS, MAX_INVOICE_UNIT_CHARS,
     MAX_VOUCHER_DESCRIPTION_CHARS, MAX_VOUCHER_LINES, MAX_VOUCHER_REFERENCE_CHARS,
 };
@@ -224,6 +224,26 @@ mod tests {
             assert!(parse_eur(raw).is_err(), "'{raw}' must be rejected");
         }
         assert_eq!(parse_eur("-1 234,50 €").unwrap(), dec("-1234.50"));
+        for (raw, expected) in [
+            ("1\u{a0}234 567,89 EUR", "1234567.89"),
+            ("+ 12 345", "12345.00"),
+            ("- 5", "-5.00"),
+            (",5", "0.50"),
+        ] {
+            assert_eq!(parse_eur(raw).unwrap(), dec(expected), "{raw}");
+        }
+        // Spaces must make groups of three digits.
+        for raw in [
+            "1 2 3,4",
+            "1234 567,00",
+            "1 23",
+            "1  234",
+            "1 234,5 6",
+            "1 234 ,50",
+            "- - 5",
+        ] {
+            assert!(parse_eur(raw).is_err(), "'{raw}' must be rejected");
+        }
 
         // Absurd operands saturate instead of panicking with "Multiplication overflowed".
         let huge = Decimal::MAX;

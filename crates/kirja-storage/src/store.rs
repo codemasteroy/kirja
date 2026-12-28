@@ -4562,6 +4562,7 @@ impl LedgerStore {
 
         input.check_size(credited_line_count(
             &self.conn,
+            input.kind,
             input.credits_invoice_id.as_deref(),
         )?)?;
 
@@ -5007,7 +5008,7 @@ impl LedgerStore {
     pub fn check_invoice_size(&self, inv: &Invoice) -> Result<(), StorageError> {
         if inv.status == InvoiceStatus::Draft {
             let credited = inv.credits_invoice_id.as_deref();
-            inv.check_size(credited_line_count(&self.conn, credited)?)?;
+            inv.check_size(credited_line_count(&self.conn, inv.kind, credited)?)?;
         }
         Ok(())
     }
@@ -7952,8 +7953,15 @@ fn store_and_attach_receipt_in_tx(
     Ok(meta)
 }
 
-/// How many lines the invoice that a credit note credits has.
-fn credited_line_count(conn: &Connection, invoice_id: Option<&str>) -> Result<usize, StorageError> {
+/// How many lines the invoice that a credit note credits has. Zero for other invoices.
+fn credited_line_count(
+    conn: &Connection,
+    kind: InvoiceKind,
+    invoice_id: Option<&str>,
+) -> Result<usize, StorageError> {
+    if kind != InvoiceKind::CreditNote {
+        return Ok(0);
+    }
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?1",
         [invoice_id.map(str::trim)],

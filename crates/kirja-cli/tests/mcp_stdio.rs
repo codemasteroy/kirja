@@ -263,3 +263,61 @@ fn today_is_the_local_date_in_the_cli_and_over_mcp() {
         }
     }
 }
+
+#[test]
+fn a_batch_gets_one_line_with_all_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let ping = json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" });
+    let mut input = line(json!([ping, ping]));
+    input.extend(line(ping));
+    let (resp, stderr, ok) = session(&db, &[], &input);
+    assert!(ok, "{stderr}");
+    assert_eq!(resp.len(), 2, "{resp:?}");
+    assert_eq!(resp[0].as_array().map(Vec::len), Some(2), "{resp:?}");
+    assert_eq!(resp[1]["id"], 3);
+}
+
+/// A ledger in a folder without write permission. SQLite can't read it there, because it needs its
+/// `-shm` file, and `immutable=1` would leave out what is only in a `-wal` file.
+#[cfg(unix)]
+#[test]
+fn a_write_protected_folder_is_named_as_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("arkisto");
+    std::fs::create_dir(&folder).unwrap();
+    let db = init_ledger(&folder);
+    let protect = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    protect(0o555);
+    // Root can write anywhere.
+    if std::fs::write(folder.join("koe"), b"").is_ok() {
+        return;
+    }
+    let before = std::fs::read(&db).unwrap();
+    let path = db.to_str().unwrap();
+    let mut texts = Vec::new();
+    for args in [
+        vec!["check", path],
+        vec!["report", path, "--type", "tase"],
+        vec!["voucher", "list", path],
+        vec!["mcp", path, "--read-only"],
+    ] {
+        let out = kirja().args(&args).stdin(Stdio::null()).output().unwrap();
+        let ok = out.status.success();
+        texts.push((
+            args[0],
+            ok,
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ));
+    }
+    protect(0o755);
+    for (command, ok, text) in texts {
+        assert!(!ok, "{command}");
+        assert!(text.contains("kirjoitussuojattu"), "{command}: {text}");
+        assert!(text.contains("-wal"), "{command}: {text}");
+    }
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+}

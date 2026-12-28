@@ -399,6 +399,22 @@ mod tests {
     }
 
     #[test]
+    fn csv_amounts_always_have_two_decimals() {
+        let (store, fy) = ledger();
+        let sales = template(&[("Liikevaihto", RowSource::Accounts, "3000")]);
+        let period = OwnReportPeriod {
+            start: Some(day("2026-01-01")),
+            end: Some(day("2026-01-01")),
+            ..february(&fy)
+        };
+        let csv = render_own_report_csv(&build_own_report(&store, &sales, period).unwrap());
+        assert!(csv.ends_with("\r\nLiikevaihto;0,00\r\n"), "{csv}");
+        for (value, expected) in [("5", "5,00"), ("-1.5", "-1,50"), ("-0.001", "0,00")] {
+            assert_eq!(format_csv_decimal_fi(value.parse().unwrap()), expected);
+        }
+    }
+
+    #[test]
     fn names_from_someone_else_are_only_text() {
         let (store, fy) = ledger();
         let names = [

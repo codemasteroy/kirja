@@ -26,7 +26,7 @@ use kirja_core::{
     build_epc_sepa_qr_payload, build_virtual_barcode, check_receipt_filename,
     compute_finnish_reference, compute_vat_from_net, finnish_to_rf_reference, format_fi_eur,
     format_finnish_reference, format_rf_reference, invoice_vat_warnings, normalize_eur, parse_eur,
-    shorten, split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode,
+    search_key, shorten, split_gross_to_net_and_vat, AccountType, ContactInput, InvoiceBookingMode,
     InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLineInput, InvoiceStatus, PeriodStatus,
     ReceiptMimeType, ReferenceFormat, ReportTemplate, Side, StagedVoucher, StagedVoucherInput,
     StagedVoucherStatus, StatementVoucher, VoucherDraft, VoucherLineDraft, MAX_RECEIPT_BYTES,
@@ -54,6 +54,8 @@ const MAX_RPC_LINE_BYTES: usize = 36 * 1024 * 1024;
 const MAX_IMPORT_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// Maximum length of a header or cell of a CSV statement in a response.
 const MAX_CSV_CELL_CHARS: usize = 200;
+/// Maximum number of messages in a JSON-RPC batch.
+const MAX_BATCH_MESSAGES: usize = 50;
 /// Maximum number of receipt attachments accepted in a single MCP tool call.
 const MAX_RECEIPTS_PER_CALL: usize = 20;
 /// Maximum cumulative decoded bytes across all receipts in a single MCP tool call (50 MiB).
@@ -253,15 +255,44 @@ impl McpServer {
         Self { config }
     }
 
-    /// Process a single parsed JSON-RPC message. Returns `None` for notifications.
+    /// Process a parsed JSON-RPC message, or a batch of them, which the protocol version 2025-03-26
+    /// has. Returns `None` if there are only notifications.
     pub fn handle_message(&mut self, msg: Value) -> Option<Value> {
+        let batch = match msg {
+            Value::Array(batch) => batch,
+            single => return self.handle_single(single),
+        };
+        if batch.is_empty() || batch.len() > MAX_BATCH_MESSAGES {
+            return Some(jsonrpc_error(
+                Value::Null,
+                -32600,
+                &format!("Invalid Request: a batch must have 1 to {MAX_BATCH_MESSAGES} messages"),
+            ));
+        }
+        let responses: Vec<Value> = batch
+            .into_iter()
+            .filter_map(|msg| self.handle_single(msg))
+            .collect();
+        (!responses.is_empty()).then_some(Value::Array(responses))
+    }
+
+    fn handle_single(&mut self, msg: Value) -> Option<Value> {
+        if !msg.is_object() {
+            return Some(jsonrpc_error(
+                Value::Null,
+                -32600,
+                "Invalid Request: a message must be a JSON object",
+            ));
+        }
         let id = msg.get("id").cloned();
         let method = match msg.get("method").and_then(Value::as_str) {
             Some(m) => m,
             None => {
-                return id.map(|req_id| {
-                    jsonrpc_error(req_id, -32600, "Invalid Request: missing 'method'")
-                });
+                return Some(jsonrpc_error(
+                    id.unwrap_or(Value::Null),
+                    -32600,
+                    "Invalid Request: missing 'method'",
+                ));
             }
         };
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -1179,10 +1210,10 @@ impl McpServer {
         .map_err(|e| match e {
             // Only the outermost message reaches the client, and this one says what to do.
             StorageError::NewerLedger => e.into(),
-            e => anyhow::Error::new(e).context(format!(
-                "failed to open .kirja ledger at '{}'",
+            e => anyhow!(
+                "failed to open .kirja ledger at '{}': {e}",
                 self.config.ledger_path.display()
-            )),
+            ),
         })
     }
 
@@ -1462,7 +1493,7 @@ impl McpServer {
         let search = args
             .get("search")
             .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
+            .map(|s| search_key(s.trim()))
             .filter(|s| !s.is_empty());
         let account_type = match args.get("account_type").and_then(Value::as_str) {
             Some(s) => {
@@ -1487,8 +1518,7 @@ impl McpServer {
             .filter(|a| account_type.is_none_or(|ty| a.account_type == ty))
             .filter(|a| {
                 search.as_ref().is_none_or(|q| {
-                    a.code.to_ascii_lowercase().contains(q)
-                        || a.name.to_ascii_lowercase().contains(q)
+                    search_key(&a.code).contains(q) || search_key(&a.name).contains(q)
                 })
             })
             .collect();
@@ -1533,7 +1563,7 @@ impl McpServer {
         let search = args
             .get("search")
             .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
+            .map(|s| search_key(s.trim()))
             .filter(|s| !s.is_empty());
         let limit = args
             .get("limit")
@@ -1548,13 +1578,9 @@ impl McpServer {
             .filter(|v| series_code.as_ref().is_none_or(|s| v.series_code == *s))
             .filter(|v| {
                 search.as_ref().is_none_or(|q| {
-                    v.description.to_ascii_lowercase().contains(q)
-                        || v.display_number().to_ascii_lowercase().contains(q)
-                        || v.reference
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(q)
+                    search_key(&v.description).contains(q)
+                        || search_key(&v.display_number()).contains(q)
+                        || search_key(v.reference.as_deref().unwrap_or("")).contains(q)
                 })
             })
             .collect();
@@ -1716,11 +1742,7 @@ impl McpServer {
             .unwrap_or("from_gross");
 
         let amount = parse_eur(amount_str).map_err(|e| anyhow!("invalid amount: {e}"))?;
-        let rate = Decimal::from_str(&rate_str.trim().replace(',', "."))
-            .map_err(|e| anyhow!("invalid vat_rate '{rate_str}': {e}"))?;
-        if rate.is_sign_negative() || rate > Decimal::ONE_HUNDRED {
-            bail!("vat_rate must be between 0 and 100: {rate}");
-        }
+        let rate = parse_vat_rate(rate_str)?;
 
         let (net, vat, gross) = match mode {
             "from_gross" => {
@@ -2818,6 +2840,15 @@ struct LineArg {
     vat_amount: Option<String>,
 }
 
+fn parse_vat_rate(raw: &str) -> Result<Decimal> {
+    let rate = Decimal::from_str(&raw.trim().replace(',', "."))
+        .map_err(|e| anyhow!("invalid vat_rate '{raw}': {e}"))?;
+    if rate.is_sign_negative() || rate > Decimal::ONE_HUNDRED {
+        bail!("vat_rate must be between 0 and 100: {rate}");
+    }
+    Ok(rate)
+}
+
 fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<VoucherLineDraft>> {
     let raw_lines = args
         .get("lines")
@@ -2853,10 +2884,7 @@ fn parse_lines_from_args(store: &LedgerStore, args: &Value) -> Result<Vec<Vouche
             .and_then(|code| vat_codes.iter().find(|vc| vc.code == code));
 
         let vat_rate = match parsed.vat_rate.filter(|s| !s.trim().is_empty()) {
-            Some(s) => Some(
-                Decimal::from_str(&s.trim().replace(',', "."))
-                    .map_err(|e| anyhow!("invalid vat_rate '{s}' on line {}: {e}", idx + 1))?,
-            ),
+            Some(s) => Some(parse_vat_rate(&s).map_err(|e| anyhow!("{e} on line {}", idx + 1))?),
             None => matched_vat.map(|vc| vc.rate),
         };
 

@@ -25,7 +25,7 @@ pub enum ReportKind {
 
 impl ReportKind {
     pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        match s.trim().to_lowercase().as_str() {
             "paivakirja" | "päiväkirja" | "journal" => Some(Self::Paivakirja),
             "paakirja" | "pääkirja" | "ledger" => Some(Self::Paakirja),
             "tuloslaskelma" | "income" | "pnl" => Some(Self::Tuloslaskelma),
@@ -118,6 +118,9 @@ pub struct LedgerAccountSection {
     pub account_code: String,
     pub account_name: String,
     pub account_type: AccountType,
+    /// The balance from the start of the fiscal year to the day before the period.
+    #[serde(with = "rust_decimal::serde::str")]
+    pub opening_balance: Decimal,
     pub entries: Vec<LedgerEntryRow>,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_debit: Decimal,
@@ -348,6 +351,12 @@ fn checked_sub(a: Decimal, b: Decimal) -> Result<Decimal, ReportError> {
     a.checked_sub(b).ok_or(ReportError::ArithmeticOverflow)
 }
 
+/// So that JSON has a zero as "0.00" like the other amounts.
+fn two_decimals(mut amount: Decimal) -> Decimal {
+    amount.rescale(2);
+    amount
+}
+
 pub fn build_paivakirja(
     store: &LedgerStore,
     fiscal_year_id: &str,
@@ -418,6 +427,18 @@ pub fn build_paakirja(
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
 ) -> Result<PaakirjaReport, ReportError> {
+    // Both reads see the same ledger, also while another program is saving.
+    let (context, before) = store.read_snapshot(|| {
+        let context = load_context(store, fiscal_year_id, start_date, end_date)?;
+        // The balances before the period, like in the account view and the balance sheet: only of
+        // this fiscal year, because its opening voucher has the balances of the earlier ones.
+        let day_before = context.p_start.pred_opt();
+        let before = match day_before.filter(|day| *day >= context.fy.start_date) {
+            Some(day) => store.list_vouchers(fiscal_year_id, None, Some(day))?,
+            None => Vec::new(),
+        };
+        Ok::<_, ReportError>((context, before))
+    })?;
     let ReportContext {
         org,
         fy,
@@ -425,10 +446,16 @@ pub fn build_paakirja(
         p_end,
         accounts,
         vouchers,
-    } = load_context(store, fiscal_year_id, start_date, end_date)?;
+    } = context;
+    let opening = compute_account_credit_minus_debit(&before)?;
 
     // Group entries by account_code in sorted code order
     let mut grouped: BTreeMap<String, Vec<(&Voucher, &kirja_core::VoucherLine)>> = BTreeMap::new();
+    for (code, balance) in &opening {
+        if !balance.is_zero() {
+            grouped.entry(code.clone()).or_default();
+        }
+    }
     for v in &vouchers {
         for l in &v.lines {
             grouped
@@ -446,7 +473,12 @@ pub fn build_paakirja(
             .unwrap_or_else(|| "Tuntematon tili".into());
         let acc_type = acc.map(|a| a.account_type).unwrap_or(AccountType::Expense);
 
-        let mut running = Decimal::ZERO;
+        let credit_minus_debit = opening.get(&code).copied().unwrap_or_default();
+        let opening_balance = match acc_type.normal_side() {
+            Side::Debit => checked_sub(Decimal::ZERO, credit_minus_debit)?,
+            Side::Credit => credit_minus_debit,
+        };
+        let mut running = opening_balance;
         let mut total_debit = Decimal::ZERO;
         let mut total_credit = Decimal::ZERO;
         let mut entries = Vec::with_capacity(postings.len());
@@ -474,9 +506,9 @@ pub fn build_paakirja(
                     .description
                     .clone()
                     .unwrap_or_else(|| v.description.clone()),
-                debit,
-                credit,
-                running_balance: running,
+                debit: two_decimals(debit),
+                credit: two_decimals(credit),
+                running_balance: two_decimals(running),
             });
         }
 
@@ -484,10 +516,11 @@ pub fn build_paakirja(
             account_code: code,
             account_name: acc_name,
             account_type: acc_type,
+            opening_balance: two_decimals(opening_balance),
             entries,
-            total_debit,
-            total_credit,
-            closing_balance: running,
+            total_debit: two_decimals(total_debit),
+            total_credit: two_decimals(total_credit),
+            closing_balance: two_decimals(running),
         });
     }
 
