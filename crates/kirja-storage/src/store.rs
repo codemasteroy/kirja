@@ -6472,6 +6472,10 @@ fn check_restored_sales(
     voucher_id: &str,
     label: &str,
 ) -> Result<(), StorageError> {
+    // A ledger of an early version that is opened read-only
+    if !has_column(conn, "invoices", "payment_voucher_id")? {
+        return Ok(());
+    }
     let now = cancelled_vouchers(conn)?;
     let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
     let reversed_at = voucher_committed_at(conn, voucher_id)?;

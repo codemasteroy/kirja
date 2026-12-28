@@ -10543,6 +10543,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reversal_date_is_suggested_also_in_a_ledger_without_invoices() {
+        let (mut store, fy) = test_ledger();
+        let lines = [("1910", "D", "1.00"), ("3000", "C", "1.00")];
+        let draft = statement_draft(&fy, "2026-04-10", &lines);
+        let id = store.commit_voucher(draft).unwrap().id;
+        // Like one of an early version that is opened read-only.
+        let conn = store.connection();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TABLE invoice_payments; DROP TABLE invoice_lines; DROP TABLE invoices;",
+        )
+        .unwrap();
+        let suggested = store.suggest_reversal_date(&id).unwrap();
+        assert_eq!(suggested.date, Some(date("2026-04-10")));
+    }
+
+    #[test]
     fn a_correction_of_a_correction_changes_the_partial_payment() {
         for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
             let (mut store, fy) = test_ledger();
