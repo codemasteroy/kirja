@@ -19,6 +19,8 @@ npx playwright test
 
 These tests check the UI on its own: rendering, keyboard shortcuts, escaping and the arguments sent to `invoke`. The Rust tests in `src-tauri/src/ipc_tests.rs` check the commands themselves, and that every `invoke` call in `app.js` names a registered command with all its required arguments.
 
+`tests/accessibility.spec.mjs` checks every view and dialog in both themes with [axe](https://github.com/dequelabs/axe-core) (WCAG 2.1 A and AA). Add a new view or dialog to `tests/states.mjs`, so that it is checked too. axe takes a placeholder for the name of a field, so check names with `toHaveAccessibleName`.
+
 ## Screenshots
 
 `npm run screenshots` retakes every screenshot on the website and in the main README:

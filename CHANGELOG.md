@@ -6,8 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.6] - 2026-12-29
+
 ### Added
 - **Guide for Contributors:** `CONTRIBUTING.md` tells how to report a bug, suggest a feature and send a change, and `CODE_OF_CONDUCT.md` says what behaviour is expected. Bug reports and feature requests now have forms, which remind never to post real bookkeeping data. The bug form also sends security problems to private reporting.
+
+### Fixed
+- **Names of Fields in the Desktop App:** Screen readers now name the fields of a row after their columns in *Tositesyöttö* (`F2`), invoices, and the CSV and Tappio imports. Before, they read the example text, so debit and credit were both "0,00". The delete buttons have a name too (#257).
+- **Accounts Are a Table for Screen Readers:** *Tilikartta* (`F4`) is now read as a table, with a button on each row that tells which account is open. The mouse and the keyboard work as before (#258).
+- **Keeping Your Place in *Tilikartta*:** The keyboard focus stays on the account when kirja reads the ledger again, and returns to it when its entries are closed (#265). In a narrow window, the entries now come into view when you open an account. Before, they appeared below the whole list, so nothing seemed to happen (#266).
+- **Screen Readers Tell Which View Opened:** The menu now marks the open view, and changing it moves the focus to the heading of the new view. *Tositesyöttö* still starts in *Selite* (#259).
+- **Small Gray Text Is Easier to Read:** Shortcuts, example texts, zeros in *Tilikartta*, deactivated accounts and skipped Tappio rows now have enough contrast in both themes (#260). The UI tests now check every view and dialog with the accessibility scanner axe.
 
 ## [0.23.5] - 2026-12-28
 

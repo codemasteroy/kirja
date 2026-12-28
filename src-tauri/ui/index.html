@@ -74,7 +74,7 @@
     <div class="workspace">
       <nav class="sidebar" aria-label="Päävalikko">
         <div class="nav-group">
-          <button class="nav-item active" data-view="entry" title="Tositesyöttö (F2)">
+          <button class="nav-item active" aria-current="page" data-view="entry" title="Tositesyöttö (F2)">
             <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
             <span class="nav-label">Tositesyöttö</span>
             <span class="nav-key" aria-hidden="true">F2</span>
@@ -158,7 +158,7 @@
         <!-- VIEW 1: Keyboard-first Voucher Entry (Tositesyöttö) -->
         <section id="view-entry" class="view active">
           <div class="view-header">
-            <h1>Tositesyöttö</h1>
+            <h1 tabindex="-1">Tositesyöttö</h1>
             <div class="btn-group" style="align-items: center;">
               <button type="button" class="btn btn-ghost btn-sm" id="btn-travel-claim" title="Laske kilometrikorvaus ja päivärahat ja tee matkalaskusta luonnos">Matkalasku… <span class="btn-key">Alt+M</span></button>
               <div class="balance-pill" id="balance-pill">Ei summia</div>
@@ -242,7 +242,7 @@
         <section id="view-journal" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
-              <h1>Päiväkirja</h1>
+              <h1 tabindex="-1">Päiväkirja</h1>
               <p id="journal-summary" class="view-subtitle"></p>
             </div>
             <div class="btn-group journal-toolbar" style="flex-wrap: wrap;">
@@ -277,7 +277,7 @@
         <section id="view-accounts" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div>
-              <h1>Tilikartta</h1>
+              <h1 tabindex="-1">Tilikartta</h1>
               <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Valitse tili nähdäksesi sen kirjaukset ja juoksevan saldon.</p>
             </div>
             <div class="accounts-toolbar">
@@ -314,7 +314,7 @@
                 <div class="account-detail-title-wrap">
                   <div class="account-detail-title-row">
                     <code id="ad-code" class="account-code-pill"></code>
-                    <h2 id="ad-name" style="margin: 0;"></h2>
+                    <h2 id="ad-name" tabindex="-1" style="margin: 0;"></h2>
                   </div>
                   <div id="ad-meta" class="muted" style="margin: 4px 0 0; font-size: 12.5px;"></div>
                 </div>
@@ -392,7 +392,7 @@
         <section id="view-reports" class="view">
           <div class="view-header">
             <div class="view-title-block">
-              <h1>Raportit</h1>
+              <h1 tabindex="-1">Raportit</h1>
               <p class="view-subtitle">Lakisääteiset raportit, ALV-laskelma ja omat raportit.</p>
             </div>
             <button type="button" class="btn btn-secondary" id="btn-new-template">Uusi oma raportti</button>
@@ -457,7 +457,7 @@
         <section id="view-import" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
-              <h1>Tuonti</h1>
+              <h1 tabindex="-1">Tuonti</h1>
               <p class="view-subtitle">Tuo pankkitiliotteet tai siirrä vanha Tappio-kirjanpito.</p>
             </div>
             <div class="segmented-tabs" role="tablist" aria-label="Tuontimuoto">
@@ -764,7 +764,7 @@
         <section id="view-audit" class="view">
           <div class="view-header">
             <div class="view-title-block">
-              <h1>Tarkistus &amp; lukitus</h1>
+              <h1 tabindex="-1">Tarkistus &amp; lukitus</h1>
               <p class="view-subtitle">Kirjanpitolain eheystarkistus sekä ALV- ja tilikausien pysyvä lukitus.</p>
             </div>
             <button type="button" class="btn btn-primary" id="btn-run-check">Suorita eheystarkistus</button>
@@ -799,7 +799,7 @@
         <section id="view-drafts" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
-              <h1>Luonnokset &amp; MCP</h1>
+              <h1 tabindex="-1">Luonnokset &amp; MCP</h1>
               <p class="view-subtitle">Tarkista AI-avustajan ja tuonnin ehdottamat luonnokset ennen pysyvää kirjausta.</p>
             </div>
             <div class="btn-group" style="flex-wrap: wrap;">
@@ -854,7 +854,7 @@
         <section id="view-invoices" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
-              <h1>Laskutus</h1>
+              <h1 tabindex="-1">Laskutus</h1>
               <p class="view-subtitle">Myyntilaskut, maksusuoritukset ja avoimet saatavat.</p>
             </div>
             <div class="btn-group" style="flex-wrap: wrap;">
