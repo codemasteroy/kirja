@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Rules for Contributors:** `AGENTS.md` and `ONBOARDING.md` now ask for a security check, a code review and a local CodeRabbit review before every push, and for Conventional Commits in commit messages and PR titles.
+
 ## [0.23.3] - 2026-12-27
 
 ### Fixed

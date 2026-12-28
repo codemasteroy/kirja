@@ -88,7 +88,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
 1. Branch from `main`.
 2. Make the change and add a test for it.
 3. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
-4. Bump the version: `./scripts/release.sh patch --prepare-only` for a fix, `minor` for a feature.
+4. Bump the version: `./scripts/release.sh patch --prepare-only` for a fix, `minor` for a feature. A PR that changes only documentation has no bump.
 5. Run the checks:
    ```bash
    cargo fmt --all -- --check
@@ -98,7 +98,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
    cargo run -p kirja-cli -- --help
    ```
 6. Commit, and before you push, review your diff for security problems and bugs ([AGENTS.md §5 and §6](AGENTS.md)). In Claude Code, run `/security-review` and `/code-review`. Run also the local CodeRabbit review if you have its CLI.
-7. Open the PR and fill in the template. PRs are squash-merged. Never push a `v*` tag: that publishes a release.
+7. Open the PR and fill in the template. Its title follows Conventional Commits ([AGENTS.md §7](AGENTS.md)), because PRs are squash-merged. Never push a `v*` tag: that publishes a release.
 
 Report security issues privately, as described in [.github/SECURITY.md](.github/SECURITY.md), never in a public issue.
 
