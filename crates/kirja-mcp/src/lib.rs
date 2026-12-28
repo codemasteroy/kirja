@@ -620,7 +620,7 @@ impl McpServer {
             ),
             tool_def(
                 "get_receivables_summary",
-                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes. Covers all fiscal years unless fiscal_year_id is given; open invoices of other years are then only in excluded_open_count and excluded_open_gross.",
+                "Calculate Finnish open accounts receivable (Myyntireskontra) with overdue days and aging buckets (not due, 1-30d, 31-60d, 61+d) using exact Decimal arithmetic. Totals add up each invoice's open_gross: total_gross less finalized credit notes and partial payments. Covers all fiscal years unless fiscal_year_id is given; open invoices of other years are then only in excluded_open_count and excluded_open_gross.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -945,7 +945,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "record_invoice_payment",
-                    "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
+                    "Record customer payment of all that is open on an issued invoice (its open_gross: the total less finalized credit notes and partial payments), optionally committing the balanced PA bank settlement voucher (D 1910 / C 1701 or cash-basis VAT sale). Requires --allow-direct-commit.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -2487,8 +2487,12 @@ impl McpServer {
             .filter(|_| !by_delivery_date);
         let (fin, pdf_bytes) =
             finalize_seen_invoice_with_pdf(&mut store, &draft, mode, by_delivery_date)?;
+        let is_unbooked = fin.voucher.is_none() && fin.staged_voucher.is_none();
+        let no_voucher = (mode != InvoiceBookingMode::None && is_unbooked).then(|| {
+            "No voucher was made: the sale of the credited invoice is not in the ledger as a voucher of the invoice. If the user booked the sale by hand, the credit must be booked by hand too.".to_string()
+        });
         Ok(json!({
-            "note": note,
+            "note": note.or(no_voucher),
             "vat_warnings": texts(invoice_vat_warnings(&draft)),
             "formatted_reference": fin.invoice.formatted_reference(),
             "pdf_byte_size": pdf_bytes.len(),
@@ -3158,7 +3162,7 @@ fn invoice_input_schema() -> Value {
         "type": "object",
         "properties": {
             "fiscal_year_id": { "type": "string", "description": "Fiscal year ID (defaults to the fiscal year of issue_date). Refused if the date is not in it." },
-            "invoice_number": { "type": "integer", "description": "Optional explicit sequential invoice number." },
+            "invoice_number": { "type": "integer", "description": "Optional explicit sequential invoice number, at most 999999999999999." },
             "contact_id": { "type": "string", "description": "Optional saved contact ID to prefill buyer details." },
             "buyer_name": { "type": "string", "description": "Buyer legal name (required unless contact_id is given)." },
             "buyer_business_id": { "type": "string" },

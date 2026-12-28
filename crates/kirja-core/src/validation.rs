@@ -336,7 +336,13 @@ pub fn validate_account(account: &Account) -> Result<Account, DomainError> {
     if !is_valid_account_code(code) {
         return Err(DomainError::InvalidAccountCode(account.code.clone()));
     }
+    validate_existing_account(account)
+}
 
+/// Like [`validate_account`], for an account that is already in the ledger: an imported one can have
+/// a code that a new one can't, such as `19.10`.
+pub fn validate_existing_account(account: &Account) -> Result<Account, DomainError> {
+    let code = account.code.trim();
     let name = account.name.trim();
     if name.is_empty() {
         return Err(DomainError::EmptyAccountName);

@@ -3294,3 +3294,143 @@ fn each_booked_statement_row_and_voucher_is_on_one_line() {
     let text = ledger.ok(&["voucher", "list"], &["--fy", &fy]);
     assert!(text.contains("eka MU-9999 toka"), "{text}");
 }
+
+/// Runs kirja and returns whether it succeeded and everything it printed.
+fn run_all(args: &[&str]) -> (bool, String) {
+    let out = kirja_bin().args(args).output().unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[rustfmt::skip]
+fn init_2026(db: &str, org: &str) -> (bool, String) {
+    run_all(&["init", db, "--org", org, "--fy-start", "2026-01-01", "--fy-end", "2026-12-31"])
+}
+
+/// A finalized invoice of 251.00 whose sale is booked. Returns its ID and reference.
+#[rustfmt::skip]
+fn booked_invoice_of_251(db: &str) -> (String, String) {
+    let (ok, text) = run_all(&[
+        "invoice", "create", db, "--buyer", "Asiakas Oy", "--date", "2026-02-01",
+        "--line", "Työ|1|kpl|200.00",
+    ]);
+    assert!(ok, "{text}");
+    let id = text.split("[id=").nth(1).unwrap().split(']').next().unwrap().to_string();
+    let (ok, text) = run_all(&["invoice", "finalize", db, "--id", &id, "--booking", "commit"]);
+    assert!(ok, "{text}");
+    let (_, json) = run_all(&["invoice", "show", db, "--id", &id, "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["total_gross"], "251.00");
+    (id, json["reference_number"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn cli_partial_payments_from_statements_reduce_what_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    assert!(init_2026(db, "Esimerkki Oy").0);
+    let (id, reference) = booked_invoice_of_251(db);
+    let import = |day: &str, amount: &str| {
+        let csv = dir.path().join(format!("{day}.csv"));
+        let text =
+            format!("Pvm;Summa;Saaja;Viite\n{day}.02.2026;{amount};Asiakas Oy;{reference}\n");
+        std::fs::write(&csv, text).unwrap();
+        let (ok, text) = run_all(&[
+            "import-csv",
+            db,
+            "--input",
+            csv.to_str().unwrap(),
+            "--commit",
+        ]);
+        assert!(ok, "{text}");
+    };
+    let show = || {
+        let (_, json) = run_all(&["invoice", "show", db, "--id", &id, "--json"]);
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()
+    };
+    import("10", "100,00");
+    let (_, open) = run_all(&["invoice", "receivables", db]);
+    assert!(open.contains("151.00") || open.contains("151,00"), "{open}");
+    assert_eq!(show()["open_gross"], "151.00");
+
+    import("20", "151,00");
+    let (_, open) = run_all(&["invoice", "receivables", db]);
+    assert!(!open.contains("Asiakas Oy"), "{open}");
+    assert_eq!(show()["status"], "paid");
+    let (ok, text) = run_all(&["invoice", "pay", db, "--id", &id, "--date", "2026-02-21"]);
+    assert!(!ok, "{text}");
+    let (ok, text) = run_all(&["check", db]);
+    assert!(ok, "{text}");
+}
+
+#[test]
+#[rustfmt::skip]
+fn cli_new_period_takes_balances_only_from_the_year_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    assert!(init_2026(db, "Esimerkki Oy").0);
+    booked_invoice_of_251(db);
+    let new_period = |year: &str, extra: &[&str]| {
+        let (start, end) = (format!("{year}-01-01"), format!("{year}-12-31"));
+        let args = ["new-period", db, "--name", year, "--start", &start, "--end", &end];
+        run_all(&[&args, extra].concat())
+    };
+    let years = || {
+        let store = kirja_storage::LedgerStore::open(db).unwrap();
+        let mut years = store.list_fiscal_years().unwrap();
+        years.sort_by_key(|y| y.start_date);
+        let count = |id: &str| store.list_vouchers(id, None, None).unwrap().len();
+        years.into_iter().map(|y| (y.name, count(&y.id), y.id)).collect::<Vec<_>>()
+    };
+    // A year that would leave a gap on either side is refused.
+    for year in ["2028", "2024"] {
+        let (ok, text) = new_period(year, &[]);
+        assert!(!ok, "{text}");
+    }
+    let id_2026 = years()[0].2.clone();
+    let (ok, text) = new_period("2025", &["--from-fy", &id_2026]);
+    assert!(!ok, "{text}");
+    assert_eq!(years().len(), 1);
+
+    let (ok, text) = new_period("2025", &[]);
+    assert!(ok, "{text}");
+    let (ok, text) = new_period("2027", &[]);
+    assert!(ok, "{text}");
+    let counts: Vec<_> = years().into_iter().map(|(name, n, _)| (name, n)).collect();
+    // The earlier year has no opening voucher and the later one has.
+    assert_eq!((counts[0].0.as_str(), counts[0].1), ("2025", 0));
+    assert_eq!((counts[2].0.as_str(), counts[2].1), ("2027", 1));
+    let (ok, text) = run_all(&["check", db]);
+    assert!(ok, "{text}");
+}
+
+#[test]
+#[rustfmt::skip]
+fn cli_refuses_an_empty_name_and_an_invoice_in_a_locked_vat_period() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.kirja");
+    let db = db.to_str().unwrap();
+    for name in ["", "  "] {
+        let (ok, text) = init_2026(db, name);
+        assert!(!ok, "{text}");
+        assert!(!std::path::Path::new(db).exists());
+    }
+    assert!(init_2026(db, "Esimerkki Oy").0);
+    let (ok, text) = run_all(&[
+        "invoice", "create", db, "--buyer", "Asiakas Oy", "--date", "2026-02-01",
+        "--line", "Työ|1|kpl|200.00",
+    ]);
+    assert!(ok, "{text}");
+    let id = text.split("[id=").nth(1).unwrap().split(']').next().unwrap();
+    let (ok, text) = run_all(&["lock-vat", db, "--start", "2026-02-01", "--end", "2026-02-28"]);
+    assert!(ok, "{text}");
+    for booking in ["stage", "commit"] {
+        let (ok, text) = run_all(&["invoice", "finalize", db, "--id", id, "--booking", booking]);
+        assert!(!ok, "{booking}: {text}");
+        let (_, json) = run_all(&["invoice", "show", db, "--id", id, "--json"]);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["status"], "draft", "{booking}");
+    }
+}

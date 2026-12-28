@@ -6,23 +6,23 @@ use chrono::{DateTime, NaiveDate, Utc};
 use kirja_capture::Capture;
 use kirja_core::{
     build_virtual_barcode, buyer_business_id_issue, buyer_has_finnish_business_id,
-    canonical_reference_keys, check_draft_texts, check_receipt_filename, check_vat_code_rate,
-    check_voucher_line_count, check_voucher_texts, compute_receivables_summary, derive_fi_vat_id,
-    find_country, find_possible_duplicates, format_iban, generate_invoice_reference,
-    is_eu_service_sales_account, is_full_reversal, lines_reverse, normalize_bic,
-    normalize_business_id, normalize_eur, normalize_finnish_iban, normalize_reference,
-    normalize_vat_id, one_line, parse_late_interest, round_eur, validate_account,
-    vat_code_for_rate, vat_code_on_date, zero_rate_without_code, Account, AccountType,
-    BookedTransaction, Contact, ContactInput, CreditExcess, DomainError, FiscalYear,
-    IntegrityCheckReport, IntegrityIssue, Invoice, InvoiceBookingMode, InvoiceCredits,
-    InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine, InvoicePayment, InvoiceStatus,
-    InvoiceToPay, Organization, OrganizationBillingUpdate, PayrollPayables, PeriodLock,
-    PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta, ReceiptMimeType, ReceivablesSummary,
-    ReferenceFormat, ReportGroup, Side, StagedReceipt, StagedReceiptMeta, StagedVoucher,
-    StagedVoucherInput, StagedVoucherStatus, StatementRow, StatementVoucher, TemplateKind,
-    ValidationContext, VatChecker, VatCode, VatDirection, VatLine, VatPosting, VatReason,
-    VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft, VoucherSeries,
-    MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
+    canonical_reference_keys, check_draft_texts, check_invoice_number, check_receipt_filename,
+    check_vat_code_rate, check_voucher_line_count, check_voucher_texts,
+    compute_receivables_summary, derive_fi_vat_id, find_country, find_possible_duplicates,
+    format_iban, generate_invoice_reference, is_eu_service_sales_account, is_full_reversal,
+    lines_reverse, normalize_bic, normalize_business_id, normalize_eur, normalize_finnish_iban,
+    normalize_reference, normalize_vat_id, one_line, parse_late_interest, round_eur,
+    validate_account, validate_existing_account, vat_code_for_rate, vat_code_on_date,
+    zero_rate_without_code, Account, AccountType, BookedTransaction, Contact, ContactInput,
+    CreditExcess, DomainError, FiscalYear, IntegrityCheckReport, IntegrityIssue, Invoice,
+    InvoiceBookingMode, InvoiceCredits, InvoiceInput, InvoiceKind, InvoiceLanguage, InvoiceLine,
+    InvoicePayment, InvoiceStatus, InvoiceToPay, Organization, OrganizationBillingUpdate,
+    PayrollPayables, PeriodLock, PeriodStatus, PossibleDuplicate, Receipt, ReceiptMeta,
+    ReceiptMimeType, ReceivablesSummary, ReferenceFormat, ReportGroup, Side, StagedReceipt,
+    StagedReceiptMeta, StagedVoucher, StagedVoucherInput, StagedVoucherStatus, StatementRow,
+    StatementVoucher, TemplateKind, ValidationContext, VatChecker, VatCode, VatDirection, VatLine,
+    VatPosting, VatReason, VatWarning, Voucher, VoucherDraft, VoucherLine, VoucherLineDraft,
+    VoucherSeries, MAX_INVOICE_NUMBER, MAX_RECEIPT_BYTES, STATUTORY_LATE_INTEREST,
 };
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -43,6 +43,7 @@ use crate::opening::{
     opening_description, ClosingBalances, DIFFERENCE_SOURCE, OPENING_DESCRIPTION,
     RESULT_LINE_DESCRIPTION,
 };
+use crate::partial_payments::{fill_partial_payments, find_partial_vouchers};
 use crate::StorageError;
 
 /// Parameters for creating a brand-new `.kirja` ledger file.
@@ -369,6 +370,7 @@ impl LedgerStore {
     pub fn create(path: impl AsRef<Path>, params: InitLedgerParams) -> Result<Self, StorageError> {
         let path = path.as_ref();
         FiscalYear::check_length(params.fiscal_year_start, params.fiscal_year_end)?;
+        check_org_name(&params.org_name)?;
         let (provisional, store) = Self::create_provisional(path, params)?;
         let fiscal_year_id = first_fiscal_year_id(&store.conn)?;
         provisional.publish(store)?;
@@ -391,7 +393,8 @@ impl LedgerStore {
 
     /// Like [`Self::create`], but nothing appears at `path` before the ledger is published.
     ///
-    /// For importing old books, so the fiscal year may be longer than 18 months.
+    /// For importing old books, so the fiscal year may be longer than 18 months, and the books may
+    /// have no name.
     pub fn create_provisional(
         path: impl AsRef<Path>,
         params: InitLedgerParams,
@@ -410,6 +413,7 @@ impl LedgerStore {
     /// Create an in-memory `.kirja` ledger (for tests and previews).
     pub fn create_in_memory(params: InitLedgerParams) -> Result<Self, StorageError> {
         FiscalYear::check_length(params.fiscal_year_start, params.fiscal_year_end)?;
+        check_org_name(&params.org_name)?;
         let conn = Connection::open_in_memory()?;
         Self::initialize_connection(conn, params)
     }
@@ -778,11 +782,10 @@ impl LedgerStore {
     ) -> Result<Organization, StorageError> {
         let mut org = self.organization()?;
         if let Some(ref name) = update.name {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(DomainError::InvalidInvoice("Yrityksen nimi puuttuu.".into()).into());
+            // An earlier version may have saved a longer one.
+            if name.trim() != org.name || org.name.is_empty() {
+                org.name = check_org_name(name)?.to_string();
             }
-            org.name = trimmed.to_string();
         }
         if let Some(ref v) = update.business_id {
             org.business_id = keep_or_check(v, org.business_id.as_deref(), normalize_business_id)
@@ -1073,10 +1076,10 @@ impl LedgerStore {
     /// SQLite's `trg_accounts_referenced_no_reclassify` prevents changing `account_type`,
     /// `report_group`, or `is_heading` once the account is referenced by any committed voucher.
     pub fn update_account(&self, account: &Account) -> Result<Account, StorageError> {
-        let normalized = validate_account(account)?;
-        if self.get_account(&normalized.code)?.is_none() {
-            return Err(DomainError::UnknownAccount(normalized.code).into());
+        if self.get_account(account.code.trim())?.is_none() {
+            return Err(DomainError::UnknownAccount(account.code.trim().into()).into());
         }
+        let normalized = validate_existing_account(account)?;
         self.validate_account_references(&normalized)?;
 
         self.conn.execute(
@@ -1203,8 +1206,48 @@ impl LedgerStore {
         }
     }
 
+    /// Refuse a fiscal year that would leave days without one: it must start the day after an existing
+    /// year ends, or end the day before one starts. A ledger that already has a gap can have it filled
+    /// from either end. The years of old books can have gaps, so this is not for importing them.
+    fn check_fiscal_year_is_adjacent(
+        &self,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<(), StorageError> {
+        let years = self.list_fiscal_years()?;
+        if years.iter().any(|fy| {
+            fy.end_date.succ_opt() == Some(start_date) || end_date.succ_opt() == Some(fy.start_date)
+        }) {
+            return Ok(());
+        }
+        let before = years.iter().filter(|fy| fy.end_date < start_date);
+        match (before.max_by_key(|fy| fy.end_date), years.first()) {
+            (Some(previous), _) => Err(StorageError::FiscalYearGapAfter {
+                name: previous.name.clone(),
+                end: previous.end_date,
+            }),
+            (None, Some(next)) => Err(StorageError::FiscalYearGapBefore {
+                name: next.name.clone(),
+                start: next.start_date,
+            }),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// The fiscal year that ends the day before `start_date`. Only its closing balances can be the
+    /// opening balances of a year that starts then.
+    pub fn fiscal_year_before(
+        &self,
+        start_date: NaiveDate,
+    ) -> Result<Option<FiscalYear>, StorageError> {
+        Ok(self
+            .list_fiscal_years()?
+            .into_iter()
+            .find(|fy| fy.end_date.succ_opt() == Some(start_date)))
+    }
+
     /// Create an additional fiscal year of at most 18 months. Its dates must not overlap an
-    /// existing one.
+    /// existing one or leave a gap, see [`Self::open_new_fiscal_year`].
     pub fn create_fiscal_year(
         &self,
         name: &str,
@@ -1214,6 +1257,8 @@ impl LedgerStore {
         FiscalYear::check_length(start_date, end_date)?;
         // Check and insert under one write lock, so another process cannot add a year in between.
         let tx = begin_immediate(&self.conn)?;
+        self.check_new_fiscal_year_dates(start_date, end_date)?;
+        self.check_fiscal_year_is_adjacent(start_date, end_date)?;
         let fy = self.insert_fiscal_year(name, start_date, end_date)?;
         tx.commit()?;
         Ok(fy)
@@ -1304,7 +1349,7 @@ impl LedgerStore {
     /// Insert a fiscal year after checking its dates, but not its length: unless it comes from old
     /// books, the caller does that with [`FiscalYear::check_length`]. The caller holds the write
     /// lock.
-    fn insert_fiscal_year(
+    pub(crate) fn insert_fiscal_year(
         &self,
         name: &str,
         start_date: NaiveDate,
@@ -1515,15 +1560,31 @@ impl LedgerStore {
     /// Open a new fiscal year (*Uuden tilikauden aloitus*) and optionally carry forward closing
     /// balance-sheet balances plus the previous period's net profit/loss as an opening voucher
     /// (in the ledger's single series, or `TP` in a multi-series ledger).
+    ///
+    /// The year must start the day after an existing one ends, or end the day before one starts.
+    /// Balances are carried forward only from the year that ends the day before it starts.
     pub fn open_new_fiscal_year(
         &mut self,
         params: OpenNewFiscalYearParams,
+    ) -> Result<OpenedFiscalYear, StorageError> {
+        self.open_fiscal_year(params, false)
+    }
+
+    /// With `like_older_versions`, which only the tests use, the year may leave a gap and get its
+    /// balances from any year. Ledgers in use have such years.
+    pub(crate) fn open_fiscal_year(
+        &mut self,
+        params: OpenNewFiscalYearParams,
+        like_older_versions: bool,
     ) -> Result<OpenedFiscalYear, StorageError> {
         FiscalYear::check_length(params.start_date, params.end_date)?;
         // The year and its opening voucher are written together or not at all: a year left without
         // its opening balances could not be deleted and would block a retry with the same dates.
         let tx = begin_immediate(&self.conn)?;
         self.check_new_fiscal_year_dates(params.start_date, params.end_date)?;
+        if !like_older_versions {
+            self.check_fiscal_year_is_adjacent(params.start_date, params.end_date)?;
+        }
 
         let mut opening_lines: Vec<kirja_core::VoucherLineDraft> = Vec::new();
         let mut opening_text: Option<String> = None;
@@ -1531,6 +1592,13 @@ impl LedgerStore {
 
         if let Some(ref prev_fy_id) = params.carry_forward_from_fy_id {
             let prev_fy = self.get_fiscal_year(prev_fy_id)?;
+            if !like_older_versions && prev_fy.end_date.succ_opt() != Some(params.start_date) {
+                return Err(StorageError::BalancesFromOtherYear {
+                    name: prev_fy.name,
+                    end: prev_fy.end_date,
+                    start: params.start_date,
+                });
+            }
             opening_text = Some(opening_description(&prev_fy, &self.list_fiscal_years()?));
 
             let accounts_vec = self.list_accounts()?;
@@ -1855,6 +1923,40 @@ impl LedgerStore {
         Ok(v)
     }
 
+    /// Refuse a date on which no voucher can be booked: the fiscal year is locked or doesn't have the
+    /// date, or the date is in a locked VAT period.
+    fn check_date_is_open(
+        &self,
+        fiscal_year_id: &str,
+        entry_date: NaiveDate,
+    ) -> Result<(), StorageError> {
+        let fy = self.get_fiscal_year(fiscal_year_id)?;
+        if fy.status != PeriodStatus::Open {
+            return Err(DomainError::ClosedFiscalYear { name: fy.name }.into());
+        }
+        if !(fy.start_date..=fy.end_date).contains(&entry_date) {
+            return Err(DomainError::DateOutsideFiscalYear {
+                entry_date,
+                start_date: fy.start_date,
+                end_date: fy.end_date,
+            }
+            .into());
+        }
+        let periods = self.list_vat_periods(fiscal_year_id)?;
+        let locked = periods.iter().find(|p| {
+            p.status == PeriodStatus::Locked && (p.start_date..=p.end_date).contains(&entry_date)
+        });
+        match locked {
+            Some(p) => Err(DomainError::DateInLockedVatPeriod {
+                entry_date,
+                period_start: p.start_date,
+                period_end: p.end_date,
+            }
+            .into()),
+            None => Ok(()),
+        }
+    }
+
     /// Atomically validate and commit a voucher (*tosite*) with gapless monotonic numbering.
     pub fn commit_voucher(&mut self, draft: VoucherDraft) -> Result<Voucher, StorageError> {
         let (voucher, _) = self.commit_voucher_with_receipts(draft, &[])?;
@@ -1986,15 +2088,25 @@ impl LedgerStore {
             },
             e => e,
         })?;
+        // As they were when the statement was read: partial payments in the same statement are not in
+        // the open amount that a payment was matched with.
+        let mut unpaid: HashMap<String, Invoice> = HashMap::new();
+        for (invoice, _) in invoices.iter().flatten().filter(|(i, _)| !i.is_partial) {
+            unpaid.insert(invoice.id.clone(), load_invoice(&tx, &invoice.id)?);
+        }
         for (draft, invoice) in validated.into_iter().zip(invoices) {
             let voucher = commit_validated_voucher_in_tx(&tx, draft)?;
             if let Some((invoice, _)) = invoice.as_ref().filter(|(i, _)| i.is_partial) {
                 let lines: Vec<_> = voucher.lines.iter().map(PostedLine::from).collect();
                 check_partial_payment(&tx, &load_invoice(&tx, &invoice.id)?, &lines)?;
             } else if let Some((invoice, paid)) = invoice {
-                let before = load_invoice(&tx, &invoice.id)?;
+                let before = match unpaid.remove(&invoice.id) {
+                    Some(inv) => inv,
+                    // Already paid by an earlier row.
+                    None => load_invoice(&tx, &invoice.id)?,
+                };
                 let date = voucher.entry_date;
-                settle_invoice_in_tx(&tx, &invoice.id, date, Some(&voucher), paid)?;
+                settle_invoice_in_tx(&tx, &before, date, Some(&voucher), paid)?;
                 check_payment_basis(&before, &invoice)?;
             }
             committed.push(voucher);
@@ -2267,7 +2379,8 @@ impl LedgerStore {
         &self,
         voucher_id: &str,
     ) -> Result<Vec<ReversalInvoiceChange>, StorageError> {
-        Ok(invoices_after_reversal(&self.conn, voucher_id)?
+        let invoices = invoices_after_reversal(&self.conn, voucher_id, true)?;
+        Ok(invoices
             .into_iter()
             .filter(|(before, after)| before.status != after.status)
             .map(|(_, after)| ReversalInvoiceChange {
@@ -4051,10 +4164,21 @@ impl LedgerStore {
         }
 
         // 4d. Invoices whose payment is in the ledger more than once.
-        match double_payment_notices(&self.conn) {
-            Ok(notices) => warnings.extend(notices.into_iter().map(|message| IntegrityIssue {
-                check: "invoice_paid_twice".into(),
-                message,
+        // 4e. Paid invoices whose sale, VAT or credit note may be missing.
+        let payment_notices = self.list_invoices(None, None).and_then(|invoices| {
+            let twice = double_payment_notices(&self.conn, &invoices)?;
+            let missing = missing_sale_notices(&self.conn, &invoices)?;
+            Ok([
+                ("invoice_paid_twice", twice),
+                ("invoice_paid_without_sale", missing),
+            ])
+        });
+        match payment_notices {
+            Ok(found) => warnings.extend(found.into_iter().flat_map(|(check, notices)| {
+                notices.into_iter().map(move |message| IntegrityIssue {
+                    check: check.into(),
+                    message,
+                })
             })),
             Err(e) => issues.push(IntegrityIssue {
                 check: "invoice_paid_twice".into(),
@@ -4354,14 +4478,21 @@ impl LedgerStore {
     // Finnish Invoices & Credit Notes (Laskutus)
     // =========================================================================
 
-    /// Return the next sequential invoice number (`max + 1`, starting at `1001`).
+    /// Return the next sequential invoice number (`max + 1`, starting at `1001`). Numbers that earlier
+    /// versions accepted above [`MAX_INVOICE_NUMBER`] don't count, and neither does one that has no
+    /// free number after it.
     pub fn next_invoice_number(&self) -> Result<i64, StorageError> {
         if !self.has_table("invoices")? {
             return Ok(1001);
         }
-        let max_num: Option<i64> =
-            self.conn
-                .query_row("SELECT MAX(invoice_number) FROM invoices", [], |r| r.get(0))?;
+        let max_num: Option<i64> = self.conn.query_row(
+            "SELECT MAX(invoice_number) FROM invoices i
+                     WHERE invoice_number < ?1
+                       AND NOT EXISTS(SELECT 1 FROM invoices
+                                      WHERE invoice_number = i.invoice_number + 1)",
+            [MAX_INVOICE_NUMBER],
+            |r| r.get(0),
+        )?;
         Ok(max_num.map(|n| n + 1).unwrap_or(1001))
     }
 
@@ -4442,13 +4573,13 @@ impl LedgerStore {
         if !self.has_table("invoices")? {
             return Ok(Vec::new());
         }
-        // An invoice stored as credited may still be open or paid, and one stored as paid is open
-        // when its payment has been cancelled.
+        // An invoice stored as credited may still be open or paid, one stored as paid is open when a
+        // payment has been cancelled, and one stored as issued is paid by partial payments.
         let stored = match status {
             None => "",
             Some(InvoiceStatus::Draft) => " AND status = 'draft'",
             Some(InvoiceStatus::Issued) => " AND status IN ('issued', 'paid', 'credited')",
-            Some(InvoiceStatus::Paid) => " AND status IN ('paid', 'credited')",
+            Some(InvoiceStatus::Paid) => " AND status IN ('issued', 'paid', 'credited')",
             Some(InvoiceStatus::Credited) => " AND status = 'credited'",
         };
         let mut invoices = self.query_derived_invoices(
@@ -4490,6 +4621,28 @@ impl LedgerStore {
                 || i.status == InvoiceStatus::Draft
                 || (i.kind == InvoiceKind::Invoice && i.status == InvoiceStatus::Issued)
         });
+        // An invoice stored as paid is also open if a partial payment before the last one has been
+        // corrected.
+        let partial = find_partial_vouchers(&self.conn, None)?;
+        if !partial.is_empty() {
+            let corrected = self
+                .conn
+                .prepare(
+                    "SELECT corrects_voucher_id FROM vouchers WHERE corrects_voucher_id IS NOT NULL",
+                )?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?;
+            for p in partial.iter().filter(|p| corrected.contains(&p.voucher_id)) {
+                if invoices.iter().any(|i| i.id == p.invoice_id) {
+                    continue;
+                }
+                let inv = load_invoice(&self.conn, &p.invoice_id)?;
+                if inv.status == InvoiceStatus::Issued {
+                    invoices.push(inv);
+                }
+            }
+            invoices.sort_by_key(|i| std::cmp::Reverse(i.invoice_number));
+        }
         Ok(invoices)
     }
 
@@ -4596,6 +4749,9 @@ impl LedgerStore {
         let org = self.organization()?;
         let credited_id = clean_opt(input.credits_invoice_id.as_deref())
             .filter(|_| input.kind == InvoiceKind::CreditNote);
+        if let Some(id) = credited_id.as_deref() {
+            check_credit_note_date(&self.conn, id, input.issue_date)?;
+        }
         let vat_context = InvoiceVatContext {
             vat_codes: &vat_codes,
             credited_invoice_id: credited_id.as_deref(),
@@ -4738,13 +4894,12 @@ impl LedgerStore {
 
     /// Create a new mutable draft invoice (*laskuluonnos*).
     pub fn create_invoice(&mut self, input: &InvoiceInput) -> Result<Invoice, StorageError> {
+        // The number is chosen under the write lock, so another program can't take it in between.
+        let tx = begin_immediate(&self.conn)?;
         let invoice_number = match input.invoice_number {
-            Some(n) if n >= 1 => n,
-            Some(_) => {
-                return Err(DomainError::InvalidInvoice(
-                    "Laskun numeron on oltava vähintään 1.".into(),
-                )
-                .into())
+            Some(n) => {
+                check_invoice_number(n)?;
+                n
             }
             None => self.next_invoice_number()?,
         };
@@ -4761,9 +4916,6 @@ impl LedgerStore {
         let id = format!("inv-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO invoices (
                 id, fiscal_year_id, invoice_number, status, kind, language, credits_invoice_id,
@@ -4868,16 +5020,10 @@ impl LedgerStore {
         if existing.status != InvoiceStatus::Draft {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
-        let invoice_number = match input.invoice_number {
-            Some(n) if n >= 1 => n,
-            Some(_) => {
-                return Err(DomainError::InvalidInvoice(
-                    "Laskun numeron on oltava vähintään 1.".into(),
-                )
-                .into())
-            }
-            None => existing.invoice_number,
-        };
+        let invoice_number = input.invoice_number.unwrap_or(existing.invoice_number);
+        if invoice_number != existing.invoice_number {
+            check_invoice_number(invoice_number)?;
+        }
         if invoice_number != existing.invoice_number {
             let exists: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM invoices WHERE invoice_number = ?1 AND id != ?2)",
@@ -5074,6 +5220,14 @@ impl LedgerStore {
             return Err(StorageError::InvoiceAlreadyFinalized(id.to_string()));
         }
         self.check_invoice_size(&inv)?;
+        if let Some(credited) = inv
+            .credits_invoice_id
+            .as_deref()
+            .filter(|_| inv.kind == InvoiceKind::CreditNote)
+        {
+            // An earlier version may have saved the draft.
+            check_credit_note_date(&self.conn, credited, inv.issue_date)?;
+        }
         if let Some((reason, issue)) = inv.buyer_vat_id_issue() {
             return Err(StorageError::BuyerVatIdNeeded { reason, issue });
         }
@@ -5159,12 +5313,7 @@ impl LedgerStore {
                     draft.fiscal_year_id = year.clone();
                     draft.entry_date = *date;
                 }
-                if booking_mode == InvoiceBookingMode::CommitVoucher {
-                    let validated = self.validate_voucher_draft_internal(&draft)?;
-                    Some(validated)
-                } else {
-                    Some(draft)
-                }
+                Some(draft)
             }
         };
 
@@ -5227,6 +5376,21 @@ impl LedgerStore {
                 ],
             )?;
         }
+
+        let prepared_voucher = match prepared_voucher {
+            Some(_) if inv.kind == InvoiceKind::CreditNote && credits_unbooked_sale(&tx, &inv)? => {
+                None
+            }
+            Some(voucher) if booking_mode == InvoiceBookingMode::CommitVoucher => {
+                Some(self.validate_voucher_draft_internal(&voucher)?)
+            }
+            Some(voucher) => {
+                // The draft could never be approved, and the invoice can't be changed any more.
+                self.check_date_is_open(&voucher.fiscal_year_id, voucher.entry_date)?;
+                Some(voucher)
+            }
+            None => None,
+        };
 
         let mut committed_voucher: Option<Voucher> = None;
         let mut created_staged_id: Option<String> = None;
@@ -5544,7 +5708,13 @@ impl LedgerStore {
             Some(v) => Some(commit_validated_voucher_in_tx(&tx, v)?),
             None => None,
         };
-        settle_invoice_in_tx(&tx, id, paid_at, committed_voucher.as_ref(), expected_open)?;
+        settle_invoice_in_tx(
+            &tx,
+            &inv,
+            paid_at,
+            committed_voucher.as_ref(),
+            expected_open,
+        )?;
         // Read under the write lock: a credit note finalized after it is not part of this payment.
         let updated = load_invoice(&tx, id)?;
         tx.commit()?;
@@ -5565,9 +5735,10 @@ impl LedgerStore {
     ) -> Result<(Voucher, Invoice), StorageError> {
         let paid_at = draft.entry_date;
         let tx = begin_immediate(&self.conn)?;
+        let inv = load_invoice(&tx, invoice_id)?;
         let validated = self.validate_voucher_draft_internal(&draft)?;
         let voucher = commit_validated_voucher_in_tx(&tx, validated)?;
-        settle_invoice_in_tx(&tx, invoice_id, paid_at, Some(&voucher), None)?;
+        settle_invoice_in_tx(&tx, &inv, paid_at, Some(&voucher), None)?;
         tx.commit()?;
 
         let updated = self.get_invoice(invoice_id)?;
@@ -5755,7 +5926,7 @@ fn insert_vat_period_lock(
     })
 }
 
-fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StorageError> {
+pub(crate) fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, StorageError> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let cols: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
@@ -5945,7 +6116,8 @@ fn committed_voucher_id(conn: &Connection, inv: &Invoice) -> Result<Option<Strin
 }
 
 /// The finalized invoice or credit note that the voucher draft `id` would book, if any. Refused if a
-/// payment has been booked as if the draft were in the ledger: without it receivables stay wrong.
+/// payment or credit note has been booked as if the draft were in the ledger: without it receivables
+/// stay wrong.
 fn check_draft_can_be_deleted(
     conn: &Connection,
     id: &str,
@@ -5969,10 +6141,25 @@ fn check_draft_can_be_deleted(
         }
         (InvoiceKind::CreditNote, None) => return Ok(Some(inv)),
     };
-    for payment in paid.payments.iter().filter(|p| p.is_booked()) {
-        let Some(voucher_id) = payment.voucher_id.as_deref() else {
-            continue;
-        };
+    if inv.kind == InvoiceKind::Invoice && inv.status == InvoiceStatus::Credited {
+        if let Some(note) = inv.credit_notes.iter().find(|n| n.is_booked_credit()) {
+            return Err(StorageError::DraftNeededByCreditNote {
+                invoice_number: inv.invoice_number,
+                credit_note: note.invoice_number,
+            });
+        }
+    }
+    let recorded = paid.payments.iter().filter(|p| p.is_booked());
+    let mut payments: Vec<&str> = recorded.filter_map(|p| p.voucher_id.as_deref()).collect();
+    // Partial payments clear the receivable of the sale. If they have paid all that a credit note left
+    // open, no later payment can book the credit note.
+    if inv.kind == InvoiceKind::Invoice
+        || (payments.is_empty() && paid.status == InvoiceStatus::Paid)
+    {
+        let partial = paid.partial_payments.iter().filter(|p| !p.is_cancelled);
+        payments.extend(partial.map(|p| p.voucher_id.as_str()));
+    }
+    for voucher_id in payments {
         if inv.kind == InvoiceKind::CreditNote {
             let committed = voucher_committed_at(conn, voucher_id)?;
             // A credit note made after the payment is not part of it.
@@ -6108,8 +6295,8 @@ fn stored_voucher_label(conn: &Connection, id: &str) -> Result<String, StorageEr
 
 const FINALIZED_CREDIT_NOTES: &str = "kind = 'credit_note' AND status != 'draft'";
 
-/// Fill in `payments` of `invoices` as they were read. `reversed` is a voucher to treat as if it
-/// were fully reversed.
+/// Fill in `payments` and `partial_payments` of `invoices` as they were read. `reversed` is a voucher
+/// to treat as if it were fully reversed.
 fn load_payments(
     conn: &Connection,
     invoices: &mut [Invoice],
@@ -6131,6 +6318,8 @@ fn load_payments(
                 paid_at: parse_date(&r.get::<_, String>(2)?)?,
                 voucher_id: r.get(1)?,
                 is_cancelled: false,
+                amount: None,
+                booked_at: None,
             });
         }
     }
@@ -6141,27 +6330,31 @@ fn load_payments(
                 paid_at,
                 voucher_id: inv.payment_voucher_id.clone(),
                 is_cancelled: false,
+                amount: None,
+                booked_at: None,
             })
             .into_iter()
             .chain(later.remove(&inv.id).unwrap_or_default())
             .collect();
     }
+    let partial = find_partial_vouchers(conn, Some(invoices))?;
     let mut booked = invoices
         .iter_mut()
         .flat_map(|i| &mut i.payments)
         .filter(|p| p.voucher_id.is_some())
         .peekable();
-    if booked.peek().is_some() {
+    if booked.peek().is_some() || !partial.is_empty() {
         let cancelled = cancelled_vouchers_after(conn, reversed)?;
         for p in booked {
             p.is_cancelled = p.voucher_id.as_ref().is_some_and(|v| cancelled.contains(v));
         }
+        fill_partial_payments(conn, invoices, partial, &cancelled)?;
     }
     Ok(())
 }
 
 /// Ledgers before schema version 12 that are opened read-only don't have the table.
-fn has_invoice_payments(conn: &Connection) -> Result<bool, StorageError> {
+pub(crate) fn has_invoice_payments(conn: &Connection) -> Result<bool, StorageError> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'invoice_payments')",
         [],
@@ -6174,6 +6367,7 @@ fn has_invoice_payments(conn: &Connection) -> Result<bool, StorageError> {
 fn invoices_after_reversal(
     conn: &Connection,
     voucher_id: &str,
+    with_partial_payments: bool,
 ) -> Result<Vec<(Invoice, Invoice)>, StorageError> {
     if !has_column(conn, "invoices", "payment_voucher_id")? {
         return Ok(Vec::new());
@@ -6194,6 +6388,29 @@ fn invoices_after_reversal(
     if has_invoice_payments(conn)? {
         find("SELECT invoice_id FROM invoice_payments WHERE voucher_id = ?1")?;
     }
+    if with_partial_payments {
+        // A correction changes the amount of the payment that it corrects, maybe through another one.
+        let mut changed: HashSet<String> = now.symmetric_difference(&then).cloned().collect();
+        let mut corrected = conn.prepare(
+            "SELECT corrects_voucher_id FROM vouchers
+             WHERE id = ?1 AND corrects_voucher_id IS NOT NULL",
+        )?;
+        let mut waiting: Vec<String> = changed.iter().cloned().collect();
+        while let Some(id) = waiting.pop() {
+            let original = corrected.query_row([id], |r| r.get::<_, String>(0));
+            if let Some(original) = original.optional()? {
+                if changed.insert(original.clone()) {
+                    waiting.push(original);
+                }
+            }
+        }
+        let partial = find_partial_vouchers(conn, None)?.into_iter();
+        ids.extend(
+            partial
+                .filter(|p| changed.contains(&p.voucher_id))
+                .map(|p| p.invoice_id),
+        );
+    }
     ids.iter()
         .map(|id| {
             Ok((
@@ -6212,17 +6429,32 @@ fn check_restored_payments(
     voucher_id: &str,
     label: String,
 ) -> Result<(), StorageError> {
-    for (before, after) in invoices_after_reversal(conn, voucher_id)? {
-        let booked = after.booked_payment_count();
-        if booked <= before.booked_payment_count() {
-            continue;
-        }
-        if booked < 2 {
+    for (before, after) in invoices_after_reversal(conn, voucher_id, true)? {
+        let overflow = DomainError::ArithmeticOverflow;
+        let paid = |inv: &Invoice| {
+            let recorded = inv.booked_payment_total()?;
+            let sum = recorded.checked_add(inv.partially_paid_gross);
+            sum.ok_or(DomainError::ArithmeticOverflow)
+        };
+        let owed = after.total_gross.checked_sub(after.credited_gross);
+        // More than is owed, and something was paid after the payment was cancelled. Without that it
+        // only undoes a mistake, and the customer had paid too much before.
+        let paid_again = if paid(&after)? > paid(&before)?.max(owed.ok_or(overflow)?) {
+            latest_payment_after(conn, &before, voucher_id)?
+        } else {
+            None
+        };
+        let recorded = before.payments.iter().rev().find(|p| p.is_booked());
+        let is_twice = after.is_paid_twice
+            && recorded.is_some()
+            && after.booked_payment_count() > before.booked_payment_count();
+        if paid_again.is_none() && !is_twice {
             check_sale_of_restored_payment(conn, voucher_id, &before, &after, &label)?;
             continue;
         }
-        let payment = before.payments.iter().rev().find(|p| p.is_booked());
-        let payment = payment.and_then(|p| p.voucher_id.as_deref());
+        let payment = paid_again
+            .as_deref()
+            .or(recorded.and_then(|p| p.voucher_id.as_deref()));
         return Err(StorageError::InvoicePaidAgain {
             voucher: label,
             invoice_number: after.invoice_number,
@@ -6232,7 +6464,73 @@ fn check_restored_payments(
     Ok(())
 }
 
-fn voucher_committed_at(conn: &Connection, id: &str) -> Result<DateTime<Utc>, StorageError> {
+/// Refuse a full reversal of `voucher_id` that would bring back the sale of an invoice that has been
+/// credited since, when nothing is open any more and the credit note is not booked, see
+/// [`credits_unbooked_sale`].
+fn check_restored_sales(
+    conn: &Connection,
+    voucher_id: &str,
+    label: &str,
+) -> Result<(), StorageError> {
+    // A ledger of an early version that is opened read-only
+    if !has_column(conn, "invoices", "payment_voucher_id")? {
+        return Ok(());
+    }
+    let now = cancelled_vouchers(conn)?;
+    let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
+    let reversed_at = voucher_committed_at(conn, voucher_id)?;
+    let mut stmt =
+        conn.prepare("SELECT id FROM invoices WHERE voucher_id = ?1 AND kind = 'invoice'")?;
+    for sale in now.difference(&then) {
+        for id in stmt.query_map([sale], |r| r.get::<_, String>(0))? {
+            let invoice = load_invoice_after(conn, &id?, Some(voucher_id))?;
+            let mut notes = invoice.credit_notes.iter();
+            let left_out = notes.find(|n| {
+                n.total_gross > Decimal::ZERO
+                    && !n.is_booked_credit()
+                    && n.issued_at.is_some_and(|at| at >= reversed_at)
+            });
+            // A payment of what is still open would book the credit note.
+            if let Some(note) = left_out.filter(|_| invoice.open_gross.is_zero()) {
+                return Err(StorageError::RestoredSaleLacksCredit {
+                    voucher: label.to_string(),
+                    invoice_number: invoice.invoice_number,
+                    credit_note: note.invoice_number,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The voucher of the latest payment of `inv` in force that was booked after the voucher `voucher_id`.
+fn latest_payment_after(
+    conn: &Connection,
+    inv: &Invoice,
+    voucher_id: &str,
+) -> Result<Option<String>, StorageError> {
+    let mut stmt = conn.prepare("SELECT rowid FROM vouchers WHERE id = ?1")?;
+    let mut order = |id: &str| stmt.query_row([id], |r| r.get::<_, i64>(0));
+    let after = order(voucher_id)?;
+    let recorded = inv.payments.iter().filter(|p| p.is_booked());
+    let partial = inv.partial_payments.iter().filter(|p| !p.is_cancelled);
+    let mut latest = None;
+    for id in recorded
+        .filter_map(|p| p.voucher_id.as_ref())
+        .chain(partial.map(|p| &p.voucher_id))
+    {
+        let at = order(id)?;
+        if at > latest.as_ref().map_or(after, |(at, _)| *at) {
+            latest = Some((at, id.clone()));
+        }
+    }
+    Ok(latest.map(|(_, id)| id))
+}
+
+pub(crate) fn voucher_committed_at(
+    conn: &Connection,
+    id: &str,
+) -> Result<DateTime<Utc>, StorageError> {
     let committed: String = conn.query_row(
         "SELECT committed_at FROM vouchers WHERE id = ?1",
         [id],
@@ -6430,6 +6728,14 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
             .filter(|p| p.is_booked())
             .filter_map(|p| p.voucher_id.as_deref())
             .collect();
+        // Partial payments of the whole sale have booked it, and the user can't mark it paid. If
+        // they have not, there is a notice of that too, see `missing_sale_notices`.
+        if credited.is_none()
+            && paid.status == InvoiceStatus::Paid
+            && paid.payments.iter().all(|p| p.is_cancelled)
+        {
+            continue;
+        }
         // The sale itself was left out of the ledger on purpose, so there is nothing to credit.
         if credited.is_some()
             && payments.is_empty()
@@ -6455,32 +6761,58 @@ fn deleted_draft_notices(conn: &Connection) -> Result<Vec<String>, StorageError>
     Ok(notices)
 }
 
-/// Notices of invoices with more than one booked payment in force. A recorded payment always pays all
-/// that is open, so a second one is extra. A partial payment from a bank statement is not recorded on
-/// the invoice.
-fn double_payment_notices(conn: &Connection) -> Result<Vec<String>, StorageError> {
-    if !has_invoice_payments(conn)? {
-        return Ok(Vec::new());
-    }
-    // The first payment is on the invoice itself, so an invoice with two has a row here.
-    let ids = conn
-        .prepare(
-            "SELECT id FROM invoices WHERE id IN (SELECT invoice_id FROM invoice_payments)
-             ORDER BY invoice_number",
-        )?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
+/// Notices of invoices that partial payments have paid without booking the sale, its VAT or a credit
+/// note, see [`Invoice::incomplete_partial_payment`]. `invoices` has the newest first.
+fn missing_sale_notices(
+    conn: &Connection,
+    invoices: &[Invoice],
+) -> Result<Vec<String>, StorageError> {
     let mut notices = Vec::new();
-    for id in ids {
-        let invoice = load_invoice(conn, &id)?;
-        if invoice.booked_payment_count() < 2 {
+    for invoice in invoices.iter().rev() {
+        let Some(part) = invoice.incomplete_partial_payment() else {
             continue;
-        }
-        let vouchers = invoice
-            .payments
-            .iter()
-            .filter(|p| p.is_booked())
-            .filter_map(|p| p.voucher_id.as_deref())
+        };
+        let owed = invoice.total_gross.checked_sub(invoice.credited_gross);
+        let is_overpaid = owed.is_none_or(|owed| invoice.partially_paid_gross > owed);
+        // Laskutus would record only what is open, and lose what was paid too much.
+        let advice = if is_overpaid {
+            "Jos se puuttuu, kirjaa se käsin.".to_string()
+        } else {
+            format!(
+                "Peru maksutosite {} Päiväkirjassa (F3) painikkeella Korjaa ja kirjaa maksu sitten Laskutuksessa (F9): silloin puuttuva osa kirjautuu.",
+                stored_voucher_label(conn, &part.voucher_id)?
+            )
+        };
+        notices.push(format!(
+            "Lasku #{} ({}, {} €) on maksettu osasuorituksina, mutta {} voi puuttua kirjanpidosta. {advice}",
+            invoice.invoice_number,
+            invoice.issue_date.format("%-d.%-m.%Y"),
+            kirja_core::format_fi_eur(invoice.total_gross),
+            if invoice.is_accrual_booked() {
+                "sen hyvitys"
+            } else {
+                "sen myynti tai alv"
+            }
+        ));
+    }
+    Ok(notices)
+}
+
+/// Notices of invoices with a booked payment too many, see [`Invoice::is_paid_twice`]. A recorded
+/// payment always pays all that is open, so a second one is extra, unless a partial payment before the
+/// first one has been cancelled.
+fn double_payment_notices(
+    conn: &Connection,
+    invoices: &[Invoice],
+) -> Result<Vec<String>, StorageError> {
+    let mut notices = Vec::new();
+    for invoice in invoices.iter().rev().filter(|i| i.is_paid_twice) {
+        let partial = invoice.partial_payments.iter();
+        let recorded = invoice.payments.iter().filter(|p| p.is_booked());
+        let vouchers = partial
+            .filter(|p| !p.is_cancelled)
+            .map(|p| p.voucher_id.as_str())
+            .chain(recorded.filter_map(|p| p.voucher_id.as_deref()))
             .map(|v| stored_voucher_label(conn, v))
             .collect::<Result<Vec<_>, _>>()?;
         notices.push(format!(
@@ -6546,6 +6878,20 @@ fn check_sale_of_restored_payment(
     if is_sale_booked {
         return Ok(());
     }
+    if let Some(sale) = &sale {
+        let mut parts = after.partial_payments.iter().filter(|p| !p.is_cancelled);
+        let was_cancelled = |id: &str| {
+            let mut now = before.partial_payments.iter();
+            now.any(|p| p.voucher_id == id && p.is_cancelled)
+        };
+        if parts.any(|p| was_cancelled(&p.voucher_id)) {
+            return Err(StorageError::RestoredPaymentLacksSale {
+                voucher: label.to_string(),
+                invoice_number: after.invoice_number,
+                sale: stored_voucher_label(conn, sale)?,
+            });
+        }
+    }
     for (then, now) in after.payments.iter().zip(&before.payments) {
         let Some(payment) = then.voucher_id.as_deref() else {
             continue;
@@ -6595,10 +6941,11 @@ fn check_credit_bookings(
     }
     let now = cancelled_vouchers(conn)?;
     let then = cancelled_vouchers_after(conn, Some(voucher_id))?;
-    let mut ids: std::collections::BTreeSet<String> = invoices_after_reversal(conn, voucher_id)?
-        .into_iter()
-        .map(|(_, after)| after.id)
-        .collect();
+    let mut ids: std::collections::BTreeSet<String> =
+        invoices_after_reversal(conn, voucher_id, false)?
+            .into_iter()
+            .map(|(_, after)| after.id)
+            .collect();
     let mut credited = conn.prepare(
         "SELECT credits_invoice_id FROM invoices
          WHERE voucher_id = ?1 AND kind = 'credit_note' AND credits_invoice_id IS NOT NULL",
@@ -6720,7 +7067,10 @@ fn unbooked_credit_left_out<'a>(
     // What the payment and the credit notes in the books leave of the receivable. Nothing is left if
     // the payment also booked the credit note, or if it was for the whole invoice: the credit note
     // is then money to return to the customer.
-    let mut left = invoice.total_gross;
+    let mut left = invoice
+        .total_gross
+        .checked_sub(invoice.partially_paid_gross)
+        .ok_or(DomainError::ArithmeticOverflow)?;
     let settled = postings
         .iter()
         .filter(|(account, side, _)| {
@@ -6856,18 +7206,19 @@ fn check_payment_basis(inv: &Invoice, payment: &InvoiceToPay) -> Result<(), Stor
     Ok(())
 }
 
-/// Mark an open invoice as paid. `expected_open` is the amount that was paid or shown to the user:
-/// if a credit note has changed what is open since, nothing may be written.
+/// Mark an open invoice as paid. `inv` is the invoice under the write lock before `payment_voucher`
+/// was booked, because that would already count as a payment. `expected_open` is the amount that was
+/// paid or shown to the user: if a credit note has changed what is open since, nothing may be written.
 fn settle_invoice_in_tx(
     conn: &Connection,
-    id: &str,
+    inv: &Invoice,
     paid_at: NaiveDate,
     payment_voucher: Option<&Voucher>,
     expected_open: Option<Decimal>,
 ) -> Result<(), StorageError> {
-    let inv = load_invoice(conn, id)?;
+    let id = inv.id.as_str();
     let lines = payment_voucher.map(|v| v.lines.iter().map(PostedLine::from).collect());
-    check_invoice_payment(conn, &inv, lines, expected_open)?;
+    check_invoice_payment(conn, inv, lines, expected_open)?;
     let payment_voucher_id = payment_voucher.map(|v| v.id.as_str());
     let now = Utc::now().to_rfc3339();
     let paid_at = paid_at.format("%Y-%m-%d").to_string();
@@ -7116,6 +7467,82 @@ fn check_payment_vat_codes(
     Ok(())
 }
 
+/// Refuse a credit note dated before the invoice `credited_id`.
+fn check_credit_note_date(
+    conn: &Connection,
+    credited_id: &str,
+    date: NaiveDate,
+) -> Result<(), StorageError> {
+    let credited: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT invoice_number, issue_date FROM invoices WHERE id = ?1",
+            [credited_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((invoice_number, invoice_date)) = credited else {
+        return Ok(());
+    };
+    let invoice_date = parse_date(&invoice_date)?;
+    if date < invoice_date {
+        return Err(StorageError::CreditBeforeInvoice {
+            invoice_number,
+            invoice_date,
+            date,
+        });
+    }
+    Ok(())
+}
+
+/// Whether `credit_note` credits all that is left of an open invoice whose sale is not in the ledger
+/// and does not wait as a draft. No payment will book the sale any more, so there is nothing to
+/// credit in the books either.
+///
+/// Refused if the ledger already has something else than nothing of the sale: an earlier credit note,
+/// or payments of more than what the credit notes leave.
+fn credits_unbooked_sale(conn: &Connection, credit_note: &Invoice) -> Result<bool, StorageError> {
+    let Some(original_id) = credit_note.credits_invoice_id.as_deref() else {
+        return Ok(false);
+    };
+    let original = load_invoice(conn, original_id)?;
+    // The sale of a paid invoice has been booked with the payment or by hand.
+    if original.status != InvoiceStatus::Issued {
+        return Ok(false);
+    }
+    let is_booked = original.is_accrual_booked()
+        && match committed_voucher_id(conn, &original)? {
+            Some(sale) => !cancelled_vouchers(conn)?.contains(&sale),
+            None => true,
+        };
+    if is_booked {
+        return Ok(false);
+    }
+    let mut credit = credit_note.clone();
+    credit.status = InvoiceStatus::Issued;
+    let notes = original.credit_notes.iter().chain([&credit]);
+    let credits = InvoiceCredits::new(&original, notes)?;
+    // An open invoice has a recorded payment too, if a partial payment before it was cancelled.
+    let paid = original
+        .partially_paid_gross
+        .checked_add(original.booked_payment_total()?)
+        .ok_or(DomainError::ArithmeticOverflow)?;
+    if !credits.is_fully_credited() && credits.left_gross > paid {
+        return Ok(false);
+    }
+    if let Some(note) = original.credit_notes.iter().find(|n| n.is_booked_credit()) {
+        return Err(StorageError::EarlierCreditBooked {
+            invoice_number: original.invoice_number,
+            credit_note: note.invoice_number,
+        });
+    }
+    if credits.left_gross < paid {
+        return Err(StorageError::CreditOfPartlyPaidSale {
+            invoice_number: original.invoice_number,
+        });
+    }
+    Ok(true)
+}
+
 /// Refuse a credit note that would credit more than what is left of its invoice. A credit note
 /// without a link to an invoice has nothing to compare with.
 fn check_credit_limit(conn: &Connection, credit_note: &Invoice) -> Result<(), StorageError> {
@@ -7165,6 +7592,23 @@ struct PreparedInvoice {
     total_vat: Decimal,
     total_gross: Decimal,
     lines: Vec<InvoiceLine>,
+}
+
+const MAX_ORG_NAME_CHARS: usize = 200;
+
+/// The name of the organization without spaces around it. Refused if empty or too long for reports.
+fn check_org_name(raw: &str) -> Result<&str, StorageError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(DomainError::InvalidInvoice("Yrityksen nimi puuttuu.".into()).into());
+    }
+    if name.chars().count() > MAX_ORG_NAME_CHARS {
+        return Err(DomainError::InvalidInvoice(format!(
+            "Yrityksen nimi on liian pitkä. Siinä voi olla enintään {MAX_ORG_NAME_CHARS} merkkiä."
+        ))
+        .into());
+    }
+    Ok(name)
 }
 
 fn clean_opt(s: Option<&str>) -> Option<String> {
@@ -7419,6 +7863,9 @@ fn map_invoice_header_row(
             total_vat: parse_dec_col(&vat_s, "total_vat")?,
             total_gross: parse_dec_col(&gross_s, "total_gross")?,
             credited_gross: Decimal::ZERO,
+            partial_payments: Vec::new(),
+            partially_paid_gross: Decimal::ZERO,
+            is_paid_twice: false,
             open_gross: Decimal::ZERO,
             credit_notes: Vec::new(),
             is_voucher_reversed: false,
@@ -7540,6 +7987,7 @@ fn check_correction(conn: &Connection, v: &VoucherDraft) -> Result<(), StorageEr
     let Some(first) = reversals.first() else {
         let label = voucher_label(&series, number, voucher_date);
         check_restored_payments(conn, orig_id, label.clone())?;
+        check_restored_sales(conn, orig_id, &label)?;
         return check_credit_bookings(conn, orig_id, label);
     };
     let reversed_by = first.label.clone();
@@ -7743,14 +8191,17 @@ fn cancelled_vouchers_among(
     Ok(cancelled)
 }
 
-type PostingLine = (String, Side, Decimal);
+pub(crate) type PostingLine = (String, Side, Decimal);
 
 fn borrow_lines(lines: &[PostingLine]) -> impl Iterator<Item = (&str, Side, Decimal)> {
     lines.iter().map(|(a, s, amount)| (a.as_str(), *s, *amount))
 }
 
 /// Account, side and amount of each line of a committed voucher.
-fn posting_lines(conn: &Connection, voucher_id: &str) -> Result<Vec<PostingLine>, StorageError> {
+pub(crate) fn posting_lines(
+    conn: &Connection,
+    voucher_id: &str,
+) -> Result<Vec<PostingLine>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT account_code, side, amount FROM voucher_lines
              WHERE voucher_id = ?1 ORDER BY line_no",
@@ -8651,7 +9102,7 @@ pub fn find_retained_earnings_account(accounts: &[Account]) -> Option<&Account> 
         .map(|(a, _)| *a)
 }
 
-fn parse_date(s: &str) -> Result<NaiveDate, StorageError> {
+pub(crate) fn parse_date(s: &str) -> Result<NaiveDate, StorageError> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|e| StorageError::CorruptedData(format!("invalid date '{s}': {e}")))
 }

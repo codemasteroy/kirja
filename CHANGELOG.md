@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-27
+
+### Fixed
+- **Partial Payments Reduce What Is Open:** A partial payment of an invoice from a bank statement now reduces the open amount in *Laskut* (`F9`), `kirja invoice pay`, `receivables` and MCP. Before, the whole invoice stayed open, so the same money could be booked twice. The invoice is paid when the parts add up to its total, and if a partial payment is reversed, its amount is open again. kirja refuses to bring a reversed payment back if the amount has been paid again (#243). This also works in ledgers you already have. If you edit the description of a partial payment in the statement import, its start *Osasuoritus/erotus Lasku #…* stays, because kirja finds the payment by it.
+- **Paid Invoices Whose Sale May Be Missing:** *Tarkistus* (`F7`), `kirja check` and `check_integrity` now tell if partial payments have paid an invoice but its sale, VAT or credit note may be missing from the ledger, and what to do. The notice of invoices paid twice now also covers a partial payment besides a payment of all that was open.
+- **Imported Account Codes with a Dot:** An account such as `19.10` from a Tappio file can now be renamed, deactivated and changed like the others (#244).
+- **Crediting an Invoice That Was Never Booked:** A credit note for the whole of an unpaid invoice no longer books a negative sale when the sale itself is not in the ledger. If the sale is booked or waits as a draft, it is credited as before. If the ledger already has a part of the sale or of its credit, kirja says what to do first. A reversed sale can't be brought back if its invoice has been credited since and nothing of it is open. A credit note can't be dated before its invoice.
+- **No Gaps Between Fiscal Years:** A new fiscal year must start the day after another one ends, or end the day before another one starts. Ledgers that already have a gap work as before.
+- **Opening Balances Come Only From the Previous Year:** A fiscal year added before the existing ones no longer gets opening balances from a later year, and balances can't be carried over from a year that is not the one just before.
+- **Finalizing an Invoice in a Locked Period:** kirja now refuses this before the invoice gets finalized, also when the voucher would be a draft.
+- **Invoice Numbers:** An invoice number can have at most 15 digits, so that the next number and the reference number can always be made. A ledger that already has a larger number can make new invoices again. Two programs that make an invoice in the same ledger at the same time no longer get the same number.
+- **Organization Name:** A ledger can't be created or saved with an empty organization name, or with one over 200 characters.
+
 ## [0.23.2] - 2026-12-27
 
 ### Fixed
