@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.5] - 2026-12-28
+
+### Changed
+- **New Screenshots in the README:** The pictures show kirja 0.23.3 instead of 0.10.0. In `npm run screenshots`, the update notice now takes its versions from `CHANGELOG.md`, and the CSV import picture no longer cuts its last button in half.
+
 ## [0.23.4] - 2026-12-28
 
 ### Changed

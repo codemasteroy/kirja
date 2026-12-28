@@ -30,6 +30,8 @@ These tests check the UI on its own: rendering, keyboard shortcuts, escaping and
 
 The website has its own repository, which the script expects in `../kirjanpito.work` next to this one. Set `KIRJA_WEBSITE_DIR` if your checkout is elsewhere. Commit the website's images there.
 
+The pictures show the version of the code they are taken from, so check out the newest release's tag to photograph that release. The update notice offers that version to a user of the version before it in `CHANGELOG.md`.
+
 It needs macOS or Linux. Review the images afterwards, and change the `?v=` in the website's image URLs so that browsers fetch the new files. The dates in the demo ledger are fixed, but overdue days are counted from today, so move the invoice dates in `demo-ledger.mjs` when needed.
 
 Nothing in this folder is bundled into the app: Tauri only ships `src-tauri/ui`.
