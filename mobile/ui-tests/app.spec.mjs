@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -505,7 +506,7 @@ test("sharing all sends only the packages not shared yet", async ({ page }) => {
 test("the list shows what was shared even if an error followed", async ({ page }) => {
   await open(page, { packages: [pkg("a")], shareError: "Levy on täynnä." });
   await page.getByRole("button", { name: /^Paketit/ }).click();
-  await page.getByRole("button", { name: "Jaa", exact: true }).click();
+  await page.getByRole("button", { name: /^Jaa,/ }).click();
   await expect(page.getByRole("status")).toHaveText("Levy on täynnä.");
   await expect(page.locator("#packages li")).toContainText("Jaettu");
 });
@@ -513,7 +514,7 @@ test("the list shows what was shared even if an error followed", async ({ page }
 test("closing the share sheet leaves the package unshared", async ({ page }) => {
   await open(page, { packages: [pkg("a")], chooseTarget: false });
   await page.getByRole("button", { name: /^Paketit/ }).click();
-  await page.getByRole("button", { name: "Jaa", exact: true }).click();
+  await page.getByRole("button", { name: /^Jaa,/ }).click();
   await expect.poll(() => calls(page, "share_packages")).toHaveLength(1);
   await expect(page.locator("#packages li")).toContainText("Jakamatta");
 });
@@ -1053,3 +1054,137 @@ test("the buttons of a package fit a narrow phone", async ({ page }) => {
   await expect(page.locator("#editing")).toBeVisible();
   expect(await page.evaluate(() => document.querySelector("main").scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+test("the focus is shown on the button that has it", async ({ page }) => {
+  await open(page);
+  const camera = page.getByText("Kuvaa kuitti", { exact: true });
+  const files = page.getByText("Valitse tiedosto", { exact: true });
+  await page.locator("#kind-purchase").focus();
+  for (const [input, focused, other] of [["#input-camera", camera, files], ["#input-files", files, camera]]) {
+    // Not with Tab: Safari skips file inputs by default. After a key press, focus is shown.
+    await page.keyboard.press("Shift");
+    await page.locator(input).focus();
+    await expect(focused).toHaveCSS("outline-style", "solid");
+    await expect(other).toHaveCSS("outline-style", "none");
+  }
+});
+
+test("the buttons of a package say which package they are for", async ({ page }) => {
+  const supplies = { description: "Toimistotarvikkeet", amount: "12,40" };
+  await open(page, { packages: [
+    pkg("a", supplies),
+    pkg("b", { description: null, amount: null, shared: true }),
+    pkg("c", { ...supplies, date: "2026-12-02" }),
+    pkg("d", { description: "Kahvi" }),
+    pkg("e", { description: "Kahvi", editable: false }),
+    pkg("f", { ...purchase, description: "Lounas <b>" }),
+  ] });
+  await openPackages(page);
+  const names = () => page.locator("#packages .btn").evaluateAll((all) => all.map((b) => b.ariaLabel));
+  expect(await names()).toEqual([
+    "Jaa, Toimistotarvikkeet, 12,40 €, 1.12.2026",
+    "Muokkaa, Toimistotarvikkeet, 12,40 €, 1.12.2026",
+    "Poista, Toimistotarvikkeet, 12,40 €, 1.12.2026",
+    "Jaa uudelleen, Kuitti, 1.12.2026",
+    "Poista, Kuitti, 1.12.2026",
+    "Jaa, Toimistotarvikkeet, 12,40 €, 2.12.2026",
+    "Muokkaa, Toimistotarvikkeet, 12,40 €, 2.12.2026",
+    "Poista, Toimistotarvikkeet, 12,40 €, 2.12.2026",
+    "Jaa, Kahvi, 12,50 €, 1.12.2026, 4. paketti",
+    "Muokkaa, Kahvi, 12,50 €, 1.12.2026, 4. paketti",
+    "Poista, Kahvi, 12,50 €, 1.12.2026, 4. paketti",
+    "Jaa, Kahvi, 12,50 €, 1.12.2026, 5. paketti",
+    "Poista, Kahvi, 12,50 €, 1.12.2026, 5. paketti",
+    "Jaa, Lounas <b>, 12,50 €",
+    "Muokkaa, Lounas <b>, 12,50 €",
+    "Poista, Lounas <b>, 12,50 €",
+  ]);
+
+  // The question names the package too.
+  await page.getByRole("button", { name: "Poista, Lounas <b>, 12,50 €" }).click();
+  await expect(page.locator("#confirm-text")).toContainText("Pakettia ”Lounas <b>, 12,50 €” ei ole jaettu.");
+  await page.locator("#confirm").getByRole("button", { name: "Peruuta" }).click();
+  await page.getByRole("button", { name: "Poista, Kuitti, 1.12.2026" }).click();
+  await expect(page.locator("#confirm-text")).toContainText("Poistetaanko paketti ”Kuitti, 1.12.2026” puhelimesta?");
+  await page.locator("#confirm").getByRole("button", { name: "Peruuta" }).click();
+
+  await page.getByRole("button", { name: "Muokkaa, Lounas" }).click();
+  await openPackages(page);
+  await expect(page.getByRole("button", { name: "Jatka muokkausta, Lounas <b>, 12,50 €" })).toBeVisible();
+});
+
+test("the button that deletes a cost follows what is typed in it", async ({ page }) => {
+  await open(page);
+  await page.getByRole("radio", { name: "Matka" }).check();
+  const names = () => page.locator("#costs .btn").evaluateAll((all) => all.map((b) => b.ariaLabel));
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  await page.getByRole("button", { name: "Lisää kulu" }).click();
+  expect(await names()).toEqual(["Poista kulu 1", "Poista kulu 2"]);
+  await page.locator(".cost-description").nth(1).fill("Hotelli");
+  await page.locator(".cost-amount").nth(1).fill("113,50");
+  expect(await names()).toEqual(["Poista kulu 1", "Poista kulu 2, Hotelli, 113,50 €"]);
+  await page.getByRole("button", { name: "Poista kulu 1" }).click();
+  expect(await names()).toEqual(["Poista kulu 1, Hotelli, 113,50 €"]);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("details"))?.trip.costs.length)).toBe(1);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Poista kulu 1, Hotelli, 113,50 €" })).toBeVisible();
+});
+
+/** Scan what is shown now. The page must have no faults that axe can see. */
+async function scan(page, what) {
+  await expect(page.locator("body")).not.toHaveClass(/busy/); // Its buttons are faded.
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+  const found = violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target} ${n.failureSummary}`));
+  expect.soft(found, what).toEqual([]);
+}
+
+for (const colorScheme of ["light", "dark"]) {
+  test(`axe finds no faults in the forms (${colorScheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await open(page);
+    await scan(page, "an empty form");
+    await page.evaluate(() => { window.reading = { date: "2026-12-05", amount: "8,20" }; });
+    await page.locator("#input-files").setInputFiles([photo, pdf]);
+    await expect(page.locator("#receipts li")).toHaveCount(2);
+    await expect(page.locator("#suggested")).toBeVisible();
+    await scan(page, "a purchase with suggestions");
+
+    await fillTrip(page);
+    await page.getByLabel("Hae päivärahat").check();
+    await expect(page.locator("#days-missing")).toBeVisible();
+    await scan(page, "a trip without its days");
+    await page.getByLabel("Paluuaika").fill("12:05");
+    await expect(page.locator("#days label")).toHaveCount(2);
+    await page.getByRole("button", { name: "Lisää kulu" }).click();
+    await scan(page, "a trip with everything visible");
+  });
+
+  test(`axe finds no faults in the packages and messages (${colorScheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await open(page, { packages: [
+      pkg("open", purchase),
+      pkg("unshared"),
+      pkg("shared", { shared: true }),
+      pkg("interrupted", { editable: false }),
+    ] });
+    await page.locator("#input-files").setInputFiles({ ...photo, buffer: Buffer.from("x") });
+    await expect(page.locator("#toast.error")).toBeVisible();
+    await scan(page, "an error");
+    await page.locator("#input-files").setInputFiles(pdf);
+    await page.getByRole("button", { name: "Tallenna paketti" }).click();
+    await expect(page.locator("#toast:not(.error)")).toBeVisible();
+    await scan(page, "a message");
+
+    await openPackages(page);
+    await page.getByRole("button", { name: "Muokkaa, Ostos open" }).click();
+    await expect(page.locator("#editing")).toBeVisible();
+    await scan(page, "a package being edited");
+    await openPackages(page);
+    await expect(page.locator("#packages li")).toHaveCount(5);
+    await scan(page, "packages in each state");
+    await page.getByRole("button", { name: "Poista, Ostos unshared" }).click();
+    await expect(page.locator("#confirm")).toBeVisible();
+    await scan(page, "the question before deleting");
+  });
+}
