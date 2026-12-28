@@ -2509,6 +2509,12 @@ test("a partly paid invoice shows and pays what is open", async ({ app }) => {
         payments: ["v-2", "v-3"].map((voucher_id) => ({ voucher_id, paid_at: "2026-02-12", is_cancelled: false })) },
       { ...base, id: "inv-1", invoice_number: 1001, status: "issued", partially_paid_gross: "100.00",
         open_gross: "151.00", partial_payments: [part], payments: [] },
+      // The only part was reversed after the rest was paid.
+      { ...base, id: "inv-3", invoice_number: 1003, status: "issued", partially_paid_gross: "0.00", open_gross: "100.00",
+        partial_payments: [{ ...part, is_cancelled: true }],
+        payments: [{ voucher_id: "v-4", paid_at: "2026-02-12", is_cancelled: false }] },
+      { ...base, id: "inv-4", invoice_number: 1004, status: "issued", partially_paid_gross: "0.00", open_gross: "251.00",
+        partial_payments: [], payments: [] },
     ];
     await refreshSnapshotIfChanged({ force: true });
   });
@@ -2516,6 +2522,8 @@ test("a partly paid invoice shows and pays what is open", async ({ app }) => {
   const rows = page.locator("#inv-list-body tr");
   await expect(rows.nth(0)).not.toContainText("kertaa");
   await expect(rows.nth(1).locator(".inv-credited")).toHaveText("avoinna 151,00 €");
+  await expect(rows.nth(2).locator(".inv-credited")).toHaveText("avoinna 100,00 €");
+  await expect(rows.nth(3)).not.toContainText("avoinna");
   await rows.nth(1).locator(".inv-act-paid").click();
   await expect(page.locator("#pay-inv-desc")).toContainText("151,00 € (laskun summa 251,00 €, maksettu 100,00 €)");
   await page.locator("#pay-invoice-form button[type=submit]").click();

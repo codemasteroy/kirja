@@ -6775,7 +6775,7 @@ fn missing_sale_notices(
         let owed = invoice.total_gross.checked_sub(invoice.credited_gross);
         let is_overpaid = owed.is_none_or(|owed| invoice.partially_paid_gross > owed);
         // Laskutus would record only what is open, and lose what was paid too much.
-        let advice = if invoice.is_accrual_booked() && is_overpaid {
+        let advice = if is_overpaid {
             "Jos se puuttuu, kirjaa se käsin.".to_string()
         } else {
             format!(

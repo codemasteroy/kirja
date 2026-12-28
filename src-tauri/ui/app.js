@@ -7441,7 +7441,8 @@ function renderInvoices() {
       ? [...(inv.payments ?? []), ...(inv.partial_payments ?? [])].filter((p) => p.voucher_id && !p.is_cancelled).length
       : 0;
     let creditedText = "";
-    if (inv.status === "issued" && (Number(inv.credited_gross) > 0 || Number(inv.partially_paid_gross) > 0)) {
+    // Also when a partial payment was reversed after the rest had been paid.
+    if (inv.status === "issued" && Number(inv.open_gross) !== Number(inv.total_gross)) {
       creditedText = `avoinna ${formatDecimalFi(inv.open_gross)} €`;
     } else if (Number(inv.credited_gross) > 0 && inv.status !== "credited") {
       creditedText = `hyvitetty ${formatDecimalFi(inv.credited_gross)} €`;

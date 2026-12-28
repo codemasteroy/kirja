@@ -10447,6 +10447,19 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_paid_too_much_of_an_unbooked_sale_has_other_advice() {
+        let (mut store, fy) = test_ledger();
+        let inv = unbooked_invoice(&mut store, &fy);
+        pay_part_to(&mut store, &inv, "2990", "300.00");
+        let notices = missing_sales(&store);
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].contains("kirjaa se käsin") && !notices[0].contains("Peru maksutosite"),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
     fn a_reversed_sale_is_not_brought_back_when_its_later_credit_note_was_reversed_too() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
