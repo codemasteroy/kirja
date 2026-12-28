@@ -10432,6 +10432,71 @@ mod tests {
     }
 
     #[test]
+    fn parts_that_paid_more_than_a_later_credit_note_left_are_not_to_be_recorded_again() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        pay_part(&mut store, &inv, "2026-04-10", "50.00");
+        pay_part(&mut store, &inv, "2026-04-11", "50.00");
+        credit(&mut store, &inv.id, "20.00", InvoiceBookingMode::None);
+        assert!(missing_sales(&store).is_empty());
+    }
+
+    #[test]
+    fn a_credit_note_of_a_reopened_unbooked_invoice_counts_the_recorded_payment() {
+        for (net, is_refused) in [("60.00", false), ("100.00", true)] {
+            let (mut store, fy) = test_ledger();
+            let input = sales_input(&fy, vec![line("100.00", "0")]);
+            let id = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&id, InvoiceBookingMode::None, None);
+            let inv = done.unwrap().invoice;
+            let part = pay_part_to(&mut store, &inv, "3000", "60.00");
+            pay(&mut store, &id, "2026-04-20");
+            reverse(&mut store, &part, "2026-04-21");
+            assert_eq!(state(&store, &id), (InvoiceStatus::Issued, dec("60")));
+            let mut input = store
+                .get_invoice(&id)
+                .unwrap()
+                .build_credit_note_input(date("2026-04-25"), None);
+            input.lines.truncate(1);
+            input.lines[0].quantity = Decimal::ONE;
+            input.lines[0].unit_price_net = dec(net);
+            let note = store.create_invoice(&input).unwrap().id;
+            let done = store.finalize_invoice(&note, InvoiceBookingMode::CommitVoucher, None);
+            if is_refused {
+                assert!(
+                    matches!(done, Err(StorageError::CreditOfPartlyPaidSale { .. })),
+                    "{done:?}"
+                );
+            } else {
+                done.unwrap();
+            }
+            assert_eq!(
+                posted(&store),
+                expect(&[("1910", "40.00"), ("3000", "-40.00")])
+            );
+        }
+    }
+
+    #[test]
+    fn a_payment_of_more_than_a_credit_note_left_is_told() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        credit(
+            &mut store,
+            &inv.id,
+            "50.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        pay(&mut store, &inv.id, "2026-04-26");
+        assert!(double_payment_notices(&store).is_empty());
+        // Earlier versions booked the part without taking it off what was open.
+        let lines = [("1910", "D", "20.00"), ("1701", "C", "20.00")];
+        let row = partial_row(&inv, "2026-04-26", &lines);
+        store.commit_voucher(row.draft).unwrap();
+        assert_eq!(double_payment_notices(&store).len(), 1);
+    }
+
+    #[test]
     fn a_part_corrected_to_less_after_the_rest_was_paid_is_open_again() {
         for mode in [InvoiceBookingMode::CommitVoucher, InvoiceBookingMode::None] {
             let (mut store, fy) = test_ledger();

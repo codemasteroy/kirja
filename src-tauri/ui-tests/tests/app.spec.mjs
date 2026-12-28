@@ -3923,6 +3923,37 @@ test.describe("invoice payments in a CSV statement", () => {
     ]);
   });
 
+  test("keep the start of the description that a partial payment is found by", async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => {
+      const core = window.__TAURI__.core;
+      const real = core.invoke;
+      core.invoke = async (name, args) => {
+        const res = await real(name, args);
+        if (name === "preview_csv_statement") {
+          for (const ev of res.events) {
+            Object.assign(ev, { matched_invoice_id: null, matched_invoice_lines: null, needs_invoice_lines: false });
+            ev.description = "Osasuoritus/erotus Lasku #1002 — Asiakas Oy";
+          }
+        }
+        return res;
+      };
+    });
+    const sent = async (text, reference) => {
+      const rows = await preview(app);
+      await rows.first().locator(".csv-ev-desc").fill(text);
+      if (reference) await rows.first().locator(".csv-ev-ref").fill(reference);
+      return rows.first().evaluate((tr) => csvEventPayload(tr).description);
+    };
+    expect(await sent("Asiakas, 1. erä")).toBe("Osasuoritus/erotus Lasku #1002 — Asiakas, 1. erä");
+    expect(await sent("Osasuoritus/erotus Lasku #1002 — 1. erä")).toBe("Osasuoritus/erotus Lasku #1002 — 1. erä");
+    expect(await sent("Osasuoritus/erotus Lasku #10021")).toBe(
+      "Osasuoritus/erotus Lasku #1002 — Osasuoritus/erotus Lasku #10021"
+    );
+    // Another reference: not a payment of this invoice.
+    expect(await sent("Muu tulo", "1234561")).toBe("Muu tulo");
+  });
+
   test("are shown also when the invoice has no lines for the bank account", async ({ app }) => {
     const { page } = app;
     await page.evaluate(() => {

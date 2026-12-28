@@ -2008,7 +2008,15 @@ impl Invoice {
         let total = booked().try_fold(self.partially_paid_gross, |sum, p| {
             sum.checked_add(p.amount?)
         });
-        let is_too_much = total.is_none_or(|total| total > self.total_gross);
+        // A payment is of what the credit notes before it left.
+        let paid_until = booked().filter_map(|p| p.booked_at).max();
+        let credited = self
+            .credit_notes
+            .iter()
+            .filter(|n| paid_until.is_some_and(|paid| n.issued_at.is_some_and(|at| at <= paid)))
+            .try_fold(Decimal::ZERO, |sum, n| sum.checked_add(n.total_gross));
+        let owed = credited.and_then(|credited| self.total_gross.checked_sub(credited));
+        let is_too_much = total.zip(owed).is_none_or(|(total, owed)| total > owed);
         match booked().count() {
             0 => false,
             // Versions before 0.23.3 did not take the partial payments off a payment.
@@ -2029,7 +2037,10 @@ impl Invoice {
         if self.is_accrual_booked() {
             let mut notes = self.credit_notes.iter();
             let is_missing = |n: &Invoice| n.total_gross > Decimal::ZERO && !n.is_accrual_booked();
-            return parts.next().filter(|_| notes.any(is_missing));
+            // If they paid more than was left, recording the last one again would lose the rest of it.
+            let owed = self.total_gross.checked_sub(self.credited_gross);
+            let is_exact = owed.is_some_and(|owed| self.partially_paid_gross <= owed);
+            return parts.next().filter(|_| is_exact && notes.any(is_missing));
         }
         parts.find(|p| {
             let mut credits = p.contra_lines.iter().filter(|l| l.side == Side::Credit);

@@ -7449,7 +7449,7 @@ fn check_credit_note_date(
 /// credit in the books either.
 ///
 /// Refused if the ledger already has something else than nothing of the sale: an earlier credit note,
-/// or partial payments of more than what the credit notes leave.
+/// or payments of more than what the credit notes leave.
 fn credits_unbooked_sale(conn: &Connection, credit_note: &Invoice) -> Result<bool, StorageError> {
     let Some(original_id) = credit_note.credits_invoice_id.as_deref() else {
         return Ok(false);
@@ -7471,7 +7471,12 @@ fn credits_unbooked_sale(conn: &Connection, credit_note: &Invoice) -> Result<boo
     credit.status = InvoiceStatus::Issued;
     let notes = original.credit_notes.iter().chain([&credit]);
     let credits = InvoiceCredits::new(&original, notes)?;
-    if !credits.is_fully_credited() && credits.left_gross > original.partially_paid_gross {
+    // An open invoice has a recorded payment too, if a partial payment before it was cancelled.
+    let paid = original
+        .partially_paid_gross
+        .checked_add(original.booked_payment_total()?)
+        .ok_or(DomainError::ArithmeticOverflow)?;
+    if !credits.is_fully_credited() && credits.left_gross > paid {
         return Ok(false);
     }
     if let Some(note) = original.credit_notes.iter().find(|n| n.is_booked_credit()) {
@@ -7480,7 +7485,7 @@ fn credits_unbooked_sale(conn: &Connection, credit_note: &Invoice) -> Result<boo
             credit_note: note.invoice_number,
         });
     }
-    if credits.left_gross < original.partially_paid_gross {
+    if credits.left_gross < paid {
         return Err(StorageError::CreditOfPartlyPaidSale {
             invoice_number: original.invoice_number,
         });

@@ -5865,6 +5865,16 @@ function csvFieldIsChanged(tr, sel) {
   return String(parseEurToCentsExact(value)) !== String(parseEurToCentsExact(defaultValue));
 }
 
+// kirja finds a partial payment of an invoice by the start of its description, so that stays also when
+// the rest is edited. With another reference the row is not a payment of the invoice.
+function csvDescription(tr) {
+  const { value, defaultValue } = tr.querySelector(".csv-ev-desc");
+  const text = value.trim();
+  const start = defaultValue.match(/^Osasuoritus\/erotus Lasku #\d+/)?.[0];
+  if (!start || !text || csvFieldIsChanged(tr, ".csv-ev-ref")) return text;
+  return text === start || text.startsWith(`${start} `) ? text : `${start} — ${text}`;
+}
+
 function csvEventPayload(tr) {
   const custom = Boolean(tr.customLines);
   const invoice = csvRowPaysInvoice(tr) ? tr.matchedInvoice : null;
@@ -5887,7 +5897,7 @@ function csvEventPayload(tr) {
         ? tr.matchedPayroll.lines[0].account_code
         : tr.querySelector(".csv-ev-target").value.trim(),
     vat_account: tr.querySelector(".csv-ev-vat-acct").value.trim() || null,
-    description: tr.querySelector(".csv-ev-desc").value.trim(),
+    description: csvDescription(tr),
     reference: tr.querySelector(".csv-ev-ref").value.trim() || null,
     statement_text: tr.statementText,
     matched_invoice_id: invoice ? invoice.id : null,
