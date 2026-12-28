@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Amounts with Misplaced Thousands Separators Are Not Booked:** When a CSV statement has an amount such as `12,34,56`, `1.2.3` or `1 23,45`, the row is now left out with a notice. Before, kirja read it as `123456,00`, `123,00` or `123,45`. Thousands separators must make groups of three digits, as in `1 234 567,89`, `1.234.567,89` and `1,234,567.89`.
 - **Typed Amounts with Misplaced Spaces:** An amount such as `1 2 3,4` is now refused. Before, it was read as `123,40`. Spaces must make groups of three digits, as in `1 234,50`.
 - **CAMT.053 Entries Without an Amount or a Direction Are Listed:** An entry that has no amount, or whose debit/credit indicator is missing or wrong, is now listed among the skipped entries with the reason. Before, it was left out without a notice.
+- **Unreadable Currency in CAMT.053:** An account currency with only invisible characters is no longer read as euros. The entries are listed as skipped.
+- **Spaces Around Tappio Texts:** Spaces before and after a description don't count towards the limit of 1,000 characters in a `.tlk` import.
+- **Lines of an Invoice:** Only a credit note can have over 1,000 lines, when the invoice it credits has.
 - **Tappio Headings in Upper Case:** Accounts under headings such as `OMA PÄÄOMA` and `HENKILÖSTÖKULUT` now get the same type and group in a `.tlk` import as under *Oma pääoma* and *Henkilöstökulut*. Ledgers that are already imported don't change.
 - **Zero in the CSV of Your Own Report:** Zero is now `0,00` like the other amounts, not `0`.
 - **Upper and Lower Case Ä, Ö and Å:** The MCP searches of vouchers and accounts and the keyword rules of statement imports now find `sähkölasku` with `SÄHKÖ` too.
@@ -32,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Account Codes in Tappio Files:** A Tappio file is imported only if its account codes have at most 16 letters (a–z), digits, hyphens, underscores or dots.
 
 ### Fixed
-- **Lines of a Saved Voucher:** The ledger file itself now makes sure that lines can't be added to a saved voucher, and *Tarkistus* (`F7`) and `kirja check` tell if lines have been added afterwards. The ledger file is upgraded (schema v17) when it is opened, and earlier versions of kirja can't open it after that.
+- **Lines of a Saved Voucher:** The ledger file itself now makes sure that lines can't be added to a saved voucher, and *Tarkistus* (`F7`) and `kirja check` tell if lines have been added afterwards. For vouchers saved with an earlier version they can't always tell. The ledger file is upgraded (schema v17) when it is opened, and earlier versions of kirja can't open it after that.
 - **Receipt File Names:** Names with control characters, or characters that turn the direction of the text, are refused also when the receipt is read from a path.
 - **Receipts over MCP:** Receipt data that is not valid base64 gives an error message whatever characters it has.
 

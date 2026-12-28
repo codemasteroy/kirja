@@ -1472,6 +1472,13 @@ mod tests {
         let status = ok.replace("<Sts>BOOK</Sts>", "<Sts>&#x202E;</Sts>");
         let stmt = parse_camt053(&status).unwrap();
         assert_eq!(stmt.skipped_entries().len(), 1);
+        // The currency of the account is not read as missing, which would mean euros.
+        let currency = ok
+            .replace("<Ccy>EUR</Ccy>", "<Ccy>&#x202E;</Ccy>")
+            .replace(" Ccy=\"EUR\"", "");
+        assert!(currency.contains("<Ccy>&#x202E;") && !currency.contains("EUR"));
+        let stmt = parse_camt053(&currency).unwrap();
+        assert!(stmt.skipped_entries()[0].reason.contains("valuutta"));
     }
 
     #[test]
@@ -1523,5 +1530,18 @@ mod tests {
             draft.lines[1].description.as_ref().unwrap().chars().count(),
             1_000
         );
+
+        // Spaces around a text don't count.
+        let padded = format!(" {} ", "y".repeat(1_000));
+        let ledger = parse_tlk_str(&format!(
+            r#"(identity "Tappio" version "0.22" finances (fiscal-year "2025" (date 2025 1 1) (date 2025 12 31)
+                 ((asset "1910" "Pankki") (income "3000" "Myynti"))
+                 ((document 7 (date 2025 2 1) "{padded}" (entry "1910" (money 100)) (entry "3000" (money -100) "{padded}")))))"#
+        ))
+        .unwrap();
+        assert!(ledger.warnings.is_empty());
+        let draft = &ledger.to_voucher_drafts("fy", "MU")[0];
+        assert_eq!(draft.description, padded.trim());
+        assert_eq!(draft.lines[1].description.as_deref(), Some(padded.trim()));
     }
 }

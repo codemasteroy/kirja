@@ -307,7 +307,7 @@ pub fn parse_camt053(xml: &str) -> Result<CamtStatement, ImportError> {
             }
             Ok(Event::End(e)) => {
                 let is_value = path.last().is_some_and(|name| {
-                    ["Amt", "CdtDbtInd", "Sts", "Cd", "Dt", "DtTm"].contains(&name.as_str())
+                    ["Amt", "Ccy", "CdtDbtInd", "Sts", "Cd", "Dt", "DtTm"].contains(&name.as_str())
                 });
                 let text = if is_value {
                     statement_value(&text_buf)

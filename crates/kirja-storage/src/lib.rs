@@ -9637,6 +9637,11 @@ mod tests {
             .unwrap();
         assert_eq!(note.lines.len(), 1_001);
         assert_eq!(note.lines[1_000].description.chars().count(), 1_000);
+        // Only a credit note can be as large as the invoice it refers to.
+        let mut other = change(|i| i.lines = vec![i.lines[0].clone(); 1_001]);
+        other.credits_invoice_id = Some(id.clone());
+        let err = store.create_invoice(&other).unwrap_err().to_string();
+        assert!(err.contains("riviä"), "{err}");
         // A part of the long line is taken from it and not from another line.
         let mut part = store
             .get_invoice(&id)
