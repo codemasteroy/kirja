@@ -27,7 +27,7 @@ const MIME = {
 };
 
 /** Runs in the page before app.js: `invoke` goes to the real backend through /__invoke. */
-function installBridge({ ledger, update }) {
+function installBridge({ ledger, offerUpdate }) {
   const call = async (cmd, args) => {
     const res = await fetch("/__invoke", { method: "POST", body: JSON.stringify({ cmd, args }) });
     const reply = await res.json();
@@ -56,14 +56,13 @@ function installBridge({ ledger, update }) {
     set_window_theme: () => null,
     open_download_page: () => null,
     check_for_update: async () => {
-      const info = await call("get_app_info", {});
-      return {
-        current_version: info.version,
-        latest_version: update ?? info.version,
-        published_at: update ? "2026-12-22" : null,
-        security: false,
-        update_available: Boolean(update),
-      };
+      const { version, releases } = await call("get_app_info", {});
+      const upToDate = { current_version: version, latest_version: version, published_at: null, security: false, update_available: false };
+      if (!offerUpdate) return upToDate;
+      // The version being photographed is the new one, and the release before it is installed.
+      const i = releases.findIndex((r) => r.version === version);
+      if (i < 0 || !releases[i + 1]) throw `CHANGELOG.md has no ${version} with an older release after it`;
+      return { ...upToDate, current_version: releases[i + 1].version, published_at: releases[i].date, update_available: true };
     },
   };
   window.__TAURI__ = {
@@ -76,11 +75,11 @@ function installBridge({ ledger, update }) {
 }
 
 const test = base.extend({
-  /** A newer version for check_for_update to report, or null. */
-  update: [null, { option: true }],
+  /** Whether check_for_update offers the running version to a user of the release before it. */
+  offerUpdate: [false, { option: true }],
   colorScheme: ["light", { option: true }],
 
-  app: async ({ page, update, colorScheme }, use) => {
+  app: async ({ page, offerUpdate, colorScheme }, use) => {
     const backend = process.env.KIRJA_SCREENSHOT_BACKEND;
     await page.emulateMedia({ colorScheme });
     await page.route("**/*", async (route) => {
@@ -104,7 +103,7 @@ const test = base.extend({
         await route.fulfill({ status: 404, body: "" });
       }
     });
-    await page.addInitScript(installBridge, { ledger: file(LEDGER_NAME), update });
+    await page.addInitScript(installBridge, { ledger: file(LEDGER_NAME), offerUpdate });
     await page.goto("/");
     await expect(page.locator("#org-subtitle")).toHaveText("Koodipaja Oy");
     await page.evaluate(() => document.fonts.ready);
@@ -196,7 +195,7 @@ test("04 csv import", async ({ app }) => {
   await expect(page.locator("#csv-mapping-section")).toBeVisible();
   await page.click("#btn-csv-preview");
   await expect(page.locator("#csv-events-tbody tr")).toHaveCount(4);
-  await app.shot("04-csv-import", { width: 1360, height: 1160, docs: true });
+  await app.shot("04-csv-import", { width: 1360, height: 1200, docs: true });
 });
 
 test("05 drafts and MCP", async ({ app }) => {
@@ -254,7 +253,7 @@ test("10 integrity check", async ({ app }) => {
 });
 
 test.describe("11 update notice", () => {
-  test.use({ update: "0.11.0" });
+  test.use({ offerUpdate: true });
   test("11 update notice", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#update-banner")).toBeVisible();
