@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest something kirja should do
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the suggestion. You can write in English or Finnish.
+
+        kirja works offline, keeps everything in one local file and follows Finnish bookkeeping rules. Hosted services, cloud sync and rules of other countries are out of scope.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe the bookkeeping task and why it is difficult or impossible today.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What should kirja do?
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of kirja
+      options:
+        - Desktop app
+        - Command line (kirja)
+        - MCP server (AI assistants)
+        - Phone app (Kirja Kuitti)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Law or guidance
+      description: If this is about an accounting or tax rule, link the law or the guidance from Verohallinto or Kirjanpitolautakunta (KILA).
+    validations:
+      required: false
