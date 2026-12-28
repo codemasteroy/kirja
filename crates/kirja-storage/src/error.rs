@@ -253,7 +253,7 @@ pub enum StorageError {
         invoice_number: i64,
     },
 
-    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} myynnin, mutta sen hyvityslaskua H-{credit_note} ei ole kirjattu, koska myynti oli silloin peruttu. Mitään ei kirjattu. Laskusta ei ole enää mitään avoinna. Jos haluat myynnin takaisin kirjanpitoon, kirjaa myynti ja hyvitys käsin.")]
+    #[error("Tositteen {voucher} peruminen palauttaisi laskun #{invoice_number} myynnin, mutta sen hyvityslasku H-{credit_note} ei ole kirjanpidossa. Mitään ei kirjattu. Laskusta ei ole enää mitään avoinna. Jos haluat myynnin takaisin kirjanpitoon, kirjaa myynti ja hyvitys käsin.")]
     RestoredSaleLacksCredit {
         voucher: String,
         invoice_number: i64,

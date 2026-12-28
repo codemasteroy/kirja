@@ -2037,10 +2037,7 @@ impl Invoice {
         if self.is_accrual_booked() {
             let mut notes = self.credit_notes.iter();
             let is_missing = |n: &Invoice| n.total_gross > Decimal::ZERO && !n.is_booked_credit();
-            // If they paid more than was left, recording the last one again would lose the rest of it.
-            let owed = self.total_gross.checked_sub(self.credited_gross);
-            let is_exact = owed.is_some_and(|owed| self.partially_paid_gross <= owed);
-            return parts.next().filter(|_| is_exact && notes.any(is_missing));
+            return parts.next().filter(|_| notes.any(is_missing));
         }
         parts.find(|p| {
             let mut credits = p.contra_lines.iter().filter(|l| l.side == Side::Credit);

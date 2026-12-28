@@ -5870,9 +5870,13 @@ function csvFieldIsChanged(tr, sel) {
 function csvDescription(tr) {
   const { value, defaultValue } = tr.querySelector(".csv-ev-desc");
   const text = value.trim();
-  const start = defaultValue.match(/^Osasuoritus\/erotus Lasku #\d+/)?.[0];
-  if (!start || !text || csvFieldIsChanged(tr, ".csv-ev-ref")) return text;
-  return text === start || text.startsWith(`${start} `) ? text : `${start} — ${text}`;
+  const partialStart = /^Osasuoritus\/erotus Lasku #\d+/;
+  const start = defaultValue.match(partialStart)?.[0];
+  // The user may have chosen another invoice with the same reference.
+  if (!start || !text || partialStart.test(text)) return text;
+  const ref = tr.querySelector(".csv-ev-ref");
+  const same = (raw) => raw.replace(/\s/g, "").replace(/^0+/, "").toUpperCase();
+  return same(ref.value) === same(ref.defaultValue) ? `${start} — ${text}` : text;
 }
 
 function csvEventPayload(tr) {

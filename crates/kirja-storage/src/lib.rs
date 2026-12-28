@@ -10432,13 +10432,45 @@ mod tests {
     }
 
     #[test]
-    fn parts_that_paid_more_than_a_later_credit_note_left_are_not_to_be_recorded_again() {
+    fn parts_that_paid_more_than_a_later_credit_note_left_have_other_advice() {
         let (mut store, fy) = test_ledger();
         let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
         pay_part(&mut store, &inv, "2026-04-10", "50.00");
         pay_part(&mut store, &inv, "2026-04-11", "50.00");
         credit(&mut store, &inv.id, "20.00", InvoiceBookingMode::None);
-        assert!(missing_sales(&store).is_empty());
+        let notices = missing_sales(&store);
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].contains("kirjaa se käsin") && !notices[0].contains("Peru maksutosite"),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn a_reversed_sale_is_not_brought_back_when_its_later_credit_note_was_reversed_too() {
+        let (mut store, fy) = test_ledger();
+        let inv = issue(&mut store, &sales_input(&fy, vec![line("100.00", "0")]));
+        let undo = reverse(&mut store, inv.voucher_id.as_deref().unwrap(), "2026-04-20").id;
+        credit(
+            &mut store,
+            &inv.id,
+            "40.00",
+            InvoiceBookingMode::CommitVoucher,
+        );
+        let note = store.get_invoice(&inv.id).unwrap().credit_notes[0].clone();
+        reverse(
+            &mut store,
+            note.voucher_id.as_deref().unwrap(),
+            "2026-04-26",
+        );
+        store
+            .record_invoice_payment(&inv.id, date("2026-04-27"), None, false, None)
+            .unwrap();
+        let err = store.reverse_voucher(&undo, date("2026-04-28"), None, None);
+        assert!(
+            matches!(err, Err(StorageError::RestoredSaleLacksCredit { .. })),
+            "{err:?}"
+        );
     }
 
     #[test]

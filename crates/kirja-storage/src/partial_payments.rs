@@ -242,21 +242,24 @@ fn corrections_in_force(
     if cancelled.contains(voucher_id) {
         return Ok(Vec::new());
     }
-    let mut stmt =
-        conn.prepare("SELECT id FROM vouchers WHERE corrects_voucher_id = ?1 ORDER BY rowid")?;
-    let mut found = vec![voucher_id.to_string()];
-    let mut next = 0;
-    while let Some(id) = found.get(next).cloned() {
-        for correction in stmt.query_map([id], |r| r.get::<_, String>(0))? {
-            let correction = correction?;
-            // A damaged file could have a loop.
-            if !cancelled.contains(&correction) && !found.contains(&correction) {
-                found.push(correction);
-            }
-        }
-        next += 1;
+    let mut corrections: HashMap<String, Vec<String>> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT corrects_voucher_id, id FROM vouchers
+         WHERE corrects_voucher_id IS NOT NULL ORDER BY rowid",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        corrections.entry(r.get(0)?).or_default().push(r.get(1)?);
     }
-    found.remove(0);
+    let mut waiting = vec![voucher_id.to_string()];
+    let mut found = Vec::new();
+    while let Some(id) = waiting.pop() {
+        // Removed, so that a loop in a damaged file ends.
+        let mut next = corrections.remove(&id).unwrap_or_default();
+        next.retain(|id| id != voucher_id && !cancelled.contains(id));
+        waiting.extend(next.iter().cloned());
+        found.extend(next);
+    }
     Ok(found)
 }
 

@@ -3934,6 +3934,7 @@ test.describe("invoice payments in a CSV statement", () => {
           for (const ev of res.events) {
             Object.assign(ev, { matched_invoice_id: null, matched_invoice_lines: null, needs_invoice_lines: false });
             ev.description = "Osasuoritus/erotus Lasku #1002 — Asiakas Oy";
+            ev.reference = "00000000000000010029";
           }
         }
         return res;
@@ -3947,9 +3948,10 @@ test.describe("invoice payments in a CSV statement", () => {
     };
     expect(await sent("Asiakas, 1. erä")).toBe("Osasuoritus/erotus Lasku #1002 — Asiakas, 1. erä");
     expect(await sent("Osasuoritus/erotus Lasku #1002 — 1. erä")).toBe("Osasuoritus/erotus Lasku #1002 — 1. erä");
-    expect(await sent("Osasuoritus/erotus Lasku #10021")).toBe(
-      "Osasuoritus/erotus Lasku #1002 — Osasuoritus/erotus Lasku #10021"
-    );
+    // Another invoice with the same reference.
+    expect(await sent("Osasuoritus/erotus Lasku #1003 — Oy")).toBe("Osasuoritus/erotus Lasku #1003 — Oy");
+    // The same reference written in another way.
+    expect(await sent("1. erä", "1 0029")).toBe("Osasuoritus/erotus Lasku #1002 — 1. erä");
     // Another reference: not a payment of this invoice.
     expect(await sent("Muu tulo", "1234561")).toBe("Muu tulo");
   });

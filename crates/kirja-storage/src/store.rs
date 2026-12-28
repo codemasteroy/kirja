@@ -6465,7 +6465,7 @@ fn check_restored_payments(
 }
 
 /// Refuse a full reversal of `voucher_id` that would bring back the sale of an invoice that has been
-/// credited since. The credit note was not booked, because the ledger did not have the sale, see
+/// credited since, when nothing is open any more and the credit note is not booked, see
 /// [`credits_unbooked_sale`].
 fn check_restored_sales(
     conn: &Connection,
@@ -6483,7 +6483,7 @@ fn check_restored_sales(
             let mut notes = invoice.credit_notes.iter();
             let left_out = notes.find(|n| {
                 n.total_gross > Decimal::ZERO
-                    && !n.is_accrual_booked()
+                    && !n.is_booked_credit()
                     && n.issued_at.is_some_and(|at| at >= reversed_at)
             });
             // A payment of what is still open would book the credit note.
@@ -6768,8 +6768,19 @@ fn missing_sale_notices(
         let Some(part) = invoice.incomplete_partial_payment() else {
             continue;
         };
+        let owed = invoice.total_gross.checked_sub(invoice.credited_gross);
+        let is_overpaid = owed.is_none_or(|owed| invoice.partially_paid_gross > owed);
+        // Laskutus would record only what is open, and lose what was paid too much.
+        let advice = if invoice.is_accrual_booked() && is_overpaid {
+            "Jos se puuttuu, kirjaa se käsin.".to_string()
+        } else {
+            format!(
+                "Peru maksutosite {} Päiväkirjassa (F3) painikkeella Korjaa ja kirjaa maksu sitten Laskutuksessa (F9): silloin puuttuva osa kirjautuu.",
+                stored_voucher_label(conn, &part.voucher_id)?
+            )
+        };
         notices.push(format!(
-            "Lasku #{} ({}, {} €) on maksettu osasuorituksina, mutta {} voi puuttua kirjanpidosta. Peru maksutosite {} Päiväkirjassa (F3) painikkeella Korjaa ja kirjaa maksu sitten Laskutuksessa (F9): silloin puuttuva osa kirjautuu.",
+            "Lasku #{} ({}, {} €) on maksettu osasuorituksina, mutta {} voi puuttua kirjanpidosta. {advice}",
             invoice.invoice_number,
             invoice.issue_date.format("%-d.%-m.%Y"),
             kirja_core::format_fi_eur(invoice.total_gross),
@@ -6777,8 +6788,7 @@ fn missing_sale_notices(
                 "sen hyvitys"
             } else {
                 "sen myynti tai alv"
-            },
-            stored_voucher_label(conn, &part.voucher_id)?
+            }
         ));
     }
     Ok(notices)
