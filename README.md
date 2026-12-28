@@ -333,6 +333,8 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 ├── Cargo.toml
 ├── ARCHITECTURE.md           # System architecture, schema, pipelines and design decisions
 ├── AGENTS.md                 # Architecture rules, invariants and verification commands (CLAUDE.md imports it)
+├── CONTRIBUTING.md           # How to report bugs, suggest features and send pull requests
+├── CODE_OF_CONDUCT.md        # Expected behaviour in project spaces
 ├── ONBOARDING.md             # Getting started as a contributor
 ├── crates/
 │   ├── kirja-core/           # Pure domain models, exact Decimal math, validation, reversals
@@ -350,7 +352,7 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 └── scripts/release.sh        # Version bump and changelog promotion
 ```
 
-Run these checks before opening a pull request:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs and send changes. Run these checks before opening a pull request:
 
 ```bash
 cargo fmt --all -- --check

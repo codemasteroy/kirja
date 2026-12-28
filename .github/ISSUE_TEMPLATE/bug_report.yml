@@ -1,0 +1,70 @@
+name: Bug report
+description: Something in kirja does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. You can write in English or Finnish.
+
+        **Issues are public.** Never attach a real ledger, bank statement, receipt or invoice. Use made-up data.
+
+        **Security problems are reported privately**, not here. This includes any way to change committed vouchers or get around a period lock. See the [security policy](https://github.com/codemasteroy/kirja/security/policy).
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of kirja
+      options:
+        - Desktop app
+        - Command line (kirja)
+        - MCP server (AI assistants)
+        - Phone app (Kirja Kuitti)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact error message, if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The steps or commands that lead to the problem, starting from a new or made-up ledger if possible.
+      placeholder: |
+        1. Open ...
+        2. Press F2 and enter ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: kirja version
+      description: "Desktop app: Tietoja & julkaisutiedot… in the menu. Command line: `kirja --version`."
+      placeholder: "0.20.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "macOS 26, Windows 11, Ubuntu 24.04, Android 16, iOS 26"
+    validations:
+      required: true
+  - type: checkboxes
+    id: private-data
+    attributes:
+      label: Private data
+      options:
+        - label: This report contains no real ledger, bank, receipt, invoice or personal data.
+          required: true
