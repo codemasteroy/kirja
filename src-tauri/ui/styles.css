@@ -2264,3 +2264,70 @@ input.fi-date.invalid-date {
 }
 
 
+
+/* =========================================================================
+   Large text. The window is at least 960 × 640 px, so a smaller page means that the text has been
+   enlarged (Ctrl and +), down to 480 × 320 px at 200 %. Forms and buttons fit, and wide tables
+   scroll sideways on their own.
+   ========================================================================= */
+@media (max-width: 959px) {
+  .content { padding: 14px 12px; }
+  .narrow-scroll { overflow-x: auto; max-width: 100%; }
+  .entry-table, .template-table { min-width: 640px; }
+  .ledger { min-width: 560px; }
+  .contacts-table, .account-entries-table { min-width: 600px; }
+  /* A scrolling table can't stick to the page, and the buttons would cover the rest of it. */
+  .journal-ledger thead th, .inv-actions-td { position: static; }
+
+  label, label input, label select { min-width: 0; max-width: 100%; }
+  .input-with-btn input { min-width: 160px; }
+  .view-header, .btn-group, .input-with-btn, .draft-card-actions, .draft-edit-banner, .voucher-card-head { flex-wrap: wrap; }
+  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+  .muted, .toast, .update-banner-text, .modal h2, #ad-name { overflow-wrap: anywhere; }
+  .toast {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: linear-gradient(var(--ok-bg), var(--ok-bg)), var(--surface);
+  }
+  .toast.error { background: linear-gradient(var(--err-bg), var(--err-bg)), var(--surface); }
+  .account-detail-panel { position: static; max-height: none; }
+  /* A menu opens under its whole group of buttons, where it has room on both sides. */
+  .content .btn-group { position: relative; }
+  .content .btn-group > .topbar-menu { position: static; }
+}
+
+@media (max-width: 799px) {
+  .topbar { gap: 8px; padding: 0 10px; }
+  .brand-name, .brand-sep { display: none; }
+  /* The file name tells a copy from the real ledger, so it stays. */
+  .brand-context { gap: 5px; }
+  .brand-file { flex-shrink: 1; min-width: 60px; padding: 1px 5px; overflow: hidden; text-overflow: ellipsis; }
+  .fy-select { max-width: 150px; }
+
+  /* The menu shows icons and keys. The names stay for screen readers. */
+  .sidebar { width: 62px; padding: 8px 5px; overflow-y: auto; }
+  .sidebar > * { flex-shrink: 0; }
+  .nav-item { position: relative; gap: 5px; padding: 7px 6px; }
+  .nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .nav-badge { position: absolute; top: 0; left: 15px; padding: 0 4px; font-size: 9px; }
+  .nav-sep { margin: 6px 4px; }
+  .sidebar-version-btn { padding: 6px 0; justify-content: center; }
+  #sidebar-version-label { overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; }
+  .sidebar-version-link { display: none; }
+}
+
+@media (max-width: 640px) {
+  .card { padding: 14px 12px; }
+  .modal { padding: 18px 16px; max-width: 96vw; }
+  .modal-grid-2, .modal-grid-3, .about-meta-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
+@media (max-height: 639px) {
+  .report-pre, .tlk-review-scroll, .tlk-skipped-scroll { max-height: 75vh; }
+  .receipt-preview-body { min-height: 0; }
+  .topbar-menu-panel { max-height: calc(100vh - 60px); overflow-y: auto; }
+  .fi-datepicker { max-height: calc(100vh - 16px); overflow-y: auto; }
+  /* The whole window scrolls, because the list has no room of its own. */
+  .modal-about[open] { display: block; }
+}

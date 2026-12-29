@@ -54,7 +54,7 @@ Then open the same file in the desktop app:
 cargo run -p kirja-desktop -- "$DEMO"
 ```
 
-The app is keyboard-first: `F2` voucher entry, `F3` journal, `F4` accounts, `F5` reports, `F6` import, `F8` drafts, `F9` invoicing.
+The app is keyboard-first: `F2` voucher entry, `F3` journal, `F4` accounts, `F5` reports, `F6` import, `F8` drafts, `F9` invoicing. `Ctrl` or `Cmd` with `+`, `-` and `0` changes the text size.
 
 Use only made-up data. Never commit a real ledger, bank statement or receipt, not even as a test fixture.
 
