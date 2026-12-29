@@ -1079,6 +1079,9 @@ accountStatusEl.className = "visually-hidden";
 accountStatusEl.setAttribute("role", "status");
 let accountListField = null;
 let accountListActive = -1;
+let accountListFrame = 0;
+// The accounts that the open list was made from.
+let accountListKey = "";
 // Whether the user is looking through the accounts, not typing. Then Enter only answers the list.
 let accountListBrowsed = false;
 // Closes the list when its field is scrolled out of view, hidden or removed from the page.
@@ -1092,6 +1095,8 @@ function selectableAccounts(field) {
     .filter((a) => !a.is_heading && a.is_active !== false)
     .sort((a, b) => (a.code < b.code ? -1 : 1));
 }
+
+const accountsKey = (accounts) => JSON.stringify(accounts.map((a) => [a.code, a.name]));
 
 /// Accounts with every word of `text` in their number or name. The number comes first, then the
 /// whole name, the beginning of the name and the beginning of another word.
@@ -1119,16 +1124,26 @@ function closeAccountList() {
   accountListField.removeAttribute("aria-activedescendant");
   accountListField = null;
   accountFieldObserver.disconnect();
+  cancelAnimationFrame(accountListFrame);
   accountListEl.classList.add("hidden");
 }
 
 function positionAccountList() {
-  if (!accountListField) return;
   const rect = accountListField.getBoundingClientRect();
   // Never over the field that the user is typing in.
   const room = Math.max(rect.top, window.innerHeight - rect.bottom) - 12;
   accountListEl.style.maxHeight = `${Math.max(60, Math.min(260, room))}px`;
   placePopup(accountListEl, accountListField);
+}
+
+/// Keeps the open list at its field, also when a row above the field appears or goes away.
+function followAccountField(lastPlace) {
+  const { left, bottom, width } = accountListField.getBoundingClientRect();
+  // The field was removed or hidden.
+  if (!width) return closeAccountList();
+  const place = [left, bottom, window.innerWidth, window.innerHeight].join(" ");
+  if (place !== lastPlace) positionAccountList();
+  accountListFrame = requestAnimationFrame(() => followAccountField(place));
 }
 
 function activateAccountOption(index) {
@@ -1168,18 +1183,24 @@ function openAccountList(field, { browse = false } = {}) {
   accountListEl.classList.remove("hidden");
   accountListEl.scrollTop = 0;
   accountListField = field;
+  accountListKey = accountsKey(accounts);
   field.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   accountFieldObserver.observe(field);
   accountListActive = -1;
   accountListBrowsed = browse;
   field.setAttribute("aria-expanded", "true");
   field.setAttribute("aria-controls", accountListEl.id);
-  positionAccountList();
+  followAccountField();
   // A name is replaced by its best match with Enter or Tab, but a part of a number never is: a
   // mistyped number must not become some other account. Numbers can have letters too.
   const exact = found.findIndex((a) => a.code === text);
   const isName = !showAll && /\p{L}/u.test(text) && !found.some((a) => a.code.toLowerCase().includes(text.toLowerCase()));
   activateAccountOption(exact < 0 && isName ? 0 : exact);
+}
+
+/// An open list must not offer accounts that are no longer there.
+function closeOutdatedAccountList() {
+  if (accountListField && accountsKey(selectableAccounts(accountListField)) !== accountListKey) closeAccountList();
 }
 
 function chooseAccount(option) {
@@ -1264,8 +1285,6 @@ function initAccountFields() {
     const option = e.target.closest(".account-option");
     if (option && accountListField) chooseAccount(option);
   });
-  window.addEventListener("resize", positionAccountList);
-  window.addEventListener("scroll", positionAccountList, true);
 }
 
 function switchView(name) {
@@ -1470,6 +1489,7 @@ function applySnapshot(data, opts = {}) {
     }
   }
 
+  closeOutdatedAccountList();
   renderAccounts();
   if (selectedAccountCode) {
     const stillExists = data.accounts.some(

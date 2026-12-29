@@ -5105,6 +5105,26 @@ test.describe("account fields", () => {
     })).toBe(0);
   });
 
+  test("an open list closes when the accounts change, but not for other changes", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const change = (what) => page.evaluate(async (what) => {
+      const s = window.__kirjaTest.snapshot;
+      if (what === "account") s.accounts.find((a) => a.code === "1910").is_active = false;
+      else s.organization.name = "Uusi Oy";
+      await refreshSnapshotIfChanged();
+    }, what);
+    await field.fill("pankki");
+    await page.keyboard.press("ArrowDown");
+    await change("name");
+    await expect(page.locator("#org-subtitle")).toHaveText("Uusi Oy");
+    await expect(selected(page)).toHaveAttribute("data-code", "1920");
+    await change("account");
+    await expect(list(page)).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(options(page)).toHaveCount(2);
+  });
+
   test("the list closes when its field is scrolled out of view", async ({ app }) => {
     const { page } = app;
     const field = await openEntry(app);
@@ -5175,6 +5195,21 @@ test.describe("account fields", () => {
       await page.evaluate(() => openCsvLineEditor(document.querySelectorAll("#csv-events-tbody .csv-ev-lines")[1].closest("tr")));
       await page.keyboard.press("Tab");
       await expect(other).toHaveValue("1910");
+      // The list stays at its field when a row appears above it.
+      await page.setViewportSize({ width: 1400, height: 1600 });
+      await line.evaluate((el) => (el.id = "below"));
+      const below = page.locator("#below");
+      await below.fill("pankki");
+      const gap = async () => {
+        const [a, b] = [await below.boundingBox(), await list(page).boundingBox()];
+        return Math.min(Math.abs(b.y - a.y - a.height), Math.abs(a.y - b.y - b.height));
+      };
+      expect(await gap()).toBeLessThan(6);
+      const before = (await below.boundingBox()).y;
+      await page.evaluate(() => openCsvLineEditor(document.querySelector("#csv-events-tbody tr")));
+      await expect.poll(async () => Math.abs((await below.boundingBox()).y - before)).toBeGreaterThan(20);
+      await expect.poll(gap).toBeLessThan(6);
+      await page.evaluate(() => closeCsvLineEditor(document.querySelector("#csv-events-tbody tr")));
       // Redrawing the lines takes the field away under the list.
       await line.fill("pankki");
       await expect(list(page)).toBeVisible();
