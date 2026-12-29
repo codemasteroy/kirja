@@ -4945,6 +4945,54 @@ test.describe("account fields", () => {
     await expect(page.locator("#travel-dialog #account-status")).toHaveText("3 tiliä");
   });
 
+  test("the whole name of an account goes before a longer name", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      const { accounts } = window.__kirjaTest.snapshot;
+      accounts.find((a) => a.code === "1910").name = "Pankkitili OP";
+      accounts.find((a) => a.code === "1920").name = "Pankkitili";
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await field.fill("pankkitili");
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1920");
+  });
+
+  test("Enter that answers the list does not send the form", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(() => {
+      window.submits = 0;
+      document.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.submits += 1;
+      }, true);
+    });
+    const submits = () => page.evaluate(() => window.submits);
+    // The form is not sent without it.
+    await page.locator("#v-desc").fill("Ostos");
+    // Keeps the account that is already there.
+    await field.fill("1910");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowDown");
+    await expect(selected(page)).toHaveAttribute("data-code", "1910");
+    await page.keyboard.press("Enter");
+    await expect(list(page)).toBeHidden();
+    await expect(page.locator("#account-status")).toHaveText("1910 Pankkitili");
+    // Held down: the repeated presses come after the list has closed.
+    await field.fill("kassa");
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(field).toHaveValue("1901");
+    expect(await submits()).toBe(0);
+    // A new press works as in the other fields.
+    await page.keyboard.press("Enter");
+    expect(await submits()).toBe(1);
+  });
+
   test("booking does not pick an account at the same time", async ({ app }) => {
     const { page } = app;
     const field = await openEntry(app);

@@ -1079,8 +1079,8 @@ accountStatusEl.className = "visually-hidden";
 accountStatusEl.setAttribute("role", "status");
 let accountListField = null;
 let accountListActive = -1;
-// Whether the user moved to the active account with the arrow keys.
-let accountListMoved = false;
+// Whether the user is looking through the accounts, not typing. Then Enter only answers the list.
+let accountListBrowsed = false;
 // Closes the list when its field is scrolled out of view, hidden or removed from the page.
 const accountFieldObserver = new IntersectionObserver((entries) => {
   if (entries.some((e) => e.target === accountListField && !e.isIntersecting)) closeAccountList();
@@ -1092,14 +1092,15 @@ function selectableAccounts(field) {
 }
 
 /// Accounts with every word of `text` in their number or name. The number comes first, then the
-/// beginning of the name, then the beginning of another word.
+/// whole name, the beginning of the name and the beginning of another word.
 function searchAccounts(accounts, text) {
   const query = text.trim().toLowerCase();
   const words = query.split(/\s+/);
   const rank = (code, name) => {
     if (code.startsWith(query)) return 0;
-    if (name.startsWith(query)) return 1;
-    return name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(words[0])) ? 2 : 3;
+    if (name === query) return 1;
+    if (name.startsWith(query)) return 2;
+    return name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(words[0])) ? 3 : 4;
   };
   return accounts
     .map((account) => ({ account, code: account.code.toLowerCase(), name: account.name.toLowerCase() }))
@@ -1167,7 +1168,7 @@ function openAccountList(field, { browse = false } = {}) {
   field.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   accountFieldObserver.observe(field);
   accountListActive = -1;
-  accountListMoved = false;
+  accountListBrowsed = browse;
   field.setAttribute("aria-expanded", "true");
   field.setAttribute("aria-controls", accountListEl.id);
   positionAccountList();
@@ -1181,6 +1182,7 @@ function openAccountList(field, { browse = false } = {}) {
 function chooseAccount(option) {
   const field = accountListField;
   closeAccountList();
+  accountStatusEl.textContent = option.textContent;
   if (field.value === option.dataset.code) return;
   field.value = option.dataset.code;
   field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1193,6 +1195,11 @@ function chooseAccount(option) {
 function onAccountFieldKeydown(e) {
   const field = e.target.closest?.("input[data-accounts]");
   if (!field || e.isComposing) return;
+  if (e.key === "Enter" && e.repeat) {
+    // Enter that is held down after choosing an account must not send the form.
+    e.preventDefault();
+    return;
+  }
   const isOpen = accountListField === field;
   const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
   if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !hasModifier) {
@@ -1203,7 +1210,7 @@ function onAccountFieldKeydown(e) {
     }
     const count = accountListEl.children.length;
     const step = e.key === "ArrowDown" ? 1 : -1;
-    accountListMoved = true;
+    accountListBrowsed = true;
     activateAccountOption(accountListActive < 0 && step < 0 ? count - 1 : (accountListActive + step + count) % count);
   } else if (isOpen && e.key === "Escape") {
     // Only the list closes, not the dialog around it.
@@ -1215,7 +1222,7 @@ function onAccountFieldKeydown(e) {
     // Ctrl+Enter books the voucher, so it must not pick an account at the same time.
     if (!option || hasModifier) return closeAccountList();
     // After a full number, Enter does what it does in the other fields.
-    if (e.key === "Enter" && (accountListMoved || field.value.trim() !== option.dataset.code)) e.preventDefault();
+    if (e.key === "Enter" && (accountListBrowsed || field.value.trim() !== option.dataset.code)) e.preventDefault();
     chooseAccount(option);
   }
 }
