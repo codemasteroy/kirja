@@ -1019,15 +1019,22 @@ function initFiDateInputs() {
 
 function switchView(name) {
   closeInvoiceMenu();
+  const view = $(`view-${name}`);
+  // The shortcut of a view that is already open keeps the focus, except that F2 always starts from Selite.
+  const keepsFocus = view.classList.contains("active") && view.contains(document.activeElement);
   document.querySelectorAll(".nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === name);
+    const isCurrent = b.dataset.view === name;
+    b.classList.toggle("active", isCurrent);
+    if (isCurrent) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   });
   document.querySelectorAll(".view").forEach((s) => {
-    s.classList.toggle("active", s.id === `view-${name}`);
+    s.classList.toggle("active", s === view);
   });
-  if (name === "entry") {
-    $("v-desc").focus();
-  } else if (name === "drafts") {
+  if (name === "entry") $("v-desc").focus();
+  // From the heading, a screen reader tells which view opened.
+  else if (!keepsFocus) view.querySelector("h1").focus({ preventScroll: true });
+  if (name === "drafts") {
     refreshMcpConfig();
     refreshSnapshotIfChanged();
   } else if (name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
@@ -1261,16 +1268,16 @@ function buildVatOptions() {
 function addEntryLine(prefill = {}, after = null) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
-    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" value="${escapeHtml(prefill.account || "")}" /></td>
-    <td class="money-lead"><input type="text" class="line-debit num" placeholder="0,00" value="${escapeHtml(prefill.debit || "")}" /></td>
-    <td class="money money-end"><input type="text" class="line-credit num" placeholder="0,00" value="${escapeHtml(prefill.credit || "")}" /></td>
+    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" aria-label="Tili" value="${escapeHtml(prefill.account || "")}" /></td>
+    <td class="money-lead"><input type="text" class="line-debit num" placeholder="0,00" aria-label="Debet €" value="${escapeHtml(prefill.debit || "")}" /></td>
+    <td class="money money-end"><input type="text" class="line-credit num" placeholder="0,00" aria-label="Kredit €" value="${escapeHtml(prefill.credit || "")}" /></td>
     <td><select class="line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
     <td class="num">
       <input type="text" class="line-vat-amount num" aria-label="ALV €" title="Tämän rivin ALV ALV-laskelmaan" disabled />
       <small class="line-vat-note hidden" role="status"></small>
     </td>
-    <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" value="${escapeHtml(prefill.desc || "")}" /></td>
-    <td><button type="button" class="btn-icon" title="Poista rivi">&times;</button></td>
+    <td><input type="text" class="line-desc" placeholder="Valinnainen riviselite" aria-label="Riviselite" value="${escapeHtml(prefill.desc || "")}" /></td>
+    <td><button type="button" class="btn-icon" title="Poista rivi" aria-label="Poista rivi">&times;</button></td>
   `;
   if (prefill.vat) {
     tr.querySelector(".line-vat").value = prefill.vat;
@@ -1858,7 +1865,14 @@ async function bookEntryForm() {
   }
 }
 
+/// In a narrow window the entries of the account are below the list, not beside it.
+function isAccountDetailBelow() {
+  return window.matchMedia("(max-width: 1120px)").matches;
+}
+
 function closeAccountDetail() {
+  const row = accountRow(selectedAccountCode);
+  const hadFocus = $("account-detail-panel").contains(document.activeElement);
   selectedAccountCode = null;
   accountLedgerData = null;
   accountLedgerRequestSeq += 1;
@@ -1871,8 +1885,14 @@ function closeAccountDetail() {
   if ($("ad-entry-filter")) $("ad-entry-filter").value = "";
   document.querySelectorAll("#accounts-tbody tr.account-row.selected").forEach((r) => {
     r.classList.remove("selected");
-    r.setAttribute("aria-selected", "false");
+    r.querySelector(".account-open").removeAttribute("aria-current");
   });
+  if (hadFocus) (row?.querySelector(".account-open") ?? $("account-filter")).focus({ preventScroll: true });
+  if (isAccountDetailBelow()) row?.scrollIntoView({ block: "nearest" });
+}
+
+function accountRow(code) {
+  return Array.from($("accounts-tbody").querySelectorAll("tr.account-row")).find((r) => r.dataset.code === code);
 }
 
 function selectAccount(code) {
@@ -1892,8 +1912,17 @@ function selectAccount(code) {
   document.querySelectorAll("#accounts-tbody tr.account-row").forEach((r) => {
     const isSel = r.dataset.code === code;
     r.classList.toggle("selected", isSel);
-    r.setAttribute("aria-selected", isSel ? "true" : "false");
+    if (isSel) r.querySelector(".account-open").setAttribute("aria-current", "true");
+    else r.querySelector(".account-open").removeAttribute("aria-current");
   });
+  if (isAccountDetailBelow()) {
+    // The focus goes along, or the next Tab would jump back to the list. A screen reader reads the
+    // name at once, so it can't wait for the entries.
+    $("ad-code").textContent = acc.code;
+    $("ad-name").textContent = acc.name;
+    panel?.scrollIntoView({ block: "start" });
+    $("ad-name").focus();
+  }
 
   loadAccountLedger();
 }
@@ -2072,6 +2101,9 @@ function renderAccounts() {
   const onlyUsed = Boolean($("account-only-used")?.checked);
   const summaries = snapshot.account_summaries || {};
   const tbody = $("accounts-tbody");
+  const focusedCode = tbody.contains(document.activeElement)
+    ? document.activeElement.closest(".account-row")?.dataset.code
+    : undefined;
   tbody.innerHTML = "";
 
   const accByCode = new Map(snapshot.accounts.map((a) => [a.code, a]));
@@ -2141,31 +2173,30 @@ function renderAccounts() {
     if (!acc.is_active) tr.classList.add("is-inactive");
     if (isSelected) tr.classList.add("selected");
     tr.dataset.code = acc.code;
-    tr.tabIndex = 0;
-    tr.setAttribute("role", "button");
-    tr.setAttribute("aria-selected", isSelected ? "true" : "false");
     tr.title = "Näytä tilin kirjaukset";
     const inactiveBadge = acc.is_active ? "" : ' <span class="badge-light">Ei käytössä</span>';
     tr.innerHTML = `
-      <td><code>${escapeHtml(acc.code)}</code></td>
+      <td><button type="button" class="account-open" aria-label="${escapeHtml(`${acc.code} ${acc.name}`)}"${isSelected ? ' aria-current="true"' : ""}><code>${escapeHtml(acc.code)}</code></button></td>
       <td>${escapeHtml(acc.name)}${inactiveBadge}</td>
       <td class="col-acc-meta">${escapeHtml(accountTypeLabelFi(acc.account_type))}</td>
       <td class="col-acc-meta">${escapeHtml(acc.default_vat_code || "—")}</td>
       <td class="num">${count > 0 ? `<span class="count-pill">${count}</span>` : '<span class="count-zero">0</span>'}</td>
       <td class="num money-lead${isNeg ? " val-negative" : ""}">${count > 0 ? escapeHtml(formatDecimalFi(balance)) : '<span class="count-zero">0,00</span>'}</td>
     `;
-    tr.addEventListener("click", () => selectAccount(acc.code));
+    // The button is for the keyboard and screen readers: its click, also from Enter and Space,
+    // bubbles to the row.
+    tr.addEventListener("click", () => {
+      tr.querySelector(".account-open").focus({ preventScroll: true });
+      selectAccount(acc.code);
+    });
     tr.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        selectAccount(acc.code);
-      } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         const rows = Array.from(tbody.querySelectorAll("tr.account-row"));
         const idx = rows.indexOf(tr);
         const nextIdx = ev.key === "ArrowDown" ? idx + 1 : idx - 1;
         if (nextIdx >= 0 && nextIdx < rows.length) {
           ev.preventDefault();
-          rows[nextIdx].focus();
+          rows[nextIdx].querySelector(".account-open").focus();
         }
       }
     });
@@ -2179,6 +2210,7 @@ function renderAccounts() {
       : "Ei hakua vastaavia tilejä.";
     tbody.innerHTML = `<tr><td colspan="6" class="muted" style="padding: 14px 6px;">${escapeHtml(msg)}</td></tr>`;
   }
+  if (focusedCode) accountRow(focusedCode)?.querySelector(".account-open").focus({ preventScroll: true });
 }
 
 function compareVouchersForJournal(a, b, sortMode) {
@@ -5041,7 +5073,7 @@ function createLineEditor(cell, opts) {
           <td class="money money-end"><input type="text" class="led-credit num" placeholder="0,00" aria-label="Kredit €" value="${l.side === "credit" ? amount : ""}" /></td>
           ${vatCell}
           <td><input type="text" class="led-desc" placeholder="Valinnainen riviselite" aria-label="Riviselite" value="${escapeHtml(l.description || "")}" /></td>
-          <td><button type="button" class="btn-icon led-del" title="Poista vientirivi">&times;</button></td>
+          <td><button type="button" class="btn-icon led-del" title="Poista vientirivi" aria-label="Poista vientirivi">&times;</button></td>
         </tr>`;
       })
       .join("");
@@ -5385,7 +5417,7 @@ function renderTlkReviewTable() {
       const expanded = state.expandedRows.has(it.row_id);
       chunks.push(`<tr class="${tlkRowClass(it)}" data-row-id="${it.row_id}">
         <td>
-          <select class="tlk-item-action" data-row="${it.row_id}">
+          <select class="tlk-item-action" aria-label="Toiminto" data-row="${it.row_id}">
             <option value="commit" ${it.action === "commit" ? "selected" : ""} ${it.status !== "ready" ? "disabled" : ""}>Kirjaa</option>
             <option value="stage_draft" ${it.action === "stage_draft" ? "selected" : ""}>Luonnos (F8)</option>
             <option value="skip" ${it.action === "skip" ? "selected" : ""}>Ohita</option>
@@ -5393,8 +5425,8 @@ function renderTlkReviewTable() {
         </td>
         <td><code class="tlk-projected">${escapeHtml(proj)}</code></td>
         <td><code>${escapeHtml(it.reference || "AVAUS")}</code></td>
-        <td><input type="date" class="tlk-item-date" data-row="${it.row_id}" value="${escapeHtml(it.entry_date)}" /></td>
-        <td><input type="text" class="tlk-item-desc" data-row="${it.row_id}" value="${escapeHtml(it.description)}" /></td>
+        <td><input type="date" class="tlk-item-date" aria-label="Päiväys" data-row="${it.row_id}" value="${escapeHtml(it.entry_date)}" /></td>
+        <td><input type="text" class="tlk-item-desc" aria-label="Selite" data-row="${it.row_id}" value="${escapeHtml(it.description)}" /></td>
         <td>
           <div class="tlk-lines-cell">
             <span class="tlk-lines-summary">${escapeHtml(summarizeTlkItemLines(it))}</span>
@@ -6113,16 +6145,16 @@ function appendCsvEventRow(ev) {
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
     </td>
-    <td><input type="text" class="csv-ev-date fi-date" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
-    <td><input type="text" class="csv-ev-amount num" value="${escapeHtml(amountFi)}" /></td>
-    <td><input type="text" class="csv-ev-vat num" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
-    <td><input type="text" class="csv-ev-source" list="account-datalist" value="${escapeHtml(sourceText)}" /></td>
-    <td><input type="text" class="csv-ev-target" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
-    <td><input type="text" class="csv-ev-vat-acct" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
-    <td><input type="text" class="csv-ev-desc" value="${escapeHtml(ev.description)}" /></td>
-    <td><input type="text" class="csv-ev-ref" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
+    <td><input type="text" class="csv-ev-date fi-date" aria-label="Päivämäärä" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
+    <td><input type="text" class="csv-ev-amount num" aria-label="Summa €" value="${escapeHtml(amountFi)}" /></td>
+    <td><input type="text" class="csv-ev-vat num" aria-label="ALV-%" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
+    <td><input type="text" class="csv-ev-source" aria-label="Lähdetili (K)" list="account-datalist" value="${escapeHtml(sourceText)}" /></td>
+    <td><input type="text" class="csv-ev-target" aria-label="Kohdetili (D)" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
+    <td><input type="text" class="csv-ev-vat-acct" aria-label="ALV-tili" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
+    <td><input type="text" class="csv-ev-desc" aria-label="Selite" value="${escapeHtml(ev.description)}" /></td>
+    <td><input type="text" class="csv-ev-ref" aria-label="Viite" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
     <td><button type="button" class="btn btn-ghost btn-sm csv-ev-lines" title="Muokkaa debet- ja kredit-rivejä">Muokkaa</button></td>
-    <td><button type="button" class="btn-icon csv-ev-remove" title="Poista rivi tuonnista">&times;</button></td>
+    <td><button type="button" class="btn-icon csv-ev-remove" title="Poista rivi tuonnista" aria-label="Poista rivi tuonnista">&times;</button></td>
   `;
 
   const vatInput = tr.querySelector(".csv-ev-vat");
@@ -6950,14 +6982,14 @@ function addInvoiceLineRow(prefill = {}) {
   const defVat = prefill.vat_code !== undefined ? (prefill.vat_code || "") : defaultInvoiceVatCode();
   const tr = document.createElement("tr");
   tr.innerHTML = `
-    <td><input type="text" class="inv-l-desc" placeholder="Palvelu tai tuote" value="${escapeHtml(prefill.description || "")}" required /></td>
-    <td><input type="text" class="inv-l-qty num" value="${escapeHtml(prefill.quantity || "1")}" /></td>
-    <td><input type="text" class="inv-l-unit" value="${escapeHtml(prefill.unit || "kpl")}" /></td>
-    <td><input type="text" class="inv-l-price num" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
-    <td><select class="inv-l-vat">${buildInvoiceVatOptions(defVat, prefill.vat_rate)}</select></td>
-    <td><input type="text" class="inv-l-acc" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
+    <td><input type="text" class="inv-l-desc" aria-label="Kuvaus" placeholder="Palvelu tai tuote" value="${escapeHtml(prefill.description || "")}" required /></td>
+    <td><input type="text" class="inv-l-qty num" aria-label="Määrä" value="${escapeHtml(prefill.quantity || "1")}" /></td>
+    <td><input type="text" class="inv-l-unit" aria-label="Yks." value="${escapeHtml(prefill.unit || "kpl")}" /></td>
+    <td><input type="text" class="inv-l-price num" aria-label="à-hinta (0%)" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
+    <td><select class="inv-l-vat" aria-label="ALV-koodi">${buildInvoiceVatOptions(defVat, prefill.vat_rate)}</select></td>
+    <td><input type="text" class="inv-l-acc" aria-label="Myyntitili" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
     <td class="num money-lead inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
-    <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi">&times;</button></td>
+    <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi" aria-label="Poista rivi">&times;</button></td>
   `;
   tr.querySelectorAll("input, select").forEach((el) => {
     el.addEventListener("input", () => recalcInvoiceTotals());

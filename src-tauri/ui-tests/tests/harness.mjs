@@ -148,6 +148,10 @@ function installFakeTauri({ snapshot, opts }) {
         ),
       };
     },
+    get_account_ledger: () => {
+      if (!opts.accountLedger) throw "fake backend: no account ledger";
+      return clone(opts.accountLedger);
+    },
     list_countries: () => [
       { code: "AT", name: "Itävalta", is_eu: true },
       { code: "FI", name: "Suomi", is_eu: true },

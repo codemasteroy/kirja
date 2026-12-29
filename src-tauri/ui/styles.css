@@ -33,7 +33,7 @@
   --text: #13202c;
   --text-secondary: #41505f;
   --muted: #596775;
-  --faint: #6d7c8b;
+  --faint: #627180;
   --accent: #0f4c81;
   --accent-hover: #0b3a63;
   --accent-solid: #0f4c81;
@@ -95,7 +95,7 @@
     --text: #e6edf5;
     --text-secondary: #c5d1e0;
     --muted: #8f9eb2;
-    --faint: #64748b;
+    --faint: #7f8ea3;
     --accent: #6cb0ff;
     --accent-hover: #91c4ff;
     --accent-solid: #1e62b5;
@@ -153,7 +153,7 @@
   --text: #e6edf5;
   --text-secondary: #c5d1e0;
   --muted: #8f9eb2;
-  --faint: #64748b;
+  --faint: #7f8ea3;
   --accent: #6cb0ff;
   --accent-hover: #91c4ff;
   --accent-solid: #1e62b5;
@@ -491,6 +491,9 @@ html, body {
 .nav-item:hover .nav-icon {
   color: var(--text-secondary);
 }
+.nav-item:hover .nav-key {
+  color: var(--muted);
+}
 .nav-item.active {
   background: var(--accent-soft);
   color: var(--accent);
@@ -501,7 +504,7 @@ html, body {
 }
 .nav-item.active .nav-key {
   color: var(--accent);
-  opacity: 0.72;
+  opacity: 0.85;
 }
 .nav-item:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -541,6 +544,7 @@ kbd {
   color: var(--muted);
 }
 h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.015em; }
+h1:focus, #ad-name:focus { outline: none; } /* Gets the focus when its view or account opens */
 h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 
 .card {
@@ -724,8 +728,9 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 500;
-  opacity: 0.68;
+  opacity: 0.85;
 }
+.btn-primary .btn-key { opacity: 1; }
 
 /* Segmented Tabs (e.g. F6 Tuonti) */
 .segmented-tabs {
@@ -1121,7 +1126,7 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   position: sticky; top: 0; background: var(--surface-subtle); z-index: 2;
 }
 .tlk-review-row.row-attention { background: var(--warn-bg); }
-.tlk-review-row.row-skipped { opacity: 0.58; }
+.tlk-review-row.row-skipped, .row-skipped input, .row-skipped select, .row-skipped .tlk-lines-summary { color: var(--muted); }
 .tlk-review-table input, .tlk-review-table select { padding: 4px 6px; font-size: 12.5px; }
 .tlk-lines-cell { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tlk-lines-summary { font-family: var(--mono); font-size: 11.5px; color: var(--text-secondary); }
@@ -1400,10 +1405,19 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .accounts-table tbody tr.account-row:hover {
   background: var(--row-hover);
 }
-.accounts-table tbody tr.account-row:focus {
+.accounts-table tbody tr.account-row:focus-within {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+.account-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.account-open:focus { outline: none; } /* The whole row has the focus ring */
 .accounts-table tbody tr.account-row.selected {
   background: var(--row-selected);
 }
@@ -1411,11 +1425,14 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   color: var(--accent);
   font-weight: 700;
 }
+.accounts-table tbody tr.account-row.selected .count-zero {
+  color: var(--muted);
+}
 .accounts-table tbody tr.account-row.has-activity td {
   font-weight: 500;
 }
 .accounts-table tbody tr.account-row.is-inactive {
-  opacity: 0.55;
+  color: var(--muted);
 }
 .count-pill {
   display: inline-block;
