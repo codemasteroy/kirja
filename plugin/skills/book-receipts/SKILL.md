@@ -1,6 +1,6 @@
 ---
 name: book-receipts
-description: Turn receipts and purchase invoices (kuitit, ostolaskut) into kirja voucher drafts for human review, with account, VAT code, duplicate check and rationale. Use when the user wants a receipt, purchase invoice or expense booked, entered or posted (kirjaa kuitti, tiliöi ostolasku) in their kirja ledger. Not for sales invoices.
+description: Turn receipts and purchase invoices (kuitit, ostolaskut) into kirja voucher drafts for human review, or fill in drafts that already have a receipt, such as those from the Kirja Kuitti phone app, with account, VAT code, duplicate check and rationale. Use when the user wants a receipt, purchase invoice or expense booked, entered or posted (kirjaa kuitti, tiliöi ostolasku), or a draft completed (täydennä luonnos), in their kirja ledger. Not for sales invoices.
 ---
 
 # Book receipts as drafts
@@ -24,11 +24,15 @@ Call `get_ledger_overview`, `list_accounts` and `list_vat_codes` once per sessio
 
 ## 2. Read the receipt
 
+If the receipt is already in a draft, as those from the Kirja Kuitti phone app are, find the draft with `list_staged_vouchers` and look at each JPEG or PNG in its `receipts` with `get_receipt`. If small print or a long receipt is not readable, look at it in parts with `top_percent` and `bottom_percent`. For a PDF, or if the server has no `get_receipt` (kirja 0.26 and earlier), ask the user for the details or the original file. Don't read the `.kirja` file any other way.
+
 Extract seller, date, invoice number or reference, currency, gross total, and net and VAT for each rate. If a total is unreadable or the parts do not add up, ask instead of guessing.
 
 ## 3. Check for duplicates
 
 Call `list_vouchers` for roughly 60 days either side of the receipt date, and `list_staged_vouchers`. Text search covers only description, reference and number, so also compare `total_debit` yourself. If `returned` is lower than `total_matching`, narrow the dates and repeat.
+
+When you fill in a draft, leave that draft itself out of the comparison.
 
 Same seller and amount, or same reference: show the match and ask before creating anything. A bank import may already have booked the payment; in that case the receipt belongs to that voucher and a new draft would count the cost twice.
 
@@ -100,11 +104,13 @@ Several rates on one receipt: one net line per rate.
 ## 6. Validate and stage
 
 1. Call `validate_voucher` and fix what it rejects. If it returns `vat_warnings`, correct the VAT code, VAT amount or VAT account line. If the voucher is right as it is, for example because only part of the VAT is deductible, say why in `notes`: the user sees the same warning before approving.
-2. Call `create_staged_voucher`. Leave out `series_code` when `organization.single_series_code` in the overview is set: such a ledger rejects every other series, even ones it lists. If it is null or missing, use `OS` if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
+2. Call `create_staged_voucher`, or `update_staged_voucher` for a draft that already exists (see below). Leave out `series_code` when `organization.single_series_code` in the overview is set: such a ledger rejects every other series, even ones it lists. If it is null or missing, use `OS` if the ledger has it. Put the seller and what was bought in `description`, the invoice number or payment reference in `reference`, and in `notes` why you chose the account and VAT code, plus anything uncertain.
 3. Attach the original:
    - File in the allowed folder: pass its full path in `receipt_paths`.
    - Image or PDF only pasted into the chat: you cannot reliably reproduce its bytes, so do not write base64 by hand. Stage the draft without it and tell the user to attach the original in F8 before approving.
-4. Check that the result has `validation.valid: true` and lists the receipt if you attached one.
+4. Check that the result has `validation.valid: true` and lists the receipt.
+
+**Filling in an existing draft:** don't create a second draft or attach the receipt again. Pass `staged_voucher_id` and only the fields you change. New `lines` replace all old ones and new `notes` the old notes, so keep in `notes` what the user or the phone app wrote. If the draft's total or date differs from the receipt, ask which is right.
 
 ## 7. Report
 

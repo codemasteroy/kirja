@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-capture"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-cli"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-core"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-desktop"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "kirja-capture",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-import"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2820,11 +2820,12 @@ dependencies = [
 
 [[package]]
 name = "kirja-mcp"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
+ "image",
  "kirja-core",
  "kirja-import",
  "kirja-reports",
@@ -2838,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-mobile"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2856,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-reports"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "kirja-capture",
@@ -2877,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-storage"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2896,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-templates"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "kirja-core",
  "rust_decimal",
@@ -5262,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-kirja-share"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "serde",
  "tauri",

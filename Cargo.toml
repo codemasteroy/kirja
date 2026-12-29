@@ -17,7 +17,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.26.1"
+version = "0.27.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
@@ -59,6 +59,9 @@ quick-xml = "0.43"
 typst = "0.15"
 typst-pdf = "0.15"
 typst-assets = { version = "0.15", features = ["fonts"] }
+
+# Smaller copies of receipt photos for the MCP server (Typst uses the same crate)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # CLI
 clap = { version = "4.5", features = ["derive"] }

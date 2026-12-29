@@ -2,7 +2,7 @@
 
 Lets Claude work with a local `.kirja` ledger from [kirja](../README.md), the free, open-source Finnish bookkeeping program (*kirjanpito-ohjelma*). Claude can book receipts (*kuitit*) and purchase invoices as drafts and check a VAT period (*ALV-kausi*) before you file it in OmaVero:
 
-- **`book-receipts`**: turns receipts and purchase invoices into voucher drafts, with a duplicate check and a rationale.
+- **`book-receipts`**: turns receipts and purchase invoices into voucher drafts, or fills in drafts that came from the Kirja Kuitti phone app, with a duplicate check and a rationale.
 - **`vat-review`**: checks a VAT period for errors before you file or lock it.
 - **kirja MCP server**: runs your installed `kirja` program. The program is not bundled.
 
@@ -45,7 +45,7 @@ A receipt pasted into the chat can be read but not attached to the draft. Put th
 
 ## Privacy
 
-The kirja server runs on your computer and makes no network connections. But what Claude reads through it, such as vouchers, reports and receipts, is sent to Anthropic as part of the conversation. Make sure that suits your organization before connecting a real ledger.
+The kirja server runs on your computer and makes no network connections. But what Claude reads through it, such as vouchers, reports and photos of receipts, is sent to Anthropic as part of the conversation. Make sure that suits your organization before connecting a real ledger.
 
 The server can read and create files only in the receipts folder you choose. Use a dedicated folder.
 
