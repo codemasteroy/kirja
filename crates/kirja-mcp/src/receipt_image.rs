@@ -12,11 +12,22 @@ use image::{
 const MAX_SIDE: u32 = 2000;
 /// As base64 this is less than 1 MB, the most that Claude Desktop accepts from a tool.
 const MAX_JPEG_BYTES: usize = 700_000;
-/// The most pixel data decoded, enough for a photo of 130 megapixels. A small file can claim to be
-/// far larger.
-const MAX_DECODED_BYTES: u64 = 400 * 1024 * 1024;
+/// The most pixels decoded. A file of a few hundred bytes can claim to have far more, and decoding,
+/// turning and shrinking them takes several times their size in memory, and seconds.
+const MAX_PIXELS: u64 = 64_000_000;
+/// The most pixel data decoded: four bytes for each of them.
+const MAX_DECODED_BYTES: u64 = 4 * MAX_PIXELS;
 /// The longest side a JPEG can have.
 const MAX_SOURCE_SIDE: u32 = 65_535;
+
+/// The part of an upright receipt to show, in percent of its width and height.
+#[derive(Clone, Copy)]
+pub(crate) struct Area {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
 
 pub(crate) struct ReceiptImage {
     pub jpeg: Vec<u8>,
@@ -27,23 +38,18 @@ pub(crate) struct ReceiptImage {
     pub full_height: u32,
 }
 
-/// The rows of a receipt from `top` to `bottom` percent of its height, upright and small enough to
-/// send. It has none of the photo's metadata, such as the place where it was taken.
+/// The part of a receipt in `area`, upright and small enough to send. It has none of the photo's metadata, such as the place where it was taken.
 pub(crate) fn receipt_image(
     content: &[u8],
     format: ImageFormat,
-    top: u32,
-    bottom: u32,
+    area: Area,
 ) -> Result<ReceiptImage> {
-    if top >= bottom || bottom > 100 {
-        bail!("'top_percent' must be less than 'bottom_percent', and both 0 to 100");
-    }
     let mut image = decode(content, format)?;
     let (full_width, full_height) = (image.width(), image.height());
-    let first = share(full_height, top).min(full_height - 1);
-    let rows = share(full_height, bottom).saturating_sub(first).max(1);
-    if rows < full_height {
-        image = image.crop_imm(0, first, full_width, rows);
+    let (x, width) = part(full_width, area.left, area.right);
+    let (y, height) = part(full_height, area.top, area.bottom);
+    if (width, height) != (full_width, full_height) {
+        image = image.crop_imm(x, y, width, height);
     }
 
     let mut side = MAX_SIDE;
@@ -78,8 +84,11 @@ fn decode(content: &[u8], format: ImageFormat) -> Result<DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(content), format);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(unreadable)?;
-    if decoder.total_bytes() > MAX_DECODED_BYTES {
-        bail!("the image of the receipt has too many pixels to show");
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PIXELS
+        || decoder.total_bytes() > MAX_DECODED_BYTES
+    {
+        bail!("the image of the receipt has too many pixels to show ({width} × {height})");
     }
     // A damaged orientation is no reason to hide the receipt.
     let orientation = decoder.orientation().ok();
@@ -93,8 +102,11 @@ fn decode(content: &[u8], format: ImageFormat) -> Result<DynamicImage> {
     Ok(image)
 }
 
-fn share(height: u32, percent: u32) -> u32 {
-    (u64::from(height) * u64::from(percent) / 100) as u32
+/// The first pixel and the number of pixels from `from` to `to` percent of `length`, at least one.
+fn part(length: u32, from: u32, to: u32) -> (u32, u32) {
+    let at = |percent: u32| (u64::from(length) * u64::from(percent) / 100) as u32;
+    let first = at(from).min(length - 1);
+    (first, at(to).min(length).saturating_sub(first).max(1))
 }
 
 /// JPEG has no transparency: without a background, black text on a transparent one disappears.
@@ -115,6 +127,17 @@ fn on_white(image: &DynamicImage) -> RgbImage {
 mod tests {
     use super::*;
     use image::{Rgb, Rgba, RgbaImage};
+
+    const WHOLE: Area = area(0, 0, 100, 100);
+
+    const fn area(left: u32, top: u32, right: u32, bottom: u32) -> Area {
+        Area {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
 
     fn encoded(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -146,13 +169,13 @@ mod tests {
     #[test]
     fn a_large_photo_is_shrunk_and_a_small_one_is_not_enlarged() {
         let large = encoded(red_and_blue(3000, 4000), ImageFormat::Jpeg);
-        let result = receipt_image(&large, ImageFormat::Jpeg, 0, 100).unwrap();
+        let result = receipt_image(&large, ImageFormat::Jpeg, WHOLE).unwrap();
         assert_eq!((result.width, result.height), (1500, 2000));
         assert_eq!((result.full_width, result.full_height), (3000, 4000));
         shown(&result);
 
         let small = encoded(red_and_blue(30, 40), ImageFormat::Png);
-        let result = receipt_image(&small, ImageFormat::Png, 0, 100).unwrap();
+        let result = receipt_image(&small, ImageFormat::Png, WHOLE).unwrap();
         assert_eq!((result.width, result.height), (30, 40));
     }
 
@@ -162,7 +185,7 @@ mod tests {
         let exif = b"\xFF\xE1\x00\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x03\0\0\0\0\0\0";
         let mut jpeg = encoded(red_and_blue(100, 200), ImageFormat::Jpeg);
         jpeg.splice(2..2, exif.iter().copied());
-        let result = receipt_image(&jpeg, ImageFormat::Jpeg, 0, 100).unwrap();
+        let result = receipt_image(&jpeg, ImageFormat::Jpeg, WHOLE).unwrap();
         assert!(!result.jpeg.windows(4).any(|w| w == b"Exif"));
         let image = shown(&result);
         assert!(!is_red(image.get_pixel(50, 20)));
@@ -172,27 +195,29 @@ mod tests {
     #[test]
     fn a_part_of_a_long_receipt_is_shown_larger() {
         let long = encoded(red_and_blue(1000, 8000), ImageFormat::Png);
-        let whole = receipt_image(&long, ImageFormat::Png, 0, 100).unwrap();
+        let whole = receipt_image(&long, ImageFormat::Png, WHOLE).unwrap();
         assert_eq!((whole.width, whole.height), (250, 2000));
-        let part = receipt_image(&long, ImageFormat::Png, 25, 50).unwrap();
+        let part = receipt_image(&long, ImageFormat::Png, area(0, 25, 100, 50)).unwrap();
         assert_eq!((part.width, part.height), (1000, 2000));
         assert!(shown(&part).pixels().all(is_red));
 
-        // One row is the least there is.
+        // One pixel is the least there is.
         let flat = encoded(red_and_blue(10, 1), ImageFormat::Png);
-        let part = receipt_image(&flat, ImageFormat::Png, 99, 100).unwrap();
-        assert_eq!((part.width, part.height), (10, 1));
+        let part = receipt_image(&flat, ImageFormat::Png, area(99, 99, 100, 100)).unwrap();
+        assert_eq!((part.width, part.height), (1, 1));
 
-        for (top, bottom) in [(50, 50), (60, 40), (0, 101)] {
-            assert!(receipt_image(&long, ImageFormat::Png, top, bottom).is_err());
-        }
+        // Photographed sideways, without an orientation.
+        let wide = encoded(red_and_blue(8000, 1000), ImageFormat::Png);
+        let part = receipt_image(&wide, ImageFormat::Png, area(50, 0, 75, 50)).unwrap();
+        assert_eq!((part.width, part.height), (2000, 500));
+        assert!(shown(&part).pixels().all(is_red));
     }
 
     #[test]
     fn transparency_becomes_white() {
         let clear = RgbaImage::from_pixel(20, 20, Rgba([0, 0, 0, 0]));
         let png = encoded(clear, ImageFormat::Png);
-        let result = receipt_image(&png, ImageFormat::Png, 0, 100).unwrap();
+        let result = receipt_image(&png, ImageFormat::Png, WHOLE).unwrap();
         assert!(shown(&result).pixels().all(|p| p[0] > 250));
     }
 
@@ -204,7 +229,7 @@ mod tests {
             Rgb([(state >> 24) as u8, (state >> 16) as u8, (state >> 8) as u8])
         });
         let png = encoded(noise, ImageFormat::Png);
-        shown(&receipt_image(&png, ImageFormat::Png, 0, 100).unwrap());
+        shown(&receipt_image(&png, ImageFormat::Png, WHOLE).unwrap());
     }
 
     #[test]
@@ -212,13 +237,19 @@ mod tests {
         let good = encoded(red_and_blue(100, 100), ImageFormat::Png);
         for bad in [&good[..0], &good[..8], &good[..40], b"\xFF\xD8\xFF\xE0"] {
             for format in [ImageFormat::Png, ImageFormat::Jpeg] {
-                assert!(receipt_image(bad, format, 0, 100).is_err());
+                assert!(receipt_image(bad, format, WHOLE).is_err());
             }
         }
-        // A JPEG header that claims 65 535 × 65 535 pixels.
+        // JPEG headers that claim 65 535 × 65 535 and 8 192 × 8 192 pixels.
         let mut huge = encoded(red_and_blue(100, 100), ImageFormat::Jpeg);
         let frame = huge.windows(2).position(|w| w == b"\xFF\xC0").unwrap();
-        huge[frame + 5..frame + 9].fill(0xFF);
-        assert!(receipt_image(&huge, ImageFormat::Jpeg, 0, 100).is_err());
+        for side in [0xFFFFu16, 0x2000] {
+            huge[frame + 5..frame + 7].copy_from_slice(&side.to_be_bytes());
+            huge[frame + 7..frame + 9].copy_from_slice(&side.to_be_bytes());
+            let error = receipt_image(&huge, ImageFormat::Jpeg, WHOLE)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("too many pixels"), "{error}");
+        }
     }
 }

@@ -101,11 +101,15 @@ fn what_cannot_be_shown_is_an_error_that_says_why() {
         (json!({ "receipt_id": "srcpt-missing" }), "no receipt has"),
         (
             json!({ "receipt_id": ids[2], "top_percent": 60, "bottom_percent": 40 }),
-            "must be less than",
+            "'top_percent' (60) must be less than 'bottom_percent' (40)",
+        ),
+        (
+            json!({ "receipt_id": ids[2], "left_percent": 100 }),
+            "'left_percent' (100) must be less than",
         ),
         (
             json!({ "receipt_id": ids[2], "bottom_percent": i64::MAX }),
-            "must be 0 to 100",
+            "'bottom_percent' must be at most 100",
         ),
     ] {
         let r = call(&mut server, "get_receipt", args);

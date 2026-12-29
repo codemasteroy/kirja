@@ -24,7 +24,7 @@ Call `get_ledger_overview`, `list_accounts` and `list_vat_codes` once per sessio
 
 ## 2. Read the receipt
 
-If the receipt is already in a draft, as those from the Kirja Kuitti phone app are, find the draft with `list_staged_vouchers` and look at each JPEG or PNG in its `receipts` with `get_receipt`. If small print or a long receipt is not readable, look at it in parts with `top_percent` and `bottom_percent`. For a PDF, or if the server has no `get_receipt` (kirja 0.26 and earlier), ask the user for the details or the original file. Don't read the `.kirja` file any other way.
+If the receipt is already in a draft, as those from the Kirja Kuitti phone app are, find the draft with `list_staged_vouchers` and look at each JPEG or PNG in its `receipts` with `get_receipt`. If small print or a long receipt is not readable, look at it in parts with `top_percent` and `bottom_percent`, or `left_percent` and `right_percent` if it lies on its side. For a PDF, or if the server has no `get_receipt` (kirja 0.26 and earlier), ask the user for the details or the original file. Don't read the `.kirja` file any other way.
 
 Extract seller, date, invoice number or reference, currency, gross total, and net and VAT for each rate. If a total is unreadable or the parts do not add up, ask instead of guessing.
 
@@ -108,7 +108,7 @@ Several rates on one receipt: one net line per rate.
 3. Attach the original:
    - File in the allowed folder: pass its full path in `receipt_paths`.
    - Image or PDF only pasted into the chat: you cannot reliably reproduce its bytes, so do not write base64 by hand. Stage the draft without it and tell the user to attach the original in F8 before approving.
-4. Check that the result has `validation.valid: true` and lists the receipt.
+4. Check that the result has `validation.valid: true` and lists the receipt, unless it was only pasted into the chat.
 
 **Filling in an existing draft:** don't create a second draft or attach the receipt again. Pass `staged_voucher_id` and only the fields you change. New `lines` replace all old ones and new `notes` the old notes, so keep in `notes` what the user or the phone app wrote. If the draft's total or date differs from the receipt, ask which is right.
 
