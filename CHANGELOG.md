@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.7] - 2026-12-29
+
+### Fixed
+- **Kirja Kuitti: Keyboard Focus:** With an external keyboard, the outline is now around the button that has the focus. Before, *Valitse tiedosto* had it when the focus was on *Kuvaa kuitti*, and neither button when it was on *Valitse tiedosto* (#262).
+- **Kirja Kuitti: Buttons Say What They Are For:** A screen reader now tells which package each button in *Paketit* belongs to, for example *Poista, Toimistotarvikkeet, 12,40 €*, and which cost of a trip a *Poista* button deletes. The question before deleting names the package too (#263).
+
 ## [0.23.6] - 2026-12-29
 
 ### Added

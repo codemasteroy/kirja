@@ -393,6 +393,7 @@ function showDetails({ is_trip, trip, meals_by_day, ...purchase }) {
   for (const [day, meals] of Object.entries(meals_by_day)) mealsByDay.set(day, meals);
   $("days").replaceChildren();
   $("costs").replaceChildren(...trip.costs.map(costRow));
+  nameCosts();
   $(is_trip ? "kind-trip" : "kind-purchase").checked = true;
   showKind();
   daysShown = updateDays();
@@ -452,7 +453,7 @@ function formatMoment(iso) {
 }
 
 function costRow({ description = "", amount = "" } = {}) {
-  const remove = el("button", { type: "button", className: "btn", textContent: "Poista", ariaLabel: "Poista kulu" });
+  const remove = el("button", { type: "button", className: "btn", textContent: "Poista" });
   const row = el("li", {},
     el("label", {}, "Kulu", el("input", {
       type: "text", className: "cost-description", maxLength: 200, placeholder: "Esim. junalippu", value: description,
@@ -464,9 +465,20 @@ function costRow({ description = "", amount = "" } = {}) {
       remove));
   remove.addEventListener("click", () => {
     row.remove();
+    nameCosts();
     storeDetailsInBackground();
   });
   return row;
+}
+
+/** The buttons look alike, so a screen reader is told what each one deletes. */
+function nameCosts() {
+  for (const [i, row] of [...$("costs").children].entries()) {
+    const description = row.querySelector(".cost-description").value.trim();
+    const amount = row.querySelector(".cost-amount").value.trim();
+    row.querySelector(".btn").ariaLabel = [`Poista kulu ${i + 1}`, description, amount && `${amount} €`]
+      .filter(Boolean).join(", ");
+  }
 }
 
 let detailsTimer = null;
@@ -606,11 +618,24 @@ async function share(ids) {
   }
 }
 
+/** What each package is called in the names of its buttons. No two are the same. */
+function packageNames(packages) {
+  const addToAlike = (names, extra) => names.map((name, i) => (
+    names.filter((other) => other === name).length > 1 ? `${name}, ${extra(packages[i], i)}` : name));
+  const names = packages.map((p) => `${p.description || "Kuitti"}, ${p.amount ? `${p.amount} €` : formatDate(p.date)}`);
+  return addToAlike(addToAlike(names, (p) => formatDate(p.date)), (p, i) => `${i + 1}. paketti`);
+}
+
 async function loadPackages() {
   const { packages, unreadable } = await invoke("packages");
   const unshared = packages.filter((p) => !p.shared && !p.editing).map((p) => p.id);
+  const names = packageNames(packages);
 
-  $("packages").replaceChildren(...packages.map((p) => {
+  $("packages").replaceChildren(...packages.map((p, i) => {
+    // Starts with the visible text, so that the button can be pressed by voice.
+    const button = (text) => el("button", {
+      type: "button", className: "btn", textContent: text, ariaLabel: `${text}, ${names[i]}`,
+    });
     const head = el("div", { className: "head" }, el("span", {}, p.description || "Kuitti"));
     if (p.amount) head.append(el("span", { className: "amount" }, `${p.amount} €`));
 
@@ -626,25 +651,25 @@ async function loadPackages() {
       : el("span", { className: "new" }, unsharedStatus);
     const meta = el("p", { className: "meta" }, `${formatDate(p.date)} · ${count} · `, status);
     if (p.editing) {
-      const continueButton = el("button", { type: "button", className: "btn" }, "Jatka muokkausta");
+      const continueButton = button("Jatka muokkausta");
       continueButton.addEventListener("click", () => show("new"));
       return el("li", {}, head, meta, el("div", { className: "add" }, continueButton));
     }
 
-    const shareButton = el("button", { type: "button", className: "btn" }, p.shared ? "Jaa uudelleen" : "Jaa");
+    const shareButton = button(p.shared ? "Jaa uudelleen" : "Jaa");
     shareButton.addEventListener("click", () => run(() => share([p.id])));
     const buttons = [shareButton];
     if (p.editable) {
-      const editButton = el("button", { type: "button", className: "btn" }, "Muokkaa");
+      const editButton = button("Muokkaa");
       editButton.addEventListener("click", () => run(() => editPackage(p.id)));
       buttons.push(editButton);
     }
-    const deleteButton = el("button", { type: "button", className: "btn" }, "Poista");
+    const deleteButton = button("Poista");
     deleteButton.addEventListener("click", async () => {
       if (running || $("confirm").open) return;
       const text = p.shared || interrupted
-        ? "Poistetaanko paketti puhelimesta? Varmista ensin, että se on tuotu kirjaan."
-        : "Pakettia ei ole jaettu. Jos poistat sen, tiedot ja kuitit katoavat pysyvästi. Poistetaanko?";
+        ? `Poistetaanko paketti ”${names[i]}” puhelimesta? Varmista ensin, että se on tuotu kirjaan.`
+        : `Pakettia ”${names[i]}” ei ole jaettu. Jos poistat sen, tiedot ja kuitit katoavat pysyvästi. Poistetaanko?`;
       if (!(await confirmDelete(text))) return;
       await run(async () => {
         await invoke("delete_package", { id: p.id });
@@ -696,6 +721,7 @@ $("input-camera").addEventListener("click", (e) => {
 $("input-camera").addEventListener("change", (e) => addFiles(e.target));
 $("input-files").addEventListener("change", (e) => addFiles(e.target));
 $("details").addEventListener("input", () => {
+  nameCosts();
   showSuggestions();
   updateReadingStatus();
   clearTimeout(detailsTimer);
@@ -719,6 +745,7 @@ $("btn-cancel-edit").addEventListener("click", async () => {
 $("btn-add-cost").addEventListener("click", () => {
   const row = costRow();
   $("costs").append(row);
+  nameCosts();
   row.querySelector("input").focus();
 });
 document.addEventListener("visibilitychange", () => {
