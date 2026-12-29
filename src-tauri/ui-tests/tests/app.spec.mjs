@@ -4943,6 +4943,10 @@ test.describe("account fields", () => {
     await page.keyboard.press("Alt+m");
     await page.locator("#tr-acc-costs").fill("pankki");
     await expect(page.locator("#travel-dialog #account-status")).toHaveText("3 tiliä");
+    // Also when Tab goes on to another account field.
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#tr-acc-payable")).toBeFocused();
+    await expect(status).toHaveText("1910 Pankkitili");
   });
 
   test("the whole name of an account goes before a longer name", async ({ app }) => {

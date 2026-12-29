@@ -1274,7 +1274,6 @@ function initAccountFields() {
     // WebKit sends no focusout when the field is removed from the page.
     if (e.target !== accountListField) closeAccountList();
     if (!e.target.matches("input[data-accounts]")) return;
-    accountStatusEl.textContent = "";
     // What is outside an open dialog is not read.
     const host = e.target.closest("dialog[open]") || document.body;
     if (accountStatusEl.parentElement !== host) host.appendChild(accountStatusEl);
