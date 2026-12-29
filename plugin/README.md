@@ -45,7 +45,7 @@ A receipt pasted into the chat can be read but not attached to the draft. Put th
 
 ## Privacy
 
-The kirja server runs on your computer and makes no network connections. But what Claude reads through it, such as vouchers, reports and photos of receipts, is sent to Anthropic as part of the conversation. Make sure that suits your organization before connecting a real ledger.
+The kirja server runs on your computer and makes no network connections. But what Claude reads through it, such as vouchers, reports and receipts, is sent to Anthropic as part of the conversation. Make sure that suits your organization before connecting a real ledger.
 
 The server can read and create files only in the receipts folder you choose. Use a dedicated folder.
 

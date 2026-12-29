@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.27.0] - 2026-12-29
 
 ### Added
-- **AI Assistants See Receipt Photos:** With the new read-only MCP tool `get_receipt`, an assistant can see the photo of a receipt on a draft or a committed voucher, and so fill in a draft that came from Kirja Kuitti. It gets a smaller, upright copy without the photo's metadata, such as the place where it was taken, and can look at small print in parts. PDF receipts can't be shown yet. The receipts it reads go to the provider of the assistant's AI model, as the setup instructions now say. The `book-receipts` skill also covers filling in existing drafts (#275).
+- **AI Assistants See Receipts:** With the new read-only MCP tool `get_receipt`, an assistant can see the receipts on a draft or a committed voucher, and so fill in a draft that came from Kirja Kuitti. It gets photos as smaller, upright copies without their metadata, such as the place where they were taken, and PDF receipts as pictures, one page at a time. It can look at small print in parts. The receipts it reads go to the provider of the assistant's AI model, as the setup instructions now say. The `book-receipts` skill also covers filling in existing drafts (#275).
 
 ## [0.26.1] - 2026-12-29
 

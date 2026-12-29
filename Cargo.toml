@@ -61,6 +61,7 @@ typst-pdf = "0.15"
 typst-assets = { version = "0.15", features = ["fonts"] }
 
 # Smaller copies of receipt photos for the MCP server (Typst uses the same crate)
+hayro = { version = "0.7", default-features = false, features = ["embed-fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # CLI

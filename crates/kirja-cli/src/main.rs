@@ -25,7 +25,7 @@ use kirja_import::{
     CamtMappingRule, CsvColumnMapping, CsvImportDefaults, CsvStagingEvent, TlkImportOptions,
     TlkReviewStatus, TlkSortOrder,
 };
-use kirja_mcp::{build_client_config_json, run_stdio_server, McpServerConfig};
+use kirja_mcp::{build_client_config_json, run_pdf_page_helper, run_stdio_server, McpServerConfig};
 use kirja_reports::{
     build_own_report, finalize_seen_invoice_with_pdf, generate_audit_package_zip,
     generate_invoice_finvoice_xml, generate_invoice_pdf, generate_report_json, generate_report_pdf,
@@ -1162,6 +1162,9 @@ enum InvoiceCommands {
 }
 
 fn main() -> ExitCode {
+    if run_pdf_page_helper() {
+        return ExitCode::SUCCESS;
+    }
     match run_cli(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

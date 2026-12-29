@@ -99,6 +99,8 @@ fn what_cannot_be_shown_is_an_error_that_says_why() {
         (json!({ "receipt_id": ids[0] }), "PDF"),
         (json!({ "receipt_id": ids[1] }), "cannot be read"),
         (json!({ "receipt_id": "srcpt-missing" }), "no receipt has"),
+        (json!({ "receipt_id": ids[2], "page": 2 }), "only one page"),
+        (json!({ "receipt_id": ids[2], "page": 0 }), "'page' must be"),
         (
             json!({ "receipt_id": ids[2], "top_percent": 60, "bottom_percent": 40 }),
             "'top_percent' (60) must be less than 'bottom_percent' (40)",

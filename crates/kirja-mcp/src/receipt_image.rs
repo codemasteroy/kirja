@@ -1,4 +1,4 @@
-//! Makes the copy of a receipt photo that an AI assistant sees. The stored receipt is not changed.
+//! Makes the copy of a receipt that an AI assistant sees. The stored receipt is not changed.
 
 use std::io::Cursor;
 
@@ -9,7 +9,7 @@ use image::{
 };
 
 /// Claude refuses larger images when a conversation has many of them, and others shrink them.
-const MAX_SIDE: u32 = 2000;
+pub(crate) const MAX_SIDE: u32 = 2000;
 /// As base64 this is less than 1 MB, the most that Claude Desktop accepts from a tool.
 const MAX_JPEG_BYTES: usize = 700_000;
 /// The most pixels decoded. A file of a few hundred bytes can claim to have far more, and decoding,
@@ -44,7 +44,11 @@ pub(crate) fn receipt_image(
     format: ImageFormat,
     area: Area,
 ) -> Result<ReceiptImage> {
-    let mut image = decode(content, format)?;
+    shown_part(decode(content, format)?, area)
+}
+
+/// The part of an upright image in `area`, small enough to send.
+pub(crate) fn shown_part(mut image: DynamicImage, area: Area) -> Result<ReceiptImage> {
     let (full_width, full_height) = (image.width(), image.height());
     let (x, width) = part(full_width, area.left, area.right);
     let (y, height) = part(full_height, area.top, area.bottom);
