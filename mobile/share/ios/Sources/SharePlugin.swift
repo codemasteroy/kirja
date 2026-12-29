@@ -223,10 +223,9 @@ class SharePlugin: Plugin {
     }
   }
 
-  /// Ask iOS to show its rating dialog. iOS decides whether it appears and does not tell, so
-  /// this resolves at once.
+  /// Ask iOS to show its rating dialog. Resolves whether it was asked. iOS decides whether the
+  /// dialog appears and does not tell.
   @objc public func requestReview(_ invoke: Invoke) {
-    invoke.resolve([:])
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
       // Not over the camera, a file picker or a share sheet opened meanwhile, or while the user
       // is typing.
@@ -235,6 +234,7 @@ class SharePlugin: Plugin {
             controller.presentedViewController == nil,
             let scene = controller.view.window?.windowScene,
             scene.activationState == .foregroundActive else {
+        invoke.resolve(["asked": false])
         return
       }
       if #available(iOS 16.0, *) {
@@ -242,6 +242,7 @@ class SharePlugin: Plugin {
       } else {
         SKStoreReviewController.requestReview(in: scene)
       }
+      invoke.resolve(["asked": true])
     }
   }
 }

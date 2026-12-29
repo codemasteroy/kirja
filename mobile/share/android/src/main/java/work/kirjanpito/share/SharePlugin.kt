@@ -582,40 +582,42 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Ask Google Play to show its rating dialog. Google Play decides whether it appears and does
-     * not tell, so this resolves at once and failures are ignored.
+     * Ask Google Play to show its rating dialog. Resolves whether it was asked. Google Play
+     * decides whether the dialog appears and does not tell.
      */
     @Command
     fun requestReview(invoke: Invoke) {
-        invoke.resolve(JSObject())
+        val answer = { asked: Boolean -> invoke.resolve(JSObject().apply { put("asked", asked) }) }
         mainHandler.postDelayed({
             try {
                 val manager = ReviewManagerFactory.create(appContext)
                 manager.requestReviewFlow().addOnCompleteListener { request ->
-                    if (request.isSuccessful) showReview(manager, request.result)
+                    answer(request.isSuccessful && showReview(manager, request.result))
                 }
             } catch (_: Exception) {
-                // Nobody asked for the dialog, so its absence is no error.
+                // The user did not ask for the dialog, so its absence is no error.
+                answer(false)
             }
         }, REVIEW_DELAY_MS)
     }
 
-    private fun showReview(manager: ReviewManager, info: ReviewInfo) {
+    private fun showReview(manager: ReviewManager, info: ReviewInfo): Boolean {
         // Not over another app, the camera or a share sheet opened meanwhile, or while the user
         // is typing.
-        val current = PluginManager.activity ?: return
-        if (!current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val current = PluginManager.activity ?: return false
+        if (!current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
         // On a split screen the app can be resumed while another one is used.
-        if (!current.hasWindowFocus()) return
+        if (!current.hasWindowFocus()) return false
         val insets = ViewCompat.getRootWindowInsets(current.window.decorView)
-        if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) return
+        if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) return false
         // With an external keyboard, a text field can have the focus without the one on the screen.
         val input = current.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (input.isAcceptingText) return
-        try {
+        if (input.isAcceptingText) return false
+        return try {
             manager.launchReviewFlow(current, info)
+            true
         } catch (_: Exception) {
-            // As above.
+            false
         }
     }
 }

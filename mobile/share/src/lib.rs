@@ -153,22 +153,29 @@ pub fn share_files<R: Runtime>(_app: &AppHandle<R>, _files: &[PathBuf]) -> Resul
     Err("the share sheet exists only on phones".to_string())
 }
 
-/// Ask Google Play or iOS to show its own rating dialog in a moment. They decide whether it
-/// appears and never tell, so nothing may depend on it.
-/// Blocks until the phone has taken the request, so never call it on the main thread.
+/// Ask Google Play or iOS to show its own rating dialog in a moment. `false` if they were not
+/// asked, because the user was already doing something else or Google Play did not answer.
+/// They decide whether the dialog appears and never tell, so `true` does not mean it did.
+/// Blocks for seconds, so never call it on the main thread.
 #[cfg(mobile)]
-pub fn request_review<R: Runtime>(app: &AppHandle<R>) {
+pub fn request_review<R: Runtime>(app: &AppHandle<R>) -> bool {
     #[derive(serde::Serialize)]
     struct Empty {}
     #[derive(serde::Deserialize)]
-    struct Response {}
-    let _ = tauri::Manager::state::<Share<R>>(app)
+    struct Response {
+        asked: bool,
+    }
+    tauri::Manager::state::<Share<R>>(app)
         .0
-        .run_mobile_plugin::<Response>("requestReview", Empty {});
+        .run_mobile_plugin::<Response>("requestReview", Empty {})
+        .map(|r| r.asked)
+        .unwrap_or(false)
 }
 
 #[cfg(not(mobile))]
-pub fn request_review<R: Runtime>(_app: &AppHandle<R>) {}
+pub fn request_review<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    false
+}
 
 /// Launch the Android system camera app to capture a receipt photo into the app's private
 /// `files/camera` directory.

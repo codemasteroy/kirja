@@ -201,6 +201,12 @@ pub struct Packages {
     pub unreadable: usize,
 }
 
+/// Whether the share count stands at a turn to ask for a rating. `rating_asked` moves it one step
+/// past the turn, so 20 shares later it has grown by 21.
+fn rating_due(count: u32) -> bool {
+    count % 21 == 5
+}
+
 pub struct Store {
     draft: PathBuf,
     packages: PathBuf,
@@ -651,17 +657,38 @@ impl Store {
 
     /// Count a successful share. `true` when it is time to ask for a rating: on the 5th share, when
     /// the user knows the app, and then on every 20th. The stores limit the dialog further.
-    /// A turn is not repeated if the dialog could not be shown: asking too rarely is better.
+    /// Until `rating_asked`, the count stays where it is and every share asks again.
     /// A count that cannot be read or stored asks nothing, and never makes sharing fail.
     pub fn count_share(&self) -> bool {
-        let shares: u32 = match fs::read(&self.share_count) {
-            Ok(count) => String::from_utf8_lossy(&count).parse().unwrap_or(0),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            Err(_) => return false,
+        let Ok(mut count) = self.read_share_count() else {
+            return false;
         };
-        let shares = shares.saturating_add(1);
-        write_atomically(&self.share_count, shares.to_string().as_bytes()).is_ok()
-            && shares % 20 == 5
+        if !rating_due(count) {
+            count = count.saturating_add(1);
+        }
+        self.write_share_count(count) && rating_due(count)
+    }
+
+    /// The phone was asked to show the rating dialog, so the next turn is 20 shares away.
+    pub fn rating_asked(&self) {
+        if let Ok(count) = self.read_share_count() {
+            // Two shares in a row can both have asked.
+            if rating_due(count) {
+                self.write_share_count(count + 1);
+            }
+        }
+    }
+
+    fn read_share_count(&self) -> io::Result<u32> {
+        match fs::read(&self.share_count) {
+            Ok(count) => Ok(String::from_utf8_lossy(&count).parse().unwrap_or(0)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_share_count(&self, count: u32) -> bool {
+        write_atomically(&self.share_count, count.to_string().as_bytes()).is_ok()
     }
 
     pub fn delete_package(&self, id: Uuid) -> Result<()> {
@@ -1488,20 +1515,44 @@ mod tests {
     #[test]
     fn a_rating_is_asked_on_the_5th_share_and_then_every_20th() {
         let (dir, store) = store();
-        let asked: Vec<u32> = (1..=50).filter(|_| store.count_share()).collect();
+        let count = dir.path().join("share-count");
+        let share = |_: &u32| {
+            let ask = store.count_share();
+            if ask {
+                store.rating_asked();
+                store.rating_asked(); // A second answer changes nothing.
+            }
+            ask
+        };
+        let asked: Vec<u32> = (1..=50).filter(share).collect();
         assert_eq!(asked, [5, 25, 45]);
 
-        // The count survives a restart, and a damaged one starts over.
-        fs::write(dir.path().join("share-count"), "64").unwrap();
-        assert!(Store::open(dir.path()).unwrap().count_share());
-        fs::write(dir.path().join("share-count"), b"\xFF junk").unwrap();
+        // A damaged count starts over.
+        fs::write(&count, b"\xFF junk").unwrap();
         assert!(!store.count_share());
-        assert_eq!(fs::read(dir.path().join("share-count")).unwrap(), b"1");
+        assert_eq!(fs::read(&count).unwrap(), b"1");
 
         // A count that cannot be stored never asks, or every share would.
-        fs::write(dir.path().join("share-count"), "4").unwrap();
-        fs::create_dir(dir.path().join("incomplete.tmp")).unwrap();
-        assert!(!store.count_share());
+        for stored in ["4", "5"] {
+            fs::write(&count, stored).unwrap();
+            fs::create_dir(dir.path().join("incomplete.tmp")).unwrap();
+            assert!(!store.count_share());
+            fs::remove_dir(dir.path().join("incomplete.tmp")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_skipped_rating_is_asked_on_the_next_share() {
+        let (dir, store) = store();
+        let asked: Vec<u32> = (1..=7).filter(|_| store.count_share()).collect();
+        assert_eq!(asked, [5, 6, 7]);
+
+        // It is remembered over a restart, and the next turn is 20 shares after the asked one.
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.count_share());
+        store.rating_asked();
+        let asked: Vec<u32> = (1..=20).filter(|_| store.count_share()).collect();
+        assert_eq!(asked, [20]);
     }
 
     #[test]

@@ -364,8 +364,13 @@ fn share_packages<R: Runtime>(
             };
             marked?;
             if ask_for_rating {
-                // On its own thread: Android may never answer if it is closing the app.
-                std::thread::spawn(move || tauri_plugin_kirja_share::request_review(&app));
+                // On its own thread: the answer takes seconds, and Android may never answer if it
+                // is closing the app. Without one, the next share asks again.
+                std::thread::spawn(move || {
+                    if tauri_plugin_kirja_share::request_review(&app) {
+                        app.state::<AppState>().store().rating_asked();
+                    }
+                });
             }
             Ok(true)
         }
