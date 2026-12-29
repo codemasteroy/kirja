@@ -1070,6 +1070,11 @@ accountListEl.id = "account-list";
 accountListEl.className = "account-list hidden";
 accountListEl.setAttribute("role", "listbox");
 accountListEl.setAttribute("aria-label", "Tilit");
+// Tells a screen reader how many accounts were found, and the name of the chosen one.
+const accountStatusEl = document.createElement("div");
+accountStatusEl.id = "account-status";
+accountStatusEl.className = "visually-hidden";
+accountStatusEl.setAttribute("role", "status");
 let accountListField = null;
 let accountListActive = -1;
 // Whether the user moved to the active account with the arrow keys.
@@ -1135,8 +1140,12 @@ function openAccountList(field, { browse = false } = {}) {
   const text = field.value.trim();
   const accounts = selectableAccounts(field);
   const showAll = browse && (!text || accounts.some((a) => a.code === text));
-  if (!text && !showAll) return;
+  if (!text && !showAll) {
+    accountStatusEl.textContent = "";
+    return;
+  }
   const found = showAll ? accounts : searchAccounts(accounts, text);
+  accountStatusEl.textContent = found.length ? `${found.length} ${found.length === 1 ? "tili" : "tiliä"}` : "Ei tilejä";
   if (!found.length) return;
 
   accountListEl.innerHTML = found
@@ -1154,9 +1163,10 @@ function openAccountList(field, { browse = false } = {}) {
   field.setAttribute("aria-controls", accountListEl.id);
   positionAccountList();
   // A name is replaced by its best match with Enter or Tab, but a part of a number never is: a
-  // mistyped number must not become some other account.
+  // mistyped number must not become some other account. Numbers can have letters too.
   const exact = found.findIndex((a) => a.code === text);
-  activateAccountOption(exact < 0 && /\p{L}/u.test(text) ? 0 : exact);
+  const isName = /\p{L}/u.test(text) && !found.some((a) => a.code.toLowerCase().includes(text.toLowerCase()));
+  activateAccountOption(exact < 0 && isName ? 0 : exact);
 }
 
 function chooseAccount(option) {
@@ -1168,6 +1178,7 @@ function chooseAccount(option) {
   field.dispatchEvent(new Event("change", { bubbles: true }));
   // The first event opened the list again.
   closeAccountList();
+  accountStatusEl.textContent = option.textContent;
 }
 
 function onAccountFieldKeydown(e) {
@@ -1212,6 +1223,15 @@ function initAccountFields() {
   document.addEventListener("keydown", onAccountFieldKeydown, true);
   document.addEventListener("focusout", (e) => {
     if (e.target === accountListField) closeAccountList();
+  });
+  document.addEventListener("focusin", (e) => {
+    // WebKit sends no focusout when the field is removed from the page.
+    if (e.target !== accountListField) closeAccountList();
+    if (!e.target.matches("input[data-accounts]")) return;
+    accountStatusEl.textContent = "";
+    // What is outside an open dialog is not read.
+    const host = e.target.closest("dialog[open]") || document.body;
+    if (accountStatusEl.parentElement !== host) host.appendChild(accountStatusEl);
   });
   // The field keeps the focus while the mouse is on the list.
   accountListEl.addEventListener("mousedown", (e) => e.preventDefault());
@@ -1743,6 +1763,7 @@ async function addEntryVatLines(includesVat) {
 
 function resetEntryLines() {
   entryFormId += 1;
+  closeAccountList();
   $("v-lines-body").innerHTML = "";
   addEntryLine();
   addEntryLine();
@@ -5257,6 +5278,7 @@ function createLineEditor(cell, opts) {
   }
 
   function render() {
+    closeAccountList();
     const rowsHtml = opts
       .lines()
       .map((l, idx) => {

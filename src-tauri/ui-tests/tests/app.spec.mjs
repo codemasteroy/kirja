@@ -4902,11 +4902,47 @@ test.describe("account fields", () => {
     await expect(options(page).first()).toHaveText("1901 Kassa");
     await expect(selected(page)).toHaveCount(0);
     await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("Home");
     await page.keyboard.press("ArrowDown");
     await expect(selected(page)).toHaveText("1901 Kassa");
     await page.keyboard.press("Tab");
     await expect(field).toHaveValue("1901");
+  });
+
+  test("a typed number with letters is not changed either", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      window.__kirjaTest.snapshot.accounts.find((a) => a.code === "8600").code = "K100";
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    for (const typed of ["K10", "k10"]) {
+      await field.fill(typed);
+      await expect(options(page)).toHaveText(["K100 Toimistotarvikkeet ja posti"]);
+      await expect(selected(page)).toHaveCount(0);
+      await page.keyboard.press("Tab");
+      await expect(field).toHaveValue(typed);
+    }
+  });
+
+  test("a screen reader hears how many accounts were found and which one was chosen", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const status = page.locator("#account-status");
+    await field.fill("pankki");
+    await expect(status).toHaveText("3 tiliä");
+    await expect(status).toHaveRole("status");
+    await field.fill("kassa");
+    await expect(status).toHaveText("1 tili");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText("1901 Kassa");
+    await field.fill("ei ole");
+    await expect(status).toHaveText("Ei tilejä");
+    await field.fill("");
+    await expect(status).toHaveText("");
+    // Behind an open dialog it would not be read.
+    await page.keyboard.press("Alt+m");
+    await page.locator("#tr-acc-costs").fill("pankki");
+    await expect(page.locator("#travel-dialog #account-status")).toHaveText("3 tiliä");
   });
 
   test("booking does not pick an account at the same time", async ({ app }) => {
@@ -5011,6 +5047,11 @@ test.describe("account fields", () => {
       await page.keyboard.press("Tab");
       await expect(line).toHaveValue("1901");
       await expect(page.locator(".csv-editor-row .led-debit").first()).toBeFocused();
+      // Redrawing the lines takes the field away under the list.
+      await line.fill("pankki");
+      await expect(list(page)).toBeVisible();
+      await page.keyboard.press("Alt+n");
+      await expect(list(page)).toBeHidden();
     });
 
     test("find also the accounts of a Tappio file", async ({ app }) => {

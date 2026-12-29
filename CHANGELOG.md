@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.28.0] - 2026-12-29
 
 ### Added
-- **Accounts by Name:** Account fields now find accounts by number or by any part of the name. Type `pankki`, then press Enter or Tab to take the best match, or choose another with the arrow keys or the mouse. A number you type is never changed to another one. This works in vouchers, invoices, travel claims, and bank, CSV and Tappio imports (#279).
+- **Accounts by Name:** Account fields now find accounts by number or by any part of the name. Type `pankki`, then press Enter or Tab to take the best match, or choose another with the arrow keys or the mouse. A number you type is never changed to another one. Screen readers hear how many accounts were found and which one was chosen. This works in vouchers, invoices, travel claims, and bank, CSV and Tappio imports (#279).
 
 ### Fixed
 - **Claude Plugin: Duplicates:** The `book-receipts` skill now looks for duplicates also before it fills in an existing draft, for example when a bank import has already booked the payment. Near the turn of the fiscal year it looks in both years.
