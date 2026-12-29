@@ -173,6 +173,11 @@ export const popups = [
     await page.keyboard.press("F2");
     await page.locator("#view-entry .fi-date-btn").click();
   }, "#fi-datepicker"],
+  ["the account list", async (page) => {
+    await page.keyboard.press("F2");
+    await page.locator("#v-lines-body .line-account").first().click();
+    await page.keyboard.press("ArrowDown");
+  }, "#account-list"],
 ];
 
 export const dialogs = [

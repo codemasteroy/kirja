@@ -1,4 +1,14 @@
 import { test, expect } from "./harness.mjs";
+import { backend as statesBackend } from "./states.mjs";
+
+// The imports of the shared states, with an account that only the Tappio file has.
+const reviewBackend = {
+  ...statesBackend,
+  tlkPlan: {
+    ...statesBackend.tlkPlan,
+    accounts: [{ code: "7999", name: "Mökkikulut", is_heading: false, is_active: true }],
+  },
+};
 
 // Sends a key as another keyboard or system would, which `keyboard.press` can't do. Returns whether
 // the app used it.
@@ -4832,6 +4842,429 @@ test.describe("VAT in voucher entry", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     });
   }
+});
+
+test.describe("account fields", () => {
+  const list = (page) => page.locator("#account-list");
+  const options = (page) => page.locator("#account-list .account-option");
+  const selected = (page) => page.locator('#account-list [aria-selected="true"]');
+  const openEntry = async ({ page, snapshot }) => {
+    await expect(page.locator("#org-subtitle")).toHaveText(snapshot.organization.name);
+    await page.keyboard.press("F2");
+    return page.locator("#v-lines-body .line-account").first();
+  };
+
+  test("find an account by name and choose it with the keyboard", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.focus();
+    await expect(list(page)).toBeHidden();
+    await page.keyboard.type("PANKKI");
+    await expect(options(page)).toHaveText(["1910 Pankkitili", "1920 Pankkitili 2 / Säästötili", "8420 Pankki- ja maksuliikennemaksut"]);
+    await expect(selected(page)).toHaveText("1910 Pankkitili");
+    await expect(field).toHaveAttribute("aria-expanded", "true");
+    await expect(field).toHaveAttribute("aria-activedescendant", "account-option-0");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("1920");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("aria-expanded", "false");
+    await expect(list(page)).toBeHidden();
+    // Every word counts, in any order, also with ä, and Tab goes on to the amount.
+    await field.fill("tili SÄÄSTÖ");
+    await expect(options(page)).toHaveText(["1920 Pankkitili 2 / Säästötili"]);
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1920");
+    await expect(page.locator("#v-lines-body .line-debit").first()).toBeFocused();
+    await expect(list(page)).toBeHidden();
+  });
+
+  test("the VAT code follows an account found by name", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.focus();
+    await page.keyboard.type("pienhank");
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("7650");
+    await expect(page.locator("#v-lines-body .line-vat").first()).toHaveValue("OSTO255");
+  });
+
+  test("a typed number is never changed to another one", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    for (const [typed, key] of [["191", "Tab"], ["191", "Enter"], ["1910", "Tab"], ["1910", "Enter"], ["1911", "Tab"]]) {
+      await field.fill(typed);
+      await page.keyboard.press(key);
+      await expect(field).toHaveValue(typed);
+      await expect(list(page)).toBeHidden();
+    }
+    await field.fill("19");
+    await expect(options(page).first()).toHaveText("1901 Kassa");
+    await expect(selected(page)).toHaveCount(0);
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowDown");
+    await expect(selected(page)).toHaveText("1901 Kassa");
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1901");
+  });
+
+  test("a typed number with letters is not changed either", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      window.__kirjaTest.snapshot.accounts.find((a) => a.code === "8600").code = "K100";
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    for (const typed of ["K10", "k10"]) {
+      await field.fill(typed);
+      await expect(options(page)).toHaveText(["K100 Toimistotarvikkeet ja posti"]);
+      await expect(selected(page)).toHaveCount(0);
+      await page.keyboard.press("Tab");
+      await expect(field).toHaveValue(typed);
+    }
+  });
+
+  test("a screen reader hears how many accounts were found and which one was chosen", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const status = page.locator("#account-status");
+    await field.fill("pankki");
+    await expect(status).toHaveText("3 tiliä");
+    await expect(status).toHaveRole("status");
+    await field.fill("kassa");
+    await expect(status).toHaveText("1 tili");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText("1901 Kassa");
+    await field.fill("ei ole");
+    await expect(status).toHaveText("Ei tilejä");
+    await field.fill("");
+    await expect(status).toHaveText("");
+    // Behind an open dialog it would not be read.
+    await page.keyboard.press("Alt+m");
+    await page.locator("#tr-acc-costs").fill("pankki");
+    await expect(page.locator("#travel-dialog #account-status")).toHaveText("3 tiliä");
+    // Also when Tab goes on to another account field.
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#tr-acc-payable")).toBeFocused();
+    await expect(status).toHaveText("1910 Pankkitili");
+  });
+
+  test("the whole name of an account goes before a longer name", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      const { accounts } = window.__kirjaTest.snapshot;
+      accounts.find((a) => a.code === "1910").name = "Pankkitili OP";
+      accounts.find((a) => a.code === "1920").name = "Pankkitili";
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await field.fill("pankkitili");
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1920");
+  });
+
+  test("Enter that answers the list does not send the form", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(() => {
+      window.submits = 0;
+      document.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.submits += 1;
+      }, true);
+    });
+    const submits = () => page.evaluate(() => window.submits);
+    // The form is not sent without it.
+    await page.locator("#v-desc").fill("Ostos");
+    // Keeps the account that is already there.
+    await field.fill("1910");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowDown");
+    await expect(selected(page)).toHaveAttribute("data-code", "1910");
+    await page.keyboard.press("Enter");
+    await expect(list(page)).toBeHidden();
+    await expect(page.locator("#account-status")).toHaveText("1910 Pankkitili");
+    // Nothing is chosen in the list of an empty field.
+    await field.fill("");
+    await field.click();
+    await expect(list(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(list(page)).toBeHidden();
+    // Held down: the repeated presses come after the list has closed.
+    await field.fill("kassa");
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(field).toHaveValue("1901");
+    expect(await submits()).toBe(0);
+    // A new press works as in the other fields.
+    await page.keyboard.press("Enter");
+    expect(await submits()).toBe(1);
+  });
+
+  test("booking does not pick an account at the same time", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("pankki");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(field).toHaveValue("pankki");
+    expect(await app.calls("commit_voucher")).toHaveLength(0);
+  });
+
+  test("choose an account with the mouse, and leave out headings and accounts not in use", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const inUse = await page.evaluate(async () => {
+      const { accounts } = window.__kirjaTest.snapshot;
+      accounts.find((a) => a.code === "1920").is_active = false;
+      accounts.find((a) => a.code === "8600").name = "<b>Posti</b>";
+      await refreshSnapshotIfChanged({ force: true });
+      return accounts.filter((a) => !a.is_heading && a.is_active).length;
+    });
+    await field.click();
+    await expect(options(page)).toHaveCount(inUse);
+    await expect(options(page).filter({ hasText: "1920" })).toHaveCount(0);
+    await options(page).filter({ hasText: "<b>Posti</b>" }).click();
+    await expect(field).toHaveValue("8600");
+    await expect(field).toBeFocused();
+    await expect(list(page)).toBeHidden();
+    // A click on the chosen account shows all of them again, from there.
+    await field.click();
+    await expect(options(page)).toHaveCount(inUse);
+    await expect(selected(page)).toHaveAttribute("data-code", "8600");
+    await expect(selected(page)).toBeInViewport();
+    await page.locator("#v-desc").click();
+    await expect(list(page)).toBeHidden();
+  });
+
+  test("in a dialog the list is on top, and Escape closes only the list", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    await page.keyboard.press("Alt+m");
+    const field = page.locator("#tr-acc-costs");
+    await field.fill("markkin");
+    await options(page).first().click();
+    await expect(field).toHaveValue("8000");
+    await field.fill("matka");
+    await expect(list(page)).toBeVisible();
+    // Held down a little too long.
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await expect(list(page)).toBeHidden();
+    await expect(field).toHaveValue("matka");
+    await expect(page.locator("#travel-dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#travel-dialog")).toBeHidden();
+  });
+
+  test("the list does not cover its field in a small window", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.setViewportSize({ width: 480, height: 320 });
+    await field.click();
+    const [a, b] = [await field.boundingBox(), await list(page).boundingBox()];
+    expect(b.y >= a.y + a.height || b.y + b.height <= a.y).toBe(true);
+    expect(b.x >= 0 && b.x + b.width <= 480 && b.y >= 0 && b.y + b.height <= 320).toBe(true);
+  });
+
+  test("all accounts can be looked through from a text that finds none", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("2921 + pankx");
+    await expect(list(page)).toBeHidden();
+    await field.click();
+    await expect(options(page).first()).toHaveText("1120 Aineettomat oikeudet ja ohjelmistot");
+    await expect(selected(page)).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("2921 + pankx");
+  });
+
+  test("the list waits while the user is in another window", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("pankki");
+    // What the browser sends when the window loses the focus and gets it back.
+    await field.evaluate((el) => {
+      for (const type of ["focusout", "focusin"]) el.dispatchEvent(new FocusEvent(type, { bubbles: true }));
+    });
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1910");
+  });
+
+  test("the usual keys open the list or select the text, and the page does not start to scroll", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("1910");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expect(list(page)).toBeHidden();
+    await page.keyboard.press("Alt+ArrowDown");
+    await expect(selected(page)).toHaveAttribute("data-code", "1910");
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => {
+      const { scrollHeight, clientHeight } = document.scrollingElement;
+      return scrollHeight - clientHeight;
+    })).toBe(0);
+  });
+
+  test("an open list closes when the accounts change, but not for other changes", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const change = (what) => page.evaluate(async (what) => {
+      const s = window.__kirjaTest.snapshot;
+      if (what === "account") s.accounts.find((a) => a.code === "1910").is_active = false;
+      else s.organization.name = "Uusi Oy";
+      await refreshSnapshotIfChanged();
+    }, what);
+    await field.fill("pankki");
+    await page.keyboard.press("ArrowDown");
+    await change("name");
+    await expect(page.locator("#org-subtitle")).toHaveText("Uusi Oy");
+    await expect(selected(page)).toHaveAttribute("data-code", "1920");
+    await change("account");
+    await expect(list(page)).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(options(page)).toHaveCount(2);
+  });
+
+  test("the list closes when its field is scrolled out of view", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.setViewportSize({ width: 480, height: 320 });
+    await field.click();
+    await expect(list(page)).toBeVisible();
+    await page.locator("#btn-commit-voucher").evaluate((el) => el.scrollIntoView());
+    await expect(field).not.toBeInViewport();
+    await expect(list(page)).toBeHidden();
+  });
+
+  test("the list has room for the names also near the right edge", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const width = async () => {
+      await field.fill("");
+      await field.fill("8420");
+      return (await list(page).boundingBox()).width;
+    };
+    const normal = await width();
+    await field.evaluate((el) => Object.assign(el.style, { position: "fixed", right: "0", width: "60px" }));
+    await width();
+    expect(await width()).toBe(normal);
+  });
+
+  test("every account field has the list", async ({ app }) => {
+    const { page } = app;
+    await openEntry(app);
+    const fields = await page.evaluate(() =>
+      [...document.querySelectorAll("input[data-accounts]")].map((el) => el.id || el.className));
+    expect([...new Set(fields)].sort()).toEqual([
+      "csv-bank-acct", "csv-credit-acct", "csv-debit-acct", "csv-vat-credit-acct", "csv-vat-debit-acct",
+      "imp-camt-bank", "imp-camt-contra", "inv-receivable-acc", "line-account", "pay-inv-bank",
+      "tr-acc-allowances", "tr-acc-costs", "tr-acc-payable",
+    ]);
+    await page.keyboard.press("F9");
+    await page.locator("#btn-new-invoice").click();
+    // Counts also the submits that a missing field would stop.
+    await page.locator("#invoice-editor-card").evaluate((form) => {
+      window.submits = 0;
+      form.noValidate = true;
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.submits += 1;
+      }, true);
+    });
+    const field = page.locator(".inv-l-acc").first();
+    await field.fill("veroton");
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("3100");
+    expect(await page.evaluate(() => window.submits)).toBe(0);
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => window.submits)).toBe(1);
+  });
+
+  test("a long word in a name wraps, and the list does not scroll sideways", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      window.__kirjaTest.snapshot.accounts.find((a) => a.code === "8600").name = "W".repeat(100);
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await field.fill("8600");
+    await expect(options(page)).toHaveCount(1);
+    expect(await list(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+
+  test.describe("in imports", () => {
+    test.use({ backend: reviewBackend });
+
+    test("choose accounts for a CSV row and its lines", async ({ app }) => {
+      const { page } = app;
+      await openEntry(app);
+      await page.keyboard.press("F6");
+      await page.locator("#btn-browse-csv").click();
+      await page.locator("#btn-csv-preview").click();
+      const target = page.locator(".csv-ev-target").nth(1);
+      await target.fill("toimistotarv");
+      await page.keyboard.press("Enter");
+      await expect(target).toHaveValue("8600");
+      await page.locator(".csv-ev-lines").nth(1).click();
+      const line = page.locator(".csv-editor-row .led-acc").first();
+      await line.fill("kassa");
+      await page.keyboard.press("Tab");
+      await expect(line).toHaveValue("1901");
+      await expect(page.locator(".csv-editor-row .led-debit").first()).toBeFocused();
+      // Lines of another row that arrive late do not close the list.
+      const other = page.locator(".csv-ev-source").first();
+      await other.fill("pankki");
+      await page.evaluate(() => openCsvLineEditor(document.querySelectorAll("#csv-events-tbody .csv-ev-lines")[1].closest("tr")));
+      await page.keyboard.press("Tab");
+      await expect(other).toHaveValue("1910");
+      // The list stays at its field when a row appears above it.
+      await page.setViewportSize({ width: 1400, height: 1600 });
+      await line.evaluate((el) => (el.id = "below"));
+      const below = page.locator("#below");
+      await below.fill("pankki");
+      const gap = async () => {
+        const [a, b] = [await below.boundingBox(), await list(page).boundingBox()];
+        return Math.min(Math.abs(b.y - a.y - a.height), Math.abs(a.y - b.y - b.height));
+      };
+      expect(await gap()).toBeLessThan(6);
+      const before = (await below.boundingBox()).y;
+      await page.evaluate(() => openCsvLineEditor(document.querySelector("#csv-events-tbody tr")));
+      await expect.poll(async () => Math.abs((await below.boundingBox()).y - before)).toBeGreaterThan(20);
+      await expect.poll(gap).toBeLessThan(6);
+      await page.evaluate(() => closeCsvLineEditor(document.querySelector("#csv-events-tbody tr")));
+      // Redrawing the lines takes the field away under the list.
+      await line.fill("pankki");
+      await expect(list(page)).toBeVisible();
+      await page.keyboard.press("Alt+n");
+      await expect(list(page)).toBeHidden();
+    });
+
+    test("find also the accounts of a Tappio file", async ({ app }) => {
+      const { page } = app;
+      await openEntry(app);
+      await page.keyboard.press("F6");
+      await page.locator('[data-import-tab="tlk"]').click();
+      await page.evaluate(() => (document.getElementById("imp-tlk-path").value = "/demo/a.tlk"));
+      await page.locator("#btn-preview-tlk").click();
+      await page.locator(".tlk-toggle-lines").first().click();
+      const field = page.locator("#tlk-review-tbody .led-acc").first();
+      // Among the accounts of the ledger, in the order of the numbers.
+      await field.fill("");
+      await field.click();
+      const codes = await options(page).evaluateAll((els) => els.map((el) => el.dataset.code));
+      expect(codes).toContain("7999");
+      expect(codes).toEqual([...codes].sort());
+      await field.fill("mökki");
+      await expect(options(page)).toHaveText(["7999 Mökkikulut"]);
+      await page.keyboard.press("Tab");
+      await expect(field).toHaveValue("7999");
+    });
+  });
 });
 
 test.describe("own reports", () => {

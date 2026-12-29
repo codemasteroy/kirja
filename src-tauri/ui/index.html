@@ -218,7 +218,6 @@
               </table>
             </div>
 
-            <datalist id="account-datalist"></datalist>
 
             <div class="receipt-draft-bar">
               <button type="button" class="btn btn-ghost btn-sm" id="btn-pick-draft-receipt" title="Liitä PDF-, JPEG- tai PNG-kuitti">+ Liitä kuitti</button>
@@ -559,23 +558,23 @@
               <div class="csv-defaults-grid">
                 <label>
                   Pankkitili
-                  <input type="text" id="csv-bank-acct" list="account-datalist" value="1910" />
+                  <input type="text" id="csv-bank-acct" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="1910" />
                 </label>
                 <label>
                   Vastatili, saapuvat
-                  <input type="text" id="csv-credit-acct" list="account-datalist" value="2990" />
+                  <input type="text" id="csv-credit-acct" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="2990" />
                 </label>
                 <label>
                   Vastatili, lähtevät
-                  <input type="text" id="csv-debit-acct" list="account-datalist" value="2990" />
+                  <input type="text" id="csv-debit-acct" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="2990" />
                 </label>
                 <label>
                   ALV-saamiset (osto)
-                  <input type="text" id="csv-vat-debit-acct" list="account-datalist" value="1763" />
+                  <input type="text" id="csv-vat-debit-acct" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="1763" />
                 </label>
                 <label>
                   ALV-velka (myynti)
-                  <input type="text" id="csv-vat-credit-acct" list="account-datalist" value="2939" />
+                  <input type="text" id="csv-vat-credit-acct" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="2939" />
                 </label>
                 <label>
                   Oletus ALV-%
@@ -655,11 +654,11 @@
               <div class="form-row">
                 <label>
                   Pankkitili
-                  <input type="text" id="imp-camt-bank" list="account-datalist" value="1910" />
+                  <input type="text" id="imp-camt-bank" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="1910" />
                 </label>
                 <label>
                   Vastatili (oletus)
-                  <input type="text" id="imp-camt-contra" list="account-datalist" value="2990" />
+                  <input type="text" id="imp-camt-contra" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="2990" />
                 </label>
               </div>
               <div class="btn-group">
@@ -733,7 +732,6 @@
                 </div>
               </div>
 
-              <datalist id="tlk-accounts-datalist"></datalist>
 
               <div class="tlk-review-scroll">
                 <table class="entry-table tlk-review-table">
@@ -994,7 +992,7 @@
             <div class="form-row">
               <label style="width: 140px;">
                 Saamistili / Pankki
-                <input type="text" id="inv-receivable-acc" list="account-datalist" placeholder="1701" required />
+                <input type="text" id="inv-receivable-acc" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="1701" required />
               </label>
               <label>
                 Viitteemme
@@ -1535,7 +1533,7 @@
         </label>
         <label>
           Pankkitili
-          <input type="text" id="pay-inv-bank" list="account-datalist" value="1910" />
+          <input type="text" id="pay-inv-bank" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" value="1910" />
         </label>
       </div>
       <div class="modal-section">
@@ -1600,9 +1598,9 @@
       <div class="modal-section">
         <div class="modal-section-title">Tilit</div>
         <div class="travel-accounts">
-          <label>Korvaukset <input type="text" id="tr-acc-allowances" list="account-datalist" /></label>
-          <label>Liput, majoitus ja muut kulut <input type="text" id="tr-acc-costs" list="account-datalist" /></label>
-          <label>Velka matkustajalle <input type="text" id="tr-acc-payable" list="account-datalist" /></label>
+          <label>Korvaukset <input type="text" id="tr-acc-allowances" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" /></label>
+          <label>Liput, majoitus ja muut kulut <input type="text" id="tr-acc-costs" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" /></label>
+          <label>Velka matkustajalle <input type="text" id="tr-acc-payable" data-accounts="ledger" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false" /></label>
         </div>
       </div>
       <div class="modal-section" id="tr-result" role="status"></div>
