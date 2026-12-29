@@ -202,7 +202,8 @@ pub struct Packages {
 }
 
 /// Whether the share count stands at a turn to ask for a rating. `rating_asked` moves it one step
-/// past the turn, so 20 shares later it has grown by 21.
+/// past the turn, so 20 shares later it has grown by 21. Version 0.26.0 left the count at the turn
+/// also after asking, so its users are asked once more: the stores limit how often it shows.
 fn rating_due(count: u32) -> bool {
     count % 21 == 5
 }
