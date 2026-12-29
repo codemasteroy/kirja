@@ -34,6 +34,8 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
+import com.google.android.play.core.review.ReviewInfo
+import com.google.android.play.core.review.ReviewManager
 import com.google.android.play.core.review.ReviewManagerFactory
 import org.json.JSONObject
 import java.io.File
@@ -586,19 +588,28 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     fun requestReview(invoke: Invoke) {
         invoke.resolve(JSObject())
         mainHandler.postDelayed({
-            val manager = ReviewManagerFactory.create(appContext)
-            manager.requestReviewFlow().addOnCompleteListener { request ->
-                // Not over another app, the camera or a share sheet opened meanwhile, or while the
-                // user is typing.
-                val current = PluginManager.activity
-                if (request.isSuccessful && current != null &&
-                    current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                    ViewCompat.getRootWindowInsets(current.window.decorView)
-                        ?.isVisible(WindowInsetsCompat.Type.ime()) != true
-                ) {
-                    manager.launchReviewFlow(current, request.result)
+            try {
+                val manager = ReviewManagerFactory.create(appContext)
+                manager.requestReviewFlow().addOnCompleteListener { request ->
+                    if (request.isSuccessful) showReview(manager, request.result)
                 }
+            } catch (_: Exception) {
+                // Nobody asked for the dialog, so its absence is no error.
             }
         }, REVIEW_DELAY_MS)
+    }
+
+    private fun showReview(manager: ReviewManager, info: ReviewInfo) {
+        // Not over another app, the camera or a share sheet opened meanwhile, or while the user
+        // is typing.
+        val current = PluginManager.activity ?: return
+        if (!current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val insets = ViewCompat.getRootWindowInsets(current.window.decorView)
+        if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) return
+        try {
+            manager.launchReviewFlow(current, info)
+        } catch (_: Exception) {
+            // As above.
+        }
     }
 }

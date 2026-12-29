@@ -651,6 +651,7 @@ impl Store {
 
     /// Count a successful share. `true` when it is time to ask for a rating: on the 5th share, when
     /// the user knows the app, and then on every 20th. The stores limit the dialog further.
+    /// A turn is not repeated if the dialog could not be shown: asking too rarely is better.
     /// A count that cannot be read or stored asks nothing, and never makes sharing fail.
     pub fn count_share(&self) -> bool {
         let shares: u32 = match fs::read(&self.share_count) {
