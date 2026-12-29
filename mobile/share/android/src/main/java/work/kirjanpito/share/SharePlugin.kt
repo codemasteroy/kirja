@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -604,8 +605,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         // is typing.
         val current = PluginManager.activity ?: return
         if (!current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        // On a split screen the app can be resumed while another one is used.
+        if (!current.hasWindowFocus()) return
         val insets = ViewCompat.getRootWindowInsets(current.window.decorView)
         if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) return
+        // With an external keyboard, a text field can have the focus without the one on the screen.
+        val input = current.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (input.isAcceptingText) return
         try {
             manager.launchReviewFlow(current, info)
         } catch (_: Exception) {
