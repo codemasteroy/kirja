@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.25.0] - 2026-12-29
 
 ### Changed
-- **Kirja Kuitti: Text Size of the Phone:** On an iPhone, the text now follows the text size chosen in the phone's settings. On Android it already did, but with large text, buttons and fields were cut or overlapped. Now they move below each other when they don't fit side by side, so everything can be read and used with text at 200%. A long message stays on the screen while you scroll it (#264).
+- **Kirja Kuitti: Text Size of the Phone:** On an iPhone, the text now follows the text size chosen in the phone's settings. On Android it already did, but with large text, buttons and fields were cut or overlapped. Now they move below each other when they don't fit side by side, so everything can be used with text at 200%. Only long example texts in empty fields are still cut off. A long message stays on the screen while you scroll it (#264).
 
 ## [0.24.0] - 2026-12-29
 
