@@ -30,11 +30,11 @@ Extract seller, date, invoice number or reference, currency, gross total, and ne
 
 ## 3. Check for duplicates
 
-Call `list_vouchers` for roughly 60 days either side of the receipt date, and `list_staged_vouchers`. Text search covers only description, reference and number, so also compare `total_debit` yourself. If `returned` is lower than `total_matching`, narrow the dates and repeat.
+Call `list_vouchers` for roughly 60 days either side of the receipt date, and `list_staged_vouchers`. `list_vouchers` covers one fiscal year and refuses dates outside it, so call it for each year in the ledger that the range touches, with its `fiscal_year_id` and only the dates within it. Text search covers only description, reference and number, so also compare `total_debit` yourself. If `returned` is lower than `total_matching`, narrow the dates and repeat.
 
 When you fill in a draft, leave that draft itself out of the comparison.
 
-Same seller and amount, or same reference: show the match and ask before creating anything. A bank import may already have booked the payment; in that case the receipt belongs to that voucher and a new draft would count the cost twice.
+Same seller and amount, or same reference: show the match and ask before creating or updating anything. A bank import may already have booked the payment; in that case the receipt belongs to that voucher and a new draft would count the cost twice.
 
 ## 4. Choose accounts and VAT
 
@@ -110,7 +110,7 @@ Several rates on one receipt: one net line per rate.
    - Image or PDF only pasted into the chat: you cannot reliably reproduce its bytes, so do not write base64 by hand. Stage the draft without it and tell the user to attach the original in F8 before approving.
 4. Check that the result has `validation.valid: true` and lists the receipt, unless it was only pasted into the chat.
 
-**Filling in an existing draft:** don't create a second draft or attach the receipt again. Pass `staged_voucher_id` and only the fields you change. New `lines` replace all old ones and new `notes` the old notes, so keep in `notes` what the user or the phone app wrote. If the draft's total or date differs from the receipt, ask which is right.
+**Filling in an existing draft:** don't create a second draft or attach the receipt again. Before you update the draft, run the duplicate check in section 3. Pass `staged_voucher_id` and only the fields you change. New `lines` replace all old ones and new `notes` the old notes, so keep in `notes` what the user or the phone app wrote. If the draft's total or date differs from the receipt, ask which is right.
 
 ## 7. Report
 
