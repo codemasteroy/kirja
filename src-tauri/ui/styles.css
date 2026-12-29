@@ -812,7 +812,9 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .toast.error { background: var(--err-bg); color: var(--err); border-color: var(--err-border); }
 .hidden { display: none !important; }
 .visually-hidden {
-  position: absolute;
+  position: fixed;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;

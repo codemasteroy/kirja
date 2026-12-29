@@ -1198,14 +1198,15 @@ function chooseAccount(option) {
 function onAccountFieldKeydown(e) {
   const field = e.target.closest?.("input[data-accounts]");
   if (!field || e.isComposing) return;
-  if (e.key === "Enter" && e.repeat) {
-    // Enter that is held down after choosing an account must not send the form.
+  if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+    // A key held down after it closed the list must not send the form or close the dialog.
     e.preventDefault();
+    e.stopPropagation();
     return;
   }
   const isOpen = accountListField === field;
   const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
-  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !hasModifier) {
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     e.preventDefault();
     if (!isOpen) {
       openAccountList(field, { browse: true });

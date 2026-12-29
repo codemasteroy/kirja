@@ -5044,7 +5044,10 @@ test.describe("account fields", () => {
     await expect(field).toHaveValue("8000");
     await field.fill("matka");
     await expect(list(page)).toBeVisible();
-    await page.keyboard.press("Escape");
+    // Held down a little too long.
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
     await expect(list(page)).toBeHidden();
     await expect(field).toHaveValue("matka");
     await expect(page.locator("#travel-dialog")).toBeVisible();
@@ -5084,6 +5087,22 @@ test.describe("account fields", () => {
     });
     await page.keyboard.press("Tab");
     await expect(field).toHaveValue("1910");
+  });
+
+  test("the usual keys open the list or select the text, and the page does not start to scroll", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("1910");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Shift+ArrowUp");
+    await expect(list(page)).toBeHidden();
+    await page.keyboard.press("Alt+ArrowDown");
+    await expect(selected(page)).toHaveAttribute("data-code", "1910");
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => {
+      const { scrollHeight, clientHeight } = document.scrollingElement;
+      return scrollHeight - clientHeight;
+    })).toBe(0);
   });
 
   test("the list closes when its field is scrolled out of view", async ({ app }) => {
