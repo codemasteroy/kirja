@@ -1069,6 +1069,15 @@ test("the focus is shown on the button that has it", async ({ page }) => {
   }
 });
 
+test("the hint about sharing names the sharing of this phone", async ({ page }, { project }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Paketit/ }).click();
+  const [own, other] = project.name === "android" ? ["Quick Sharella", "AirDrop"] : ["AirDropilla", "Quick Share"];
+  const hint = page.locator("#view-packages .hint");
+  await expect(hint).toContainText(`Jaa paketti tietokoneelle esimerkiksi ${own}, sähköpostilla tai pilvikansion kautta.`);
+  await expect(hint).not.toContainText(other);
+});
+
 test("the buttons of a package say which package they are for", async ({ page }) => {
   const supplies = { description: "Toimistotarvikkeet", amount: "12,40" };
   await open(page, { packages: [
