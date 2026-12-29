@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
-- **Claude Plugin: Duplicates:** The `book-receipts` skill now looks for duplicates also before it fills in an existing draft, for example when a bank import has already booked the payment.
+- **Claude Plugin: Duplicates:** The `book-receipts` skill now looks for duplicates also before it fills in an existing draft, for example when a bank import has already booked the payment. Near the turn of the fiscal year it looks in both years.
 
 ## [0.27.0] - 2026-12-29
 
