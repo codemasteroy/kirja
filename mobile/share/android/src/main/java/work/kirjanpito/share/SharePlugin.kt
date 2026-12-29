@@ -22,6 +22,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -586,10 +588,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         mainHandler.postDelayed({
             val manager = ReviewManagerFactory.create(appContext)
             manager.requestReviewFlow().addOnCompleteListener { request ->
-                // Not over another app, or over the camera or a share sheet opened meanwhile.
+                // Not over another app, the camera or a share sheet opened meanwhile, or while the
+                // user is typing.
                 val current = PluginManager.activity
                 if (request.isSuccessful && current != null &&
-                    current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    ViewCompat.getRootWindowInsets(current.window.decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) != true
                 ) {
                     manager.launchReviewFlow(current, request.result)
                 }

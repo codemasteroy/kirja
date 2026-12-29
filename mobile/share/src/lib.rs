@@ -154,7 +154,8 @@ pub fn share_files<R: Runtime>(_app: &AppHandle<R>, _files: &[PathBuf]) -> Resul
 }
 
 /// Ask Google Play or iOS to show its own rating dialog in a moment. They decide whether it
-/// appears and never tell, so this does not wait for it and nothing may depend on it.
+/// appears and never tell, so nothing may depend on it.
+/// Blocks until the phone has taken the request, so never call it on the main thread.
 #[cfg(mobile)]
 pub fn request_review<R: Runtime>(app: &AppHandle<R>) {
     #[derive(serde::Serialize)]

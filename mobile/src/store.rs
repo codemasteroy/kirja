@@ -653,8 +653,8 @@ impl Store {
     /// the user knows the app, and then on every 20th. The stores limit the dialog further.
     /// A count that cannot be read or stored asks nothing, and never makes sharing fail.
     pub fn count_share(&self) -> bool {
-        let shares: u32 = match fs::read_to_string(&self.share_count) {
-            Ok(count) => count.trim().parse().unwrap_or(0),
+        let shares: u32 = match fs::read(&self.share_count) {
+            Ok(count) => String::from_utf8_lossy(&count).parse().unwrap_or(0),
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(_) => return false,
         };
@@ -1493,12 +1493,13 @@ mod tests {
         // The count survives a restart, and a damaged one starts over.
         fs::write(dir.path().join("share-count"), "64").unwrap();
         assert!(Store::open(dir.path()).unwrap().count_share());
-        fs::write(dir.path().join("share-count"), "junk").unwrap();
+        fs::write(dir.path().join("share-count"), b"\xFF junk").unwrap();
         assert!(!store.count_share());
+        assert_eq!(fs::read(dir.path().join("share-count")).unwrap(), b"1");
 
         // A count that cannot be stored never asks, or every share would.
-        fs::remove_file(dir.path().join("share-count")).unwrap();
-        fs::create_dir(dir.path().join("share-count")).unwrap();
+        fs::write(dir.path().join("share-count"), "4").unwrap();
+        fs::create_dir(dir.path().join("incomplete.tmp")).unwrap();
         assert!(!store.count_share());
     }
 
