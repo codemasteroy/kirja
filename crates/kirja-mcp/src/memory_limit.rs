@@ -26,7 +26,7 @@ fn count(added: usize) {
     if LIMITED.load(Relaxed) {
         let used = USED.fetch_add(added, Relaxed).wrapping_add(added);
         // Freeing what was allocated before the limit makes the count negative.
-        if used > MAX_BYTES && used <= isize::MAX as usize {
+        if added > MAX_BYTES || (used > MAX_BYTES && used <= isize::MAX as usize) {
             std::process::exit(1);
         }
     }
