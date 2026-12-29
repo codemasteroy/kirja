@@ -5008,6 +5008,43 @@ test.describe("account fields", () => {
     expect(b.x >= 0 && b.x + b.width <= 480 && b.y >= 0 && b.y + b.height <= 320).toBe(true);
   });
 
+  test("the list waits while the user is in another window", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("pankki");
+    // What the browser sends when the window loses the focus and gets it back.
+    await field.evaluate((el) => {
+      for (const type of ["focusout", "focusin"]) el.dispatchEvent(new FocusEvent(type, { bubbles: true }));
+    });
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("1910");
+  });
+
+  test("the list closes when its field is scrolled out of view", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.setViewportSize({ width: 480, height: 320 });
+    await field.click();
+    await expect(list(page)).toBeVisible();
+    await page.locator("#btn-commit-voucher").evaluate((el) => el.scrollIntoView());
+    await expect(field).not.toBeInViewport();
+    await expect(list(page)).toBeHidden();
+  });
+
+  test("the list has room for the names also near the right edge", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    const width = async () => {
+      await field.fill("");
+      await field.fill("8420");
+      return (await list(page).boundingBox()).width;
+    };
+    const normal = await width();
+    await field.evaluate((el) => Object.assign(el.style, { position: "fixed", right: "0", width: "60px" }));
+    await width();
+    expect(await width()).toBe(normal);
+  });
+
   test("every account field has the list", async ({ app }) => {
     const { page } = app;
     await openEntry(app);
@@ -5047,6 +5084,12 @@ test.describe("account fields", () => {
       await page.keyboard.press("Tab");
       await expect(line).toHaveValue("1901");
       await expect(page.locator(".csv-editor-row .led-debit").first()).toBeFocused();
+      // Lines of another row that arrive late do not close the list.
+      const other = page.locator(".csv-ev-source").first();
+      await other.fill("pankki");
+      await page.evaluate(() => openCsvLineEditor(document.querySelectorAll("#csv-events-tbody .csv-ev-lines")[1].closest("tr")));
+      await page.keyboard.press("Tab");
+      await expect(other).toHaveValue("1910");
       // Redrawing the lines takes the field away under the list.
       await line.fill("pankki");
       await expect(list(page)).toBeVisible();

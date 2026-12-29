@@ -833,6 +833,8 @@ function closeFiDatePicker() {
 /// Puts a popup below its field, or above it when there is no room below.
 function placePopup(popup, field) {
   const rect = field.getBoundingClientRect();
+  // From the left edge, or a popup without a fixed width would be squeezed by its last place.
+  popup.style.left = "0";
   const { offsetWidth: width, offsetHeight: height } = popup;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   let top = rect.bottom + 4;
@@ -1079,6 +1081,10 @@ let accountListField = null;
 let accountListActive = -1;
 // Whether the user moved to the active account with the arrow keys.
 let accountListMoved = false;
+// Closes the list when its field is scrolled out of view, hidden or removed from the page.
+const accountFieldObserver = new IntersectionObserver((entries) => {
+  if (entries.some((e) => e.target === accountListField && !e.isIntersecting)) closeAccountList();
+});
 
 function selectableAccounts(field) {
   const accounts = field.dataset.accounts === "tlk" ? tlkReviewState?.accountMap.values() : snapshot?.accounts;
@@ -1109,6 +1115,7 @@ function closeAccountList() {
   accountListField.removeAttribute("aria-controls");
   accountListField.removeAttribute("aria-activedescendant");
   accountListField = null;
+  accountFieldObserver.disconnect();
   accountListEl.classList.add("hidden");
 }
 
@@ -1157,6 +1164,8 @@ function openAccountList(field, { browse = false } = {}) {
   accountListEl.classList.remove("hidden");
   accountListEl.scrollTop = 0;
   accountListField = field;
+  field.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  accountFieldObserver.observe(field);
   accountListActive = -1;
   accountListMoved = false;
   field.setAttribute("aria-expanded", "true");
@@ -1222,7 +1231,8 @@ function initAccountFields() {
   // Before the shortcuts of the view and the dialog.
   document.addEventListener("keydown", onAccountFieldKeydown, true);
   document.addEventListener("focusout", (e) => {
-    if (e.target === accountListField) closeAccountList();
+    // When the user goes to another window, the field is still the active one, and the list waits.
+    if (e.target === accountListField && document.activeElement !== e.target) closeAccountList();
   });
   document.addEventListener("focusin", (e) => {
     // WebKit sends no focusout when the field is removed from the page.
@@ -1763,7 +1773,6 @@ async function addEntryVatLines(includesVat) {
 
 function resetEntryLines() {
   entryFormId += 1;
-  closeAccountList();
   $("v-lines-body").innerHTML = "";
   addEntryLine();
   addEntryLine();
@@ -5278,7 +5287,6 @@ function createLineEditor(cell, opts) {
   }
 
   function render() {
-    closeAccountList();
     const rowsHtml = opts
       .lines()
       .map((l, idx) => {
