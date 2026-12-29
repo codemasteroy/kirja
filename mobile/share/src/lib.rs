@@ -1,4 +1,4 @@
-//! Share sheet and text recognition for the kirja phone app. Called from Rust only; it has no commands for the page.
+//! Share sheet, text recognition and rating dialog for the kirja phone app. Called from Rust only; it has no commands for the page.
 
 use std::path::PathBuf;
 use tauri::{
@@ -152,6 +152,23 @@ pub fn share_files<R: Runtime>(app: &AppHandle<R>, files: &[PathBuf]) -> Result<
 pub fn share_files<R: Runtime>(_app: &AppHandle<R>, _files: &[PathBuf]) -> Result<bool, String> {
     Err("the share sheet exists only on phones".to_string())
 }
+
+/// Ask Google Play or iOS to show its own rating dialog in a moment. They decide whether it
+/// appears and never tell, so nothing may depend on it.
+/// Blocks until the phone has taken the request, so never call it on the main thread.
+#[cfg(mobile)]
+pub fn request_review<R: Runtime>(app: &AppHandle<R>) {
+    #[derive(serde::Serialize)]
+    struct Empty {}
+    #[derive(serde::Deserialize)]
+    struct Response {}
+    let _ = tauri::Manager::state::<Share<R>>(app)
+        .0
+        .run_mobile_plugin::<Response>("requestReview", Empty {});
+}
+
+#[cfg(not(mobile))]
+pub fn request_review<R: Runtime>(_app: &AppHandle<R>) {}
 
 /// Launch the Android system camera app to capture a receipt photo into the app's private
 /// `files/camera` directory.

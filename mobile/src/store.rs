@@ -10,6 +10,7 @@
 //! packages/<id>.kuitti     finished packages
 //! packages/<id>.sharing    empty; the share sheet has been opened, so a copy may have left
 //! packages/<id>.shared     empty; the package has been shared at least once
+//! share-count              how many times the user has shared, for asking for a rating
 //! ```
 //!
 //! While `draft/edit` exists, the form shows it and the package itself cannot be shared or
@@ -203,6 +204,7 @@ pub struct Packages {
 pub struct Store {
     draft: PathBuf,
     packages: PathBuf,
+    share_count: PathBuf,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -212,6 +214,7 @@ impl Store {
         let store = Self {
             draft: dir.join("draft"),
             packages: dir.join("packages"),
+            share_count: dir.join("share-count"),
         };
         fs::create_dir_all(&store.draft).map_err(io_error)?;
         fs::create_dir_all(&store.packages).map_err(io_error)?;
@@ -644,6 +647,21 @@ impl Store {
             }
         }
         result
+    }
+
+    /// Count a successful share. `true` when it is time to ask for a rating: on the 5th share, when
+    /// the user knows the app, and then on every 20th. The stores limit the dialog further.
+    /// A turn is not repeated if the dialog could not be shown: asking too rarely is better.
+    /// A count that cannot be read or stored asks nothing, and never makes sharing fail.
+    pub fn count_share(&self) -> bool {
+        let shares: u32 = match fs::read(&self.share_count) {
+            Ok(count) => String::from_utf8_lossy(&count).parse().unwrap_or(0),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(_) => return false,
+        };
+        let shares = shares.saturating_add(1);
+        write_atomically(&self.share_count, shares.to_string().as_bytes()).is_ok()
+            && shares % 20 == 5
     }
 
     pub fn delete_package(&self, id: Uuid) -> Result<()> {
@@ -1465,6 +1483,25 @@ mod tests {
         }
         assert!(store.add_draft_receipt("a.jpg", JPEG.to_vec()).is_err());
         assert_eq!(store.draft_receipts().unwrap().len(), MAX_RECEIPTS);
+    }
+
+    #[test]
+    fn a_rating_is_asked_on_the_5th_share_and_then_every_20th() {
+        let (dir, store) = store();
+        let asked: Vec<u32> = (1..=50).filter(|_| store.count_share()).collect();
+        assert_eq!(asked, [5, 25, 45]);
+
+        // The count survives a restart, and a damaged one starts over.
+        fs::write(dir.path().join("share-count"), "64").unwrap();
+        assert!(Store::open(dir.path()).unwrap().count_share());
+        fs::write(dir.path().join("share-count"), b"\xFF junk").unwrap();
+        assert!(!store.count_share());
+        assert_eq!(fs::read(dir.path().join("share-count")).unwrap(), b"1");
+
+        // A count that cannot be stored never asks, or every share would.
+        fs::write(dir.path().join("share-count"), "4").unwrap();
+        fs::create_dir(dir.path().join("incomplete.tmp")).unwrap();
+        assert!(!store.count_share());
     }
 
     #[test]

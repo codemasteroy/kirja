@@ -16,12 +16,16 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -31,6 +35,9 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
+import com.google.android.play.core.review.ReviewInfo
+import com.google.android.play.core.review.ReviewManager
+import com.google.android.play.core.review.ReviewManagerFactory
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -79,6 +86,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         private const val KEY_ACTIVE_CAPTURE = "active_capture"
         private const val CAMERA_URI_FLAGS =
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        private const val REVIEW_DELAY_MS = 2000L
         private const val MAX_FALLBACK_BYTES = 200L * 1024L * 1024L
 
         // Main-thread state for the dedicated camera launcher registered in MainActivity.onCreate.
@@ -571,5 +579,43 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         mainHandler.postDelayed({
             if (chosen) finish.run() else mainHandler.postDelayed(finish, 1500)
         }, 500)
+    }
+
+    /**
+     * Ask Google Play to show its rating dialog. Google Play decides whether it appears and does
+     * not tell, so this resolves at once and failures are ignored.
+     */
+    @Command
+    fun requestReview(invoke: Invoke) {
+        invoke.resolve(JSObject())
+        mainHandler.postDelayed({
+            try {
+                val manager = ReviewManagerFactory.create(appContext)
+                manager.requestReviewFlow().addOnCompleteListener { request ->
+                    if (request.isSuccessful) showReview(manager, request.result)
+                }
+            } catch (_: Exception) {
+                // Nobody asked for the dialog, so its absence is no error.
+            }
+        }, REVIEW_DELAY_MS)
+    }
+
+    private fun showReview(manager: ReviewManager, info: ReviewInfo) {
+        // Not over another app, the camera or a share sheet opened meanwhile, or while the user
+        // is typing.
+        val current = PluginManager.activity ?: return
+        if (!current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        // On a split screen the app can be resumed while another one is used.
+        if (!current.hasWindowFocus()) return
+        val insets = ViewCompat.getRootWindowInsets(current.window.decorView)
+        if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) return
+        // With an external keyboard, a text field can have the focus without the one on the screen.
+        val input = current.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (input.isAcceptingText) return
+        try {
+            manager.launchReviewFlow(current, info)
+        } catch (_: Exception) {
+            // As above.
+        }
     }
 }

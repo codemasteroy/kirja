@@ -1,4 +1,5 @@
 import Foundation
+import StoreKit
 import SwiftRs
 import Tauri
 import UIKit
@@ -30,6 +31,8 @@ struct SuggestDescriptionResult: Encodable {
 
 class SharePlugin: Plugin {
   private var keyboardObserver: NSObjectProtocol?
+  private var keyboardShownObserver: NSObjectProtocol?
+  private var keyboardVisible = false
 
   override public func load(webview: WKWebView) {
     // CSS handles all safe-area insets via `viewport-fit=cover` and `env(safe-area-inset-*)`.
@@ -47,8 +50,19 @@ class SharePlugin: Plugin {
         forName: UIResponder.keyboardDidHideNotification,
         object: nil,
         queue: .main
-      ) { [weak webview] _ in
+      ) { [weak self, weak webview] _ in
+        self?.keyboardVisible = false
         webview?.scrollView.setContentOffset(.zero, animated: false)
+      }
+      if let existing = self.keyboardShownObserver {
+        NotificationCenter.default.removeObserver(existing)
+      }
+      self.keyboardShownObserver = NotificationCenter.default.addObserver(
+        forName: UIResponder.keyboardWillShowNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.keyboardVisible = true
       }
     }
     if Thread.isMainThread {
@@ -59,7 +73,7 @@ class SharePlugin: Plugin {
   }
 
   deinit {
-    if let observer = keyboardObserver {
+    for observer in [keyboardObserver, keyboardShownObserver].compactMap({ $0 }) {
       NotificationCenter.default.removeObserver(observer)
     }
   }
@@ -206,6 +220,28 @@ class SharePlugin: Plugin {
           x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 80, width: 0, height: 0)
       }
       controller.present(sheet, animated: true)
+    }
+  }
+
+  /// Ask iOS to show its rating dialog. iOS decides whether it appears and does not tell, so
+  /// this resolves at once.
+  @objc public func requestReview(_ invoke: Invoke) {
+    invoke.resolve([:])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      // Not over the camera, a file picker or a share sheet opened meanwhile, or while the user
+      // is typing.
+      guard !self.keyboardVisible,
+            let controller = self.manager.viewController,
+            controller.presentedViewController == nil,
+            let scene = controller.view.window?.windowScene,
+            scene.activationState == .foregroundActive else {
+        return
+      }
+      if #available(iOS 16.0, *) {
+        AppStore.requestReview(in: scene)
+      } else {
+        SKStoreReviewController.requestReview(in: scene)
+      }
     }
   }
 }

@@ -358,7 +358,15 @@ fn share_packages<R: Runtime>(
         .map_err(|e| format!("Jakaminen ei onnistunut: {e}"));
     match result {
         Ok(true) => {
-            state.store().mark_shared(&ids)?;
+            let (marked, ask_for_rating) = {
+                let store = state.store();
+                (store.mark_shared(&ids), store.count_share())
+            };
+            marked?;
+            if ask_for_rating {
+                // On its own thread: Android may never answer if it is closing the app.
+                std::thread::spawn(move || tauri_plugin_kirja_share::request_review(&app));
+            }
             Ok(true)
         }
         Ok(false) => {

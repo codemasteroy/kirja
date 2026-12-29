@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-29
+
+### Added
+- **Kirja Kuitti: Asking for a Rating:** After you have shared packages five times, and then after every 20th time, the app asks Google Play or the App Store to show its own rating dialog. The store decides whether the dialog appears. The app still has no network access of its own and doesn't learn whether you gave a rating.
+
 ## [0.25.1] - 2026-12-29
 
 ### Fixed
