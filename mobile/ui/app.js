@@ -768,6 +768,9 @@ $("details").addEventListener("submit", (e) => {
   if (!$("btn-save").disabled) run(save);
 });
 
+// AirDrop is only on Apple's devices.
+if (/Android/.test(navigator.userAgent)) $("share-example").textContent = "Quick Sharella";
+
 run(loadAll).then(attachCameraPhotos);
 invoke("app_version")
   .then((version) => {
