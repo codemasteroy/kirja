@@ -14,12 +14,21 @@ function el(tag, props = {}, ...children) {
 }
 
 let toastTimer;
-function toast(text, isError = false) {
+let toastTime;
+function hideToastLater() {
   clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, toastTime);
+}
+// With large text a long message scrolls, and it stays while it is being read.
+$("toast").addEventListener("scroll", hideToastLater);
+
+function toast(text, isError = false) {
   $("toast").textContent = text;
   $("toast").classList.toggle("error", isError);
   $("toast").hidden = false;
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, isError ? 8000 : 4000);
+  $("toast").scrollTop = 0;
+  toastTime = isError ? 8000 : 4000;
+  hideToastLater();
 }
 
 /**
@@ -620,8 +629,11 @@ async function share(ids) {
 
 /** What each package is called in the names of its buttons. No two are the same. */
 function packageNames(packages) {
-  const addToAlike = (names, extra) => names.map((name, i) => (
-    names.filter((other) => other === name).length > 1 ? `${name}, ${extra(packages[i], i)}` : name));
+  const addToAlike = (names, extra) => {
+    const counts = new Map();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return names.map((name, i) => (counts.get(name) > 1 ? `${name}, ${extra(packages[i], i)}` : name));
+  };
   const names = packages.map((p) => `${p.description || "Kuitti"}, ${p.amount ? `${p.amount} €` : formatDate(p.date)}`);
   return addToAlike(addToAlike(names, (p) => formatDate(p.date)), (p, i) => `${i + 1}. paketti`);
 }

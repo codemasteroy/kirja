@@ -34,7 +34,6 @@
   --dialog-backdrop: rgba(16, 36, 58, 0.48);
   --dialog-shadow: 0 12px 32px rgba(16, 36, 58, 0.22);
   --radius: 5px;
-  --tabs: 56px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -59,6 +58,14 @@
   }
 }
 
+/* The text follows the text size set on the phone. Font sizes are in rem, where 17rem / 17 is 17 px
+   at the normal size. Android's web view enlarges every font by itself, but lengths in rem or em stay
+   the same. ch grows with the text on both phones, so what must fit text is measured in ch. */
+html { font-size: 17px; }
+@supports (font: -apple-system-body) {
+  html { font: -apple-system-body; }
+}
+
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
@@ -75,7 +82,7 @@ body {
   flex-direction: column;
   background: var(--bg);
   color: var(--text);
-  font: 17px/1.45 "Schibsted Grotesk", -apple-system, Roboto, sans-serif;
+  font: 1rem/1.45 "Schibsted Grotesk", -apple-system, Roboto, sans-serif;
   -webkit-text-size-adjust: 100%;
   overflow-wrap: anywhere;
 }
@@ -96,19 +103,20 @@ main > section {
 
 .view-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   margin: 0 0 16px;
 }
 .view-head h1 { margin: 0; }
-h1 { margin: 0 0 16px; font-size: 28px; line-height: 1.15; letter-spacing: -0.01em; }
-.hint, .empty { color: var(--muted); font-size: 15px; }
+h1 { margin: 0 0 16px; font-size: calc(28rem / 17); line-height: 1.15; letter-spacing: -0.01em; }
+.hint, .empty { color: var(--muted); font-size: calc(15rem / 17); }
 .version {
   flex: none;
   color: var(--muted);
   font-family: "Spline Sans Mono", monospace;
-  font-size: 13px;
+  font-size: calc(13rem / 17);
   white-space: nowrap;
 }
 .empty { margin: 0 0 16px; }
@@ -118,7 +126,8 @@ h1 { margin: 0 0 16px; font-size: 28px; line-height: 1.15; letter-spacing: -0.01
 ul { margin: 0; padding: 0; list-style: none; }
 
 .btn {
-  flex: 1;
+  flex: 1 1 10ch;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -131,19 +140,21 @@ ul { margin: 0; padding: 0; list-style: none; }
   font: inherit;
   font-weight: 600;
   text-align: center;
+  overflow-wrap: break-word; /* The next row before splitting a word. */
 }
 .btn-primary { border-color: var(--accent-solid); background: var(--accent-solid); color: #fff; }
 .btn-danger { border-color: var(--err-solid); background: var(--err-solid); color: #fff; }
 .btn-wide { width: 100%; }
 .btn:disabled, .busy .btn { opacity: 0.45; }
-.add { display: flex; gap: 10px; }
+.add { display: flex; flex-wrap: wrap; gap: 10px; }
 
 /* Näkymättömissä mutta ruudunlukijan ja näppäimistön ulottuvilla. */
 .file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
 .add { position: relative; }
 :focus-visible, .file:focus-visible + .btn { outline: 3px solid var(--accent); outline-offset: 2px; }
 
-.receipts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+/* Three side by side, or fewer when the button doesn't fit. */
+.receipts { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(6ch, (100% - 21px) / 3), 1fr)); gap: 10px; }
 .receipts:not(:empty) { margin-bottom: 16px; }
 .receipts li {
   position: relative;
@@ -154,7 +165,9 @@ ul { margin: 0; padding: 0; list-style: none; }
   overflow: hidden;
 }
 .receipts img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.receipts .pdf { display: block; padding: 10px 8px; font-size: 13px; line-height: 1.3; }
+/* A long file name makes its box higher, so that the button never covers it. */
+.receipts li:has(.pdf) { overflow: visible; }
+.receipts .pdf { display: block; padding: 10px 8px calc(max(44px, 1.3rem) + 8px); font-size: calc(13rem / 17); line-height: 1.3; }
 .receipts button {
   position: absolute;
   right: 0;
@@ -166,19 +179,21 @@ ul { margin: 0; padding: 0; list-style: none; }
   background: var(--surface);
   color: var(--err);
   font: inherit;
-  font-size: 14px;
+  font-size: calc(14rem / 17);
   font-weight: 600;
 }
 
 form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 #details fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-#details label { display: block; margin-bottom: 16px; font-size: 15px; font-weight: 600; }
-#details .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#details label { display: block; margin-bottom: 16px; font-size: calc(15rem / 17); font-weight: 600; }
+/* Side by side only when both fit. */
+#purchase .row { display: flex; flex-wrap: wrap; gap: 0 12px; }
+#purchase .row label { flex: 1 1 14ch; min-width: 0; max-width: 100%; }
 #details input, #details textarea {
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: 48px;
+  min-height: max(48px, calc(1.45rem + 22px)); /* An empty date is as high as the other fields. */
   margin-top: 6px;
   padding: 10px 12px;
   border: 1px solid var(--input-border);
@@ -186,7 +201,7 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 17px;
+  font-size: max(16px, 1rem); /* iOS zooms the page into a field with smaller text. */
   font-weight: 400;
   -webkit-appearance: none;
   appearance: none;
@@ -201,7 +216,7 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
   gap: 8px;
   margin: 14px 0 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: calc(14rem / 17);
 }
 .reading::before {
   content: "";
@@ -225,33 +240,32 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 .kind input:checked + span { background: var(--accent-soft); color: var(--accent); }
 .kind input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: -3px; }
 
-#trip .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media (max-width: 359px) { #trip .row { grid-template-columns: minmax(0, 1fr); gap: 0; } }
-#trip h2 { margin: 24px 0 12px; font-size: 18px; }
+#trip .row { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14ch), 1fr)); }
+#trip h2 { margin: 24px 0 12px; font-size: calc(18rem / 17); }
 #trip #passengers-hint { margin-top: -8px; }
 #details .check { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 0; }
 #details .check input { flex: none; width: 24px; min-height: 24px; height: 24px; margin: 0; padding: 0; -webkit-appearance: auto; appearance: auto; accent-color: var(--accent); }
 #details .day { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 400; }
 #details .day input { flex: none; width: 72px; margin: 0; }
 .costs li { margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-.cost-sum { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
-#details .cost-sum label { flex: 1; margin: 0; }
+.cost-sum { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
+#details .cost-sum label { flex: 1 1 12ch; margin: 0; }
 .cost-sum .btn { flex: none; }
 #trip + label { margin-top: 24px; }
 
 .packages { border-top: 1px solid var(--border); margin: 16px 0; }
 .packages:empty { display: none; }
 .packages li { padding: 14px 0; border-bottom: 1px solid var(--border); }
-.packages .head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
+.packages .head { display: flex; flex-wrap: wrap; gap: 0 12px; font-weight: 600; }
+.packages .head span:first-child { flex: 1 1 10ch; max-width: 100%; overflow-wrap: break-word; }
 .packages .amount {
-  flex: none;
+  margin-left: auto;
   padding-left: 10px;
   border-left: 3px double var(--money-rule);
   font-family: "Spline Sans Mono", monospace;
   font-weight: 500;
 }
-.packages .meta { margin: 2px 0 10px; color: var(--muted); font-size: 15px; }
-.packages .add { flex-wrap: wrap; }
+.packages .meta { margin: 2px 0 10px; color: var(--muted); font-size: calc(15rem / 17); }
 .packages .add .btn { flex: 1 1 auto; }
 .packages .new { color: var(--accent); font-weight: 600; }
 
@@ -264,22 +278,28 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 }
 .tabs button {
   flex: 1;
-  height: var(--tabs);
+  min-width: min-content;
+  min-height: 56px;
   border: 0;
   border-top: 3px solid transparent;
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 16px;
+  font-size: calc(16rem / 17);
   font-weight: 600;
+  overflow-wrap: normal;
 }
 .tabs button[aria-current] { border-top-color: var(--accent); color: var(--accent); }
-.badge { padding: 1px 7px; border-radius: 10px; background: var(--accent-solid); color: #fff; font-size: 13px; }
+.badge { padding: 1px 7px; border-radius: 99px; background: var(--accent-solid); color: #fff; font-size: calc(13rem / 17); }
 
+/* Just above the tabs, however high they are. */
+.toast-place { position: relative; flex: none; }
 .toast {
-  position: fixed;
+  position: absolute;
   z-index: 1;
-  inset: auto 20px calc(env(safe-area-inset-bottom) + var(--tabs) + 12px);
+  inset: auto 20px 11px;
+  max-height: 70vh;
+  overflow-y: auto;
   max-width: 520px;
   margin: 0 auto;
   padding: 12px 14px;
@@ -291,6 +311,7 @@ form#details { margin-top: 24px; border-top: 1px solid var(--border); }
 
 dialog {
   width: min(400px, calc(100vw - 40px));
+  max-width: none; /* The default gets narrower when the text grows. */
   padding: 20px;
   border: 1px solid var(--dialog-border);
   border-radius: var(--radius);
