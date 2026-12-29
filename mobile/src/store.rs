@@ -10,7 +10,7 @@
 //! packages/<id>.kuitti     finished packages
 //! packages/<id>.sharing    empty; the share sheet has been opened, so a copy may have left
 //! packages/<id>.shared     empty; the package has been shared at least once
-//! share-count              how many times the user has shared, for asking for a rating
+//! share-count              where in the cycle of rating requests the user's shares are, for asking for a rating
 //! ```
 //!
 //! While `draft/edit` exists, the form shows it and the package itself cannot be shared or

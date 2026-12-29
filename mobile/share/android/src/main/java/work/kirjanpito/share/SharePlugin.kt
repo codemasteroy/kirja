@@ -626,6 +626,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         val input = current.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (input.isAcceptingText) return false
         return try {
+            // Counts as asked even if it fails later: asking too rarely is better than too often.
             manager.launchReviewFlow(current, info)
             true
         } catch (_: Exception) {
