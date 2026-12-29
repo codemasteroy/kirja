@@ -4981,6 +4981,12 @@ test.describe("account fields", () => {
     await page.keyboard.press("Enter");
     await expect(list(page)).toBeHidden();
     await expect(page.locator("#account-status")).toHaveText("1910 Pankkitili");
+    // Nothing is chosen in the list of an empty field.
+    await field.fill("");
+    await field.click();
+    await expect(list(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(list(page)).toBeHidden();
     // Held down: the repeated presses come after the list has closed.
     await field.fill("kassa");
     await page.keyboard.down("Enter");
@@ -5054,6 +5060,18 @@ test.describe("account fields", () => {
     const [a, b] = [await field.boundingBox(), await list(page).boundingBox()];
     expect(b.y >= a.y + a.height || b.y + b.height <= a.y).toBe(true);
     expect(b.x >= 0 && b.x + b.width <= 480 && b.y >= 0 && b.y + b.height <= 320).toBe(true);
+  });
+
+  test("all accounts can be looked through from a text that finds none", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await field.fill("2921 + pankx");
+    await expect(list(page)).toBeHidden();
+    await field.click();
+    await expect(options(page).first()).toHaveText("1120 Aineettomat oikeudet ja ohjelmistot");
+    await expect(selected(page)).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(field).toHaveValue("2921 + pankx");
   });
 
   test("the list waits while the user is in another window", async ({ app }) => {
@@ -5154,6 +5172,12 @@ test.describe("account fields", () => {
       await page.locator("#btn-preview-tlk").click();
       await page.locator(".tlk-toggle-lines").first().click();
       const field = page.locator("#tlk-review-tbody .led-acc").first();
+      // Among the accounts of the ledger, in the order of the numbers.
+      await field.fill("");
+      await field.click();
+      const codes = await options(page).evaluateAll((els) => els.map((el) => el.dataset.code));
+      expect(codes).toContain("7999");
+      expect(codes).toEqual([...codes].sort());
       await field.fill("mökki");
       await expect(options(page)).toHaveText(["7999 Mökkikulut"]);
       await page.keyboard.press("Tab");

@@ -1088,7 +1088,9 @@ const accountFieldObserver = new IntersectionObserver((entries) => {
 
 function selectableAccounts(field) {
   const accounts = field.dataset.accounts === "tlk" ? tlkReviewState?.accountMap.values() : snapshot?.accounts;
-  return [...(accounts ?? [])].filter((a) => !a.is_heading && a.is_active !== false);
+  return [...(accounts ?? [])]
+    .filter((a) => !a.is_heading && a.is_active !== false)
+    .sort((a, b) => (a.code < b.code ? -1 : 1));
 }
 
 /// Accounts with every word of `text` in their number or name. The number comes first, then the
@@ -1142,17 +1144,18 @@ function activateAccountOption(index) {
   accountListField.setAttribute("aria-activedescendant", option.id);
 }
 
-/// `browse` shows every account when the field is empty or already has a valid number.
+/// `browse` shows every account, unless the field has a part of a number or a name.
 function openAccountList(field, { browse = false } = {}) {
   closeAccountList();
   const text = field.value.trim();
   const accounts = selectableAccounts(field);
-  const showAll = browse && (!text || accounts.some((a) => a.code === text));
-  if (!text && !showAll) {
+  if (!text && !browse) {
     accountStatusEl.textContent = "";
     return;
   }
-  const found = showAll ? accounts : searchAccounts(accounts, text);
+  const matches = searchAccounts(accounts, text);
+  const showAll = browse && (!text || !matches.length || accounts.some((a) => a.code === text));
+  const found = showAll ? accounts : matches;
   accountStatusEl.textContent = found.length ? `${found.length} ${found.length === 1 ? "tili" : "tiliä"}` : "Ei tilejä";
   if (!found.length) return;
 
@@ -1175,7 +1178,7 @@ function openAccountList(field, { browse = false } = {}) {
   // A name is replaced by its best match with Enter or Tab, but a part of a number never is: a
   // mistyped number must not become some other account. Numbers can have letters too.
   const exact = found.findIndex((a) => a.code === text);
-  const isName = /\p{L}/u.test(text) && !found.some((a) => a.code.toLowerCase().includes(text.toLowerCase()));
+  const isName = !showAll && /\p{L}/u.test(text) && !found.some((a) => a.code.toLowerCase().includes(text.toLowerCase()));
   activateAccountOption(exact < 0 && isName ? 0 : exact);
 }
 
@@ -1220,7 +1223,11 @@ function onAccountFieldKeydown(e) {
   } else if (isOpen && (e.key === "Enter" || e.key === "Tab")) {
     const option = accountListEl.children[accountListActive];
     // Ctrl+Enter books the voucher, so it must not pick an account at the same time.
-    if (!option || hasModifier) return closeAccountList();
+    if (!option || hasModifier) {
+      if (e.key === "Enter" && !hasModifier && accountListBrowsed) e.preventDefault();
+      closeAccountList();
+      return;
+    }
     // After a full number, Enter does what it does in the other fields.
     if (e.key === "Enter" && (accountListBrowsed || field.value.trim() !== option.dataset.code)) e.preventDefault();
     chooseAccount(option);
