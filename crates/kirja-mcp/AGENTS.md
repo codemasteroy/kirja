@@ -17,6 +17,7 @@ The server runs in one of three modes, set in `McpServerConfig`:
 - File paths are allowed only inside the `--allow-dir` directories. Never open a caller-supplied path any other way:
   - To read an input file (a statement or receipt), use `read_allowed_file` or `read_allowed_receipt`. They also enforce the size limits.
   - To write an export, use `resolve_allowed_*`. It refuses to overwrite an existing file.
+- PDF receipts are read only in the helper process of `src/receipt_pdf.rs`, which has limits for time and memory. Never read one in the server. A program that calls `run_stdio_server` must call `run_pdf_page_helper` first.
 - Every argument comes from an untrusted model. Check types, sizes and amounts, and return a tool error, never a panic.
 
 ## Adding or changing a tool

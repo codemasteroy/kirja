@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 
 const PDF: &[u8] = b"%PDF-1.4\n% kirja test receipt\n%%EOF\n";
 
+/// The smallest valid PNG, one pixel.
+const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 const CSV: &str = "P\u{e4}iv\u{e4}ys;Summa EUR;Osapuoli;Lis\u{e4}tieto;Viitenro\n\
 10.02.2026;+1 255,00;Asiakas Oy;Konsultointi helmikuu;RF18539007547034\n\
 14.02.2026;-251,00;Pilvipalvelu Oy;Palvelinmaksu;998877\n";
@@ -79,6 +82,7 @@ struct Seed {
     staged_to_delete: String,
     staged_to_commit: String,
     staged_receipt_id: String,
+    photo_id: String,
     contact_id: String,
     template_id: String,
     invoice_id: String,
@@ -141,6 +145,20 @@ fn seed(fx: &Fixture) -> Seed {
     let (staged_to_commit, _) = staged("Staged C");
     let (_, staged_receipt_id) = staged("Staged D");
 
+    let photo = ok(
+        &call(
+            &mut s,
+            "attach_staged_receipt",
+            json!({
+                "staged_voucher_id": staged_id,
+                "filename": "kuitti.png",
+                "content_base64": PNG_BASE64
+            }),
+        ),
+        "seed attach_staged_receipt",
+    );
+    let photo_id = id_at(&photo, &["id"]);
+
     let contact = ok(
         &call(
             &mut s,
@@ -192,6 +210,7 @@ fn seed(fx: &Fixture) -> Seed {
         staged_to_delete,
         staged_to_commit,
         staged_receipt_id,
+        photo_id,
         contact_id,
         template_id,
         invoice_id,
@@ -232,6 +251,7 @@ fn calls(fx: &Fixture, seed: &Seed) -> Vec<(&'static str, Value)> {
             "get_staged_voucher",
             json!({ "staged_voucher_id": seed.staged_id }),
         ),
+        ("get_receipt", json!({ "receipt_id": seed.photo_id })),
         ("compute_finnish_reference", json!({ "base": "123456" })),
         ("list_contacts", json!({})),
         ("list_invoices", json!({})),

@@ -2,7 +2,7 @@
 
 Lets Claude work with a local `.kirja` ledger from [kirja](../README.md), the free, open-source Finnish bookkeeping program (*kirjanpito-ohjelma*). Claude can book receipts (*kuitit*) and purchase invoices as drafts and check a VAT period (*ALV-kausi*) before you file it in OmaVero:
 
-- **`book-receipts`**: turns receipts and purchase invoices into voucher drafts, with a duplicate check and a rationale.
+- **`book-receipts`**: turns receipts and purchase invoices into voucher drafts, or fills in drafts that came from the Kirja Kuitti phone app, with a duplicate check and a rationale.
 - **`vat-review`**: checks a VAT period for errors before you file or lock it.
 - **kirja MCP server**: runs your installed `kirja` program. The program is not bundled.
 

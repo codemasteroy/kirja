@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 
 fn main() {
+    if kirja_mcp::run_pdf_page_helper() {
+        return;
+    }
     // Lossy: a double-clicked file may have a non-UTF-8 name, which `args()` would panic on.
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())

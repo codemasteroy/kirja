@@ -321,3 +321,83 @@ fn a_write_protected_folder_is_named_as_the_reason() {
     }
     assert_eq!(std::fs::read(&db).unwrap(), before);
 }
+
+/// A PDF with one page of 300 × 400 points that has `drawing`.
+fn pdf(stream: &str, drawing: &[u8]) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.4\n\
+         1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+         2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+         3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 4 0 R>> endobj\n\
+         4 0 obj <<{stream}/Length {}>> stream\n",
+        drawing.len()
+    )
+    .into_bytes();
+    pdf.extend(drawing);
+    pdf.extend(b"\nendstream endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+#[test]
+fn a_pdf_receipt_is_drawn_and_one_that_crashes_the_helper_is_only_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_ledger(dir.path());
+    let good = dir.path().join("hyva.pdf");
+    std::fs::write(&good, pdf("", b"1 0 0 rg 0 0 300 400 re f")).unwrap();
+    // Nested so deep that reading it overflows the stack.
+    let deep = dir.path().join("syva.pdf");
+    std::fs::write(&deep, pdf("", &b"[".repeat(3_000_000))).unwrap();
+
+    let call = |name: &str, arguments: Value| {
+        line(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments } }))
+    };
+    let draft = call(
+        "create_staged_voucher",
+        json!({ "entry_date": "2026-02-01", "description": "Kuitit", "lines": [],
+            "receipt_paths": [&good, &deep] }),
+    );
+    let allow = ["--allow-dir", dir.path().to_str().unwrap()];
+    let (created, stderr, _) = session(&db, &allow, &draft);
+    let receipts = &created[0]["result"]["structuredContent"]["receipts"];
+    let id = |n: usize| {
+        receipts[n]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{created:?} {stderr}"))
+    };
+
+    let input = [
+        call("get_receipt", json!({ "receipt_id": id(1) })),
+        call("get_receipt", json!({ "receipt_id": id(0) })),
+        call("get_receipt", json!({ "receipt_id": id(0), "page": 2 })),
+    ]
+    .concat();
+    let (resp, stderr, ok) = session(&db, &["--read-only"], &input);
+    assert!(ok, "{stderr}");
+    let text = |n: usize| resp[n]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(resp[0]["result"]["isError"], true);
+    assert!(text(0).contains("too complex"), "{}", text(0));
+    assert_eq!(resp[1]["result"]["isError"], false, "{}", text(1));
+    let meta: Value = serde_json::from_str(text(1)).unwrap();
+    assert_eq!((&meta["page"], &meta["pages"]), (&json!(1), &json!(1)));
+    let image = &resp[1]["result"]["content"][1];
+    assert_eq!(image["mimeType"], "image/jpeg");
+    assert!(image["data"].as_str().unwrap().starts_with("/9j/"));
+    assert!(text(2).contains("no page 2; it has 1"), "{}", text(2));
+}
+
+#[test]
+fn a_pdf_that_unpacks_to_too_much_memory_ends_the_helper() {
+    // Each pair of bytes becomes 128 zeros, over 2 GB in total.
+    let bomb = pdf("/Filter/RunLengthDecode", &b"\x81\0".repeat(17_000_000));
+    let mut helper = kirja()
+        .args(["mcp-pdf-page", "1", "0", "0", "100", "100"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    helper.stdin.take().unwrap().write_all(&bomb).unwrap();
+    let out = helper.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+}
