@@ -22,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -31,6 +32,7 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
+import com.google.android.play.core.review.ReviewManagerFactory
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -79,6 +81,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         private const val KEY_ACTIVE_CAPTURE = "active_capture"
         private const val CAMERA_URI_FLAGS =
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        private const val REVIEW_DELAY_MS = 2000L
         private const val MAX_FALLBACK_BYTES = 200L * 1024L * 1024L
 
         // Main-thread state for the dedicated camera launcher registered in MainActivity.onCreate.
@@ -571,5 +574,26 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         mainHandler.postDelayed({
             if (chosen) finish.run() else mainHandler.postDelayed(finish, 1500)
         }, 500)
+    }
+
+    /**
+     * Ask Google Play to show its rating dialog. Google Play decides whether it appears and does
+     * not tell, so this resolves at once and failures are ignored.
+     */
+    @Command
+    fun requestReview(invoke: Invoke) {
+        invoke.resolve(JSObject())
+        mainHandler.postDelayed({
+            val manager = ReviewManagerFactory.create(appContext)
+            manager.requestReviewFlow().addOnCompleteListener { request ->
+                // Not over another app, or over the camera or a share sheet opened meanwhile.
+                val current = PluginManager.activity
+                if (request.isSuccessful && current != null &&
+                    current.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                ) {
+                    manager.launchReviewFlow(current, request.result)
+                }
+            }
+        }, REVIEW_DELAY_MS)
     }
 }

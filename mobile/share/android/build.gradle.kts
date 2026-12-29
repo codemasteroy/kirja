@@ -28,4 +28,6 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // OS-native Gemini Nano via Android AICore: zero bundled model weights, offline-only.
     implementation("com.google.mlkit:genai-prompt:1.0.0")
+    // Google Play's rating dialog. The Play Store app shows it and sends the rating.
+    implementation("com.google.android.play:review:2.0.2")
 }

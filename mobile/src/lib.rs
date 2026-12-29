@@ -358,7 +358,11 @@ fn share_packages<R: Runtime>(
         .map_err(|e| format!("Jakaminen ei onnistunut: {e}"));
     match result {
         Ok(true) => {
-            state.store().mark_shared(&ids)?;
+            let store = state.store();
+            store.mark_shared(&ids)?;
+            if store.count_share() {
+                tauri_plugin_kirja_share::request_review(&app);
+            }
             Ok(true)
         }
         Ok(false) => {

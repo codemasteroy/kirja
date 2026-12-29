@@ -1,4 +1,5 @@
 import Foundation
+import StoreKit
 import SwiftRs
 import Tauri
 import UIKit
@@ -206,6 +207,26 @@ class SharePlugin: Plugin {
           x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 80, width: 0, height: 0)
       }
       controller.present(sheet, animated: true)
+    }
+  }
+
+  /// Ask iOS to show its rating dialog. iOS decides whether it appears and does not tell, so
+  /// this resolves at once.
+  @objc public func requestReview(_ invoke: Invoke) {
+    invoke.resolve([:])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      // Not over the camera, a file picker or a share sheet opened meanwhile.
+      guard let controller = self.manager.viewController,
+            controller.presentedViewController == nil,
+            let scene = controller.view.window?.windowScene,
+            scene.activationState == .foregroundActive else {
+        return
+      }
+      if #available(iOS 16.0, *) {
+        AppStore.requestReview(in: scene)
+      } else {
+        SKStoreReviewController.requestReview(in: scene)
+      }
     }
   }
 }
