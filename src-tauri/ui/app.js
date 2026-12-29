@@ -830,23 +830,24 @@ function closeFiDatePicker() {
   fiDpTarget = null;
 }
 
-function positionFiDatePicker() {
-  if (!fiDpEl || !fiDpTarget || fiDpEl.classList.contains("hidden")) return;
-  const rect = fiDpTarget.getBoundingClientRect();
-  const dpW = 256;
-  const dpH = fiDpEl.offsetHeight || 290;
-  let left = rect.left;
-  if (left + dpW > window.innerWidth - 8) {
-    left = Math.max(8, window.innerWidth - dpW - 8);
-  }
+/// Puts a popup below its field, or above it when there is no room below.
+function placePopup(popup, field) {
+  const rect = field.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = popup;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   let top = rect.bottom + 4;
-  if (top + dpH > window.innerHeight - 8 && rect.top - dpH - 4 >= 8) {
-    top = rect.top - dpH - 4;
+  if (top + height > window.innerHeight - 8 && rect.top - height - 4 >= 8) {
+    top = rect.top - height - 4;
   }
   // With large text there may be room neither below nor above the field.
-  top = Math.max(8, Math.min(top, window.innerHeight - dpH - 8));
-  fiDpEl.style.left = `${Math.round(left)}px`;
-  fiDpEl.style.top = `${Math.round(top)}px`;
+  top = Math.max(8, Math.min(top, window.innerHeight - height - 8));
+  popup.style.left = `${Math.round(left)}px`;
+  popup.style.top = `${Math.round(top)}px`;
+}
+
+function positionFiDatePicker() {
+  if (!fiDpEl || !fiDpTarget || fiDpEl.classList.contains("hidden")) return;
+  placePopup(fiDpEl, fiDpTarget);
 }
 
 function renderFiDatePicker() {
@@ -1060,6 +1061,168 @@ function initFiDateInputs() {
   window.addEventListener("scroll", positionFiDatePicker, true);
 }
 
+// Account fields: `data-accounts` tells which accounts are offered, by number or by name. Drawn here,
+// because the system webviews differ in how they search and show a <datalist>.
+const ACCOUNT_FIELD_ATTRS =
+  'role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" spellcheck="false"';
+const accountListEl = document.createElement("div");
+accountListEl.id = "account-list";
+accountListEl.className = "account-list hidden";
+accountListEl.setAttribute("role", "listbox");
+accountListEl.setAttribute("aria-label", "Tilit");
+let accountListField = null;
+let accountListActive = -1;
+// Whether the user moved to the active account with the arrow keys.
+let accountListMoved = false;
+
+function selectableAccounts(field) {
+  const accounts = field.dataset.accounts === "tlk" ? tlkReviewState?.accountMap.values() : snapshot?.accounts;
+  return [...(accounts ?? [])].filter((a) => !a.is_heading && a.is_active !== false);
+}
+
+/// Accounts with every word of `text` in their number or name. The number comes first, then the
+/// beginning of the name, then the beginning of another word.
+function searchAccounts(accounts, text) {
+  const query = text.trim().toLowerCase();
+  const words = query.split(/\s+/);
+  const rank = (code, name) => {
+    if (code.startsWith(query)) return 0;
+    if (name.startsWith(query)) return 1;
+    return name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(words[0])) ? 2 : 3;
+  };
+  return accounts
+    .map((account) => ({ account, code: account.code.toLowerCase(), name: account.name.toLowerCase() }))
+    .filter(({ code, name }) => words.every((word) => code.includes(word) || name.includes(word)))
+    .map(({ account, code, name }) => ({ account, rank: rank(code, name) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ account }) => account);
+}
+
+function closeAccountList() {
+  if (!accountListField) return;
+  accountListField.setAttribute("aria-expanded", "false");
+  accountListField.removeAttribute("aria-controls");
+  accountListField.removeAttribute("aria-activedescendant");
+  accountListField = null;
+  accountListEl.classList.add("hidden");
+}
+
+function positionAccountList() {
+  if (!accountListField) return;
+  const rect = accountListField.getBoundingClientRect();
+  // Never over the field that the user is typing in.
+  const room = Math.max(rect.top, window.innerHeight - rect.bottom) - 12;
+  accountListEl.style.maxHeight = `${Math.max(60, Math.min(260, room))}px`;
+  placePopup(accountListEl, accountListField);
+}
+
+function activateAccountOption(index) {
+  accountListEl.children[accountListActive]?.setAttribute("aria-selected", "false");
+  accountListActive = index;
+  const option = accountListEl.children[index];
+  if (!option) {
+    accountListField.removeAttribute("aria-activedescendant");
+    return;
+  }
+  option.setAttribute("aria-selected", "true");
+  option.scrollIntoView({ block: "nearest" });
+  accountListField.setAttribute("aria-activedescendant", option.id);
+}
+
+/// `browse` shows every account when the field is empty or already has a valid number.
+function openAccountList(field, { browse = false } = {}) {
+  closeAccountList();
+  const text = field.value.trim();
+  const accounts = selectableAccounts(field);
+  const showAll = browse && (!text || accounts.some((a) => a.code === text));
+  if (!text && !showAll) return;
+  const found = showAll ? accounts : searchAccounts(accounts, text);
+  if (!found.length) return;
+
+  accountListEl.innerHTML = found
+    .map((a, i) => `<div role="option" id="account-option-${i}" class="account-option" aria-selected="false" data-code="${escapeHtml(a.code)}"><span class="account-option-code">${escapeHtml(a.code)}</span> <span>${escapeHtml(a.name)}</span></div>`)
+    .join("");
+  // Only what is inside an open dialog is above its backdrop.
+  const host = field.closest("dialog[open]") || document.body;
+  if (accountListEl.parentElement !== host) host.appendChild(accountListEl);
+  accountListEl.classList.remove("hidden");
+  accountListEl.scrollTop = 0;
+  accountListField = field;
+  accountListActive = -1;
+  accountListMoved = false;
+  field.setAttribute("aria-expanded", "true");
+  field.setAttribute("aria-controls", accountListEl.id);
+  positionAccountList();
+  // A name is replaced by its best match with Enter or Tab, but a part of a number never is: a
+  // mistyped number must not become some other account.
+  const exact = found.findIndex((a) => a.code === text);
+  activateAccountOption(exact < 0 && /\p{L}/u.test(text) ? 0 : exact);
+}
+
+function chooseAccount(option) {
+  const field = accountListField;
+  closeAccountList();
+  if (field.value === option.dataset.code) return;
+  field.value = option.dataset.code;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+  // The first event opened the list again.
+  closeAccountList();
+}
+
+function onAccountFieldKeydown(e) {
+  const field = e.target.closest?.("input[data-accounts]");
+  if (!field || e.isComposing) return;
+  const isOpen = accountListField === field;
+  const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !hasModifier) {
+    e.preventDefault();
+    if (!isOpen) {
+      openAccountList(field, { browse: true });
+      if (accountListActive >= 0 || accountListField !== field) return;
+    }
+    const count = accountListEl.children.length;
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    accountListMoved = true;
+    activateAccountOption(accountListActive < 0 && step < 0 ? count - 1 : (accountListActive + step + count) % count);
+  } else if (isOpen && e.key === "Escape") {
+    // Only the list closes, not the dialog around it.
+    e.preventDefault();
+    e.stopPropagation();
+    closeAccountList();
+  } else if (isOpen && (e.key === "Enter" || e.key === "Tab")) {
+    const option = accountListEl.children[accountListActive];
+    // Ctrl+Enter books the voucher, so it must not pick an account at the same time.
+    if (!option || hasModifier) return closeAccountList();
+    // After a full number, Enter does what it does in the other fields.
+    if (e.key === "Enter" && (accountListMoved || field.value.trim() !== option.dataset.code)) e.preventDefault();
+    chooseAccount(option);
+  }
+}
+
+function initAccountFields() {
+  document.addEventListener("input", (e) => {
+    if (e.target.matches("input[data-accounts]")) openAccountList(e.target);
+  });
+  document.addEventListener("click", (e) => {
+    const field = e.target.closest("input[data-accounts]");
+    if (field && field !== accountListField) openAccountList(field, { browse: true });
+  });
+  // Before the shortcuts of the view and the dialog.
+  document.addEventListener("keydown", onAccountFieldKeydown, true);
+  document.addEventListener("focusout", (e) => {
+    if (e.target === accountListField) closeAccountList();
+  });
+  // The field keeps the focus while the mouse is on the list.
+  accountListEl.addEventListener("mousedown", (e) => e.preventDefault());
+  accountListEl.addEventListener("click", (e) => {
+    const option = e.target.closest(".account-option");
+    if (option && accountListField) chooseAccount(option);
+  });
+  window.addEventListener("resize", positionAccountList);
+  window.addEventListener("scroll", positionAccountList, true);
+}
+
 function switchView(name) {
   closeInvoiceMenu();
   const view = $(`view-${name}`);
@@ -1262,17 +1425,6 @@ function applySnapshot(data, opts = {}) {
     }
   }
 
-  // Account datalist for fast keyboard autocomplete
-  const dl = $("account-datalist");
-  dl.innerHTML = "";
-  for (const acc of data.accounts) {
-    if (acc.is_heading || !acc.is_active) continue;
-    const opt = document.createElement("option");
-    opt.value = acc.code;
-    opt.label = `${acc.code} ${acc.name}`;
-    dl.appendChild(opt);
-  }
-
   renderAccounts();
   if (selectedAccountCode) {
     const stillExists = data.accounts.some(
@@ -1311,7 +1463,7 @@ function buildVatOptions() {
 function addEntryLine(prefill = {}, after = null) {
   const tr = document.createElement("tr");
   tr.innerHTML = `
-    <td><input type="text" class="line-account" list="account-datalist" placeholder="1910" aria-label="Tili" value="${escapeHtml(prefill.account || "")}" /></td>
+    <td><input type="text" class="line-account" data-accounts="ledger" ${ACCOUNT_FIELD_ATTRS} placeholder="1910" aria-label="Tili" value="${escapeHtml(prefill.account || "")}" /></td>
     <td class="money-lead"><input type="text" class="line-debit num" placeholder="0,00" aria-label="Debet €" value="${escapeHtml(prefill.debit || "")}" /></td>
     <td class="money money-end"><input type="text" class="line-credit num" placeholder="0,00" aria-label="Kredit €" value="${escapeHtml(prefill.credit || "")}" /></td>
     <td><select class="line-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>
@@ -5062,7 +5214,7 @@ function filledLines(lines) {
  * - `beforeEdit()`: before a change
  * - `onInput()`: after every keystroke; `onChange()`: when a field is left, or after adding,
  *   removing or balancing lines
- * - `vat`: show VAT codes; `minLines`; `datalist`: account suggestions
+ * - `vat`: show VAT codes; `minLines`; `accounts`: `data-accounts` of the account fields
  * - `head`, `buttons`: extra HTML
  */
 function createLineEditor(cell, opts) {
@@ -5113,7 +5265,7 @@ function createLineEditor(cell, opts) {
           ? `<td><select class="led-vat" aria-label="ALV-koodi">${buildVatOptions()}</select></td>`
           : "";
         return `<tr data-lidx="${idx}">
-          <td><input type="text" class="led-acc" list="${opts.datalist}" placeholder="1910" aria-label="Tili" value="${escapeHtml(l.account_code)}" /></td>
+          <td><input type="text" class="led-acc" data-accounts="${opts.accounts}" ${ACCOUNT_FIELD_ATTRS} placeholder="1910" aria-label="Tili" value="${escapeHtml(l.account_code)}" /></td>
           <td class="money-lead"><input type="text" class="led-debit num" placeholder="0,00" aria-label="Debet €" value="${l.side === "debit" ? amount : ""}" /></td>
           <td class="money money-end"><input type="text" class="led-credit num" placeholder="0,00" aria-label="Kredit €" value="${l.side === "credit" ? amount : ""}" /></td>
           ${vatCell}
@@ -5312,7 +5464,7 @@ function appendTlkLineEditor(item, tr) {
     },
     vat: false,
     minLines: 0,
-    datalist: "tlk-accounts-datalist",
+    accounts: "tlk",
     head: `<label class="checkbox-inline" style="gap: 6px; margin: 0;">
         <span>Tositesarja:</span>
         <select class="tlk-item-series" data-row="${item.row_id}" style="width: 84px;">${seriesOptions}</select>
@@ -5515,14 +5667,6 @@ async function loadTlkPreview() {
       for (const a of snapshot.accounts) accountMap.set(a.code, a);
     }
     for (const a of plan.accounts || []) accountMap.set(a.code, a);
-
-    const dl = $("tlk-accounts-datalist");
-    if (dl) {
-      dl.innerHTML = Array.from(accountMap.values())
-        .filter((a) => !a.is_heading)
-        .map((a) => `<option value="${escapeHtml(a.code)}">${escapeHtml(`${a.code} ${a.name}`)}</option>`)
-        .join("");
-    }
 
     tlkReviewState = {
       tlk_path: tlkPath,
@@ -6069,7 +6213,7 @@ function renderCsvLineEditor(tr) {
     onChange: () => {},
     vat: true,
     minLines: 2,
-    datalist: "account-datalist",
+    accounts: "ledger",
     buttons:
       '<button type="button" class="btn btn-ghost csv-lines-reset" title="Hylkää rivien muutokset">Palauta</button>',
   });
@@ -6193,9 +6337,9 @@ function appendCsvEventRow(ev) {
     <td><input type="text" class="csv-ev-date fi-date" aria-label="Päivämäärä" data-fi-date placeholder="pp.kk.vvvv" inputmode="numeric" autocomplete="off" value="${escapeHtml(formatDateFi(ev.entry_date))}" /></td>
     <td><input type="text" class="csv-ev-amount num" aria-label="Summa €" value="${escapeHtml(amountFi)}" /></td>
     <td><input type="text" class="csv-ev-vat num" aria-label="ALV-%" list="csv-vat-rates" value="${escapeHtml(vatFi)}" /></td>
-    <td><input type="text" class="csv-ev-source" aria-label="Lähdetili (K)" list="account-datalist" value="${escapeHtml(sourceText)}" /></td>
-    <td><input type="text" class="csv-ev-target" aria-label="Kohdetili (D)" list="account-datalist" value="${escapeHtml(targetText)}" /></td>
-    <td><input type="text" class="csv-ev-vat-acct" aria-label="ALV-tili" list="account-datalist" value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
+    <td><input type="text" class="csv-ev-source" aria-label="Lähdetili (K)" data-accounts="ledger" ${ACCOUNT_FIELD_ATTRS} value="${escapeHtml(sourceText)}" /></td>
+    <td><input type="text" class="csv-ev-target" aria-label="Kohdetili (D)" data-accounts="ledger" ${ACCOUNT_FIELD_ATTRS} value="${escapeHtml(targetText)}" /></td>
+    <td><input type="text" class="csv-ev-vat-acct" aria-label="ALV-tili" data-accounts="ledger" ${ACCOUNT_FIELD_ATTRS} value="${escapeHtml(ev.vat_account || "")}" placeholder="—" /></td>
     <td><input type="text" class="csv-ev-desc" aria-label="Selite" value="${escapeHtml(ev.description)}" /></td>
     <td><input type="text" class="csv-ev-ref" aria-label="Viite" value="${escapeHtml(ev.reference || "")}" placeholder="—" /></td>
     <td><button type="button" class="btn btn-ghost btn-sm csv-ev-lines" title="Muokkaa debet- ja kredit-rivejä">Muokkaa</button></td>
@@ -7039,7 +7183,7 @@ function addInvoiceLineRow(prefill = {}) {
     <td><input type="text" class="inv-l-unit" aria-label="Yks." value="${escapeHtml(prefill.unit || "kpl")}" /></td>
     <td><input type="text" class="inv-l-price num" aria-label="à-hinta (0%)" placeholder="0,00" value="${escapeHtml(prefill.unit_price_net || "")}" /></td>
     <td><select class="inv-l-vat" aria-label="ALV-koodi">${buildInvoiceVatOptions(defVat, prefill.vat_rate)}</select></td>
-    <td><input type="text" class="inv-l-acc" aria-label="Myyntitili" list="account-datalist" value="${escapeHtml(prefill.account_code || defSales)}" /></td>
+    <td><input type="text" class="inv-l-acc" aria-label="Myyntitili" data-accounts="ledger" ${ACCOUNT_FIELD_ATTRS} value="${escapeHtml(prefill.account_code || defSales)}" /></td>
     <td class="num money-lead inv-l-gross" style="font-family: var(--mono); white-space: nowrap;">0,00 €</td>
     <td><button type="button" class="btn btn-ghost btn-sm inv-l-del" title="Poista rivi" aria-label="Poista rivi">&times;</button></td>
   `;
@@ -8274,6 +8418,7 @@ if (zoomLevel !== 1) applyZoom();
 loadAppInfo();
 loadCountries();
 initFiDateInputs();
+initAccountFields();
 resetEntryLines();
 initOsFileOpen();
 autoCheckForUpdate();

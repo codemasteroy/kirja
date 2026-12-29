@@ -1654,6 +1654,38 @@ input.fi-date.invalid-date {
   color: var(--accent);
 }
 
+.account-list {
+  position: fixed;
+  z-index: 9999;
+  min-width: 260px;
+  max-width: min(420px, calc(100vw - 16px));
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px;
+  box-shadow: var(--shadow-popover);
+  font-size: 13px;
+  color: var(--text);
+}
+.account-option {
+  display: flex;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: var(--radius-tag);
+  cursor: pointer;
+}
+.account-option:hover {
+  background: var(--row-hover);
+}
+.account-option[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+.account-option-code {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
 .fi-datepicker {
   position: fixed;
   z-index: 9999;
