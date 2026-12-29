@@ -30,7 +30,7 @@ Extract seller, date, invoice number or reference, currency, gross total, and ne
 
 ## 3. Check for duplicates
 
-Call `list_vouchers` for roughly 60 days either side of the receipt date, and `list_staged_vouchers`. `list_vouchers` covers one fiscal year and refuses dates outside it: if the range crosses into another year in the ledger, call it for each with `fiscal_year_id` and the dates within that year. Text search covers only description, reference and number, so also compare `total_debit` yourself. If `returned` is lower than `total_matching`, narrow the dates and repeat.
+Call `list_vouchers` for roughly 60 days either side of the receipt date, and `list_staged_vouchers`. `list_vouchers` covers one fiscal year and refuses dates outside it, so call it for each year in the ledger that the range touches, with its `fiscal_year_id` and only the dates within it. Text search covers only description, reference and number, so also compare `total_debit` yourself. If `returned` is lower than `total_matching`, narrow the dates and repeat.
 
 When you fill in a draft, leave that draft itself out of the comparison.
 
