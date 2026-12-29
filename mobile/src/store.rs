@@ -656,27 +656,24 @@ impl Store {
         result
     }
 
-    /// Count a successful share. `true` when it is time to ask for a rating: on the 5th share, when
-    /// the user knows the app, and then on every 20th. The stores limit the dialog further.
+    /// Count a successful share. Returns the turn for `rating_asked` when it is time to ask for a
+    /// rating: on the 5th share, when the user knows the app, and then on every 20th. The stores
+    /// limit the dialog further.
     /// Until `rating_asked`, the count stays where it is and every share asks again.
     /// A count that cannot be read or stored asks nothing, and never makes sharing fail.
-    pub fn count_share(&self) -> bool {
-        let Ok(mut count) = self.read_share_count() else {
-            return false;
-        };
+    pub fn count_share(&self) -> Option<u32> {
+        let mut count = self.read_share_count().ok()?;
         if !rating_due(count) {
             count = count.saturating_add(1);
         }
-        self.write_share_count(count) && rating_due(count)
+        (self.write_share_count(count) && rating_due(count)).then_some(count)
     }
 
     /// The phone was asked to show the rating dialog, so the next turn is 20 shares away.
-    pub fn rating_asked(&self) {
-        if let Ok(count) = self.read_share_count() {
-            // Two shares in a row can both have asked.
-            if rating_due(count) {
-                self.write_share_count(count + 1);
-            }
+    /// `turn` is from `count_share`. Two shares in a row can both have asked for the same turn.
+    pub fn rating_asked(&self, turn: u32) {
+        if self.read_share_count().is_ok_and(|count| count == turn) {
+            self.write_share_count(turn.saturating_add(1));
         }
     }
 
@@ -1518,26 +1515,26 @@ mod tests {
         let (dir, store) = store();
         let count = dir.path().join("share-count");
         let share = |_: &u32| {
-            let ask = store.count_share();
-            if ask {
-                store.rating_asked();
-                store.rating_asked(); // A second answer changes nothing.
+            let turn = store.count_share();
+            if let Some(turn) = turn {
+                store.rating_asked(turn);
+                store.rating_asked(turn); // A second answer changes nothing.
             }
-            ask
+            turn.is_some()
         };
         let asked: Vec<u32> = (1..=50).filter(share).collect();
         assert_eq!(asked, [5, 25, 45]);
 
         // A damaged count starts over.
         fs::write(&count, b"\xFF junk").unwrap();
-        assert!(!store.count_share());
+        assert_eq!(store.count_share(), None);
         assert_eq!(fs::read(&count).unwrap(), b"1");
 
         // A count that cannot be stored never asks, or every share would.
         for stored in ["4", "5"] {
             fs::write(&count, stored).unwrap();
             fs::create_dir(dir.path().join("incomplete.tmp")).unwrap();
-            assert!(!store.count_share());
+            assert_eq!(store.count_share(), None);
             fs::remove_dir(dir.path().join("incomplete.tmp")).unwrap();
         }
     }
@@ -1545,15 +1542,19 @@ mod tests {
     #[test]
     fn a_skipped_rating_is_asked_on_the_next_share() {
         let (dir, store) = store();
-        let asked: Vec<u32> = (1..=7).filter(|_| store.count_share()).collect();
+        let asked: Vec<u32> = (1..=7).filter(|_| store.count_share().is_some()).collect();
         assert_eq!(asked, [5, 6, 7]);
 
         // It is remembered over a restart, and the next turn is 20 shares after the asked one.
         let store = Store::open(dir.path()).unwrap();
-        assert!(store.count_share());
-        store.rating_asked();
-        let asked: Vec<u32> = (1..=20).filter(|_| store.count_share()).collect();
+        assert_eq!(store.count_share(), Some(5));
+        store.rating_asked(5);
+        let asked: Vec<u32> = (1..=20).filter(|_| store.count_share().is_some()).collect();
         assert_eq!(asked, [20]);
+
+        // A late answer to an earlier turn does not use up this one.
+        store.rating_asked(5);
+        assert_eq!(store.count_share(), Some(26));
     }
 
     #[test]

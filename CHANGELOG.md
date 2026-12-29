@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.26.1] - 2026-12-29
 
 ### Fixed
-- **Kirja Kuitti: Asking for a Rating:** If you are in another app or typing when it's time to ask for a rating, the app now asks after your next share. Before, it waited for another 20 shares.
+- **Kirja Kuitti: Asking for a Rating:** If you are in another app or typing when it's time to ask for a rating, the app now tries again after your next share. Before, it waited for another 20 shares.
 
 ## [0.26.0] - 2026-12-29
 

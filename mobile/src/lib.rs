@@ -358,17 +358,17 @@ fn share_packages<R: Runtime>(
         .map_err(|e| format!("Jakaminen ei onnistunut: {e}"));
     match result {
         Ok(true) => {
-            let (marked, ask_for_rating) = {
+            let (marked, rating_turn) = {
                 let store = state.store();
                 (store.mark_shared(&ids), store.count_share())
             };
             marked?;
-            if ask_for_rating {
+            if let Some(turn) = rating_turn {
                 // On its own thread: the answer takes seconds, and Android may never answer if it
                 // is closing the app. Without one, the next share asks again.
                 std::thread::spawn(move || {
                     if tauri_plugin_kirja_share::request_review(&app) {
-                        app.state::<AppState>().store().rating_asked();
+                        app.state::<AppState>().store().rating_asked(turn);
                     }
                 });
             }

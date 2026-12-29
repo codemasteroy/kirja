@@ -87,6 +87,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         private const val CAMERA_URI_FLAGS =
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
         private const val REVIEW_DELAY_MS = 2000L
+        private const val REVIEW_DEADLINE_MS = 30_000L
         private const val MAX_FALLBACK_BYTES = 200L * 1024L * 1024L
 
         // Main-thread state for the dedicated camera launcher registered in MainActivity.onCreate.
@@ -587,18 +588,29 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun requestReview(invoke: Invoke) {
-        val answer = { asked: Boolean -> invoke.resolve(JSObject().apply { put("asked", asked) }) }
+        // Everything here runs on the main thread.
+        var answered = false
+        val answer = { asked: Boolean ->
+            if (!answered) {
+                answered = true
+                invoke.resolve(JSObject().apply { put("asked", asked) })
+            }
+        }
         mainHandler.postDelayed({
             try {
                 val manager = ReviewManagerFactory.create(appContext)
                 manager.requestReviewFlow().addOnCompleteListener { request ->
-                    answer(request.isSuccessful && showReview(manager, request.result))
+                    if (!answered) {
+                        answer(request.isSuccessful && showReview(manager, request.result))
+                    }
                 }
             } catch (_: Exception) {
                 // The user did not ask for the dialog, so its absence is no error.
                 answer(false)
             }
         }, REVIEW_DELAY_MS)
+        // Google Play may never answer.
+        mainHandler.postDelayed({ answer(false) }, REVIEW_DEADLINE_MS)
     }
 
     private fun showReview(manager: ReviewManager, info: ReviewInfo): Boolean {
