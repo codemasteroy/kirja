@@ -5166,12 +5166,35 @@ test.describe("account fields", () => {
     ]);
     await page.keyboard.press("F9");
     await page.locator("#btn-new-invoice").click();
+    // Counts also the submits that a missing field would stop.
+    await page.locator("#invoice-editor-card").evaluate((form) => {
+      window.submits = 0;
+      form.noValidate = true;
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.submits += 1;
+      }, true);
+    });
     const field = page.locator(".inv-l-acc").first();
     await field.fill("veroton");
     await page.keyboard.press("Enter");
     await expect(field).toHaveValue("3100");
-    await expect(page.locator("#invoice-editor-card")).toBeVisible();
-    expect(await app.calls("save_invoice")).toHaveLength(0);
+    expect(await page.evaluate(() => window.submits)).toBe(0);
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => window.submits)).toBe(1);
+  });
+
+  test("a long word in a name wraps, and the list does not scroll sideways", async ({ app }) => {
+    const { page } = app;
+    const field = await openEntry(app);
+    await page.evaluate(async () => {
+      window.__kirjaTest.snapshot.accounts.find((a) => a.code === "8600").name = "W".repeat(100);
+      await refreshSnapshotIfChanged({ force: true });
+    });
+    await field.fill("8600");
+    await expect(options(page)).toHaveCount(1);
+    expect(await list(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   });
 
   test.describe("in imports", () => {
