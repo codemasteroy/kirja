@@ -56,20 +56,22 @@ pub(crate) fn shown_part(mut image: DynamicImage, area: Area) -> Result<ReceiptI
         image = image.crop_imm(x, y, width, height);
     }
 
+    // Before shrinking, which would mix the hidden colour of transparent pixels into the others.
+    let mut image = DynamicImage::ImageRgb8(on_white(image));
+
     let mut side = MAX_SIDE;
     loop {
         if image.width().max(image.height()) > side {
             image = image.resize(side, side, FilterType::CatmullRom);
         }
-        let rgb = on_white(&image);
         for quality in [85, 70, 50] {
             let mut jpeg = Vec::new();
-            JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&rgb)?;
+            JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&image)?;
             if jpeg.len() <= MAX_JPEG_BYTES {
                 return Ok(ReceiptImage {
                     jpeg,
-                    width: rgb.width(),
-                    height: rgb.height(),
+                    width: image.width(),
+                    height: image.height(),
                     full_width,
                     full_height,
                 });
@@ -114,11 +116,11 @@ fn part(length: u32, from: u32, to: u32) -> (u32, u32) {
 }
 
 /// JPEG has no transparency: without a background, black text on a transparent one disappears.
-fn on_white(image: &DynamicImage) -> RgbImage {
+fn on_white(image: DynamicImage) -> RgbImage {
     if !image.color().has_alpha() {
-        return image.to_rgb8();
+        return image.into_rgb8();
     }
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [r, g, b, a] = rgba.get_pixel(x, y).0;
         let blend =
@@ -223,6 +225,16 @@ mod tests {
         let png = encoded(clear, ImageFormat::Png);
         let result = receipt_image(&png, ImageFormat::Png, WHOLE).unwrap();
         assert!(shown(&result).pixels().all(|p| p[0] > 250));
+
+        // Every other row is black, and becomes an even grey when the image is halved.
+        let thin = RgbaImage::from_fn(100, 4000, |_, y| match y % 2 {
+            0 => Rgba([0, 0, 0, 255]),
+            _ => Rgba([255, 255, 255, 0]),
+        });
+        let png = encoded(thin, ImageFormat::Png);
+        let shown = shown(&receipt_image(&png, ImageFormat::Png, WHOLE).unwrap());
+        let grey = shown.get_pixel(25, 1000)[0];
+        assert!((118..=138).contains(&grey), "{grey}");
     }
 
     #[test]

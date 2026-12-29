@@ -1699,8 +1699,10 @@ impl McpServer {
             Err(e) => return Err(e.into()),
         };
         let page = args.get("page").and_then(Value::as_i64).unwrap_or(1);
-        let page = u32::try_from(page).ok().filter(|page| *page >= 1);
-        let page = page.ok_or_else(|| anyhow!("'page' must be 1 or more"))?;
+        if page < 1 {
+            bail!("'page' must be 1 or more");
+        }
+        let page = u32::try_from(page).unwrap_or(u32::MAX);
         let photo = |format| {
             if page > 1 {
                 bail!("this receipt is a photo, which has only one page");
@@ -1715,10 +1717,13 @@ impl McpServer {
                     .pdf_helper
                     .as_deref()
                     .ok_or_else(|| anyhow!("PDF receipts cannot be shown here"))?;
-                let (image, pages) = receipt_pdf::pdf_page(helper, &content, page, area)?;
+                let drawn = receipt_pdf::pdf_page(helper, &content, page, area)?;
                 meta["page"] = json!(page);
-                meta["pages"] = json!(pages);
-                image
+                meta["pages"] = json!(drawn.pages);
+                if drawn.incomplete {
+                    meta["warning"] = json!("An image or some text on this page could not be drawn, or was drawn wrong. Ask the user to check it from the original file.");
+                }
+                drawn.image
             }
         };
         meta["full_size"] = json!({ "width": image.full_width, "height": image.full_height });

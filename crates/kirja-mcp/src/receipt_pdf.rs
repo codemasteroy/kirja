@@ -7,6 +7,8 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -33,6 +35,7 @@ const MAX_PIXELS: f32 = 32_000_000.0;
 enum Answer {
     Page {
         pages: usize,
+        incomplete: bool,
         width: u32,
         height: u32,
         full_width: u32,
@@ -41,14 +44,17 @@ enum Answer {
     Error(String),
 }
 
-/// The part of a page in `area`, and the number of pages. `helper` is a program that calls
+pub(crate) struct PdfPage {
+    pub image: ReceiptImage,
+    /// How many pages the PDF has.
+    pub pages: usize,
+    /// Something on the page could not be read, and is missing or wrong in the image.
+    pub incomplete: bool,
+}
+
+/// The part of a page in `area`. `helper` is a program that calls
 /// [`run_pdf_page_helper`].
-pub(crate) fn pdf_page(
-    helper: &Path,
-    content: &[u8],
-    page: u32,
-    area: Area,
-) -> Result<(ReceiptImage, usize)> {
+pub(crate) fn pdf_page(helper: &Path, content: &[u8], page: u32, area: Area) -> Result<PdfPage> {
     let mut command = Command::new(helper);
     command
         .arg(HELPER_ARG)
@@ -76,12 +82,13 @@ pub(crate) fn pdf_page(
     match serde_json::from_slice(line) {
         Ok(Answer::Page {
             pages,
+            incomplete,
             width,
             height,
             full_width,
             full_height,
-        }) if output.status.success() => Ok((
-            ReceiptImage {
+        }) if output.status.success() => Ok(PdfPage {
+            image: ReceiptImage {
                 jpeg: jpeg[1..].to_vec(),
                 width,
                 height,
@@ -89,7 +96,8 @@ pub(crate) fn pdf_page(
                 full_height,
             },
             pages,
-        )),
+            incomplete,
+        }),
         Ok(Answer::Error(message)) => bail!(message),
         _ => bail!("the PDF is damaged or too complex to show; ask the user for the details"),
     }
@@ -131,9 +139,14 @@ fn answer(numbers: &[u32]) -> Result<Vec<u8>> {
     let mut content = Vec::new();
     io::stdin().read_to_end(&mut content)?;
     let (answer, jpeg) = match draw(content, page, area) {
-        Ok((image, pages)) => (
+        Ok(PdfPage {
+            image,
+            pages,
+            incomplete,
+        }) => (
             Answer::Page {
                 pages,
+                incomplete,
                 width: image.width,
                 height: image.height,
                 full_width: image.full_width,
@@ -149,7 +162,7 @@ fn answer(numbers: &[u32]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<(ReceiptImage, usize)> {
+fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<PdfPage> {
     let pdf = Pdf::new(content).map_err(|e| match e {
         LoadPdfError::Decryption(_) => {
             anyhow!("the PDF needs a password; ask the user for the details")
@@ -182,18 +195,28 @@ fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<(ReceiptImage, usize)
         height: Some(pixels(height)),
         bg_color: WHITE,
     };
-    let drawn = hayro::render(
-        page,
-        &RenderCache::new(),
-        &InterpreterSettings::default(),
-        &settings,
-    );
+    let incomplete = Arc::new(AtomicBool::new(false));
+    let (unread, unknown) = (incomplete.clone(), incomplete.clone());
+    let interpreter = InterpreterSettings {
+        warning_sink: Arc::new(move |_| unread.store(true, Relaxed)),
+        // Tables for text in some fonts, mostly East Asian ones, that are not in the PDF.
+        cmap_resolver: Arc::new(move |_| {
+            unknown.store(true, Relaxed);
+            None
+        }),
+        ..Default::default()
+    };
+    let drawn = hayro::render(page, &RenderCache::new(), &interpreter, &settings);
     // The background is opaque, so there is no transparency to undo.
     let rgb = drawn.data().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let image = RgbImage::from_raw(drawn.width().into(), drawn.height().into(), rgb)
         .context("the page was not drawn")?;
     drop(drawn);
-    Ok((shown_part(DynamicImage::ImageRgb8(image), area)?, pages))
+    Ok(PdfPage {
+        image: shown_part(DynamicImage::ImageRgb8(image), area)?,
+        pages,
+        incomplete: incomplete.load(Relaxed),
+    })
 }
 
 #[cfg(test)]
@@ -209,14 +232,28 @@ mod tests {
 
     /// A PDF with an empty page and then one that is red above blue.
     fn two_pages(media_box: &str) -> Vec<u8> {
-        let drawing = "1 0 0 rg 0 200 300 200 re f 0 0 1 rg 0 0 300 200 re f";
+        pdf(
+            media_box,
+            "1 0 0 rg 0 200 300 200 re f 0 0 1 rg 0 0 300 200 re f",
+        )
+    }
+
+    /// A PDF with an empty page and then one with `drawing`, which can use the damaged image `I` and
+    /// the font `F` that needs a table from outside.
+    fn pdf(media_box: &str, drawing: &str) -> Vec<u8> {
         format!(
             "%PDF-1.4\n\
              1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
              2 0 obj <</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[{media_box}]>> endobj\n\
              3 0 obj <</Type/Page/Parent 2 0 R>> endobj\n\
-             4 0 obj <</Type/Page/Parent 2 0 R/Contents 5 0 R>> endobj\n\
+             4 0 obj <</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<<\
+             /XObject<</I 6 0 R>>/Font<</F 7 0 R>>>>>> endobj\n\
              5 0 obj <</Length {}>> stream\n{drawing}\nendstream endobj\n\
+             6 0 obj <</Type/XObject/Subtype/Image/Width 9/Height 9/ColorSpace/DeviceGray\
+             /BitsPerComponent 8/Filter/DCTDecode/Length 4>> stream\njunk\nendstream endobj\n\
+             7 0 obj <</Type/Font/Subtype/Type0/BaseFont/X/Encoding/UniGB-UCS2-H\
+             /DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X\
+             /CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 2>>>>]>> endobj\n\
              trailer <</Root 1 0 R>>\n%%EOF\n",
             drawing.len()
         )
@@ -229,22 +266,36 @@ mod tests {
 
     #[test]
     fn a_page_and_a_part_of_it_are_drawn() {
-        let (first, pages) = draw(two_pages("0 0 300 400"), 1, WHOLE).unwrap();
+        let page = draw(two_pages("0 0 300 400"), 1, WHOLE).unwrap();
+        assert!(!page.incomplete);
+        let (first, pages) = (page.image, page.pages);
         assert_eq!((pages, first.width, first.height), (2, 1500, 2000));
         assert!(pixels(&first).pixels().all(|p| p.0 == [255; 3]));
 
-        let (second, _) = draw(two_pages("0 0 300 400"), 2, WHOLE).unwrap();
-        let drawn = pixels(&second);
+        let second = draw(two_pages("0 0 300 400"), 2, WHOLE).unwrap();
+        assert!(!second.incomplete);
+        let drawn = pixels(&second.image);
         assert!(drawn.get_pixel(700, 100)[0] > 200 && drawn.get_pixel(700, 1900)[2] > 200);
 
         let bottom = Area { top: 50, ..WHOLE };
-        let (part, _) = draw(two_pages("0 0 300 400"), 2, bottom).unwrap();
+        let part = draw(two_pages("0 0 300 400"), 2, bottom).unwrap().image;
         // The part is drawn larger, not only cut out.
         assert_eq!((part.width, part.height), (2000, 1334));
         let mut drawn = pixels(&part);
         // The colours mix at the edge.
         let below = image::imageops::crop(&mut drawn, 0, 10, 2000, 1300).to_image();
         assert!(below.pixels().all(|p| p[0] < 60 && p[2] > 200));
+    }
+
+    #[test]
+    fn what_cannot_be_read_on_a_page_is_told() {
+        for drawing in [
+            "300 0 0 400 0 0 cm /I Do",
+            "BT /F 20 Tf 9 9 Td <4E004E8C> Tj ET",
+        ] {
+            let page = draw(pdf("0 0 300 400", drawing), 2, WHOLE).unwrap();
+            assert!(page.incomplete, "{drawing}");
+        }
     }
 
     #[test]
@@ -257,7 +308,7 @@ mod tests {
         ] {
             for bottom in [1, 100] {
                 let area = Area { bottom, ..WHOLE };
-                let (image, _) = draw(two_pages(media_box), 1, area).unwrap();
+                let image = draw(two_pages(media_box), 1, area).unwrap().image;
                 assert!(image.width.max(image.height) <= MAX_SIDE, "{media_box}");
             }
         }

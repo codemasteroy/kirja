@@ -1,6 +1,6 @@
 {
   "name": "kirja",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Book receipts as reviewable drafts and check VAT periods in a local .kirja ledger (Finnish double-entry bookkeeping)",
   "author": { "name": "mohanjith", "url": "https://github.com/mohanjith" },
   "homepage": "https://kirjanpito.work",
