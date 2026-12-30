@@ -6069,5 +6069,25 @@ test.describe("language model", () => {
       await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
       await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
     });
+
+    test("Sentti doesn't show on another draft", async ({ app }) => {
+      const { page } = app;
+      await edit(app);
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = () => new Promise((r) => { window.__answer = r; });
+      });
+      await page.locator("#btn-draft-suggest").click();
+      const sentti = page.locator("#draft-sentti");
+      await expect(sentti).toBeVisible();
+      await edit(app);
+      await expect(sentti).toBeHidden();
+      const button = page.locator("#btn-draft-suggest");
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveText("Sentti miettii toista kuittia…");
+      await page.evaluate(() => window.__answer());
+      await expect(button).toBeEnabled();
+      await expect(button).toHaveText("Ehdota tiliöintiä");
+      await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
+    });
   });
 });

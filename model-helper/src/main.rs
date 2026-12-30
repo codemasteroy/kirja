@@ -30,6 +30,8 @@ const BATCH_TOKENS: usize = 256;
 /// The rest of the context is for the question.
 const MAX_INSTRUCTION_TOKENS: usize = 6000;
 const MAX_TEXT_CHARS: usize = 1000;
+/// Such as emoji can take several tokens each. The rest is for an image and the answer about it.
+const MAX_TEXT_TOKENS: usize = 1500;
 /// Receipts are at most 20 MB, and Base64 makes them a third larger.
 const MAX_LINE_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_IMAGE_SIDE: u32 = 1536;
@@ -203,12 +205,22 @@ impl<'m> Chooser<'m> {
         Ok(batch.n_tokens() - 1)
     }
 
-    fn choose(&mut self, text: &str) -> Result<Answer> {
+    /// Free the context for the next question. Only the instructions are kept.
+    fn forget_question(&mut self) -> Result<()> {
         let kept = u32::try_from(self.kept)?;
-        self.context.clear_kv_cache_seq(Some(0), Some(kept), None)?;
+        self.context
+            .clear_kv_cache_seq(Some(INSTRUCTIONS as u32), Some(kept), None)?;
+        self.context
+            .clear_kv_cache_seq(Some(IMAGE as u32), None, None)?;
+        Ok(())
+    }
+
+    fn choose(&mut self, text: &str) -> Result<Answer> {
+        self.forget_question()?;
         let text: String = text.chars().take(MAX_TEXT_CHARS).collect();
         let mut position = self.kept;
         let mut tokens = self.plain(&text);
+        tokens.truncate(MAX_TEXT_TOKENS);
         tokens.extend(self.special(CHOICE_START));
         let mut place = self.read(&tokens, position, INSTRUCTIONS)?;
         position += tokens.len();
@@ -254,6 +266,7 @@ impl<'m> Chooser<'m> {
     fn read_image(&mut self, base64: &str, request: &str) -> Result<Answer> {
         let bytes = base64::engine::general_purpose::STANDARD.decode(base64)?;
         let image = decode_image(&bytes)?.into_rgb8();
+        self.forget_question()?;
         let bitmap = MtmdBitmap::from_image_data(image.width(), image.height(), &image)?;
         let images = self.images.as_mut().ok_or("no model for images")?;
         let text = MtmdInputText {
@@ -262,8 +275,6 @@ impl<'m> Chooser<'m> {
             parse_special: true,
         };
         let chunks = images.tokenize(text, &[&bitmap])?;
-        self.context
-            .clear_kv_cache_seq(Some(IMAGE as u32), None, None)?;
         let batch = BATCH_TOKENS as i32;
         let end = chunks.eval_chunks(images, &mut self.context, 0, IMAGE, batch, false)?;
         let mut position = usize::try_from(end)?;
@@ -284,8 +295,6 @@ impl<'m> Chooser<'m> {
             answer.extend(vocab.token_to_piece(token, false, None));
             tokens = vec![token];
         }
-        self.context
-            .clear_kv_cache_seq(Some(IMAGE as u32), None, None)?;
         Ok(Answer::Text(String::from_utf8_lossy(&answer).into_owned()))
     }
 }

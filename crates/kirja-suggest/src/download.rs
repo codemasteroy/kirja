@@ -121,8 +121,9 @@ impl ModelFile {
             }
         }
 
+        let mut has_restarted = false;
         while done < self.bytes {
-            let before = done;
+            let mut before = done;
             let received = self.receive(done);
             let mut last_received = Instant::now();
             let problem = loop {
@@ -133,6 +134,12 @@ impl ModelFile {
                         restart(&mut file)?;
                         hash = Sha256::new();
                         done = 0;
+                        progress.store(0, Relaxed);
+                        // Only once, or a server that always starts again could go on forever.
+                        if !has_restarted {
+                            has_restarted = true;
+                            before = 0;
+                        }
                     }
                     Ok(Received::Part(part)) => {
                         done += part.len() as u64;
@@ -377,6 +384,18 @@ mod tests {
         fs::write(file.part_path(dir.path()), b"xx").unwrap();
         assert_eq!(download(&file, dir.path()), Ok(20));
         assert_eq!(fs::read(file.path(dir.path())).unwrap(), CONTENT);
+    }
+
+    #[test]
+    fn starting_again_is_not_taken_for_a_dead_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = serve(8, false);
+        let file = file(url, sha(CONTENT));
+        fs::write(file.part_path(dir.path()), &CONTENT[..12]).unwrap();
+        // Tries once more after the first 8 bytes, but not forever.
+        assert!(download(&file, dir.path()).is_err());
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(12), Some(8)]);
+        assert_eq!(file.downloaded_bytes(dir.path()), 8);
     }
 
     #[test]

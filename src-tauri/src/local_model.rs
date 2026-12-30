@@ -2,12 +2,17 @@
 //! the user has downloaded it, and only when the user asks. Nothing here changes the ledger.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
 use kirja_capture::{purchase_lines, LineSuggester, SuggestedLine};
-use kirja_core::{names_party, Account, ReceiptMimeType, VatCode};
+use kirja_core::{
+    names_party, shorten, Account, ReceiptMimeType, VatCode, MAX_VOUCHER_DESCRIPTION_CHARS,
+};
 use kirja_storage::LedgerStore;
 use kirja_suggest::download::{ModelFile, MODEL, PHOTO_MODEL};
 use kirja_suggest::process::{helper_path, ModelProcess};
@@ -31,6 +36,8 @@ pub struct LocalModel {
     /// The running helper. It ends by itself when it has had no questions for a while.
     process: Mutex<Option<ModelProcess>>,
     is_downloading: AtomicBool,
+    /// Held while a download starts and while the files are deleted, so that only one happens.
+    files_lock: Mutex<()>,
     cancel: AtomicBool,
     downloaded_bytes: AtomicU64,
 }
@@ -132,7 +139,7 @@ pub fn get_model_status<R: Runtime>(
     let local = &state.local_model;
     let dir = local.dir(&app)?;
     let files = local.files();
-    let is_downloading = local.is_downloading.load(Relaxed);
+    let is_downloading = local.is_downloading.load(Acquire);
     Ok(ModelStatus {
         is_available: local.helper().is_some(),
         unsuitable_reason: computer::unsuitable_reason(),
@@ -166,19 +173,37 @@ pub async fn download_model<R: Runtime>(
         return Err(reason);
     }
     let dir = local.dir(&app)?;
-    if local.is_downloading.swap(true, Relaxed) {
-        return Err("Mallia ladataan jo.".into());
-    }
-    local.cancel.store(false, Relaxed);
-    local.downloaded_bytes.store(0, Relaxed);
-    let worker = Arc::clone(&local);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let file = worker.files()[usize::from(photos)];
-        file.download(&dir, &worker.downloaded_bytes, &worker.cancel)
+    let file = local.files()[usize::from(photos)];
+    let downloading = Downloading::start(local, file.downloaded_bytes(&dir))?;
+    blocking(move || {
+        let local = &downloading.0;
+        file.download(&dir, &local.downloaded_bytes, &local.cancel)
     })
-    .await;
-    local.is_downloading.store(false, Relaxed);
-    result.map_err(|e| format!("Mallin lataus epäonnistui: {e}"))?
+    .await
+}
+
+/// A download that is going on. It ends when this is dropped, also if the download panics.
+struct Downloading(Arc<LocalModel>);
+
+impl Downloading {
+    fn start(local: Arc<LocalModel>, downloaded_bytes: u64) -> Result<Self, String> {
+        let lock = local.files_lock.lock().map_err(|_| STATE_LOST)?;
+        if local.is_downloading.load(Acquire) {
+            return Err("Mallia ladataan jo.".into());
+        }
+        // Before the download shows, so that this doesn't clear a cancel of it.
+        local.cancel.store(false, Relaxed);
+        local.downloaded_bytes.store(downloaded_bytes, Relaxed);
+        local.is_downloading.store(true, Release);
+        drop(lock);
+        Ok(Self(local))
+    }
+}
+
+impl Drop for Downloading {
+    fn drop(&mut self) {
+        self.0.is_downloading.store(false, Release);
+    }
 }
 
 #[tauri::command]
@@ -197,7 +222,8 @@ pub async fn delete_model<R: Runtime>(
     blocking(move || {
         // Waits for a suggestion that is being made: Windows doesn't delete open files.
         let mut process = local.process.lock().map_err(|_| STATE_LOST.to_string())?;
-        if local.is_downloading.load(Relaxed) {
+        let _lock = local.files_lock.lock().map_err(|_| STATE_LOST)?;
+        if local.is_downloading.load(Acquire) {
             return Err("Mallia ladataan. Keskeytä lataus ensin.".into());
         }
         *process = None;
@@ -364,7 +390,11 @@ pub async fn suggest_receipt_lines<R: Runtime>(
             .map_err(|e| e.to_string())?;
         let first = receipts
             .iter()
-            .find(|r| r.mime_type != ReceiptMimeType::Pdf.as_str())
+            .find(|r| {
+                [ReceiptMimeType::Jpeg, ReceiptMimeType::Png]
+                    .iter()
+                    .any(|image| r.mime_type == image.as_str())
+            })
             .ok_or("Kuitissa ei ole kuvaa, jota malli osaa lukea. Kirjoita myyjä selitteeseen.")?;
         let receipt = store
             .get_staged_receipt(&first.id)
@@ -415,8 +445,38 @@ pub async fn suggest_receipt_lines<R: Runtime>(
 /// What was read from the photo, with the user's description if it has a number, as `Lasku 4711`.
 fn with_number(read: &str, description: &str) -> String {
     if description.chars().any(|c| c.is_ascii_digit()) {
-        format!("{read} — {description}")
+        shorten(
+            &format!("{read} — {description}"),
+            MAX_VOUCHER_DESCRIPTION_CHARS,
+        )
     } else {
         read.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_download_goes_on_and_a_cancel_is_for_it() {
+        let local = Arc::new(LocalModel::default());
+        local.cancel.store(true, Relaxed);
+        let first = Downloading::start(Arc::clone(&local), 7).unwrap();
+        assert!(!local.cancel.load(Relaxed));
+        assert_eq!(local.downloaded_bytes.load(Relaxed), 7);
+        local.cancel.store(true, Relaxed);
+        assert!(Downloading::start(Arc::clone(&local), 0).is_err());
+        assert!(local.cancel.load(Relaxed));
+        drop(first);
+        assert!(Downloading::start(local, 0).is_ok());
+    }
+
+    #[test]
+    fn a_description_with_a_number_fits_in_a_voucher() {
+        assert_eq!(with_number("VR", "Kuitti"), "VR");
+        assert_eq!(with_number("VR", "Lasku 4711"), "VR — Lasku 4711");
+        let long = with_number("VR", &"1".repeat(MAX_VOUCHER_DESCRIPTION_CHARS));
+        assert_eq!(long.chars().count(), MAX_VOUCHER_DESCRIPTION_CHARS);
     }
 }

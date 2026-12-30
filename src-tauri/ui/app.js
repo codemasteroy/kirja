@@ -1358,6 +1358,7 @@ function clearDraftEditingState() {
   editingDraftNotes = null;
   editingDraftCorrects = null;
   editingDraftVersion = null;
+  draftNeedsModel = false;
   unfinishedSuggestion = null;
   const banner = $("editing-draft-banner");
   if (banner) banner.classList.add("hidden");
@@ -3142,10 +3143,18 @@ function applyModelAccount(tr, account) {
 }
 
 let draftSuggesting = false;
+// The entry form that the suggestion is for, see `entryFormId`.
+let draftSuggestingForm = null;
 
 function updateDraftSuggestButton() {
-  const isShown = editingDraftId && draftNeedsModel && modelIsReady() && !draftSuggesting;
-  $("btn-draft-suggest").classList.toggle("hidden", !isShown);
+  const button = $("btn-draft-suggest");
+  // Another draft can be opened while the model works. It waits for its turn.
+  const isWorkingHere = draftSuggesting && draftSuggestingForm === entryFormId;
+  const isShown = editingDraftId && draftNeedsModel && modelIsReady() && !isWorkingHere;
+  button.classList.toggle("hidden", !isShown);
+  button.disabled = draftSuggesting;
+  button.textContent = draftSuggesting ? "Sentti miettii toista kuittia…" : "Ehdota tiliöintiä";
+  $("draft-sentti").classList.toggle("hidden", !isWorkingHere);
 }
 
 $("btn-draft-suggest").addEventListener("click", async () => {
@@ -3160,9 +3169,9 @@ $("btn-draft-suggest").addEventListener("click", async () => {
   // Sentti takes the place of the button, and its focus, so that a screen reader tells it too.
   const sentti = $("draft-sentti");
   draftSuggesting = true;
-  sentti.classList.remove("hidden");
-  sentti.focus();
+  draftSuggestingForm = form.id;
   updateDraftSuggestButton();
+  sentti.focus();
   try {
     const res = await invoke("suggest_receipt_lines", {
       ledgerPath: form.ledgerPath, draftId: editingDraftId, description, entryDate,
@@ -3184,12 +3193,13 @@ $("btn-draft-suggest").addEventListener("click", async () => {
     (empty || $("v-lines-body").querySelector(".line-account")).focus();
     showToast(res.chosen_account ? "Malli ehdotti tiliöintiä. Tarkista se." : "Tiliöinti ehdotettu aiemman tositteen perusteella. Tarkista se.");
   } catch (err) {
-    showToast(String(err), true);
+    // An error about a draft that is no longer open would seem to be about the one that is.
+    if (form.id === entryFormId) showToast(String(err), true);
   } finally {
+    const hadFocus = document.activeElement === sentti;
     draftSuggesting = false;
     updateDraftSuggestButton();
-    if (document.activeElement === sentti) (button.classList.contains("hidden") ? $("v-desc") : button).focus();
-    sentti.classList.add("hidden");
+    if (hadFocus) (button.classList.contains("hidden") ? $("v-desc") : button).focus();
   }
 });
 
