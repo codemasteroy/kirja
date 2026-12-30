@@ -4003,8 +4003,7 @@ function openAccountDialog(existing = null) {
   $("acc-active").checked = existing ? Boolean(existing.is_active) : true;
   syncAccountHeadingState();
 
-  const summary = existing ? snapshot.account_summaries?.[existing.code] : null;
-  const hasEntries = Boolean(summary && summary.entry_count > 0);
+  const hasEntries = Boolean(existing) && snapshot.accounts_with_vouchers.includes(existing.code);
   $("acc-reclassify-note").classList.toggle("hidden", !hasEntries);
   $("acc-type").disabled = hasEntries;
   $("acc-report-group").disabled = hasEntries;

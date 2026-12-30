@@ -815,6 +815,10 @@
       "report_group": "income_taxes"
     }
   ],
+  "accounts_with_vouchers": [
+    "1910",
+    "4000"
+  ],
   "active_fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
   "billing_issues": [],
   "contact_issues": {},

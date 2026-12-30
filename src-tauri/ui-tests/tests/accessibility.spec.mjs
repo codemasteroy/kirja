@@ -258,6 +258,25 @@ test("a heading in Tilikartta can be edited with the mouse and the keyboard", as
   await expect(page.locator('.account-row[data-code="6800H"]').getByRole("button")).toBeFocused();
 });
 
+test("an account with vouchers only in another fiscal year can't be reclassified", async ({ app }) => {
+  const { page } = app;
+  await page.keyboard.press("F4");
+  const open = (code, used) => page.evaluate(([code, used]) => {
+    snapshot.account_summaries = {};
+    snapshot.accounts_with_vouchers = used;
+    openAccountDialog(snapshot.accounts.find((a) => a.code === code));
+  }, [code, used]);
+  const locked = ["#acc-type", "#acc-report-group", "#acc-heading"].map((id) => page.locator(id));
+  await open("6130", ["6130"]);
+  await expect(page.locator("#acc-reclassify-note")).toBeVisible();
+  for (const field of locked) await expect(field).toBeDisabled();
+  await expect(page.locator("#acc-name")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await open("6130", ["1910"]);
+  await expect(page.locator("#acc-reclassify-note")).toBeHidden();
+  for (const field of locked) await expect(field).toBeEnabled();
+});
+
 test.describe("the focus in Tilikartta", () => {
   test.use({ backend });
   const button = (page, code) => page.locator(`.account-row[data-code="${code}"]`).getByRole("button");

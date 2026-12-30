@@ -691,6 +691,34 @@ fn second_credit_note_of_an_invoice_is_refused_over_ipc() {
     assert_eq!(h.ok("get_ledger_snapshot", json!({})), before);
 }
 
+/// The account dialog locks what the database refuses to change, in whichever year the vouchers are.
+#[test]
+fn accounts_with_vouchers_in_another_year_are_in_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-02-01", "Osto", "5.00") }),
+    );
+    let snapshot = h.ok(
+        "start_new_fiscal_year",
+        json!({ "req": { "name": "2027", "start_date": "2027-01-01", "end_date": "2027-12-31" } }),
+    )["snapshot"]
+        .clone();
+    assert_ne!(snapshot["active_fiscal_year_id"], json!(fy));
+    assert_eq!(snapshot["vouchers"], json!([]));
+    assert_eq!(snapshot["accounts_with_vouchers"], json!(["1910", "4000"]));
+
+    let mut accounts = snapshot["accounts"].as_array().unwrap().iter();
+    let mut account = accounts.find(|a| a["code"] == "4000").unwrap().clone();
+    account["name"] = json!("Uusi nimi");
+    h.ok("update_account", json!({ "req": account }));
+    account["report_group"] = json!("other_operating_expenses");
+    let err = h.err("update_account", json!({ "req": account }));
+    assert!(err.contains("cannot be reclassified"), "{err}");
+}
+
 /// A copy of a ledger has the same ids, so only the path tells that another one was opened.
 #[test]
 fn nothing_is_changed_in_a_ledger_that_is_not_on_screen_over_ipc() {

@@ -1151,6 +1151,18 @@ impl LedgerStore {
         Ok(out)
     }
 
+    /// The codes of the accounts with committed vouchers in any fiscal year. Their type, report group
+    /// and heading status can't be changed (`trg_accounts_referenced_no_reclassify`).
+    pub fn accounts_with_vouchers(&self) -> Result<Vec<String>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT code FROM accounts
+             WHERE EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)
+             ORDER BY code",
+        )?;
+        let codes = stmt.query_map([], |row| row.get(0))?;
+        Ok(codes.collect::<Result<_, _>>()?)
+    }
+
     /// List all configured VAT codes.
     pub fn list_vat_codes(&self) -> Result<Vec<VatCode>, StorageError> {
         query_vat_codes(&self.conn)
