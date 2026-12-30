@@ -286,15 +286,13 @@ async function openAboutDialog() {
   closeLedgerMenu();
   const info = await loadAppInfo();
   renderAboutDialog(info);
-  syncUpdateSettings();
-  if ($("update-check-status")) $("update-check-status").textContent = "";
   const dlg = $("about-dialog");
   if (dlg && !dlg.open) dlg.showModal();
 }
 
 // Update notice. The backend reads only the latest version number from kirjanpito.work;
 // nothing is downloaded or installed. The check runs at most once a day and can be turned
-// off in the About dialog. The last answer is kept so that the notice still shows on the
+// off in Asetukset (F10). The last answer is kept so that the notice still shows on the
 // next start without a new request.
 const UPDATE_PREF_KEY = "kirja.updateCheck";
 const UPDATE_LAST_CHECK_KEY = "kirja.updateLastCheck";
@@ -384,6 +382,7 @@ async function autoCheckForUpdate() {
 function syncUpdateSettings() {
   const box = $("update-check-enabled");
   if (box) box.checked = updateCheckEnabled();
+  $("update-check-status").textContent = "";
 }
 
 async function runManualUpdateCheck() {
@@ -1305,11 +1304,11 @@ function switchView(name) {
   if (name === "entry") $("v-desc").focus();
   // From the heading, a screen reader tells which view opened.
   else if (!keepsFocus) view.querySelector("h1").focus({ preventScroll: true });
-  if (name === "drafts") {
+  if (name === "settings") {
     refreshMcpConfig();
     refreshModelStatus();
-    refreshSnapshotIfChanged();
-  } else if (name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
+    syncUpdateSettings();
+  } else if (name === "drafts" || name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
     refreshSnapshotIfChanged();
   }
 }
@@ -1996,7 +1995,7 @@ async function saveCurrentAsDraft() {
     showToast(
       wasEditing
         ? "Tositeluonnos päivitetty."
-        : "Tositeluonnos tallennettu (Luonnokset & MCP — F8)."
+        : "Tositeluonnos tallennettu (Luonnokset — F8)."
     );
     await finishEntryForm(form);
   } catch (err) {
@@ -7383,6 +7382,7 @@ const VIEW_SHORTCUTS = {
   F7: "audit",
   F8: "drafts",
   F9: "invoices",
+  F10: "settings",
 };
 
 // Whether the event is for the key of `letter`. The letter that is typed decides, because layouts
@@ -7407,7 +7407,8 @@ window.addEventListener("keydown", (e) => {
   // An open dialog is about something else than the view behind it, so shortcuts must not switch
   // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
-  if (Object.hasOwn(VIEW_SHORTCUTS, e.key)) {
+  // Shift+F10 opens the context menu.
+  if (Object.hasOwn(VIEW_SHORTCUTS, e.key) && !(e.key === "F10" && e.shiftKey)) {
     // Always, so that F5 does not reload the page.
     e.preventDefault();
     if (!dialogOpen) switchView(VIEW_SHORTCUTS[e.key]);

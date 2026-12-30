@@ -24,6 +24,10 @@ const entry = (n, more) => ({
 });
 
 export const backend = {
+  model: {
+    is_available: true, unsuitable_reason: null, is_installed: true, reads_photos: false,
+    is_downloading: false, downloaded_bytes: 0, model_bytes: 2620370976, photo_bytes: 557368096,
+  },
   pickedFile: "/tmp/tiliote.csv",
   csvInspection: {
     delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
@@ -132,6 +136,7 @@ export const views = [
   ["audit (F7)", press("F7"), "#view-audit #opening-differences .card"],
   ["drafts (F8)", press("F8"), "#view-drafts .draft-status-pill.invalid"],
   ["invoices (F9)", press("F9"), "#view-invoices .inv-badge-overdue"],
+  ["settings (F10)", press("F10"), "#view-settings #model-card"],
   ["a draft in the entry form", async (page) => {
     await page.keyboard.press("F8");
     await page.locator(".btn-edit-draft").first().click();

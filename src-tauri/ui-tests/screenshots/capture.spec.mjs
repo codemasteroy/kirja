@@ -202,7 +202,7 @@ test("05 drafts and MCP", async ({ app }) => {
   const { page } = app;
   await app.view("F8", "drafts");
   await expect(page.locator("#drafts-list")).toContainText("Kuvaamo Valo Oy");
-  await app.shot("05-drafts-mcp", { height: 1350, docs: true });
+  await app.shot("05-drafts-mcp", { height: 900, docs: true });
   const card = page.locator("#drafts-list > *").filter({ hasText: "Pilvipalvelu Häme Oy" }).first();
   await app.shot("draft-review", { element: card });
 });

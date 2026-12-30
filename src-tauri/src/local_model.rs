@@ -355,7 +355,9 @@ pub async fn suggest_receipt_lines<R: Runtime>(
     }
     let photo = if !names_party(&description) {
         if !local.files()[1].is_installed(&dir) {
-            return Err("Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (F8).".into());
+            return Err(
+                "Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (Asetukset, F10).".into(),
+            );
         }
         let receipts = store
             .list_staged_voucher_receipts(&draft_id)

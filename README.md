@@ -60,7 +60,7 @@ kirja suits small Finnish organizations that keep their own books or have them k
   - Your own reports (*omat raportit*): rows that add up the accounts, VAT codes or other rows you choose, saved as a template, with an optional comparison period (also as CSV)
   - Audit package (*tilintarkastuspaketti*): all five reports, JSON/CSV data, the integrity report and the receipts in one `.zip` (`kirja export-audit`)
 - **Invoicing (`F9` *Laskutus*):** Sales invoices (*lasku*) and credit notes (*hyvityslasku*) with a Finnish reference number (*viitenumero*, 7-3-1 check digit) or ISO 11649 `RF` reference, a 54-digit virtual barcode (*virtuaaliviivakoodi*, versions 4 and 5), PDF invoices in Finnish, English or Swedish with a Code 128 barcode and an **EPC SEPA QR code** (EPC069-12), **Finvoice 3.0 XML** e-invoices (exported only when the e-invoice address and operator of both parties have been saved), saved customers with a country, VAT number and e-invoice address (OVT and operator), the reverse charge text on EU service sales (kirja checks the format of the buyer's VAT number, not its validity in VIES), an open receivables list with aging (*myyntireskontra*), one-click payment booking (*Kirjaa maksu*) and automatic matching of payments in imported bank statements.
-- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F9`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line, `Alt+B` to balance the difference and `Alt+V` to split VAT from a total. `Ctrl` or `Cmd` with `+`, `-` and `0` changes the text size.
+- **Keyboard-first desktop app:** Tappio-style function keys (`F2`–`F10`), `Ctrl+Enter` to commit a voucher, `Alt+N` to add a line, `Alt+B` to balance the difference and `Alt+V` to split VAT from a total. `Ctrl` or `Cmd` with `+`, `-` and `0` changes the text size.
 - **AI assistants without giving up control:** A local MCP server lets the assistant of your choice (Claude, OpenAI Codex, Gemini CLI, Cursor or a local model in LM Studio) read reports and propose voucher drafts (*tositeluonnokset*) with receipts. You approve each draft in the desktop app (`F8`) or with `kirja draft commit`. See [below](#ai-assistants-local-mcp-server).
 
 ## Download and install
@@ -176,14 +176,14 @@ kirja lock-period yritys.kirja --fy fy-...
 
 Both the CLI (`kirja mcp <file>`) and the desktop binary (`kirja-desktop mcp <file>`) include a local `stdio` [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server. The server itself makes no network connections.
 
-- **Default mode (recommended):** The committed ledger is read-only. An assistant can see receipts (`get_receipt`), read exact reports (*tuloslaskelma*, *tase*, *ALV-laskelma*) and your own reports (`run_report_template`), save templates for them (`save_report_template`), compute VAT splits, create and edit **voucher drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts as base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`). You approve drafts in the desktop app (`F8` *Luonnokset & MCP*) or with `kirja draft commit`.
+- **Default mode (recommended):** The committed ledger is read-only. An assistant can see receipts (`get_receipt`), read exact reports (*tuloslaskelma*, *tase*, *ALV-laskelma*) and your own reports (`run_report_template`), save templates for them (`save_report_template`), compute VAT splits, create and edit **voucher drafts** (*tositeluonnokset*), invoice drafts and customer contacts, and upload PDF/JPEG/PNG receipts as base64 (`attach_staged_receipt`, `delete_staged_receipt`, or inline `receipts` on `create_staged_voucher` / `update_staged_voucher`). You approve drafts in the desktop app (`F8` *Luonnokset*) or with `kirja draft commit`.
 - **`--allow-dir <DIR>` (repeatable, opt-in):** Lets MCP tools read and write files only inside the given folders: read receipts by path (`file_path` / `receipt_paths`), preview CSV and CAMT.053 statements, and export PDF reports, your own reports as PDF or CSV, invoice PDFs and Finvoice 3.0 XML. Existing files are never overwritten.
 - **`--read-only`:** Nothing can be saved: no drafts, contacts, report templates, receipt uploads or file exports. Saved report templates can still be listed and run.
 - **`--allow-direct-commit`:** Opt-in. Adds direct voucher commits (`commit_voucher`, `commit_staged_voucher`), reversals (`reverse_voucher`), receipt attachments to committed vouchers (`attach_receipt`), invoice finalization and payments (`finalize_invoice`, `record_invoice_payment`), and switching the voucher series mode (`set_voucher_series_mode`). Locking fiscal years or VAT periods is never possible over MCP.
 
 **Privacy:** What the assistant reads, also photos of receipts, goes to the provider of its AI model, unless the model runs on your own computer. Make sure that suits your organization before you connect a real ledger.
 
-MCP is an open standard, so the server works with any MCP client that can start a local `stdio` server, and using an assistant is optional. Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, Gemini CLI, LM Studio or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from the **`F8` Luonnokset & MCP** tab in the desktop app.
+MCP is an open standard, so the server works with any MCP client that can start a local `stdio` server, and using an assistant is optional. Print a ready-to-paste `mcpServers` JSON snippet for Claude Desktop, Cursor, Gemini CLI, LM Studio or T3 Code with `kirja mcp yritys.kirja --print-config` (optionally with `--allow-dir ~/Documents/Kuitit`), or copy it from *Asetukset* (`F10`) in the desktop app.
 
 Other clients:
 
@@ -212,7 +212,7 @@ cargo run -p kirja-desktop
 
 ### Account suggestions from a local language model (experimental)
 
-The app can suggest an expense account for bank purchases and phone receipts from a seller that has no earlier voucher. A small language model (Gemma 4 E2B, 2.6 GB) does this on your own computer, and no ledger data leaves it. It needs 8 GB of memory but no graphics card. It is off until you download the model in *Luonnokset* (`F8`), which also has a button for deleting it. The model only picks one of your accounts. VAT and amounts are calculated by kirja, a suggestion the model isn't sure about is not shown, and nothing is booked before you do it.
+The app can suggest an expense account for bank purchases and phone receipts from a seller that has no earlier voucher. A small language model (Gemma 4 E2B, 2.6 GB) does this on your own computer, and no ledger data leaves it. It needs 8 GB of memory but no graphics card. It is off until you download the model in *Asetukset* (`F10`), which also has a button for deleting it. The model only picks one of your accounts. VAT and amounts are calculated by kirja, a suggestion the model isn't sure about is not shown, and nothing is booked before you do it.
 
 Released versions don't have this yet. To try it, build the helper program that runs the model, which needs CMake and Clang (see [`model-helper/README.md`](model-helper/README.md)):
 
@@ -258,10 +258,10 @@ Check the ledger and its receipts, lock VAT periods and fiscal years, and start 
 
 ![kirja integrity check (Tarkistus) with VAT period and fiscal year locks](docs/screenshots/10-integrity-check.png)
 
-#### Drafts and MCP (*Luonnokset & MCP*, `F8`)
-Review drafts proposed by an AI assistant or saved earlier, with notes, live validation and receipts, approve them into the ledger, and copy the `mcpServers` configuration:
+#### Drafts (*Luonnokset*, `F8`)
+Review drafts proposed by an AI assistant or saved earlier, with notes, live validation and receipts, and approve them into the ledger:
 
-![kirja draft review (Luonnokset & MCP) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
+![kirja draft review (Luonnokset) for AI-proposed vouchers](docs/screenshots/05-drafts-mcp.png)
 
 The same view imports receipt packages (`.kuitti`) from the phone app in [`mobile/`](mobile/AGENTS.md) (**Tuo kuittipaketteja…**). Each package becomes a draft. A trip recorded on the phone becomes a travel claim (*matkalasku*) with its PDF and posting lines, the same as with **Matkalasku…** in `F2`. A package can be changed on the phone until it is shared. The phone app is not on GitHub Releases: the Android version is distributed only through Google Play and the iPhone version only through Apple. Get Kirja Kuitti from the [App Store](https://apps.apple.com/fi/app/kirja-kuitti/id6851769434) or [Google Play](https://play.google.com/store/apps/details?id=work.kirjanpito.kuitti).
 
@@ -293,8 +293,9 @@ System, light and dark themes, matched by the native window frame:
 | `F5` | Reports and PDF (*Raportit & PDF*) |
 | `F6` | Import CSV, CAMT.053 and Tappio `.tlk` (*Tuonti*) |
 | `F7` | Integrity check and period locks (*Tarkistus & Lukitus*) |
-| `F8` | Drafts and MCP configuration (*Luonnokset & MCP*) |
+| `F8` | Drafts (*Luonnokset*) |
 | `F9` | Invoicing and receivables (*Laskutus*) |
+| `F10` | Settings: AI assistants (MCP), language model and update check (*Asetukset*) |
 | `Ctrl+Enter` / `⌘Enter` | Commit voucher |
 | `Alt+N` | Add posting line |
 | `Alt+B` | Balance the remaining debit/credit difference |
@@ -308,7 +309,7 @@ System, light and dark themes, matched by the native window frame:
 - **Double entry:** Every committed voucher (*tosite*) balances, $\sum \text{Debit} = \sum \text{Credit} > 0$, uses active postable accounts and falls in an open fiscal year outside locked VAT periods. The only exception is a voucher with no lines (0.00 €), such as a voided voucher imported from Tappio.
 - **Audit trail that cannot be edited:** Committed vouchers, their lines, receipts and locked periods cannot be changed or deleted. This is enforced in the Rust code and by 20 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers, plus triggers that stop lines from being added to a saved voucher and protect finalized invoices. Errors are fixed with a correcting voucher (*korjaustosite*) that refers to the original. Voucher numbers are gapless per fiscal year and series.
 - **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). To back it up, close kirja and any MCP server using the ledger, then copy the file. If a `-wal` file (such as `yritys.kirja-wal`) remains next to it, it may hold recent entries: copy both files together.
-- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja collects no telemetry and sends no ledger data anywhere. The only network requests are in the desktop app: the download of the language model, if you start it, and a daily check for a newer version. The check reads the latest version number from `https://kirjanpito.work/version.json`, sends only the app version, never downloads or installs anything, and can be turned off in the About dialog. The CLI and the MCP server make no network connections.
+- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja collects no telemetry and sends no ledger data anywhere. The only network requests are in the desktop app: the download of the language model, if you start it, and a daily check for a newer version. The check reads the latest version number from `https://kirjanpito.work/version.json`, sends only the app version, never downloads or installs anything, and can be turned off in *Asetukset* (`F10`). The CLI and the MCP server make no network connections.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema, triggers and import pipelines.
 

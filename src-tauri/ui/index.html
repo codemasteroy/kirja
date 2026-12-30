@@ -109,7 +109,7 @@
             <span class="nav-label">Tarkistus</span>
             <span class="nav-key" aria-hidden="true">F7</span>
           </button>
-          <button class="nav-item" data-view="drafts" title="Luonnokset &amp; MCP (F8)">
+          <button class="nav-item" data-view="drafts" title="Luonnokset (F8)">
             <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
             <span class="nav-label">Luonnokset</span>
             <span id="drafts-badge" class="nav-badge hidden">0</span>
@@ -120,6 +120,16 @@
             <span class="nav-label">Laskutus</span>
             <span id="invoices-badge" class="nav-badge hidden">0</span>
             <span class="nav-key" aria-hidden="true">F9</span>
+          </button>
+        </div>
+
+        <div class="nav-sep" role="separator"></div>
+
+        <div class="nav-group">
+          <button class="nav-item" data-view="settings" title="Asetukset (F10)">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="3" fill="var(--sidebar-bg)"/><circle cx="15" cy="17" r="3" fill="var(--sidebar-bg)"/></svg>
+            <span class="nav-label">Asetukset</span>
+            <span class="nav-key" aria-hidden="true">F10</span>
           </button>
         </div>
 
@@ -801,11 +811,11 @@
           </div>
         </section>
 
-        <!-- VIEW 7: Staging Drafts & MCP Assistant Integration -->
+        <!-- VIEW 7: Staging drafts -->
         <section id="view-drafts" class="view">
           <div class="view-header" style="flex-wrap: wrap;">
             <div class="view-title-block">
-              <h1 tabindex="-1">Luonnokset &amp; MCP</h1>
+              <h1 tabindex="-1">Luonnokset</h1>
               <p class="view-subtitle">Tarkista AI-avustajan ja tuonnin ehdottamat luonnokset ennen pysyvää kirjausta.</p>
             </div>
             <div class="btn-group" style="flex-wrap: wrap;">
@@ -816,58 +826,6 @@
           </div>
 
           <div id="drafts-list" class="stack" style="margin-bottom: 18px;"></div>
-
-          <div class="card hidden" id="model-card" style="margin-bottom: 18px;">
-            <h2 style="margin: 0 0 4px;">Tiliehdotukset kielimallilla (kokeilu)</h2>
-            <p class="muted" style="margin: 0;">
-              Kielimalli ehdottaa kulutiliä tiliotteen ostoille ja puhelimella kuvatuille kuiteille, kun samalta myyjältä ei ole aiempaa tositetta. Se toimii tällä tietokoneella, eikä kirjanpitosi tietoja lähetetä minnekään. Malli voi erehtyä: tarkista jokainen ehdotus.
-            </p>
-            <p id="model-status" role="status" style="margin: 10px 0;"></p>
-            <progress id="model-progress" class="hidden" aria-label="Mallin lataus" style="display: block; width: 100%; margin-bottom: 14px;"></progress>
-            <div class="btn-group" style="flex-wrap: wrap;">
-              <button type="button" class="btn btn-secondary" id="btn-model-download"></button>
-              <button type="button" class="btn btn-secondary" id="btn-model-cancel">Keskeytä lataus</button>
-              <button type="button" class="btn btn-ghost" id="btn-model-delete">Poista malli</button>
-            </div>
-          </div>
-
-          <div class="card mcp-config-card">
-            <div class="csv-card-head">
-              <div>
-                <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille</h2>
-                <p class="muted" style="margin: 0;">
-                  AI-avustaja (esim. Claude Desktop, Cursor, T3 Code) voi lukea kirjanpitoa ja luoda luonnoksia tänne. Oletustilassa mitään ei kirjata ennen kuin hyväksyt luonnoksen. Avustajan lukemat tiedot, myös kuittien kuvat, menevät sen tekoälypalvelulle.
-                </p>
-              </div>
-            </div>
-            <div class="form-row" style="margin-top: 12px;">
-              <label>
-                Käyttöoikeustila
-                <select id="mcp-mode-select">
-                  <option value="staging" selected>Luonnokset (suositeltu — ei suoraa kirjausta)</option>
-                  <option value="readonly">Vain luku (--read-only)</option>
-                  <option value="direct">Suora kirjaus sallittu (--allow-direct-commit)</option>
-                </select>
-              </label>
-              <label>
-                Komento
-                <select id="mcp-bin-select">
-                  <option value="desktop" selected>Tämä kirja-työpöytäsovellus</option>
-                  <option value="cli">kirja CLI (PATH:ssa)</option>
-                </select>
-              </label>
-              <div class="btn-group align-end">
-                <button type="button" class="btn btn-secondary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
-              </div>
-            </div>
-            <div class="receipt-draft-bar" style="margin-top: 10px;">
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-mcp-add-allow-dir">+ Sallittu kansio (--allow-dir)</button>
-              <div id="mcp-allow-dirs-chips" class="receipt-chips">
-                <span class="muted" style="margin: 0; font-size: 12px;">Ei sallittuja kansioita. Avustaja voi silti lähettää kuitit suoraan.</span>
-              </div>
-            </div>
-            <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
-          </div>
         </section>
 
         <!-- VIEW 8: Finnish Invoicing with Virtual Barcode & Reference Number (Laskutus) -->
@@ -1123,6 +1081,83 @@
                   <tr><td colspan="8" class="muted" style="text-align:center; padding: 24px;">Ei laskuja tällä tilikaudella.</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 9: Settings (Asetukset) -->
+        <section id="view-settings" class="view">
+          <div class="view-header">
+            <div class="view-title-block">
+              <h1 tabindex="-1">Asetukset</h1>
+              <p class="view-subtitle">Tekoäly ja päivitykset tällä tietokoneella.</p>
+            </div>
+          </div>
+
+          <div class="card hidden" id="model-card" style="margin-bottom: 18px;">
+            <h2 style="margin: 0 0 4px;">Tiliehdotukset kielimallilla (kokeilu)</h2>
+            <p class="muted" style="margin: 0;">
+              Kielimalli ehdottaa kulutiliä tiliotteen ostoille ja puhelimella kuvatuille kuiteille, kun samalta myyjältä ei ole aiempaa tositetta. Se toimii tällä tietokoneella, eikä kirjanpitosi tietoja lähetetä minnekään. Malli voi erehtyä: tarkista jokainen ehdotus.
+            </p>
+            <p id="model-status" role="status" style="margin: 10px 0;"></p>
+            <progress id="model-progress" class="hidden" aria-label="Mallin lataus" style="display: block; width: 100%; margin-bottom: 14px;"></progress>
+            <div class="btn-group" style="flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary" id="btn-model-download"></button>
+              <button type="button" class="btn btn-secondary" id="btn-model-cancel">Keskeytä lataus</button>
+              <button type="button" class="btn btn-ghost" id="btn-model-delete">Poista malli</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom: 18px;">
+            <div class="csv-card-head">
+              <div>
+                <h2 style="margin: 0 0 4px;">MCP-palvelin AI-avustajille</h2>
+                <p class="muted" style="margin: 0;">
+                  AI-avustaja (esim. Claude Desktop, Cursor, T3 Code) voi lukea kirjanpitoa ja luoda luonnoksia, jotka näet Luonnoksissa (F8). Oletustilassa mitään ei kirjata ennen kuin hyväksyt luonnoksen. Avustajan lukemat tiedot, myös kuittien kuvat, menevät sen tekoälypalvelulle.
+                </p>
+              </div>
+            </div>
+            <div class="form-row" style="margin-top: 12px;">
+              <label>
+                Käyttöoikeustila
+                <select id="mcp-mode-select">
+                  <option value="staging" selected>Luonnokset (suositeltu — ei suoraa kirjausta)</option>
+                  <option value="readonly">Vain luku (--read-only)</option>
+                  <option value="direct">Suora kirjaus sallittu (--allow-direct-commit)</option>
+                </select>
+              </label>
+              <label>
+                Komento
+                <select id="mcp-bin-select">
+                  <option value="desktop" selected>Tämä kirja-työpöytäsovellus</option>
+                  <option value="cli">kirja CLI (PATH:ssa)</option>
+                </select>
+              </label>
+              <div class="btn-group align-end">
+                <button type="button" class="btn btn-secondary" id="btn-copy-mcp-config">Kopioi MCP-asetus (JSON)</button>
+              </div>
+            </div>
+            <div class="receipt-draft-bar" style="margin-top: 10px;">
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-mcp-add-allow-dir">+ Sallittu kansio (--allow-dir)</button>
+              <div id="mcp-allow-dirs-chips" class="receipt-chips">
+                <span class="muted" style="margin: 0; font-size: 12px;">Ei sallittuja kansioita. Avustaja voi silti lähettää kuitit suoraan.</span>
+              </div>
+            </div>
+            <pre id="mcp-config-pre" class="report-pre" style="margin-top: 10px; max-height: 220px;">Avaa .kirja-tiedosto nähdäksesi valmiin MCP-asetuksen.</pre>
+          </div>
+
+          <div class="card">
+            <h2 style="margin: 0 0 4px;">Päivitykset</h2>
+            <label class="checkbox-row">
+              <input type="checkbox" id="update-check-enabled" />
+              Tarkista kerran päivässä, onko uusi versio saatavilla
+            </label>
+            <p class="muted" style="margin: 6px 0 12px;">
+              kirja hakee osoitteesta kirjanpito.work vain uusimman version numeron. Kirjanpidon tietoja ei lähetetä, eikä päivitystä asenneta itsestään.
+            </p>
+            <div class="settings-updates-row">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-update-check-now">Tarkista nyt</button>
+              <span id="update-check-status" class="muted" role="status"></span>
             </div>
           </div>
         </section>
@@ -1707,20 +1742,6 @@
       <div class="about-meta-card">
         <span class="about-meta-label">Lisenssi</span>
         <strong id="about-meta-license">—</strong>
-      </div>
-    </div>
-
-    <div class="about-updates">
-      <label class="checkbox-row about-updates-toggle">
-        <input type="checkbox" id="update-check-enabled" />
-        Tarkista kerran päivässä, onko uusi versio saatavilla
-      </label>
-      <p class="muted about-updates-note">
-        kirja hakee osoitteesta kirjanpito.work vain uusimman version numeron. Kirjanpidon tietoja ei lähetetä, eikä päivitystä asenneta itsestään.
-      </p>
-      <div class="about-updates-row">
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-update-check-now">Tarkista nyt</button>
-        <span id="update-check-status" class="muted" role="status"></span>
       </div>
     </div>
 

@@ -47,6 +47,7 @@ test.describe("keyboard navigation", () => {
     ["F7", "audit"],
     ["F8", "drafts"],
     ["F9", "invoices"],
+    ["F10", "settings"],
   ];
   for (const [key, view] of views) {
     test(`${key} opens the ${view} view`, async ({ app }) => {
@@ -3562,10 +3563,10 @@ test.describe("update notice", () => {
       expect(await app.calls("check_for_update")).toHaveLength(0);
     });
 
-    test("can be turned off in the About dialog", async ({ app }) => {
+    test("can be turned off in the settings", async ({ app }) => {
       const { page } = app;
       await expect(page.locator("#update-banner")).toBeVisible();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       const box = page.locator("#update-check-enabled");
       await expect(box).toBeChecked();
       await box.uncheck();
@@ -3597,9 +3598,9 @@ test.describe("update notice", () => {
     test.use({ backend: { update: newer, updateDelayMs: 500 } });
     test("does not show the notice", async ({ app }) => {
       const { page } = app;
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       await page.locator("#update-check-enabled").uncheck();
-      await page.locator("#about-close").click();
+      await page.keyboard.press("F2");
       await page.waitForTimeout(800);
       expect(await app.calls("check_for_update")).toHaveLength(1);
       await expect(page.locator("#update-banner")).toBeHidden();
@@ -3635,18 +3636,18 @@ test.describe("update notice", () => {
       const { page } = app;
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
       await expect(page.locator("#update-banner")).toBeHidden();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       await page.locator("#btn-update-check-now").click();
       await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
-      await page.locator("#about-close").click();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F2");
+      await page.keyboard.press("F10");
       await expect(page.locator("#update-check-status")).toHaveText("");
     });
   });
 
   test("reports an up-to-date version on a manual check", async ({ app }) => {
     const { page } = app;
-    await page.locator("#btn-sidebar-version").click();
+    await page.keyboard.press("F10");
     await page.locator("#btn-update-check-now").click();
     await expect(page.locator("#update-check-status")).toHaveText("Käytössäsi on uusin versio (0.0.0-test).");
     await expect(page.locator("#update-banner")).toBeHidden();
@@ -3654,16 +3655,15 @@ test.describe("update notice", () => {
       const btn = document.getElementById("btn-update-check-now").getBoundingClientRect();
       const status = document.getElementById("update-check-status");
       const statusRect = status.getBoundingClientRect();
-      const metaCard = document.querySelector(".about-meta-card");
       return {
         marginBottom: getComputedStyle(status).marginBottom,
         midDiff: Math.abs((btn.top + btn.bottom) / 2 - (statusRect.top + statusRect.bottom) / 2),
-        metaBorderTop: getComputedStyle(metaCard).borderTopWidth,
       };
     });
     expect(layout.marginBottom).toBe("0px");
     expect(layout.midDiff).toBeLessThanOrEqual(2);
-    expect(layout.metaBorderTop).toBe("0px");
+    await page.locator("#btn-sidebar-version").click();
+    await expect(page.locator(".about-meta-card").first()).toHaveCSS("border-top-width", "0px");
   });
 });
 
@@ -4840,7 +4840,7 @@ test.describe("VAT in voucher entry", () => {
       window.__kirjaTest.beforeSaveDraft = async () => window.__openOther();
     });
     await page.locator("#btn-save-draft").click();
-    await expectOtherDraft(page, "Tositeluonnos tallennettu (Luonnokset & MCP — F8).");
+    await expectOtherDraft(page, "Tositeluonnos tallennettu (Luonnokset — F8).");
     expect((await app.calls("save_staged_voucher"))[0].args.input.description).toBe("Ostos");
   });
 
@@ -5840,8 +5840,8 @@ test.describe("language model", () => {
 
   test("is not shown in an app without the helper", async ({ app }) => {
     await opened(app);
-    await app.page.keyboard.press("F8");
-    await expect(app.page.locator("#view-drafts")).toHaveClass(/active/);
+    await app.page.keyboard.press("F10");
+    await expect(app.page.locator("#view-settings")).toHaveClass(/active/);
     await expect.poll(() => app.calls("get_model_status")).not.toHaveLength(0);
     await expect(app.page.locator("#model-card")).toBeHidden();
   });
@@ -5850,7 +5850,7 @@ test.describe("language model", () => {
     test.use({ backend: { model: model({ unsuitable_reason: "Tietokone on <b>liian</b> vanha." }) } });
     test("tells why it can't be used", async ({ app }) => {
       await opened(app);
-      await app.page.keyboard.press("F8");
+      await app.page.keyboard.press("F10");
       await expect(app.page.locator("#model-status")).toHaveText("Tietokone on <b>liian</b> vanha.");
       await expect(app.page.locator("#model-card button:visible")).toHaveCount(0);
     });
@@ -5862,7 +5862,7 @@ test.describe("language model", () => {
       const { page } = app;
       await opened(app);
       await page.setViewportSize({ width: 480, height: 320 });
-      await page.keyboard.press("F8");
+      await page.keyboard.press("F10");
       const [download, status] = [page.locator("#btn-model-download"), page.locator("#model-status")];
       await expect(status).toContainText("2,6 Gt levytilaa");
       expect(await app.calls("download_model")).toHaveLength(0);

@@ -1314,10 +1314,6 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
   border-bottom: 1px solid var(--border);
 }
 
-.mcp-config-card {
-  margin-top: 8px;
-}
-
 .draft-card-actions {
   flex-shrink: 0;
   align-self: flex-start;
@@ -1928,35 +1924,13 @@ input.fi-date.invalid-date {
   font-family: var(--mono);
 }
 
-.about-updates {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  padding: 12px 14px;
-  margin-bottom: 18px;
-}
-.modal label.checkbox-row.about-updates-toggle {
-  margin: 0;
-  font-weight: 600;
-  color: var(--text);
-}
-.about-updates-note {
-  margin: 6px 0 12px;
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-.about-updates-row {
+.settings-updates-row {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.about-updates-row .btn { margin: 0; }
-.about-updates-row .muted {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.35;
-}
+.settings-updates-row .btn, .settings-updates-row .muted { margin: 0; }
 
 .about-releases-head {
   display: flex;

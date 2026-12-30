@@ -52,7 +52,7 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | `kirja-suggest` | Account suggestions from a language model on the user's computer: verified download, helper process, what is asked | `kirja-core` |
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
-| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp`, `kirja-suggest` |
+| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts, `F10` settings & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp`, `kirja-suggest` |
 | `model-helper` | The program `kirja-model` that runs the model with llama.cpp in its own process. Outside the workspace: it needs CMake and Clang, see [`model-helper/README.md`](model-helper/README.md) | `kirja-suggest` (only `protocol`) |
 | `mobile` | Tauri v2 phone app (Android, iOS) that collects receipts and the facts of work trips into `.kuitti` packages; `mobile/share` is its share sheet plugin | `kirja-core`, `kirja-capture` |
 
