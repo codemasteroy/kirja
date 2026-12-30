@@ -65,7 +65,7 @@ typst-assets = { version = "0.15", features = ["fonts"] }
 
 # Receipts for the MCP server: drawn pages of PDFs and smaller copies of photos. Typst uses the same
 # crates. `embed-cmaps` is off, because only East Asian text without its own tables needs it.
-hayro = { version = "0.7", default-features = false, features = ["embed-fonts"] }
+hayro = { version = "0.10", default-features = false, features = ["embed-fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # CLI
