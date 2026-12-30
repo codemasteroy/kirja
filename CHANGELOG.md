@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-30
+
 ### Changed
 - **Kirja Kuitti in the Stores:** The phone app is now publicly available, and the README links to it in the App Store and Google Play. The code signing policy also names the App Store.
+
+### Security
+- **Messages from Other Programs on Linux:** `zbus`, which the desktop app uses on Linux to open files in the window that is already running, is updated to 5.19.2 and `zvariant` to 5.15.2. In earlier versions, another program of the same user could cut kirja off from these messages or use up its memory (RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0741). The ledger was not affected.
 
 ## [0.28.0] - 2026-12-29
 
