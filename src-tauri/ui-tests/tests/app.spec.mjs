@@ -2788,6 +2788,61 @@ test.describe("deleting a draft", () => {
   }
 });
 
+test.describe("accounts from earlier vouchers", () => {
+  const event = (row_number, more) => ({
+    row_number, transaction_label: "Elisa Oyj", direction: "DBIT", entry_date: "2026-02-12",
+    gross_amount: "12.55", vat_rate: "0", source_account: "1910", target_account: "2990",
+    description: "Elisa Oyj", ...more,
+  });
+  const suggestion = {
+    vat_rate: "25.5", vat_code: "OSTO255", vat_account: "1763", target_account: "4000",
+    history_voucher: { voucher: "MU-0012", entry_date: "2026-01-10", description: "Elisa <b>1</b>" },
+  };
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
+        sample_rows: [["12.02.2026", "-12,55"]], total_rows: 3,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [event(1, suggestion), event(2, suggestion), event(3)],
+        skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0,
+        history_suggestion_count: 2, open_account_count: 1,
+      },
+    },
+  });
+
+  test("names the voucher until the account is changed", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+
+    const rows = page.locator("#csv-events-tbody tr.csv-event-row");
+    const pill = (i) => rows.nth(i).locator(".csv-history-pill");
+    await expect(pill(0)).toHaveText("Kuten MU-0012");
+    await expect(pill(0)).toHaveAttribute("title", /10\.01\.2026.*Elisa <b>1<\/b>/);
+    await expect(pill(2)).toHaveCount(0);
+    await expect(page.locator("#csv-staging-summary")).toHaveText("3 tapahtumaa valmiina · 1 tilillä 2990");
+    await expect(page.getByText("Tili puuttuu vielä 1 tapahtumalta.")).toBeVisible();
+
+    await rows.nth(1).locator(".csv-ev-target").fill("4100");
+    await expect(pill(1)).toBeHidden();
+    await expect(pill(0)).toBeVisible();
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.target_account, e.vat_rate, e.vat_code])).toEqual([
+      ["4000", "25,5", "OSTO255"],
+      ["4100", "25,5", null],
+      ["2990", "0", null],
+    ]);
+  });
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",

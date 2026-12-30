@@ -22,10 +22,10 @@ use kirja_core::{
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
     csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053, parse_csv_amount,
-    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes, CamtDirection,
-    CamtMappingRule, CsvColumnMapping, CsvImportDefaults, CsvInspection, CsvSkippedRow,
-    CsvStagingEvent, TlkImportOptions, TlkReviewAction, TlkReviewPlan, TlkSkippedDocument,
-    TlkSortOrder, TLK_OPENING_REFERENCE,
+    parse_csv_statement_bytes, parse_delimiter_spec, parse_tlk_bytes,
+    suggest_accounts_from_history, CamtDirection, CamtMappingRule, CsvColumnMapping,
+    CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent, TlkImportOptions,
+    TlkReviewAction, TlkReviewPlan, TlkSkippedDocument, TlkSortOrder, TLK_OPENING_REFERENCE,
 };
 use kirja_reports::{
     build_own_report, create_travel_claim_draft, finalize_seen_invoice_with_pdf,
@@ -513,6 +513,13 @@ pub struct StatementPreview {
     pub matched_invoice_count: usize,
     pub matched_payroll_count: usize,
     pub possible_duplicate_count: usize,
+    /// New transactions with an account from an earlier voucher.
+    pub history_suggestion_count: usize,
+    /// New transactions that nothing chose an account for.
+    pub open_account_count: usize,
+    /// The events before [`suggest_accounts_from_history`].
+    #[serde(skip)]
+    matched_events: Vec<CsvStagingEvent>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -910,7 +917,15 @@ fn build_snapshot(
         let vouchers = store
             .list_vouchers(&fy.id, None, None)
             .map_err(|e| e.to_string())?;
-        let suggester = LineSuggester::new(&vouchers, &accounts, &vat_codes);
+        // The previous year too, so that suggestions don't start from nothing every January.
+        let earlier = if pending_drafts.iter().any(LineSuggester::is_for) {
+            store
+                .list_recent_vouchers(fy.start_date)
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        let suggester = LineSuggester::new(&earlier, &accounts, &vat_codes);
         let staged_items: Vec<StagedVoucherSnapshotItem> = pending_drafts
             .into_iter()
             .map(|draft| -> Result<_, StorageError> {
@@ -2449,8 +2464,10 @@ fn preview_camt(
         .collect();
     let preview = preview_statement(store, events, skipped_rows, &req.bank_account, None)?;
     // Everything that the ledger and the settings have added to the file. The marks of possible
-    // duplicates and of rows that can't be booked have their own checks.
-    let mut plan = preview.events.clone();
+    // duplicates and of rows that can't be booked have their own checks. Accounts suggested from
+    // earlier vouchers are only a start for the user, so another voucher booked meanwhile doesn't
+    // make the preview old.
+    let mut plan = preview.matched_events.clone();
     for ev in &mut plan {
         ev.possible_duplicate = None;
         ev.blocked = None;
@@ -2486,6 +2503,15 @@ fn preview_statement(
         );
         let matched_payroll_count =
             annotate_csv_events_with_payroll(&mut events, &mut store.payroll_payables()?);
+        let matched_events = events.clone();
+        let latest_date = events.iter().map(|ev| ev.entry_date).max();
+        let history = suggest_accounts_from_history(
+            &mut events,
+            &store.list_recent_vouchers(latest_date.unwrap_or_default())?,
+            &store.list_accounts()?,
+            &vat_codes,
+            bank_account,
+        );
         let series = match series_code {
             Some(series) => series.to_string(),
             None => store.default_series("PA")?,
@@ -2504,16 +2530,26 @@ fn preview_statement(
             matched_invoice_count,
             matched_payroll_count,
             possible_duplicate_count,
+            history,
+            matched_events,
         ))
     };
-    let (matched_invoice_count, matched_payroll_count, possible_duplicate_count) =
-        find().map_err(|e: StorageError| e.to_string())?;
+    let (
+        matched_invoice_count,
+        matched_payroll_count,
+        possible_duplicate_count,
+        history,
+        matched_events,
+    ) = find().map_err(|e: StorageError| e.to_string())?;
     Ok(StatementPreview {
         events,
         skipped_rows,
         matched_invoice_count,
         matched_payroll_count,
         possible_duplicate_count,
+        history_suggestion_count: history.suggested,
+        open_account_count: history.open,
+        matched_events,
     })
 }
 
@@ -2656,6 +2692,7 @@ fn csv_event_voucher(
             .clone()
             .unwrap_or_else(|| ev.description.clone()),
         possible_duplicate: None,
+        history_voucher: None,
         blocked: None,
         is_account_from_rule: false,
         is_archive_reference: false,

@@ -6163,6 +6163,14 @@ function csvRowPaysInvoice(tr) {
   return Boolean(tr.matchedInvoice) && !csvFieldIsChanged(tr, ".csv-ev-amount");
 }
 
+// What an earlier voucher suggests for a row
+const CSV_HISTORY_FIELDS = [".csv-ev-vat", ".csv-ev-source", ".csv-ev-target", ".csv-ev-vat-acct"];
+
+// Whether the row still has the accounts and VAT of the earlier voucher
+function csvFollowsHistory(tr) {
+  return !CSV_HISTORY_FIELDS.some((sel) => csvFieldIsChanged(tr, sel));
+}
+
 // The same amount written in another way, such as 225,5 and 225,50, is not a change.
 function csvFieldIsChanged(tr, sel) {
   const { value, defaultValue } = tr.querySelector(sel);
@@ -6198,8 +6206,10 @@ function csvEventPayload(tr) {
     ),
     gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
     vat_rate: vat.value.trim() || "0",
-    // The code of the matched invoice holds until the rate is changed
-    vat_code: vat.value === vat.defaultValue ? tr.vatCode : null,
+    // The code of the matched invoice holds until the rate is changed, and that of an earlier
+    // voucher until its accounts are changed too
+    vat_code:
+      vat.value === vat.defaultValue && (!tr.event.history_voucher || csvFollowsHistory(tr)) ? tr.vatCode : null,
     source_account: tr.querySelector(".csv-ev-source").value.trim(),
     target_account:
       tr.matchedPayroll && !custom
@@ -6394,6 +6404,11 @@ function appendCsvEventRow(ev) {
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
+  // The account and VAT are a guess, so it names the voucher they are from
+  const history = ev.history_voucher;
+  const historyPill = history
+    ? `<span class="inv-badge inv-badge-issued csv-history-pill" title="${escapeHtml(`Tili ja ALV samoin kuin tositteella ${history.voucher} (${formatDateFi(history.entry_date)}): ${history.description}`)}">Kuten ${escapeHtml(history.voucher)}</span>`
+    : "";
   const duplicatePill = ev.possible_duplicate
     ? `<span class="inv-badge inv-badge-draft csv-duplicate-pill" title="${escapeHtml(ev.possible_duplicate.voucher_description)}">Ehkä jo kirjattu: ${escapeHtml(ev.possible_duplicate.voucher)}</span>`
     : "";
@@ -6414,6 +6429,7 @@ function appendCsvEventRow(ev) {
       <div class="csv-tx-cell">
         ${dirPill}
         ${invMatchPill}
+        ${historyPill}
         ${duplicatePill}
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
@@ -6497,6 +6513,15 @@ function appendCsvEventRow(ev) {
     for (const sel of CSV_QUICK_FIELDS) {
       tr.querySelector(sel).addEventListener("input", onEdit);
       tr.querySelector(sel).addEventListener("change", onEdit);
+    }
+  }
+
+  if (history) {
+    const updatePill = () =>
+      tr.querySelector(".csv-history-pill").classList.toggle("hidden", !csvFollowsHistory(tr));
+    for (const sel of CSV_HISTORY_FIELDS) {
+      tr.querySelector(sel).addEventListener("input", updatePill);
+      tr.querySelector(sel).addEventListener("change", updatePill);
     }
   }
 
@@ -6634,7 +6659,17 @@ function showStatementReview(res, pathInputId, statement, ledgerPath) {
   const matched = [];
   if (res.matched_invoice_count > 0) matched.push(`${res.matched_invoice_count} avointa laskua`);
   if (res.matched_payroll_count > 0) matched.push(`${res.matched_payroll_count} palkkoihin liittyvää maksua`);
-  if (matched.length) showToast(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
+  const messages = [];
+  if (matched.length) messages.push(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
+  if (res.history_suggestion_count > 0) {
+    const open = res.open_account_count
+      ? ` Tili puuttuu vielä ${res.open_account_count} tapahtumalta.`
+      : "";
+    messages.push(
+      `Tili ehdotettu ${res.history_suggestion_count} tapahtumalle aiempien tositteiden perusteella. Tarkista ehdotukset.${open}`
+    );
+  }
+  if (messages.length) showToast(messages.join(" "));
   $("csv-staging-step").classList.toggle("hidden", Boolean(statement.camt));
   $(pathInputId).closest(".card").append($("csv-staging-section"));
   $("csv-staging-section").classList.remove("hidden");

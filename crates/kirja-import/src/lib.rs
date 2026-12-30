@@ -15,8 +15,8 @@ pub use csv_stmt::{
     csv_statement_rows, decode_csv_bytes, detect_delimiter, inspect_csv_bytes, inspect_csv_str,
     mark_csv_duplicates, parse_csv_amount, parse_csv_date, parse_csv_records,
     parse_csv_statement_bytes, parse_csv_statement_str, parse_delimiter_spec, resolve_column_spec,
-    CsvColumnMapping, CsvEntry, CsvImportDefaults, CsvInspection, CsvSkippedRow, CsvStagingEvent,
-    CsvStatement,
+    suggest_accounts_from_history, CsvColumnMapping, CsvEntry, CsvImportDefaults, CsvInspection,
+    CsvSkippedRow, CsvStagingEvent, CsvStatement, HistorySuggestions, HistoryVoucher,
 };
 pub use error::ImportError;
 pub use tlk::{

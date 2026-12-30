@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Accounts from Earlier Vouchers:** The preview of a bank statement now suggests the account and VAT of each transaction from the latest voucher of the same seller or buyer, in this fiscal year or the one before. The seller is read from the description, so `Elisa Oyj — Lasku 123` is found from `Elisa`. A label such as *Kuten MU-0012* names the voucher, and kirja tells how many transactions still need an account. Nothing is booked before you do it. The MCP server's previews have the same suggestions. `kirja import-csv` and `import-camt` work as before (#290).
+
+### Changed
+- **Suggestions for Phone Receipts:** Lines are now suggested also when only the seller is the same, and from the previous fiscal year. If the earlier voucher has one VAT rate, VAT is split from the receipt's total, with the rate in force on the date of the receipt (#290).
+
 ## [0.28.2] - 2026-12-30
 
 ### Fixed

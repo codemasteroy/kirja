@@ -3915,3 +3915,118 @@ fn a_trip_from_the_phone_becomes_a_travel_claim_draft() {
     assert_eq!(receipts.as_array().unwrap().len(), 1);
     assert_eq!(receipts[0]["filename"], "matkalasku-2026-03-03.pdf");
 }
+
+#[test]
+fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let commit = |d: Value| h.ok("commit_voucher", json!({ "draft": d, "receiptPaths": [] }));
+    let mut phone = draft(&fy, "2026-01-10", "Elisa Oyj — Lasku 1", "100.00");
+    let line = |account: &str, side: &str, amount: &str| {
+        json!({ "account_code": account, "side": side, "amount": amount, "description": null,
+                "vat_code": null, "vat_rate": null, "vat_amount": null })
+    };
+    phone["lines"][0]["vat_code"] = json!("OSTO255");
+    phone["lines"][0]["vat_rate"] = json!("25.5");
+    phone["lines"][0]["vat_amount"] = json!("25.50");
+    phone["lines"][1]["amount"] = json!("125.50");
+    let lines = phone["lines"].as_array_mut().unwrap();
+    lines.insert(1, line("1763", "debit", "25.50"));
+    commit(phone);
+    commit(draft(&fy, "2026-01-11", "Kahvila", "3.00"));
+    // An unpaid invoice: the cost must not be booked again when it is paid.
+    let mut unpaid = draft(&fy, "2026-01-12", "Siivous Oy", "50.00");
+    unpaid["lines"][1]["account_code"] = json!("2939");
+    commit(unpaid);
+    // A mistake that has been corrected
+    let wrong = commit(draft(&fy, "2026-01-13", "Kirjakauppa", "8.00"));
+    let mut fix = draft(&fy, "2026-01-13", "Korjaus", "8.00");
+    fix["corrects_voucher_id"] = wrong["id"].clone();
+    fix["lines"][0]["side"] = json!("credit");
+    fix["lines"][1]["side"] = json!("debit");
+    commit(fix);
+
+    let csv = dir.path().join("tiliote.csv");
+    let rows = "10.02.2026;-12,55;ELISA OYJ;\n11.02.2026;-4,00;Kahvila;\n\
+                12.02.2026;-50,00;Siivous Oy;\n13.02.2026;-9,00;Kirjakauppa;\n\
+                14.02.2026;5,00;Kahvila;\n15.02.2026;-7,00;Uusi Oy;\n";
+    let preview = preview_csv(&h, &csv, rows);
+    let events = &preview["events"];
+    assert_eq!(events[0]["target_account"], "4000", "{preview}");
+    assert_eq!(events[0]["source_account"], "1910");
+    assert_eq!(events[0]["vat_rate"], "25.5");
+    assert_eq!(events[0]["vat_code"], "OSTO255");
+    assert_eq!(events[0]["vat_account"], "1763");
+    assert_eq!(events[0]["history_voucher"]["voucher"], "MU-0001");
+    assert_eq!(events[1]["target_account"], "4000");
+    assert_eq!(events[1]["vat_rate"], "0");
+    for i in 2..6 {
+        assert!(events[i]["history_voucher"].is_null(), "{}", events[i]);
+        let contra = if i == 4 {
+            "source_account"
+        } else {
+            "target_account"
+        };
+        assert_eq!(events[i][contra], "2990");
+    }
+    assert_eq!(preview["history_suggestion_count"], 2);
+    assert_eq!(preview["open_account_count"], 4);
+
+    // Previewing books nothing, and the suggestion is booked as shown.
+    assert_eq!(voucher_count(&h), 5);
+    let first = json!([events[0]]);
+    h.ok(
+        "commit_csv_events",
+        json!({ "req": { "series_code": "MU", "events": first,
+                         "duplicate_choice": unasked(&h, &first) } }),
+    );
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let booked = snap["vouchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["entry_date"] == "2026-02-10")
+        .unwrap();
+    let amounts: Vec<_> = booked["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (&l["account_code"], &l["amount"]))
+        .collect();
+    assert_eq!(
+        json!(amounts),
+        json!([["4000", "10.00"], ["1763", "2.55"], ["1910", "12.55"]])
+    );
+}
+
+#[test]
+fn a_new_suggestion_does_not_make_a_camt_preview_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new();
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    let xml = dir.path().join("tiliote.xml");
+    std::fs::write(
+        &xml,
+        r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Id>1</Id>
+<Ntry><Amt Ccy="EUR">4.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-02-12</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Kahvila</Nm></Cdtr></RltdPties></TxDtls></NtryDtls></Ntry></Stmt></BkToCstmrStmt></Document>"#,
+    )
+    .unwrap();
+    h.approve_read(&xml);
+    let request = camt_request(&xml);
+    let preview = || h.ok("preview_camt_statement", json!({ "req": request }));
+    let shown = preview();
+    assert_eq!(shown["events"][0]["target_account"], "2990");
+    let earlier = draft(&fy, "2026-01-11", "Kahvila", "3.00");
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": earlier, "receiptPaths": [] }),
+    );
+    assert_eq!(preview()["events"][0]["target_account"], "4000");
+    let res = h.ok(
+        "commit_csv_events",
+        camt_booking(&h, &request, &shown, &shown["events"]),
+    );
+    assert_eq!(res["vouchers_committed"], 1);
+}

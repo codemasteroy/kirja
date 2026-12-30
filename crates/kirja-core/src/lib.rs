@@ -3,6 +3,7 @@
 
 pub mod country;
 pub mod error;
+pub mod history;
 pub mod invoice;
 pub mod model;
 pub mod money;
@@ -16,6 +17,7 @@ mod vat;
 
 pub use country::{find_country, Country, COUNTRIES};
 pub use error::DomainError;
+pub use history::{NoVatCode, SimplePosting, VoucherHistory};
 pub use invoice::{
     build_epc_sepa_qr_payload, build_virtual_barcode, build_virtual_barcode_v4,
     build_virtual_barcode_v5, buyer_business_id_issue, buyer_has_finnish_business_id,
