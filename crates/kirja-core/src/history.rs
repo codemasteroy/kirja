@@ -23,7 +23,7 @@ const SEPARATORS: [&str; 4] = [" — ", " – ", " - ", ": "];
 const COMPANY_FORMS: [&str; 9] = ["oy", "oyj", "ab", "abp", "ky", "tmi", "ry", "ltd", "oü"];
 
 /// Descriptions that name no other party.
-const GENERIC: [&str; 12] = [
+const GENERIC: [&str; 23] = [
     "pankkitapahtuma",
     "saapuva maksu",
     "lähtevä maksu",
@@ -36,6 +36,18 @@ const GENERIC: [&str; 12] = [
     "maksu",
     "lasku",
     "kuitti",
+    // `kirja-capture` gives this to receipts without a description
+    "kuitti puhelimesta",
+    "viitemaksu",
+    "viitesiirto",
+    "sepa-maksu",
+    "sepa-tilisiirto",
+    "itsepalvelu",
+    "e-lasku",
+    "pano",
+    "nosto",
+    "otto",
+    "automaattinosto",
 ];
 
 /// `description` in lower case and with single spaces, or `None` if it names no other party.
@@ -119,6 +131,11 @@ impl<'a> VoucherHistory<'a> {
         };
         find(&self.by_description, description_key(description))
             .or_else(|| find(&self.by_party, party_key(description)))
+    }
+
+    /// The latest voucher with the same other party.
+    pub fn latest_of_party(&self, description: &str) -> Option<&'a Voucher> {
+        self.by_party.get(&party_key(description)?).copied()
     }
 }
 

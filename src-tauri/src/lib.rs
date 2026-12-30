@@ -2696,6 +2696,7 @@ fn csv_event_voucher(
         blocked: None,
         is_account_from_rule: false,
         is_archive_reference: false,
+        is_text_only_type: false,
         invoice_match: None,
     };
     let Some(ref inputs) = ev.lines else {

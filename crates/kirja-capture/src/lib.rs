@@ -12,13 +12,14 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime};
 use kirja_core::travel::is_unsafe_char;
 use kirja_core::{
-    format_fi_eur, parse_eur, split_gross_to_net_and_vat, vat_code_on_date, Account, DomainError,
-    ReceiptMimeType, Side, SimplePosting, StagedVoucher, StagedVoucherInput, TravelClaim,
-    TravelCost, VatCode, Voucher, VoucherHistory, VoucherLine,
+    format_fi_eur, parse_eur, split_gross_to_net_and_vat, vat_code_on_date, Account, AccountType,
+    DomainError, ReceiptMimeType, Side, SimplePosting, StagedVoucher, StagedVoucherInput,
+    TravelClaim, TravelCost, VatCode, Voucher, VoucherHistory, VoucherLine,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -611,10 +612,19 @@ pub struct LineSuggester<'a> {
 
 impl<'a> LineSuggester<'a> {
     pub fn new(vouchers: &'a [Voucher], accounts: &[Account], vat_codes: &'a [VatCode]) -> Self {
+        let results: HashSet<&str> = accounts
+            .iter()
+            .filter(|a| matches!(a.account_type, AccountType::Revenue | AccountType::Expense))
+            .map(|a| a.code.as_str())
+            .collect();
         Self {
-            // The side with a single line is the total, such as the payment.
+            // The side with a single line is the total, such as the payment. A receipt is for a
+            // purchase, so refunds and sales, which credit an expense or income, don't fit.
             history: VoucherHistory::new(vouchers, accounts, |v| {
-                line_count(v, Side::Debit) == 1 || line_count(v, Side::Credit) == 1
+                (line_count(v, Side::Debit) == 1 || line_count(v, Side::Credit) == 1)
+                    && !(v.lines.iter()).any(|l| {
+                        l.side == Side::Credit && results.contains(l.account_code.as_str())
+                    })
             }),
             vat_codes,
         }
@@ -1256,6 +1266,34 @@ mod tests {
                 ("1910", Credit, some("1234.50"))
             ]
         );
+    }
+
+    #[test]
+    fn a_refund_or_an_unnamed_receipt_is_not_a_model_for_a_purchase() {
+        use Side::{Credit, Debit};
+        let mut accounts = ["1910", "4000"].map(account);
+        accounts[1].account_type = AccountType::Expense;
+        let mut c = sample();
+        c.description = Some("Elisa".into());
+        let draft = stored(c.to_staged_input("fy", "MU"));
+        let bought = voucher(1, "Elisa", &[("4000", Debit, "5"), ("1910", Credit, "5")]);
+        let refund = voucher(
+            2,
+            "Elisa — Hyvitys",
+            &[("1910", Debit, "5"), ("4000", Credit, "5")],
+        );
+        let lines = suggest_lines(&draft, &[bought.clone(), refund.clone()], &accounts);
+        assert_eq!(lines[0].account_code, "4000");
+        assert_eq!(lines[0].side, Debit);
+        let lines = suggest_lines(&draft, &[refund], &accounts);
+        assert_eq!(lines[0].account_code, "");
+
+        c.description = None;
+        let draft = stored(c.to_staged_input("fy", "MU"));
+        let mut unnamed = bought;
+        unnamed.description = draft.description.clone();
+        let lines = suggest_lines(&draft, &[unnamed], &accounts);
+        assert_eq!(lines[0].account_code, "");
     }
 
     #[test]

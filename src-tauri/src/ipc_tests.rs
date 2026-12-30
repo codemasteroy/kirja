@@ -3939,6 +3939,11 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
     let mut unpaid = draft(&fy, "2026-01-12", "Siivous Oy", "50.00");
     unpaid["lines"][1]["account_code"] = json!("2939");
     commit(unpaid);
+    // The same seller was first paid directly and then invoiced.
+    commit(draft(&fy, "2026-01-05", "Vuokra Oy", "50.00"));
+    let mut unpaid = draft(&fy, "2026-01-31", "Vuokra Oy", "50.00");
+    unpaid["lines"][1]["account_code"] = json!("2939");
+    commit(unpaid);
     // A mistake that has been corrected
     let wrong = commit(draft(&fy, "2026-01-13", "Kirjakauppa", "8.00"));
     let mut fix = draft(&fy, "2026-01-13", "Korjaus", "8.00");
@@ -3950,7 +3955,8 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
     let csv = dir.path().join("tiliote.csv");
     let rows = "10.02.2026;-12,55;ELISA OYJ;\n11.02.2026;-4,00;Kahvila;\n\
                 12.02.2026;-50,00;Siivous Oy;\n13.02.2026;-9,00;Kirjakauppa;\n\
-                14.02.2026;5,00;Kahvila;\n15.02.2026;-7,00;Uusi Oy;\n";
+                14.02.2026;5,00;Kahvila;\n15.02.2026;-7,00;Uusi Oy;\n\
+                16.02.2026;-50,00;Vuokra Oy;\n";
     let preview = preview_csv(&h, &csv, rows);
     let events = &preview["events"];
     assert_eq!(events[0]["target_account"], "4000", "{preview}");
@@ -3961,7 +3967,7 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
     assert_eq!(events[0]["history_voucher"]["voucher"], "MU-0001");
     assert_eq!(events[1]["target_account"], "4000");
     assert_eq!(events[1]["vat_rate"], "0");
-    for i in 2..6 {
+    for i in 2..7 {
         assert!(events[i]["history_voucher"].is_null(), "{}", events[i]);
         let contra = if i == 4 {
             "source_account"
@@ -3971,10 +3977,10 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
         assert_eq!(events[i][contra], "2990");
     }
     assert_eq!(preview["history_suggestion_count"], 2);
-    assert_eq!(preview["open_account_count"], 4);
+    assert_eq!(preview["open_account_count"], 5);
 
     // Previewing books nothing, and the suggestion is booked as shown.
-    assert_eq!(voucher_count(&h), 5);
+    assert_eq!(voucher_count(&h), 7);
     let first = json!([events[0]]);
     h.ok(
         "commit_csv_events",

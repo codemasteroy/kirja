@@ -187,6 +187,8 @@ impl CamtStatement {
                     text: e.voucher_description(),
                     reference: e.voucher_reference(),
                     is_archive_reference: e.reference_number.is_none(),
+                    is_text_only_type: counterparty.is_none()
+                        && e.remittance_info.as_deref().is_none_or(str::is_empty),
                     searched_text: format!(
                         "{} {} {}",
                         counterparty.unwrap_or("Pankkitapahtuma"),

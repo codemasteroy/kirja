@@ -2614,13 +2614,21 @@ impl LedgerStore {
     }
 
     /// The vouchers of the fiscal year of `date` and the one before it, for suggesting how a new
-    /// purchase is booked. After the last year, those of the last two.
+    /// purchase is booked. Vouchers that any later one corrects are left out.
     pub fn list_recent_vouchers(&self, date: NaiveDate) -> Result<Vec<Voucher>, StorageError> {
         let mut vouchers = Vec::new();
         let years = self.list_fiscal_years()?;
         for fy in years.iter().rev().filter(|f| f.start_date <= date).take(2) {
             vouchers.extend(self.list_vouchers(&fy.id, None, None)?);
         }
+        let corrected = self
+            .conn
+            .prepare(
+                "SELECT corrects_voucher_id FROM vouchers WHERE corrects_voucher_id IS NOT NULL",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        vouchers.retain(|v| !corrected.contains(&v.id));
         Ok(vouchers)
     }
 

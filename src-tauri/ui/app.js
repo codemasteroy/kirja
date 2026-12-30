@@ -6171,6 +6171,11 @@ function csvFollowsHistory(tr) {
   return !CSV_HISTORY_FIELDS.some((sel) => csvFieldIsChanged(tr, sel));
 }
 
+function updateCsvHistoryPill(tr) {
+  const pill = tr.querySelector(".csv-history-pill");
+  if (pill) pill.classList.toggle("hidden", Boolean(tr.customLines) || !csvFollowsHistory(tr));
+}
+
 // The same amount written in another way, such as 225,5 and 225,50, is not a change.
 function csvFieldIsChanged(tr, sel) {
   const { value, defaultValue } = tr.querySelector(sel);
@@ -6256,6 +6261,7 @@ function updateCsvLinesState(tr) {
       : "Muokkaa";
   const pill = tr.querySelector(".csv-payroll-pill");
   if (pill) pill.classList.toggle("hidden", custom);
+  updateCsvHistoryPill(tr);
   if (custom) {
     const codes = (side) =>
       [...new Set(tr.lines.filter((l) => l.side === side && l.account_code).map((l) => l.account_code))].join(" + ");
@@ -6517,8 +6523,7 @@ function appendCsvEventRow(ev) {
   }
 
   if (history) {
-    const updatePill = () =>
-      tr.querySelector(".csv-history-pill").classList.toggle("hidden", !csvFollowsHistory(tr));
+    const updatePill = () => updateCsvHistoryPill(tr);
     for (const sel of CSV_HISTORY_FIELDS) {
       tr.querySelector(sel).addEventListener("input", updatePill);
       tr.querySelector(sel).addEventListener("change", updatePill);

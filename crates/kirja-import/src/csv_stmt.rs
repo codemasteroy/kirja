@@ -242,6 +242,10 @@ pub struct CsvStagingEvent {
     /// A keyword rule chose the contra account, even if it is the default one.
     #[serde(skip)]
     pub is_account_from_rule: bool,
+    /// The statement has no payer, payee or message, so `statement_text` is only the type of the
+    /// transaction.
+    #[serde(skip)]
+    pub is_text_only_type: bool,
     /// `reference` is the bank's own archive number and not a payment reference.
     #[serde(skip)]
     pub is_archive_reference: bool,
@@ -305,6 +309,7 @@ impl CsvStatement {
                     text: description,
                     reference: entry.reference_number.clone(),
                     is_archive_reference: false,
+                    is_text_only_type: counterparty.is_none() && msg.is_none(),
                     searched_text: haystack,
                 })
             })
@@ -322,6 +327,7 @@ pub(crate) struct StagedTransaction {
     pub text: String,
     pub reference: Option<String>,
     pub is_archive_reference: bool,
+    pub is_text_only_type: bool,
     /// Where the keywords of the rules are looked for.
     pub searched_text: String,
 }
@@ -387,6 +393,7 @@ impl CsvImportDefaults {
             blocked: None,
             is_account_from_rule,
             is_archive_reference: tx.is_archive_reference,
+            is_text_only_type: tx.is_text_only_type,
             invoice_match: None,
         }
     }
@@ -644,11 +651,14 @@ pub fn annotate_csv_events_with_payroll(
     matches
 }
 
+/// *Selvittelytili*, for transactions that are yet to be classified.
+const UNCLASSIFIED_ACCOUNT: &str = "2990";
+
 /// How many new transactions got an account from [`suggest_accounts_from_history`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HistorySuggestions {
     pub suggested: usize,
-    /// Those that nothing chose an account for: the user has to.
+    /// Those without an account, or on [`UNCLASSIFIED_ACCOUNT`]: the user has to choose it.
     pub open: usize,
 }
 
@@ -675,6 +685,7 @@ pub fn suggest_accounts_from_history(
         })
     };
     let (outgoing, incoming) = (paid_on(Side::Credit), paid_on(Side::Debit));
+    let all = VoucherHistory::new(vouchers, accounts, |v| !v.lines.is_empty());
     let mut found = HistorySuggestions::default();
     for ev in events {
         let has_account = ev.is_account_from_rule
@@ -690,13 +701,36 @@ pub fn suggest_accounts_from_history(
             CamtDirection::Dbit => (&outgoing, Side::Credit),
             CamtDirection::Crdt => (&incoming, Side::Debit),
         };
-        let is_suggested = history
+        // If the latest voucher of the seller isn't paid from the bank, this row may be its payment.
+        // An earlier purchase is then a wrong model, but an earlier payment of the same liability
+        // is a good one.
+        let may_pay_invoice = |v: &Voucher| {
+            all.latest_of_party(&ev.statement_text).is_some_and(|last| {
+                let on = |account: &str| last.lines.iter().any(|l| l.account_code == account);
+                let pays_it = SimplePosting::of(v, side).is_some_and(|p| {
+                    last.lines
+                        .iter()
+                        .any(|l| l.side == side && l.account_code == p.contra.account_code)
+                });
+                !on(bank_account) && !pays_it
+            })
+        };
+        let earlier = history
             .find(&ev.statement_text)
-            .is_some_and(|v| ev.book_like(v, side, vat_codes));
+            .filter(|_| !ev.is_text_only_type)
+            .filter(|v| !may_pay_invoice(v));
+        if let Some(v) = earlier {
+            ev.book_like(v, side, vat_codes);
+        }
         if ev.possible_duplicate.is_none() {
-            match is_suggested {
-                true => found.suggested += 1,
-                false => found.open += 1,
+            let contra = match ev.direction {
+                CamtDirection::Crdt => ev.source_account.trim(),
+                CamtDirection::Dbit => ev.target_account.trim(),
+            };
+            if contra.is_empty() || contra == UNCLASSIFIED_ACCOUNT {
+                found.open += 1;
+            } else if ev.history_voucher.is_some() {
+                found.suggested += 1;
             }
         }
     }
@@ -707,23 +741,22 @@ const PAYROLL_AMBIGUOUS_NOTE: &str =
     "Summa sopii useaan avoimeen palkkavelkaan. Valitse tili itse.";
 
 impl CsvStagingEvent {
-    /// Take the contra account and VAT from `voucher`. Returns `false` if they can't be used on the
-    /// date of the row, or are those the row already has.
-    fn book_like(&mut self, voucher: &Voucher, payment_side: Side, vat_codes: &[VatCode]) -> bool {
+    /// Take the contra account and VAT from `voucher`, unless they can't be used on the date of the
+    /// row or are those the row already has.
+    fn book_like(&mut self, voucher: &Voucher, payment_side: Side, vat_codes: &[VatCode]) {
         let Some(posting) = SimplePosting::of(voucher, payment_side) else {
-            return false;
+            return;
         };
         let Ok(vat_code) = posting.vat_code_on(vat_codes, self.entry_date) else {
-            return false;
+            return;
         };
         let contra = match self.direction {
             CamtDirection::Crdt => &mut self.source_account,
             CamtDirection::Dbit => &mut self.target_account,
         };
         let vat_rate = vat_code.map(|v| v.rate.normalize()).unwrap_or_default();
-        // The default account is usually the one for unclassified transactions.
         if contra.trim() == posting.contra.account_code && self.vat_rate == vat_rate {
-            return false;
+            return;
         }
         contra.clone_from(&posting.contra.account_code);
         self.vat_rate = vat_rate;
@@ -734,7 +767,6 @@ impl CsvStagingEvent {
             entry_date: voucher.entry_date,
             description: voucher.description.clone(),
         });
-        true
     }
 
     /// The VAT code of `rate` for the direction of the payment, or `None` for 0 %.
