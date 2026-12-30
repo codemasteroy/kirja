@@ -20,8 +20,10 @@ sudo apt install cmake clang        # Ubuntu
 ```
 
 The script copies the program next to the desktop app in `target/debug` and `target/release`, where the
-app looks for it. Without it the app works as usual and does not show the feature. Released versions of
-kirja don't include it yet, and CI does not build it.
+app looks for it. Without it the app works as usual and does not show the feature.
+
+`build.yml` builds it for releases, and signs and packs it with the app (`src-tauri/tauri.model.conf.json`).
+`model-helper.yml` builds and packs it on every system when something it depends on has changed.
 
 ## Measuring with a ledger
 

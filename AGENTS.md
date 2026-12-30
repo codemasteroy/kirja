@@ -88,7 +88,7 @@ Contract snapshots fail on purpose when a public interface changes. If the chang
 - `cargo test -p kirja-cli --test cli_contract`: `kirja --help` for every subcommand.
 - `cargo test -p kirja-desktop ui_test_fixture`: the ledger snapshot the UI tests use.
 
-When `model-helper` or `crates/kirja-suggest/src/protocol.rs` changes, also run `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `model-helper`. CI does not build it yet.
+When `model-helper` or `crates/kirja-suggest/src/protocol.rs` changes, also run `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `model-helper`. In CI, `model-helper.yml` does this on Linux, Windows and macOS.
 
 A new MCP tool also needs a call in `crates/kirja-mcp/tests/tool_matrix.rs` (see [`crates/kirja-mcp/AGENTS.md`](crates/kirja-mcp/AGENTS.md)).
 

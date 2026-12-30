@@ -441,7 +441,9 @@ html, body {
   display: flex;
   flex-direction: column;
   padding: 12px 10px 10px;
+  overflow-y: auto;
 }
+.sidebar > * { flex-shrink: 0; }
 .nav-group {
   display: flex;
   flex-direction: column;
@@ -2330,8 +2332,7 @@ input.fi-date.invalid-date {
   .fy-select { max-width: 150px; }
 
   /* The menu shows icons and keys. The names stay for screen readers. */
-  .sidebar { width: 62px; padding: 8px 5px; overflow-y: auto; }
-  .sidebar > * { flex-shrink: 0; }
+  .sidebar { width: 62px; padding: 8px 5px; }
   .nav-item { position: relative; gap: 5px; padding: 7px 6px; }
   .nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .nav-badge { position: absolute; top: 0; left: 15px; padding: 0 4px; font-size: 9px; }

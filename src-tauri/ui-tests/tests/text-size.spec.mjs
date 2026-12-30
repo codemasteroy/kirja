@@ -1,8 +1,8 @@
 import { test, expect } from "./harness.mjs";
 import { backend, dialogs, fillLedger, popups, views } from "./states.mjs";
 
-// The page of the smallest window (960 × 640) at 200 %, and sizes on the way there.
-const SIZES = [[480, 320], [640, 427], [768, 512], [872, 582]];
+// The page of the smallest window (960 × 640) at 200 %, sizes on the way there, and a low, wide window.
+const SIZES = [[480, 320], [640, 427], [768, 512], [853, 427], [872, 582]];
 // Only these may scroll sideways.
 const SCROLLERS = ".table-scroll, .narrow-scroll, .inv-table-wrap, .tlk-review-scroll, pre";
 

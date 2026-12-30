@@ -1291,7 +1291,8 @@ function switchView(name) {
   closeInvoiceMenu();
   const view = $(`view-${name}`);
   // The shortcut of a view that is already open keeps the focus, except that F2 always starts from Selite.
-  const keepsFocus = view.classList.contains("active") && view.contains(document.activeElement);
+  const wasOpen = view.classList.contains("active");
+  const keepsFocus = wasOpen && view.contains(document.activeElement);
   document.querySelectorAll(".nav-item").forEach((b) => {
     const isCurrent = b.dataset.view === name;
     b.classList.toggle("active", isCurrent);
@@ -1307,7 +1308,8 @@ function switchView(name) {
   if (name === "settings") {
     refreshMcpConfig();
     refreshModelStatus();
-    syncUpdateSettings();
+    // F10 again keeps the result of a check.
+    if (!wasOpen) syncUpdateSettings();
   } else if (name === "drafts" || name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
     refreshSnapshotIfChanged();
   }
@@ -1461,7 +1463,7 @@ function applySnapshot(data, opts = {}) {
     if (singleSeries) {
       el.value = singleSeries;
       el.disabled = true;
-      el.title = "Kirjanpidossa on käytössä yksi tositesarja (Asetukset → Laskutustiedot)";
+      el.title = "Kirjanpidossa on käytössä yksi tositesarja (Laskutus (F9) → Laskutustiedot)";
     } else {
       el.disabled = false;
       el.title = "";
@@ -3267,7 +3269,7 @@ function renderDrafts() {
   }
   if (!items.length) {
     list.innerHTML =
-      '<div class="card muted">Ei odottavia tositeluonnoksia. Voit tallentaa luonnoksen Tositesyötöstä (F2) tai antaa AI-avustajan ehdottaa kirjauksia MCP:n kautta.</div>';
+      '<div class="card muted">Ei odottavia tositeluonnoksia. Voit tallentaa luonnoksen Tositesyötöstä (F2) tai antaa AI-avustajan ehdottaa kirjauksia MCP:n kautta (Asetukset, F10).</div>';
     return;
   }
 
@@ -7938,7 +7940,7 @@ function placeInvoiceMenu() {
   const below = at.bottom + 4;
   const fits = below + menu.offsetHeight <= window.innerHeight - 8;
   menu.style.top = `${fits ? below : Math.max(8, at.top - 4 - menu.offsetHeight)}px`;
-  menu.style.right = `${document.documentElement.clientWidth - at.right}px`;
+  menu.style.right = `${Math.max(8, document.documentElement.clientWidth - at.right)}px`;
 }
 
 function openInvoiceMenu(toggle) {

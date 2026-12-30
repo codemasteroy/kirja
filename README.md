@@ -214,7 +214,7 @@ cargo run -p kirja-desktop
 
 The app can suggest an expense account for bank purchases and phone receipts from a seller that has no earlier voucher. A small language model (Gemma 4 E2B, 2.6 GB) does this on your own computer, and no ledger data leaves it. It needs 8 GB of memory but no graphics card. It is off until you download the model in *Asetukset* (`F10`), which also has a button for deleting it. The model only picks one of your accounts. VAT and amounts are calculated by kirja, a suggestion the model isn't sure about is not shown, and nothing is booked before you do it.
 
-Released versions don't have this yet. To try it, build the helper program that runs the model, which needs CMake and Clang (see [`model-helper/README.md`](model-helper/README.md)):
+Installers and archives include `kirja-model`, the helper program that runs the model. In an archive, keep it in the same folder as `kirja-desktop`. When you run kirja from source, build it first, which needs CMake and Clang (see [`model-helper/README.md`](model-helper/README.md)):
 
 ```bash
 ./scripts/build-model-helper.sh

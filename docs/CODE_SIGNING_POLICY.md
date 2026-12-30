@@ -4,16 +4,16 @@ This document describes the code-signing policy for **`kirja`** (`https://github
 
 ## 1. Windows Code Signing (Azure Artifact Signing)
 
-Official Windows release binaries (`kirja.exe`, `kirja-desktop.exe`) and installers (`kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi`) are Authenticode-signed with **Azure Artifact Signing** (SHA-256), using a Public Trust certificate issued to the validated publisher and an RFC 3161 timestamp (`http://timestamp.acs.microsoft.com`). The certificates are short-lived and renewed by Microsoft; the timestamp keeps each signature valid after its certificate expires.
+Official Windows release binaries (`kirja.exe`, `kirja-desktop.exe`, `kirja-model.exe`) and installers (`kirja-windows-x86_64-setup.exe`, `kirja-windows-x86_64.msi`) are Authenticode-signed with **Azure Artifact Signing** (SHA-256), using a Public Trust certificate issued to the validated publisher and an RFC 3161 timestamp (`http://timestamp.acs.microsoft.com`). The certificates are short-lived and renewed by Microsoft; the timestamp keeps each signature valid after its certificate expires.
 
 - **Trusted Build Provenance:** All signed release artifacts are built and signed directly inside public **GitHub-hosted runners** via [.github/workflows/build.yml](../.github/workflows/build.yml). Windows binaries are compiled in one job and signed in a separate job, the only one that can get an Azure token (GitHub OIDC, no stored secret). That job runs in the protected `release` environment, limited to `main` and `v*` tags.
-- **Privacy & Integrity Guarantee:** `kirja` is 100% local-first. Apart from the desktop app's daily version check (which sends only the app version, installs nothing and can be turned off), it works offline. Signed releases do not collect telemetry, transmit user accounting data to external servers, bundle third-party installers, or include proprietary components.
+- **Privacy & Integrity Guarantee:** `kirja` is 100% local-first. Apart from the desktop app's daily version check (which sends only the app version, installs nothing and can be turned off) and the optional language model (2.6 GB, and 0.6 GB for photos, downloaded from Hugging Face only when the user asks, with no ledger data sent), it works offline. Signed releases do not collect telemetry, transmit user accounting data to external servers, bundle third-party installers, or include proprietary components.
 
 - **If signing fails:** Nothing is released (section 4).
 
 ## 2. macOS Code Signing & Notarization (Apple Developer ID)
 
-Official macOS release bundles (`kirja-macos-arm64.dmg` containing `kirja.app`) and standalone binaries (`kirja`, `kirja-desktop` in `kirja-macos-arm64.tar.gz`) are signed with an Apple **Developer ID Application** certificate with **Hardened Runtime** enabled and notarized via Apple's notary service (`xcrun notarytool`) in [.github/workflows/build.yml](../.github/workflows/build.yml).
+Official macOS release bundles (`kirja-macos-arm64.dmg` containing `kirja.app`) and standalone binaries (`kirja`, `kirja-desktop`, `kirja-model` in `kirja-macos-arm64.tar.gz`) are signed with an Apple **Developer ID Application** certificate with **Hardened Runtime** enabled and notarized via Apple's notary service (`xcrun notarytool`) in [.github/workflows/build.yml](../.github/workflows/build.yml).
 
 ## 3. Linux Signing (GPG)
 

@@ -3639,6 +3639,8 @@ test.describe("update notice", () => {
       await page.keyboard.press("F10");
       await page.locator("#btn-update-check-now").click();
       await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
+      await page.keyboard.press("F10");
+      await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
       await page.keyboard.press("F2");
       await page.keyboard.press("F10");
       await expect(page.locator("#update-check-status")).toHaveText("");

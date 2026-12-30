@@ -55,7 +55,7 @@ In **GitHub → Settings → Secrets and variables → Actions → Secrets**, ad
 1. Compiles the release binaries before any signing material is on the runner, so dependency build scripts cannot reach the keys.
 2. Imports the `.p12` into a temporary runner keychain (deleted in `if: always()`).
 3. Bundles, signs (`Hardened Runtime`), notarizes, and staples `kirja.app` and `kirja-macos-arm64.dmg`.
-4. Signs `kirja` (CLI) and `kirja-desktop` with `--options runtime --timestamp` and submits them to `xcrun notarytool` so Apple's servers record their notarization tickets before packing `kirja-macos-arm64.tar.gz`.
+4. Signs `kirja` (CLI), `kirja-desktop` and `kirja-model` with `--options runtime --timestamp` and submits them to `xcrun notarytool` so Apple's servers record their notarization tickets before packing `kirja-macos-arm64.tar.gz`.
 
 ---
 
@@ -92,9 +92,9 @@ These are identifiers, not secrets. Add them as variables of the `release` envir
 | `AZURE_CERT_PROFILE` | Yes | Certificate profile name, for example `kirja-release-signing` |
 
 ### What CI Does Automatically
-1. The `build-windows` job compiles `kirja.exe` and `kirja-desktop.exe`. It has no `id-token` permission, so dependency build scripts cannot get an Azure token.
-2. The `sign-windows` job runs on a fresh runner in the `release` environment and compiles nothing. It downloads the binaries, logs in to Azure, signs both executables and checks that `Get-AuthenticodeSignature` returns `Valid`.
-3. It packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI). `tauri bundle` runs with `--no-binary-patching`, because patching would change the signed executable and break its signature.
+1. The `build-windows` job compiles `kirja.exe`, `kirja-desktop.exe` and `kirja-model.exe`. It has no `id-token` permission, so dependency build scripts cannot get an Azure token.
+2. The `sign-windows` job runs on a fresh runner in the `release` environment and compiles nothing. It downloads the binaries, logs in to Azure, signs the executables and checks that `Get-AuthenticodeSignature` returns `Valid`.
+3. It packs the signed executables into `kirja-windows-x86_64.zip` and bundles the signed `kirja-desktop.exe` and `kirja-model.exe` into `kirja-windows-x86_64-setup.exe` (NSIS) and `kirja-windows-x86_64.msi` (MSI). `tauri bundle` runs with `--no-binary-patching`, because patching would change the signed executable and break its signature.
 4. It signs both installers and checks that they return `Valid`.
 5. The signing tools are downloaded fresh on each run (`cache-dependencies: false`), so a cache entry from another run cannot replace them.
 6. **On failure:** if the Azure login, signing or verification fails, the job fails and nothing is released. See [If a Release Fails](#if-a-release-fails).
