@@ -47,6 +47,7 @@ test.describe("keyboard navigation", () => {
     ["F7", "audit"],
     ["F8", "drafts"],
     ["F9", "invoices"],
+    ["F10", "settings"],
   ];
   for (const [key, view] of views) {
     test(`${key} opens the ${view} view`, async ({ app }) => {
@@ -2788,6 +2789,61 @@ test.describe("deleting a draft", () => {
   }
 });
 
+test.describe("accounts from earlier vouchers", () => {
+  const event = (row_number, more) => ({
+    row_number, transaction_label: "Elisa Oyj", direction: "DBIT", entry_date: "2026-02-12",
+    gross_amount: "12.55", vat_rate: "0", source_account: "1910", target_account: "2990",
+    description: "Elisa Oyj", ...more,
+  });
+  const suggestion = {
+    vat_rate: "25.5", vat_code: "OSTO255", vat_account: "1763", target_account: "4000",
+    history_voucher: { voucher: "MU-0012", entry_date: "2026-01-10", description: "Elisa <b>1</b>" },
+  };
+  test.use({
+    backend: {
+      pickedFile: "/tmp/tiliote.csv",
+      csvInspection: {
+        delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
+        sample_rows: [["12.02.2026", "-12,55"]], total_rows: 3,
+        suggested_mapping: { date_column: 0, amount_column: 1 },
+      },
+      csvPreview: {
+        events: [event(1, suggestion), event(2, suggestion), event(3)],
+        skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0,
+        history_suggestion_count: 2, open_account_count: 1,
+      },
+    },
+  });
+
+  test("names the voucher until the account is changed", async ({ app }) => {
+    const { page } = app;
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    await page.keyboard.press("F6");
+    await page.locator("#btn-browse-csv").click();
+    await page.locator("#btn-csv-preview").click();
+
+    const rows = page.locator("#csv-events-tbody tr.csv-event-row");
+    const pill = (i) => rows.nth(i).locator(".csv-history-pill");
+    await expect(pill(0)).toHaveText("Kuten MU-0012");
+    await expect(pill(0)).toHaveAttribute("title", /10\.01\.2026.*Elisa <b>1<\/b>/);
+    await expect(pill(2)).toHaveCount(0);
+    await expect(page.locator("#csv-staging-summary")).toHaveText("3 tapahtumaa valmiina · 1 tilillä 2990");
+    await expect(page.getByText("Tili puuttuu vielä 1 tapahtumalta.")).toBeVisible();
+
+    await rows.nth(1).locator(".csv-ev-target").fill("4100");
+    await expect(pill(1)).toBeHidden();
+    await expect(pill(0)).toBeVisible();
+    await page.locator("#btn-csv-commit").click();
+    await expect.poll(async () => (await app.calls("commit_csv_events")).length).toBe(1);
+    const [{ args }] = await app.calls("commit_csv_events");
+    expect(args.req.events.map((e) => [e.target_account, e.vat_rate, e.vat_code])).toEqual([
+      ["4000", "25,5", "OSTO255"],
+      ["4100", "25,5", null],
+      ["2990", "0", null],
+    ]);
+  });
+});
+
 test.describe("payroll payments in a CSV statement", () => {
   const match = {
     voucher_id: "v-1",
@@ -3507,10 +3563,10 @@ test.describe("update notice", () => {
       expect(await app.calls("check_for_update")).toHaveLength(0);
     });
 
-    test("can be turned off in the About dialog", async ({ app }) => {
+    test("can be turned off in the settings", async ({ app }) => {
       const { page } = app;
       await expect(page.locator("#update-banner")).toBeVisible();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       const box = page.locator("#update-check-enabled");
       await expect(box).toBeChecked();
       await box.uncheck();
@@ -3542,9 +3598,9 @@ test.describe("update notice", () => {
     test.use({ backend: { update: newer, updateDelayMs: 500 } });
     test("does not show the notice", async ({ app }) => {
       const { page } = app;
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       await page.locator("#update-check-enabled").uncheck();
-      await page.locator("#about-close").click();
+      await page.keyboard.press("F2");
       await page.waitForTimeout(800);
       expect(await app.calls("check_for_update")).toHaveLength(1);
       await expect(page.locator("#update-banner")).toBeHidden();
@@ -3580,18 +3636,20 @@ test.describe("update notice", () => {
       const { page } = app;
       await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
       await expect(page.locator("#update-banner")).toBeHidden();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
       await page.locator("#btn-update-check-now").click();
       await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
-      await page.locator("#about-close").click();
-      await page.locator("#btn-sidebar-version").click();
+      await page.keyboard.press("F10");
+      await expect(page.locator("#update-check-status")).toHaveText(/verkko ei vastaa/);
+      await page.keyboard.press("F2");
+      await page.keyboard.press("F10");
       await expect(page.locator("#update-check-status")).toHaveText("");
     });
   });
 
   test("reports an up-to-date version on a manual check", async ({ app }) => {
     const { page } = app;
-    await page.locator("#btn-sidebar-version").click();
+    await page.keyboard.press("F10");
     await page.locator("#btn-update-check-now").click();
     await expect(page.locator("#update-check-status")).toHaveText("Käytössäsi on uusin versio (0.0.0-test).");
     await expect(page.locator("#update-banner")).toBeHidden();
@@ -3599,16 +3657,15 @@ test.describe("update notice", () => {
       const btn = document.getElementById("btn-update-check-now").getBoundingClientRect();
       const status = document.getElementById("update-check-status");
       const statusRect = status.getBoundingClientRect();
-      const metaCard = document.querySelector(".about-meta-card");
       return {
         marginBottom: getComputedStyle(status).marginBottom,
         midDiff: Math.abs((btn.top + btn.bottom) / 2 - (statusRect.top + statusRect.bottom) / 2),
-        metaBorderTop: getComputedStyle(metaCard).borderTopWidth,
       };
     });
     expect(layout.marginBottom).toBe("0px");
     expect(layout.midDiff).toBeLessThanOrEqual(2);
-    expect(layout.metaBorderTop).toBe("0px");
+    await page.locator("#btn-sidebar-version").click();
+    await expect(page.locator(".about-meta-card").first()).toHaveCSS("border-top-width", "0px");
   });
 });
 
@@ -4785,7 +4842,7 @@ test.describe("VAT in voucher entry", () => {
       window.__kirjaTest.beforeSaveDraft = async () => window.__openOther();
     });
     await page.locator("#btn-save-draft").click();
-    await expectOtherDraft(page, "Tositeluonnos tallennettu (Luonnokset & MCP — F8).");
+    await expectOtherDraft(page, "Tositeluonnos tallennettu (Luonnokset — F8).");
     expect((await app.calls("save_staged_voucher"))[0].args.input.description).toBe("Ostos");
   });
 
@@ -5772,4 +5829,265 @@ test("typed amounts with misplaced spaces are not accepted", async ({ app }) => 
   for (const text of ["1 2 3,4", "1 23,45", "1234 567", "12,3 4", "1 234.567,89"]) {
     expect(await read(text), text).toEqual([NaN, "null"]);
   }
+});
+
+test.describe("language model", () => {
+  const model = (more) => ({
+    is_available: true, unsuitable_reason: null, is_installed: false, reads_photos: false,
+    is_downloading: false, downloaded_bytes: 0, model_bytes: 2620370976, photo_bytes: 557368096,
+    ...more,
+  });
+  const installed = model({ is_installed: true });
+  const opened = (app) => expect(app.page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+
+  test("is not shown in an app without the helper", async ({ app }) => {
+    await opened(app);
+    await app.page.keyboard.press("F10");
+    await expect(app.page.locator("#view-settings")).toHaveClass(/active/);
+    await expect.poll(() => app.calls("get_model_status")).not.toHaveLength(0);
+    await expect(app.page.locator("#model-card")).toBeHidden();
+  });
+
+  test.describe("on an old computer", () => {
+    test.use({ backend: { model: model({ unsuitable_reason: "Tietokone on <b>liian</b> vanha." }) } });
+    test("tells why it can't be used", async ({ app }) => {
+      await opened(app);
+      await app.page.keyboard.press("F10");
+      await expect(app.page.locator("#model-status")).toHaveText("Tietokone on <b>liian</b> vanha.");
+      await expect(app.page.locator("#model-card button:visible")).toHaveCount(0);
+    });
+  });
+
+  test.describe("before it is downloaded", () => {
+    test.use({ backend: { model: model() } });
+    test("shows its size, and can be stopped, downloaded and deleted", async ({ app }) => {
+      const { page } = app;
+      await opened(app);
+      await page.setViewportSize({ width: 480, height: 320 });
+      await page.keyboard.press("F10");
+      const [download, status] = [page.locator("#btn-model-download"), page.locator("#model-status")];
+      await expect(status).toContainText("2,6 Gt levytilaa");
+      expect(await app.calls("download_model")).toHaveLength(0);
+      await expect(download).toHaveText("Lataa malli (2,6 Gt)");
+      await expect(page.locator("#btn-model-delete")).toBeHidden();
+      const width = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(width).toBeLessThanOrEqual(480);
+
+      await download.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#btn-model-cancel")).toBeFocused();
+      await page.evaluate(() => (window.__kirjaTest.model.downloaded_bytes = 1310185488));
+      await expect(status).toContainText("Ladataan 1,3 Gt / 2,6 Gt");
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#toast")).toHaveText("Lataus keskeytettiin.");
+      await expect(download).toHaveText("Jatka latausta (2,6 Gt)");
+
+      await download.click();
+      await expect.poll(() => app.calls("download_model")).toHaveLength(2);
+      await page.evaluate(() => window.__kirjaTest.endDownload());
+      await expect(status).toContainText("Käytössä.");
+      await expect(download).toHaveText("Lataa kuvien luku (0,6 Gt)");
+      await download.click();
+      await expect.poll(() => app.calls("download_model")).toHaveLength(3);
+      expect((await app.calls("download_model")).map((c) => c.args.photos)).toEqual([false, false, true]);
+      await page.evaluate(() => window.__kirjaTest.endDownload());
+      await expect(status).toContainText("lukee myös kuittien kuvat");
+      await expect(download).toBeHidden();
+      await page.locator("#btn-model-delete").click();
+      await expect(status).toContainText("Ei ladattu");
+    });
+  });
+
+  test.describe("on a bank statement", () => {
+    const event = (row_number, description, more) => ({
+      row_number, transaction_label: description, direction: "DBIT", entry_date: "2026-02-12",
+      gross_amount: "12.55", vat_rate: "0", source_account: "1910", target_account: "2990",
+      description, ...more,
+    });
+    test.use({
+      backend: {
+        model: installed,
+        modelAccounts: {
+          "VR": { account_code: "7800", vat_rate: "13.5", vat_code: "OSTO135", vat_account: "1763" },
+          "Pankki": { account_code: "8600", vat_rate: "0", vat_code: null, vat_account: null },
+        },
+        pickedFile: "/tmp/tiliote.csv",
+        csvInspection: {
+          delimiter: ";", encoding: "UTF-8", has_header: true, headers: ["Pvm", "Summa"],
+          sample_rows: [["12.02.2026", "-12,55"]], total_rows: 5,
+          suggested_mapping: { date_column: 0, amount_column: 1 },
+        },
+        csvPreview: {
+          events: [
+            event(1, "VR"), event(2, "Pankki"), event(3, "Outo"),
+            event(4, "Asiakas", { direction: "CRDT", source_account: "2990", target_account: "1910" }),
+            event(5, "Vuokra", { target_account: "7230" }),
+            // Pays an invoice that is already booked
+            event(6, "Elisa", { may_pay_booked_invoice: true }),
+          ],
+          skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0,
+          history_suggestion_count: 0, open_account_count: 4,
+        },
+      },
+    });
+    const review = async (app) => {
+      await opened(app);
+      await app.page.keyboard.press("F6");
+      await app.page.locator("#btn-browse-csv").click();
+      await app.page.locator("#btn-csv-preview").click();
+      return app.page.locator("#csv-events-tbody tr.csv-event-row");
+    };
+
+    test("fills only open purchases and marks them", async ({ app }) => {
+      const { page } = app;
+      const rows = await review(app);
+      const button = page.locator("#btn-csv-suggest");
+      // Another bank account must not hide the mark.
+      await rows.nth(0).locator(".csv-ev-source").fill("1920");
+      await button.click();
+      await expect(page.locator("#toast")).toContainText("2/3 ostolle");
+      expect((await app.calls("suggest_purchase_account")).map((c) => c.args)).toEqual(
+        ["VR", "Pankki", "Outo"].map((text) => (
+          { ledgerPath: app.snapshot.file_path, text, entryDate: "2026-02-12" }
+        )),
+      );
+      await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("7800");
+      await expect(rows.nth(0).locator(".csv-ev-vat")).toHaveValue("13,5");
+      await expect(rows.nth(0).locator(".csv-ev-vat-acct")).toHaveValue("1763");
+      await expect(rows.nth(1).locator(".csv-ev-target")).toHaveValue("8600");
+      await expect(rows.nth(1).locator(".csv-ev-vat-acct")).toHaveValue("");
+      await expect(rows.nth(2).locator(".csv-ev-target")).toHaveValue("2990");
+      await expect(page.locator(".csv-history-pill")).toHaveText(["Mallin ehdotus", "Mallin ehdotus"]);
+      await expect(page.locator("#csv-staging-summary")).toContainText("3 tilillä 2990");
+      await expect(button).toHaveText("Ehdota puuttuvat tilit");
+
+      // The mark and the VAT code are those of the suggestion only.
+      await rows.nth(1).locator(".csv-ev-target").fill("7230");
+      await expect(rows.nth(1).locator(".csv-history-pill")).toBeHidden();
+      await page.locator("#btn-csv-commit").click();
+      await expect.poll(() => app.calls("commit_csv_events")).toHaveLength(1);
+      const [{ args }] = await app.calls("commit_csv_events");
+      expect(args.req.events[0]).toMatchObject({ target_account: "7800", vat_code: "OSTO135", vat_rate: "13,5" });
+      expect(args.req.events[1]).toMatchObject({ target_account: "7230", vat_code: null });
+    });
+
+    test("leaves a row that was edited meanwhile, and stops when asked", async ({ app }) => {
+      const { page } = app;
+      const rows = await review(app);
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = () => new Promise((r) => { window.__answer = r; });
+      });
+      const button = page.locator("#btn-csv-suggest");
+      await button.click();
+      await expect(button).toHaveText("Keskeytä (1/3)");
+      await expect(rows.nth(0)).toHaveClass(/model-working/);
+      await expect(page.locator("#csv-sentti")).toBeVisible();
+      // The VAT rate was chosen for the old date.
+      await rows.nth(0).locator(".csv-ev-date").fill("30.12.2025");
+      await button.click();
+      await page.evaluate(() => window.__answer());
+      await expect(button).toHaveText("Ehdota puuttuvat tilit");
+      await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("2990");
+      await expect(page.locator("#csv-sentti")).toBeHidden();
+      await expect(page.locator("#toast")).toHaveText("Ehdottaminen keskeytettiin.");
+      await expect(page.locator(".csv-history-pill")).toHaveCount(0);
+      expect(await app.calls("suggest_purchase_account")).toHaveLength(1);
+    });
+  });
+
+  test.describe("on a phone receipt", () => {
+    const line = { vat_code: null, vat_rate: null, vat_amount: null };
+    test.use({
+      backend: {
+        model: model({ is_installed: true, reads_photos: true }),
+        modelReceipt: {
+          description: "VR — Junalippu", chosen_account: "7800",
+          lines: [
+            { ...line, account_code: "7800", side: "debit", amount: "100.00", vat_code: "OSTO135", vat_rate: "13.5", vat_amount: "13.50" },
+            { ...line, account_code: "1763", side: "debit", amount: "13.50" },
+            { ...line, account_code: "", side: "credit", amount: "113.50" },
+          ],
+        },
+      },
+    });
+    const edit = async (app) => {
+      await opened(app);
+      await app.page.evaluate(() => {
+        const [item] = window.__kirjaTest.snapshot.staged_vouchers;
+        Object.assign(item.draft, { lines: [], source: "mobile", notes: "Kuitin summa: 113,50 €", description: "Kuitti puhelimesta" });
+        const line = { account_code: "", vat_code: null };
+        item.suggested_lines = [
+          { ...line, side: "debit", amount: null },
+          { ...line, side: "credit", amount: "113.50" },
+        ];
+      });
+      await app.page.keyboard.press("F8");
+      await app.page.locator(".btn-edit-draft").click();
+    };
+
+    test("fills the lines, and the draft tells where they came from", async ({ app }) => {
+      const { page } = app;
+      await edit(app);
+      const button = page.locator("#btn-draft-suggest");
+      await page.locator("#v-date").fill("15.01.2026");
+      await button.click();
+      const [{ args: asked }] = await app.calls("suggest_receipt_lines");
+      expect(asked).toMatchObject({ description: "Kuitti puhelimesta", entryDate: "2026-01-15" });
+      await expect(page.locator("#v-desc")).toHaveValue("VR — Junalippu");
+      const accounts = page.locator("#v-lines-body .line-account");
+      await expect(accounts).toHaveCount(3);
+      await expect(accounts.nth(2)).toBeFocused();
+      await expect(button).toBeHidden();
+      await page.keyboard.type("1910");
+      await expect(page.locator("#balance-pill")).toHaveClass(/ balanced/);
+      await page.locator("#btn-save-draft").click();
+      await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(1);
+      const [{ args }] = await app.calls("save_staged_voucher");
+      expect(args.input.notes).toBe(
+        "Kuitin summa: 113,50 €\nKielimalli luki selitteen kuvasta ja ehdotti tiliä 7800. Tarkista ennen hyväksymistä.",
+      );
+      expect(args.input.lines).toHaveLength(3);
+      expect(args.input.lines[0]).toMatchObject({ account_code: "7800", vat_code: "OSTO135" });
+    });
+
+    test("doesn't replace what was typed meanwhile", async ({ app }) => {
+      const { page } = app;
+      await edit(app);
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = () => new Promise((r) => { window.__answer = r; });
+      });
+      await page.locator("#btn-draft-suggest").click();
+      const sentti = page.locator("#draft-sentti");
+      await expect(sentti).toBeFocused();
+      await expect(page.locator("#btn-draft-suggest")).toBeHidden();
+      expect(await sentti.locator("img").evaluate((img) => img.decode().then(() => img.naturalWidth))).toBeGreaterThan(0);
+      await page.locator("#v-lines-body .line-account").first().fill("4000");
+      await page.evaluate(() => window.__answer());
+      await expect(page.locator("#toast")).toContainText("ehdotusta ei käytetty");
+      await expect(sentti).toBeHidden();
+      await expect(page.locator("#btn-draft-suggest")).toBeVisible();
+      await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
+      await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
+    });
+
+    test("Sentti doesn't show on another draft", async ({ app }) => {
+      const { page } = app;
+      await edit(app);
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = () => new Promise((r) => { window.__answer = r; });
+      });
+      await page.locator("#btn-draft-suggest").click();
+      const sentti = page.locator("#draft-sentti");
+      await expect(sentti).toBeVisible();
+      await edit(app);
+      await expect(sentti).toBeHidden();
+      const button = page.locator("#btn-draft-suggest");
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveText("Sentti miettii toista kuittia…");
+      await page.evaluate(() => window.__answer());
+      await expect(button).toBeEnabled();
+      await expect(button).toHaveText("Ehdota tiliöintiä");
+      await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
+    });
+  });
 });

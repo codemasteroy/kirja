@@ -38,7 +38,7 @@ The plugin connects to one ledger. Before booking, Claude states which organizat
 
 Chat loads a plugin's skills but not its local MCP server, so set up the two parts separately.
 
-1. **Ledger connection:** in kirja, open **F8 Luonnokset & MCP** and copy the generated configuration, or run `kirja mcp yritys.kirja --allow-dir ~/Documents/Kuitit --print-config`. In Claude Desktop, open **Settings > Developer > Edit Config**, merge the `kirja` entry into `mcpServers`, and restart the app.
+1. **Ledger connection:** in kirja, open **F10 Asetukset** (**F8 Luonnokset & MCP** in kirja 0.28 and older) and copy the generated configuration, or run `kirja mcp yritys.kirja --allow-dir ~/Documents/Kuitit --print-config`. In Claude Desktop, open **Settings > Developer > Edit Config**, merge the `kirja` entry into `mcpServers`, and restart the app.
 2. **Skills:** zip the `plugin` folder's contents and upload the file at [claude.ai/customize/plugins](https://claude.ai/customize/plugins) with **Add > Upload plugin**.
 
 A receipt pasted into the chat can be read but not attached to the draft. Put the file in your receipts folder and give Claude its path, or attach it yourself in F8.

@@ -355,7 +355,7 @@ test.describe("changing the view", () => {
     const { page } = app;
     await fillLedger(app);
     await expect(current(page)).toHaveAttribute("data-view", "entry");
-    for (const [key, view] of [["F3", "journal"], ["F4", "accounts"], ["F5", "reports"], ["F6", "import"], ["F7", "audit"], ["F8", "drafts"], ["F9", "invoices"]]) {
+    for (const [key, view] of [["F3", "journal"], ["F4", "accounts"], ["F5", "reports"], ["F6", "import"], ["F7", "audit"], ["F8", "drafts"], ["F9", "invoices"], ["F10", "settings"]]) {
       await page.keyboard.press(key);
       await expect(current(page)).toHaveCount(1);
       await expect(current(page)).toHaveAttribute("data-view", view);

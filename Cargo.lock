@@ -980,7 +980,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-capture"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-cli"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-core"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-desktop"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "kirja-capture",
@@ -2792,6 +2792,7 @@ dependencies = [
  "kirja-mcp",
  "kirja-reports",
  "kirja-storage",
+ "kirja-suggest",
  "kirja-templates",
  "rust_decimal",
  "serde",
@@ -2807,7 +2808,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-import"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2820,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-mcp"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2840,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-mobile"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2858,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-reports"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "kirja-capture",
@@ -2879,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "kirja-storage"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2897,8 +2898,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kirja-suggest"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "hex",
+ "kirja-core",
+ "kirja-storage",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "kirja-templates"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "kirja-core",
  "rust_decimal",
@@ -3264,6 +3283,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "ntapi"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
+dependencies = [
+ "winapi",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3446,6 +3474,16 @@ dependencies = [
  "block2",
  "libc",
  "objc2",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
  "objc2-core-foundation",
 ]
 
@@ -5012,6 +5050,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysinfo"
+version = "0.38.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ab6a2f8bfe508deb3c6406578252e491d299cbbf3bc0529ecc3313aee4a52f"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows",
+]
+
+[[package]]
 name = "system-deps"
 version = "7.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5264,7 +5316,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-kirja-share"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "serde",
  "tauri",
@@ -5392,7 +5444,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

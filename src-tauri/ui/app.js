@@ -19,6 +19,8 @@ let editingDraftCorrects = null;
 let editingDraftVersion = null;
 // The rows as suggested, if they still lack accounts or amounts (see entryRowsState).
 let unfinishedSuggestion = null;
+// Whether the draft being edited is a phone receipt that no earlier voucher gave lines for
+let draftNeedsModel = false;
 // Changes when the entry form gets another draft or is emptied, so that an action that waits does
 // not go on with a voucher it was not started for.
 let entryFormId = 0;
@@ -284,15 +286,13 @@ async function openAboutDialog() {
   closeLedgerMenu();
   const info = await loadAppInfo();
   renderAboutDialog(info);
-  syncUpdateSettings();
-  if ($("update-check-status")) $("update-check-status").textContent = "";
   const dlg = $("about-dialog");
   if (dlg && !dlg.open) dlg.showModal();
 }
 
 // Update notice. The backend reads only the latest version number from kirjanpito.work;
 // nothing is downloaded or installed. The check runs at most once a day and can be turned
-// off in the About dialog. The last answer is kept so that the notice still shows on the
+// off in Asetukset (F10). The last answer is kept so that the notice still shows on the
 // next start without a new request.
 const UPDATE_PREF_KEY = "kirja.updateCheck";
 const UPDATE_LAST_CHECK_KEY = "kirja.updateLastCheck";
@@ -382,6 +382,7 @@ async function autoCheckForUpdate() {
 function syncUpdateSettings() {
   const box = $("update-check-enabled");
   if (box) box.checked = updateCheckEnabled();
+  $("update-check-status").textContent = "";
 }
 
 async function runManualUpdateCheck() {
@@ -1290,7 +1291,8 @@ function switchView(name) {
   closeInvoiceMenu();
   const view = $(`view-${name}`);
   // The shortcut of a view that is already open keeps the focus, except that F2 always starts from Selite.
-  const keepsFocus = view.classList.contains("active") && view.contains(document.activeElement);
+  const wasOpen = view.classList.contains("active");
+  const keepsFocus = wasOpen && view.contains(document.activeElement);
   document.querySelectorAll(".nav-item").forEach((b) => {
     const isCurrent = b.dataset.view === name;
     b.classList.toggle("active", isCurrent);
@@ -1303,10 +1305,12 @@ function switchView(name) {
   if (name === "entry") $("v-desc").focus();
   // From the heading, a screen reader tells which view opened.
   else if (!keepsFocus) view.querySelector("h1").focus({ preventScroll: true });
-  if (name === "drafts") {
+  if (name === "settings") {
     refreshMcpConfig();
-    refreshSnapshotIfChanged();
-  } else if (name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
+    refreshModelStatus();
+    // F10 again keeps the result of a check.
+    if (!wasOpen) syncUpdateSettings();
+  } else if (name === "drafts" || name === "journal" || name === "accounts" || name === "reports" || name === "invoices") {
     refreshSnapshotIfChanged();
   }
 }
@@ -1354,6 +1358,7 @@ function clearDraftEditingState() {
   editingDraftNotes = null;
   editingDraftCorrects = null;
   editingDraftVersion = null;
+  draftNeedsModel = false;
   unfinishedSuggestion = null;
   const banner = $("editing-draft-banner");
   if (banner) banner.classList.add("hidden");
@@ -1459,7 +1464,7 @@ function applySnapshot(data, opts = {}) {
     if (singleSeries) {
       el.value = singleSeries;
       el.disabled = true;
-      el.title = "Kirjanpidossa on käytössä yksi tositesarja (Asetukset → Laskutustiedot)";
+      el.title = "Kirjanpidossa on käytössä yksi tositesarja (Laskutus (F9) → Laskutustiedot)";
     } else {
       el.disabled = false;
       el.title = "";
@@ -1993,7 +1998,7 @@ async function saveCurrentAsDraft() {
     showToast(
       wasEditing
         ? "Tositeluonnos päivitetty."
-        : "Tositeluonnos tallennettu (Luonnokset & MCP — F8)."
+        : "Tositeluonnos tallennettu (Luonnokset — F8)."
     );
     await finishEntryForm(form);
   } catch (err) {
@@ -2855,6 +2860,26 @@ $("reverse-voucher-form").addEventListener("submit", async (e) => {
   }
 });
 
+function fillEntryLines(lines) {
+  $("v-lines-body").innerHTML = "";
+  for (const l of lines) {
+    const amount = (l.amount || "").replace(".", ",");
+    addEntryLine({
+      account: l.account_code,
+      debit: l.side === "debit" ? amount : "",
+      credit: l.side === "credit" ? amount : "",
+      vat: l.vat_code || "",
+      vatRate: l.vat_rate,
+      vatAmount: l.vat_amount,
+      desc: l.description || "",
+    });
+  }
+  while ($("v-lines-body").children.length < 2) {
+    addEntryLine();
+  }
+  recalcBalance();
+}
+
 function loadDraftIntoEntryForm(item) {
   const d = item.draft;
   entryFormId += 1;
@@ -2872,25 +2897,9 @@ function loadDraftIntoEntryForm(item) {
   $("v-desc").value = d.description;
   $("v-ref").value = d.reference || "";
 
-  $("v-lines-body").innerHTML = "";
   // A phone receipt without lines starts from the lines Rust suggests for its total.
   const suggested = d.lines.length ? [] : item.suggested_lines;
-  for (const l of d.lines.length ? d.lines : suggested) {
-    const amount = (l.amount || "").replace(".", ",");
-    addEntryLine({
-      account: l.account_code,
-      debit: l.side === "debit" ? amount : "",
-      credit: l.side === "credit" ? amount : "",
-      vat: l.vat_code || "",
-      vatRate: l.vat_rate,
-      vatAmount: l.vat_amount,
-      desc: l.description || "",
-    });
-  }
-  while ($("v-lines-body").children.length < 2) {
-    addEntryLine();
-  }
-  recalcBalance();
+  fillEntryLines(d.lines.length ? d.lines : suggested);
   if (suggested.some((l) => !l.account_code || !l.amount)) {
     unfinishedSuggestion = entryRowsState();
   }
@@ -2908,11 +2917,303 @@ function loadDraftIntoEntryForm(item) {
   if (banner) banner.classList.remove("hidden");
   const saveBtn = $("btn-save-draft");
   if (saveBtn) saveBtn.textContent = "Päivitä luonnos";
+  // An earlier voucher is a better guess than the model.
+  draftNeedsModel = d.source === "mobile" && !d.lines.length && !suggested.some((l) => l.account_code);
+  updateDraftSuggestButton();
+  refreshModelStatus();
 
   switchView("entry");
   if (suggested.length) {
     $("v-lines-body").querySelector(".line-account").focus();
   }
+}
+
+// ---------------------------------------------------------------------------
+// The language model on this computer
+// ---------------------------------------------------------------------------
+
+let modelStatus = null;
+let modelTimer = null;
+let modelSuggesting = false;
+
+const formatGb = (bytes) => `${(bytes / 1e9).toFixed(1).replace(".", ",")} Gt`;
+
+async function refreshModelStatus() {
+  clearTimeout(modelTimer);
+  try {
+    modelStatus = await invoke("get_model_status");
+  } catch (err) {
+    // Only suggestions are lost, so nothing needs to be said unless the model is in use.
+    console.warn("model status", err);
+    return;
+  }
+  renderModelCard();
+  updateCsvSuggestButton();
+  updateDraftSuggestButton();
+  if (modelStatus.is_downloading) modelTimer = setTimeout(refreshModelStatus, 1000);
+}
+
+function renderModelCard() {
+  const s = modelStatus;
+  $("model-card").classList.toggle("hidden", !s.is_available);
+  if (!s.is_available) return;
+  const next = s.is_installed ? s.photo_bytes : s.model_bytes;
+  const canDownload = !s.is_downloading && !s.unsuitable_reason && !s.reads_photos;
+  const progress = $("model-progress");
+  progress.classList.toggle("hidden", !s.is_downloading);
+  progress.max = next;
+  progress.value = Math.min(s.downloaded_bytes, next);
+  let text = s.unsuitable_reason;
+  if (s.is_downloading) text = `Ladataan ${formatGb(s.downloaded_bytes)} / ${formatGb(next)}. Voit jatkaa työtä.`;
+  else if (!text && s.reads_photos) text = "Käytössä. Malli lukee myös kuittien kuvat.";
+  else if (!text && s.is_installed) {
+    text = `Käytössä. Kuvien luku vaatii ${formatGb(next)} lisää levytilaa, ja yhden kuvan luku kestää 10–30 sekuntia.`;
+  } else if (!text) {
+    text = `Ei ladattu. Malli (Google Gemma 4) vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
+  }
+  // The same text again would be read aloud again.
+  if ($("model-status").textContent !== text) $("model-status").textContent = text;
+  const hadFocus = $("model-card").contains(document.activeElement);
+  const download = $("btn-model-download");
+  const verb = s.downloaded_bytes ? "Jatka latausta" : s.is_installed ? "Lataa kuvien luku" : "Lataa malli";
+  download.textContent = `${verb} (${formatGb(next)})`;
+  download.classList.toggle("hidden", !canDownload);
+  $("btn-model-cancel").classList.toggle("hidden", !s.is_downloading);
+  $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !(s.is_installed || s.downloaded_bytes));
+  // The button that was pressed is now hidden.
+  if (hadFocus && document.activeElement.classList.contains("hidden")) {
+    $("model-card").querySelector("button:not(.hidden)")?.focus();
+  }
+}
+
+$("btn-model-download").addEventListener("click", async () => {
+  if (modelStatus.is_downloading) return;
+  const photos = modelStatus.is_installed;
+  modelStatus.is_downloading = true;
+  renderModelCard();
+  const done = invoke("download_model", { photos });
+  modelTimer = setTimeout(refreshModelStatus, 1000);
+  try {
+    await done;
+    showToast(photos ? "Kuvien luku on ladattu." : "Kielimalli on ladattu.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+  await refreshModelStatus();
+});
+
+$("btn-model-cancel").addEventListener("click", async () => {
+  try {
+    await invoke("cancel_model_download");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+$("btn-model-delete").addEventListener("click", async () => {
+  const ok = await invoke("ask_confirm", {
+    title: "Poista kielimalli",
+    message: "Poistetaanko kielimallin tiedostot tietokoneelta? Kirjanpitoon poisto ei vaikuta.",
+    confirmLabel: "Poista",
+  });
+  if (!ok) return;
+  try {
+    await invoke("delete_model");
+    showToast("Kielimalli poistettiin.");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+  await refreshModelStatus();
+});
+
+function modelIsReady() {
+  return Boolean(modelStatus && modelStatus.is_available && modelStatus.is_installed && !modelStatus.unsuitable_reason);
+}
+
+// Purchases on a statement that nothing chose an account for
+function csvRowsForModel() {
+  return csvEventRows().filter((tr) => {
+    const target = tr.querySelector(".csv-ev-target").value.trim();
+    return (
+      tr.dataset.direction === "DBIT" &&
+      !tr.customLines && !tr.editorRow && !tr.linesPending &&
+      // Its cost would be booked twice.
+      !tr.event.may_pay_booked_invoice &&
+      !tr.matchedPayroll && !tr.matchedInvoice && !tr.event.match_note &&
+      // VAT that the user typed is kept
+      !csvFieldIsChanged(tr, ".csv-ev-vat") && !csvFieldIsChanged(tr, ".csv-ev-vat-acct") &&
+      (!target || target === UNCLASSIFIED_ACCOUNT)
+    );
+  });
+}
+
+function updateCsvSuggestButton() {
+  const button = $("btn-csv-suggest");
+  // While it works it stays, also for stopping it.
+  button.classList.toggle("hidden", !modelSuggesting && !(modelIsReady() && csvRowsForModel().length));
+}
+
+let stopModelSuggestions = false;
+
+$("btn-csv-suggest").addEventListener("click", async () => {
+  const button = $("btn-csv-suggest");
+  if (modelSuggesting) {
+    stopModelSuggestions = true;
+    return;
+  }
+  const rows = csvRowsForModel();
+  const ledgerPath = snapshot.file_path;
+  let found = 0;
+  let edited = 0;
+  modelSuggesting = true;
+  stopModelSuggestions = false;
+  $("csv-sentti").classList.remove("hidden");
+  const state = (tr) => JSON.stringify([...tr.querySelectorAll("input")].map((el) => el.value));
+  const canFill = (tr) => tr.isConnected && csvRowsForModel().includes(tr);
+  try {
+    for (const [i, tr] of rows.entries()) {
+      button.textContent = `Keskeytä (${i + 1}/${rows.length})`;
+      if (stopModelSuggestions || statementBooking) break;
+      // Removed or edited meanwhile, or another statement was opened
+      if (!canFill(tr)) continue;
+      const asked = state(tr);
+      const entryDate = parseFiDateToIso(tr.querySelector(".csv-ev-date").value);
+      const text = tr.querySelector(".csv-ev-desc").value.trim();
+      if (!entryDate || !text) continue;
+      tr.classList.add("model-working");
+      let account;
+      try {
+        account = await invoke("suggest_purchase_account", { ledgerPath, text, entryDate });
+      } finally {
+        tr.classList.remove("model-working");
+      }
+      if (!account) continue;
+      if (statementBooking || !canFill(tr) || state(tr) !== asked) {
+        edited += 1;
+        continue;
+      }
+      if (snapshot.file_path !== ledgerPath) break;
+      applyModelAccount(tr, account);
+      found += 1;
+    }
+    if (found) showToast(`Malli ehdotti tiliä ${found}/${rows.length} ostolle. Tarkista ehdotukset.`);
+    else if (stopModelSuggestions) showToast("Ehdottaminen keskeytettiin.");
+    else if (edited) showToast("Muokkasit tapahtumia sillä välin, joten ehdotuksia ei käytetty.");
+    else showToast("Malli ei ollut varma yhdestäkään tilistä. Valitse tilit itse.");
+  } catch (err) {
+    showToast(String(err), true);
+  } finally {
+    modelSuggesting = false;
+    $("csv-sentti").classList.add("hidden");
+    button.textContent = "Ehdota puuttuvat tilit";
+    const hadFocus = document.activeElement === button;
+    updateCsvSuggestButton();
+    if (hadFocus && button.classList.contains("hidden")) $("btn-csv-commit").focus();
+  }
+});
+
+function applyModelAccount(tr, account) {
+  tr.vatCode = account.vat_code;
+  // The VAT account first: a VAT rate without one gets the default account.
+  const values = [
+    [".csv-ev-vat-acct", account.vat_account || ""],
+    [".csv-ev-vat", account.vat_rate.replace(".", ",")],
+    [".csv-ev-target", account.account_code],
+  ];
+  for (const [sel, value] of values) {
+    const field = tr.querySelector(sel);
+    field.value = value;
+    // What an edit is compared with, see csvFollowsHistory
+    field.defaultValue = value;
+  }
+  const source = tr.querySelector(".csv-ev-source");
+  source.defaultValue = source.value;
+  if (!tr.isFromModel) {
+    tr.isFromModel = true;
+    // The user cleared the account of the earlier voucher.
+    tr.querySelector(".csv-history-pill")?.remove();
+    const pill = document.createElement("span");
+    pill.className = "inv-badge inv-badge-draft csv-history-pill";
+    pill.title = "Kielimalli ehdotti tiliä ja ALV:tä. Tarkista ne.";
+    pill.textContent = "Mallin ehdotus";
+    tr.querySelector(".csv-tx-label").before(pill);
+    watchCsvHistoryPill(tr);
+  }
+  for (const [sel] of values) tr.querySelector(sel).dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+let draftSuggesting = false;
+// The entry form that the suggestion is for, see `entryFormId`.
+let draftSuggestingForm = null;
+
+function updateDraftSuggestButton() {
+  const button = $("btn-draft-suggest");
+  // Another draft can be opened while the model works. It waits for its turn.
+  const isWorkingHere = draftSuggesting && draftSuggestingForm === entryFormId;
+  const isShown = editingDraftId && draftNeedsModel && modelIsReady() && !isWorkingHere;
+  button.classList.toggle("hidden", !isShown);
+  button.disabled = draftSuggesting;
+  button.textContent = draftSuggesting ? "Sentti miettii toista kuittia…" : "Ehdota tiliöintiä";
+  $("draft-sentti").classList.toggle("hidden", !isWorkingHere);
+}
+
+$("btn-draft-suggest").addEventListener("click", async () => {
+  const button = $("btn-draft-suggest");
+  if (draftSuggesting) return;
+  const form = currentEntryForm();
+  const rowsBefore = entryRowsState();
+  const description = $("v-desc").value;
+  const date = $("v-date").value;
+  const entryDate = parseFiDateToIso(date);
+  if (!entryDate) return showToast("Tarkista päivämäärä ensin.", true);
+  // Sentti takes the place of the button, and its focus, so that a screen reader tells it too.
+  const sentti = $("draft-sentti");
+  draftSuggesting = true;
+  draftSuggestingForm = form.id;
+  updateDraftSuggestButton();
+  sentti.focus();
+  try {
+    const res = await invoke("suggest_receipt_lines", {
+      ledgerPath: form.ledgerPath, draftId: editingDraftId, description, entryDate,
+    });
+    const now = currentEntryForm();
+    if (now.id !== form.id || now.ledgerPath !== form.ledgerPath || !editingDraftId) return;
+    if (entryRowsState() !== rowsBefore || $("v-desc").value !== description || $("v-date").value !== date) {
+      return showToast("Muokkasit luonnosta sillä välin, joten ehdotusta ei käytetty.", true);
+    }
+    if (res.description) $("v-desc").value = res.description;
+    if (res.description || res.lines.length) addModelNote(res);
+    if (!res.lines.length) {
+      const start = res.description ? "Selite luettiin kuvasta, mutta malli" : "Malli";
+      return showToast(`${start} ei ollut varma tilistä. Valitse se itse.`);
+    }
+    fillEntryLines(res.lines);
+    draftNeedsModel = false;
+    const empty = [...$("v-lines-body").querySelectorAll(".line-account")].find((el) => !el.value);
+    (empty || $("v-lines-body").querySelector(".line-account")).focus();
+    showToast(res.chosen_account ? "Malli ehdotti tiliöintiä. Tarkista se." : "Tiliöinti ehdotettu aiemman tositteen perusteella. Tarkista se.");
+  } catch (err) {
+    // An error about a draft that is no longer open would seem to be about the one that is.
+    if (form.id === entryFormId) showToast(String(err), true);
+  } finally {
+    const hadFocus = document.activeElement === sentti;
+    draftSuggesting = false;
+    updateDraftSuggestButton();
+    if (hadFocus) (button.classList.contains("hidden") ? $("v-desc") : button).focus();
+  }
+});
+
+// Saved with the draft, so whoever approves it also knows where the suggestion came from.
+function addModelNote({ description, chosen_account }) {
+  const parts = [];
+  if (description) parts.push("luki selitteen kuvasta");
+  if (chosen_account) parts.push(`ehdotti tiliä ${chosen_account}`);
+  if (!parts.length) return;
+  const note = `Kielimalli ${parts.join(" ja ")}. Tarkista ennen hyväksymistä.`;
+  const others = (editingDraftNotes || "").split("\n").filter((l) => l && l !== note);
+  editingDraftNotes = [...others, note].join("\n");
+  $("editing-draft-notes").textContent = editingDraftNotes;
+  $("editing-draft-notes").classList.remove("hidden");
 }
 
 // Empties the entry form too: without its draft, the content would be booked as a new voucher.
@@ -2978,7 +3279,7 @@ function renderDrafts() {
   }
   if (!items.length) {
     list.innerHTML =
-      '<div class="card muted">Ei odottavia tositeluonnoksia. Voit tallentaa luonnoksen Tositesyötöstä (F2) tai antaa AI-avustajan ehdottaa kirjauksia MCP:n kautta.</div>';
+      '<div class="card muted">Ei odottavia tositeluonnoksia. Voit tallentaa luonnoksen Tositesyötöstä (F2) tai antaa AI-avustajan ehdottaa kirjauksia MCP:n kautta (Asetukset, F10).</div>';
     return;
   }
 
@@ -6105,6 +6406,7 @@ function updateCsvStagingBadge() {
   }).length;
   const note = unclassified ? ` · ${unclassified} tilillä ${UNCLASSIFIED_ACCOUNT}` : "";
   $("csv-staging-summary").textContent = `${rows.length} tapahtumaa valmiina${note}`;
+  updateCsvSuggestButton();
 }
 
 function updateCsvStagingSummary() {
@@ -6163,6 +6465,27 @@ function csvRowPaysInvoice(tr) {
   return Boolean(tr.matchedInvoice) && !csvFieldIsChanged(tr, ".csv-ev-amount");
 }
 
+// What an earlier voucher suggests for a row
+const CSV_HISTORY_FIELDS = [".csv-ev-vat", ".csv-ev-source", ".csv-ev-target", ".csv-ev-vat-acct"];
+
+// Whether the row still has the accounts and VAT that an earlier voucher or the model suggested
+function csvFollowsHistory(tr) {
+  return !CSV_HISTORY_FIELDS.some((sel) => csvFieldIsChanged(tr, sel));
+}
+
+function updateCsvHistoryPill(tr) {
+  const pill = tr.querySelector(".csv-history-pill");
+  if (pill) pill.classList.toggle("hidden", Boolean(tr.customLines) || !csvFollowsHistory(tr));
+}
+
+function watchCsvHistoryPill(tr) {
+  const updatePill = () => updateCsvHistoryPill(tr);
+  for (const sel of CSV_HISTORY_FIELDS) {
+    tr.querySelector(sel).addEventListener("input", updatePill);
+    tr.querySelector(sel).addEventListener("change", updatePill);
+  }
+}
+
 // The same amount written in another way, such as 225,5 and 225,50, is not a change.
 function csvFieldIsChanged(tr, sel) {
   const { value, defaultValue } = tr.querySelector(sel);
@@ -6198,8 +6521,10 @@ function csvEventPayload(tr) {
     ),
     gross_amount: tr.querySelector(".csv-ev-amount").value.trim(),
     vat_rate: vat.value.trim() || "0",
-    // The code of the matched invoice holds until the rate is changed
-    vat_code: vat.value === vat.defaultValue ? tr.vatCode : null,
+    // The code of the matched invoice holds until the rate is changed, and a suggested one until
+    // its accounts are changed too
+    vat_code:
+      vat.value === vat.defaultValue && (!(tr.event.history_voucher || tr.isFromModel) || csvFollowsHistory(tr)) ? tr.vatCode : null,
     source_account: tr.querySelector(".csv-ev-source").value.trim(),
     target_account:
       tr.matchedPayroll && !custom
@@ -6246,6 +6571,7 @@ function updateCsvLinesState(tr) {
       : "Muokkaa";
   const pill = tr.querySelector(".csv-payroll-pill");
   if (pill) pill.classList.toggle("hidden", custom);
+  updateCsvHistoryPill(tr);
   if (custom) {
     const codes = (side) =>
       [...new Set(tr.lines.filter((l) => l.side === side && l.account_code).map((l) => l.account_code))].join(" + ");
@@ -6394,6 +6720,11 @@ function appendCsvEventRow(ev) {
   } else if (ev.match_note && !ev.matched_invoice_number) {
     invMatchPill = `<span class="inv-badge inv-badge-draft" title="${escapeHtml(ev.match_note)}">Tarkista tili</span>`;
   }
+  // The account and VAT are a guess, so it names the voucher they are from
+  const history = ev.history_voucher;
+  const historyPill = history
+    ? `<span class="inv-badge inv-badge-issued csv-history-pill" title="${escapeHtml(`Tili ja ALV samoin kuin tositteella ${history.voucher} (${formatDateFi(history.entry_date)}): ${history.description}`)}">Kuten ${escapeHtml(history.voucher)}</span>`
+    : "";
   const duplicatePill = ev.possible_duplicate
     ? `<span class="inv-badge inv-badge-draft csv-duplicate-pill" title="${escapeHtml(ev.possible_duplicate.voucher_description)}">Ehkä jo kirjattu: ${escapeHtml(ev.possible_duplicate.voucher)}</span>`
     : "";
@@ -6414,6 +6745,7 @@ function appendCsvEventRow(ev) {
       <div class="csv-tx-cell">
         ${dirPill}
         ${invMatchPill}
+        ${historyPill}
         ${duplicatePill}
         <span class="csv-tx-label">${escapeHtml(ev.transaction_label)}</span>
       </div>
@@ -6499,6 +6831,8 @@ function appendCsvEventRow(ev) {
       tr.querySelector(sel).addEventListener("change", onEdit);
     }
   }
+
+  if (history) watchCsvHistoryPill(tr);
 
   if (ev.possible_duplicate) {
     tr.possibleDuplicate = ev.possible_duplicate;
@@ -6634,10 +6968,21 @@ function showStatementReview(res, pathInputId, statement, ledgerPath) {
   const matched = [];
   if (res.matched_invoice_count > 0) matched.push(`${res.matched_invoice_count} avointa laskua`);
   if (res.matched_payroll_count > 0) matched.push(`${res.matched_payroll_count} palkkoihin liittyvää maksua`);
-  if (matched.length) showToast(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
+  const messages = [];
+  if (matched.length) messages.push(`Täsmäytettiin automaattisesti ${matched.join(" ja ")}.`);
+  if (res.history_suggestion_count > 0) {
+    const open = res.open_account_count
+      ? ` Tili puuttuu vielä ${res.open_account_count} tapahtumalta.`
+      : "";
+    messages.push(
+      `Tili ehdotettu ${res.history_suggestion_count} tapahtumalle aiempien tositteiden perusteella. Tarkista ehdotukset.${open}`
+    );
+  }
+  if (messages.length) showToast(messages.join(" "));
   $("csv-staging-step").classList.toggle("hidden", Boolean(statement.camt));
   $(pathInputId).closest(".card").append($("csv-staging-section"));
   $("csv-staging-section").classList.remove("hidden");
+  refreshModelStatus();
   $("csv-staging-section").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -7049,6 +7394,7 @@ const VIEW_SHORTCUTS = {
   F7: "audit",
   F8: "drafts",
   F9: "invoices",
+  F10: "settings",
 };
 
 // Whether the event is for the key of `letter`. The letter that is typed decides, because layouts
@@ -7073,7 +7419,8 @@ window.addEventListener("keydown", (e) => {
   // An open dialog is about something else than the view behind it, so shortcuts must not switch
   // the view, edit the entry form or book it. Escape still closes a date picker in the dialog.
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
-  if (Object.hasOwn(VIEW_SHORTCUTS, e.key)) {
+  // Shift+F10 opens the context menu.
+  if (Object.hasOwn(VIEW_SHORTCUTS, e.key) && !(e.key === "F10" && e.shiftKey)) {
     // Always, so that F5 does not reload the page.
     e.preventDefault();
     if (!dialogOpen) switchView(VIEW_SHORTCUTS[e.key]);
@@ -7603,7 +7950,7 @@ function placeInvoiceMenu() {
   const below = at.bottom + 4;
   const fits = below + menu.offsetHeight <= window.innerHeight - 8;
   menu.style.top = `${fits ? below : Math.max(8, at.top - 4 - menu.offsetHeight)}px`;
-  menu.style.right = `${document.documentElement.clientWidth - at.right}px`;
+  menu.style.right = `${Math.max(8, document.documentElement.clientWidth - at.right)}px`;
 }
 
 function openInvoiceMenu(toggle) {
@@ -8504,5 +8851,6 @@ loadCountries();
 initFiDateInputs();
 initAccountFields();
 resetEntryLines();
+refreshModelStatus();
 initOsFileOpen();
 autoCheckForUpdate();

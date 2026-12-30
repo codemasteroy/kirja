@@ -46,6 +46,7 @@ function installFakeTauri({ snapshot, opts }) {
       for (const fn of state.listeners.get(event) ?? []) fn({ event, payload });
     },
     confirm: opts.confirm ?? true,
+    model: clone(opts.model ?? null),
     nextNumber: Math.max(0, ...snapshot.vouchers.map((v) => v.voucher_number)) + 1,
   };
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
@@ -273,6 +274,31 @@ function installFakeTauri({ snapshot, opts }) {
       return clone(saved);
     },
     pick_save_file: () => clone(opts.savePath ?? null),
+    // Like a released app without the helper program, unless `opts.model` says otherwise
+    get_model_status: () => clone(state.model ?? { is_available: false }),
+    download_model: async ({ photos }) => {
+      state.model.is_downloading = true;
+      const error = await new Promise((resolve) => { state.endDownload = resolve; });
+      state.model.is_downloading = false;
+      if (error) throw error;
+      if (photos) state.model.reads_photos = true;
+      else state.model.is_installed = true;
+      state.model.downloaded_bytes = 0;
+      return null;
+    },
+    cancel_model_download: () => { state.endDownload("Lataus keskeytettiin."); return null; },
+    delete_model: () => {
+      Object.assign(state.model, { is_installed: false, reads_photos: false, downloaded_bytes: 0 });
+      return null;
+    },
+    suggest_purchase_account: async ({ text }) => {
+      if (state.beforeModelAnswers) await state.beforeModelAnswers();
+      return clone(opts.modelAccounts?.[text] ?? null);
+    },
+    suggest_receipt_lines: async () => {
+      if (state.beforeModelAnswers) await state.beforeModelAnswers();
+      return clone(opts.modelReceipt);
+    },
     lock_vat_period: ({ ledgerPath, fiscalYearId, startDate, endDate, expectedVatPayable }) => {
       if (ledgerPath !== state.snapshot.file_path) {
         throw "Kirjanpito vaihtui. ALV-kautta ei lukittu, yritä uudelleen.";

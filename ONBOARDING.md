@@ -54,7 +54,7 @@ Then open the same file in the desktop app:
 cargo run -p kirja-desktop -- "$DEMO"
 ```
 
-The app is keyboard-first: `F2` voucher entry, `F3` journal, `F4` accounts, `F5` reports, `F6` import, `F8` drafts, `F9` invoicing. `Ctrl` or `Cmd` with `+`, `-` and `0` changes the text size.
+The app is keyboard-first: `F2` voucher entry, `F3` journal, `F4` accounts, `F5` reports, `F6` import, `F8` drafts, `F9` invoicing, `F10` settings. `Ctrl` or `Cmd` with `+`, `-` and `0` changes the text size.
 
 Use only made-up data. Never commit a real ledger, bank statement or receipt, not even as a test fixture.
 
@@ -69,6 +69,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
 | Receipt packages (`.kuitti`) | `crates/kirja-capture` | Fuzzed, format in [docs/CAPTURE_FORMAT.md](docs/CAPTURE_FORMAT.md) |
 | Tappio, CAMT.053, CSV import | `crates/kirja-import` | Fuzzed, see [fuzz/README.md](fuzz/README.md) |
 | Reports, PDFs, Finvoice | `crates/kirja-reports` | |
+| Account suggestions from a local language model | `crates/kirja-suggest`, `model-helper` | See [model-helper/README.md](model-helper/README.md) |
 | MCP server for AI assistants | `crates/kirja-mcp` | [AGENTS.md](crates/kirja-mcp/AGENTS.md) |
 | CLI | `crates/kirja-cli` | `--help` output is snapshot-tested |
 | Desktop app and UI | `src-tauri` | [AGENTS.md](src-tauri/AGENTS.md) |

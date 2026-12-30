@@ -49,9 +49,11 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
 | `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine, travel claims | `kirja-core`, `kirja-capture`, `kirja-storage` |
+| `kirja-suggest` | Account suggestions from a language model on the user's computer: verified download, helper process, what is asked | `kirja-core` |
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
-| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
+| `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts, `F10` settings & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp`, `kirja-suggest` |
+| `model-helper` | The program `kirja-model` that runs the model with llama.cpp in its own process. Outside the workspace: it needs CMake and Clang, see [`model-helper/README.md`](model-helper/README.md) | `kirja-suggest` (only `protocol`) |
 | `mobile` | Tauri v2 phone app (Android, iOS) that collects receipts and the facts of work trips into `.kuitti` packages; `mobile/share` is its share sheet plugin | `kirja-core`, `kirja-capture` |
 
 Never introduce circular dependencies or pull SQLite/Typst/UI crates into `kirja-core`.
@@ -85,6 +87,8 @@ Contract snapshots fail on purpose when a public interface changes. If the chang
 - `cargo test -p kirja-mcp --test tools_list_snapshot`: MCP tool names and input schemas per permission mode.
 - `cargo test -p kirja-cli --test cli_contract`: `kirja --help` for every subcommand.
 - `cargo test -p kirja-desktop ui_test_fixture`: the ledger snapshot the UI tests use.
+
+When `model-helper` or `crates/kirja-suggest/src/protocol.rs` changes, also run `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `model-helper`. In CI, `model-helper.yml` does this on Linux, Windows and macOS.
 
 A new MCP tool also needs a call in `crates/kirja-mcp/tests/tool_matrix.rs` (see [`crates/kirja-mcp/AGENTS.md`](crates/kirja-mcp/AGENTS.md)).
 

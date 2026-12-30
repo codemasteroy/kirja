@@ -1,0 +1,117 @@
+name: Language model helper
+
+# Builds kirja-model on every system it is released for, and packs it into the installers as
+# build.yml does. Only when something it depends on has changed: the build takes a while.
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - "model-helper/**"
+      - "crates/kirja-suggest/**"
+      - "scripts/build-model-helper.sh"
+      # Not tauri.conf.json, which every PR changes for its version.
+      - "src-tauri/tauri.model.conf.json"
+      - "src-tauri/tauri.windows.conf.json"
+      - "mobile/package-lock.json"
+      - ".github/workflows/model-helper.yml"
+      - ".github/workflows/build.yml"
+  pull_request:
+    branches:
+      - main
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-helper-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  helper:
+    name: Build, test & pack (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, bundles: deb }
+          - { os: windows-latest, bundles: "nsis,msi" }
+          - { os: macos-26, bundles: app }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, pinned
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Install CMake and Clang
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake clang
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: model-helper
+
+      - name: Check formatting, lint & test
+        working-directory: model-helper
+        run: |
+          cargo fmt -- --check
+          cargo clippy --release --all-targets --locked -- -D warnings
+          cargo test --release --locked
+
+      - name: Build
+        run: ./scripts/build-model-helper.sh
+
+      - name: Check that it starts, and needs no C++ runtime on Windows
+        run: |
+          helper=target/release/kirja-model
+          [[ "$RUNNER_OS" == Windows ]] && helper+=.exe
+          "$helper" < /dev/null
+          if [[ "$RUNNER_OS" == Windows ]] && grep -qaiE "(msvcp|vcruntime)140" "$helper"; then
+            echo "::error::kirja-model needs the Visual C++ runtime, which a new Windows doesn't have."
+            exit 1
+          fi
+
+      - name: Install Tauri CLI
+        run: npm --prefix mobile ci --ignore-scripts --no-audit --no-fund
+
+      # The app itself is not needed for this, so another program takes its place.
+      - name: Check that the installers have it
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          set -euo pipefail
+          exe=""
+          [[ "$RUNNER_OS" == Windows ]] && exe=.exe
+          cp "target/release/kirja-model$exe" "target/release/kirja-desktop$exe"
+          cp "target/release/kirja-model$exe" "target/release/kirja-model-$(rustc --print host-tuple)$exe"
+          ./mobile/node_modules/.bin/tauri bundle --bundles "$BUNDLES" --no-binary-patching \
+            --config src-tauri/tauri.model.conf.json
+          cd target/release/bundle
+          case "$RUNNER_OS" in
+            Linux) dpkg -c deb/*.deb | grep "usr/bin/kirja-model$" ;;
+            macOS) macos/kirja.app/Contents/MacOS/kirja-model < /dev/null ;;
+            Windows)
+              7z l nsis/*-setup.exe | grep "kirja-model.exe"
+              msi="$(cygpath -w "$PWD"/msi/*.msi)"
+              MSYS_NO_PATHCONV=1 msiexec /a "$msi" /qn "TARGETDIR=$(cygpath -w "$RUNNER_TEMP")\\msi"
+              find "$RUNNER_TEMP/msi" -name kirja-model.exe | grep .
+              ;;
+          esac

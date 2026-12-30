@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-30
+
+### Added
+- **Accounts from Earlier Vouchers:** The preview of a bank statement now suggests the account and VAT of each transaction from the latest voucher of the same seller or buyer, in this fiscal year or the one before. The seller is read from the description, so `Elisa Oyj — Lasku 123` is found from `Elisa`. A label such as *Kuten MU-0012* names the voucher, and kirja tells how many transactions still need an account. Nothing is booked before you do it. The MCP server's previews have the same suggestions. `kirja import-csv` and `import-camt` work as before (#290).
+- **Account Suggestions from a Local Language Model (Experimental):** For a seller without an earlier voucher, a language model on your own computer can suggest the expense account of a bank purchase or phone receipt, and read the seller from the photo of a receipt. It is off until you download the model (2.6 GB, and 0.6 GB more for photos) in *Asetukset* (`F10`), and can be deleted there. No ledger data leaves the computer. Suggestions the model isn't sure about are not shown, the others are marked, and nothing is booked before you do it. It needs 8 GB of memory and, on Windows and Linux, a processor with AVX2. The installers and archives include the program that runs the model, `kirja-model` (#290).
+- **Settings View:** *Asetukset* (`F10`) has the configuration for AI assistants (MCP), which was in *Luonnokset & MCP*, and the daily check for a new version, which was in the About dialog. The `F8` view is now called *Luonnokset*, and the Claude plugin's skills name the new place (#290).
+
+### Changed
+- **Suggestions for Phone Receipts:** Lines are now suggested also when only the seller is the same, and from the previous fiscal year. If the earlier voucher has one VAT rate, VAT is split from the receipt's total, with the rate in force on the date of the receipt (#290).
+
 ## [0.28.2] - 2026-12-30
 
 ### Fixed

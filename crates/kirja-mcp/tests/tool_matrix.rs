@@ -485,6 +485,23 @@ fn statement_previews_mark_what_may_already_be_booked() {
         "Puhelin"
     );
     assert!(csv["events"][1]["possible_duplicate"].is_null());
+    // Another seller than that of the voucher
+    assert!(csv["events"][1]["history_voucher"].is_null());
+    assert_eq!(csv["open_account_count"], 1);
+    std::fs::write(
+        fx.allowed.join("b.csv"),
+        "Pvm;Summa;Saaja\n13.03.2026;-19,90;Puhelin\n",
+    )
+    .unwrap();
+    let res = call(
+        &mut server,
+        "preview_csv_statement",
+        json!({ "csv_path": path("b.csv") }),
+    );
+    let csv = &res["structuredContent"];
+    assert_eq!(csv["events"][0]["history_voucher"]["voucher"], "MU-0001");
+    assert_eq!(csv["events"][0]["target_account"], "4000");
+    assert_eq!(csv["history_suggestion_count"], 1);
     let res = call(
         &mut server,
         "preview_csv_statement",

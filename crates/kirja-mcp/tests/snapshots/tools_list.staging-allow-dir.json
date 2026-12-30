@@ -533,7 +533,7 @@
       "name": "inspect_csv_statement"
     },
     {
-      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date. Returns `events`, their `vat_warnings` and `skipped_rows` in parts of `limit`: repeat with a larger `offset` until it reaches both `event_count` and `skipped_row_count`. The other counts are for the whole file.",
+      "description": "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry whose account and VAT were taken from an earlier voucher of the same seller or buyer names it in `history_voucher`: a guess to check, not a match. `open_account_count` is the number of entries that nothing chose an account for. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date. Returns `events`, their `vat_warnings` and `skipped_rows` in parts of `limit`: repeat with a larger `offset` until it reaches both `event_count` and `skipped_row_count`. The other counts are for the whole file.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -637,7 +637,7 @@
       "name": "preview_csv_statement"
     },
     {
-      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. Returns the entries in parts of `limit`: repeat with a larger `offset` until it reaches `entry_count`. The counts are for the whole file.",
+      "description": "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry whose account and VAT were taken from an earlier voucher of the same seller or buyer names it in `history_voucher`: a guess to check, not a match. `open_account_count` is the number of entries that nothing chose an account for. An entry that can't be booked as suggested has the reason in `blocked`. Returns the entries in parts of `limit`: repeat with a larger `offset` until it reaches `entry_count`. The counts are for the whole file.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

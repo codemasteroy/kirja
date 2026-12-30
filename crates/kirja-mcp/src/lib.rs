@@ -39,8 +39,9 @@ use kirja_core::{
 use kirja_import::{
     annotate_csv_events_with_open_invoices, annotate_csv_events_with_payroll, check_csv_vat_rates,
     csv_statement_rows, inspect_csv_bytes, mark_csv_duplicates, parse_camt053,
-    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec, CamtMappingRule,
-    CsvImportDefaults, CsvStagingEvent, ImportError,
+    parse_csv_statement_bytes, parse_delimiter_spec, resolve_column_spec,
+    suggest_accounts_from_history, CamtMappingRule, CsvImportDefaults, CsvStagingEvent,
+    HistorySuggestions, ImportError,
 };
 use kirja_reports::{
     build_own_report, finalize_seen_invoice_with_pdf, generate_invoice_finvoice_xml,
@@ -681,7 +682,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_csv_statement",
-                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date. Returns `events`, their `vat_warnings` and `skipped_rows` in parts of `limit`: repeat with a larger `offset` until it reaches both `event_count` and `skipped_row_count`. The other counts are for the whole file.",
+                    "Parse and preview a local CSV bank statement inside an --allow-dir root into suggested double-entry staging events (read-only dry-run). The payment of an open invoice has its postings in `matched_invoice_lines`: use them instead of the entry's accounts. An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry whose account and VAT were taken from an earlier voucher of the same seller or buyer names it in `history_voucher`: a guess to check, not a match. `open_account_count` is the number of entries that nothing chose an account for. An entry that can't be booked as suggested has the reason in `blocked`. `vat_warnings` names rows whose VAT rate was not in force on the payment date. Returns `events`, their `vat_warnings` and `skipped_rows` in parts of `limit`: repeat with a larger `offset` until it reaches both `event_count` and `skipped_row_count`. The other counts are for the whole file.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -724,7 +725,7 @@ impl McpServer {
                 ),
                 tool_def(
                     "preview_camt053",
-                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry that can't be booked as suggested has the reason in `blocked`. Returns the entries in parts of `limit`: repeat with a larger `offset` until it reaches `entry_count`. The counts are for the whole file.",
+                    "Parse and preview an ISO 20022 CAMT.053 XML bank statement inside an --allow-dir root (read-only dry-run). An entry that may already be in the ledger has `possible_duplicate` naming the voucher: ask the user before drafting it. An entry whose account and VAT were taken from an earlier voucher of the same seller or buyer names it in `history_voucher`: a guess to check, not a match. `open_account_count` is the number of entries that nothing chose an account for. An entry that can't be booked as suggested has the reason in `blocked`. Returns the entries in parts of `limit`: repeat with a larger `offset` until it reaches `entry_count`. The counts are for the whole file.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -2780,6 +2781,8 @@ impl McpServer {
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
+            "history_suggestion_count": matches.history.suggested,
+            "open_account_count": matches.history.open,
             "blocked_count": blocked_count,
             "events": shown,
             "skipped_rows": page.of(&stmt.skipped_rows),
@@ -2837,6 +2840,7 @@ impl McpServer {
                     "matched_invoice": ev.invoice_match,
                     "matched_payroll": ev.matched_payroll,
                     "possible_duplicate": ev.possible_duplicate,
+                    "history_voucher": ev.history_voucher,
                     "blocked": ev.blocked,
                 })
             })
@@ -2861,6 +2865,8 @@ impl McpServer {
             "matched_invoice_count": matches.invoices,
             "matched_payroll_count": matches.payroll,
             "possible_duplicate_count": matches.duplicates,
+            "history_suggestion_count": matches.history.suggested,
+            "open_account_count": matches.history.open,
             "blocked_count": blocked_count,
             "suggested_drafts": drafts,
             "reconciled_entries": reconciled,
@@ -2913,6 +2919,7 @@ struct StatementMatches {
     invoices: usize,
     payroll: usize,
     duplicates: usize,
+    history: HistorySuggestions,
 }
 
 /// Mark the events that may already be booked, and match the others with open invoices and payroll.
@@ -2933,10 +2940,19 @@ fn match_statement(
             .unwrap_or_else(|_| "2939".to_string()),
     );
     let payroll = annotate_csv_events_with_payroll(events, &mut store.payroll_payables()?);
+    let latest_date = events.iter().map(|ev| ev.entry_date).max();
+    let history = suggest_accounts_from_history(
+        events,
+        &store.list_recent_vouchers(latest_date.unwrap_or_default())?,
+        &store.list_accounts()?,
+        &store.list_vat_codes()?,
+        bank_account,
+    );
     Ok(StatementMatches {
         invoices,
         payroll,
         duplicates,
+        history,
     })
 }
 

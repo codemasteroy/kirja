@@ -81,6 +81,10 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
 
+      # It takes versions from the workspace, but has its own Cargo.lock.
+      - name: Check that the language model helper's Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 --manifest-path model-helper/Cargo.toml > /dev/null
+
       - name: Lint with Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

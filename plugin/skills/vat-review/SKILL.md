@@ -7,7 +7,7 @@ description: Check a kirja VAT period for errors before it is filed in OmaVero o
 
 Find what would make the VAT return wrong while it can still be fixed cheaply. This is a read-only review: create drafts only if the user asks after seeing the findings. kirja does not file returns, and you cannot lock periods; the user does both.
 
-If no kirja tools are available, say that the kirja MCP server is not connected and stop. In Claude Desktop chat it has to be added separately from the plugin: kirja's F8 tab generates the configuration.
+If no kirja tools are available, say that the kirja MCP server is not connected and stop. In Claude Desktop chat it has to be added separately from the plugin: kirja generates the configuration in *Asetukset* (F10), or in the F8 tab in version 0.28 and older.
 
 ## 1. Set the period
 
