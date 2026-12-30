@@ -83,7 +83,7 @@ tauri-plugin = { version = "2", features = ["build"] }
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 
 # Account suggestions with a local model: the memory and free disk space of the computer.
-sysinfo = { version = "0.38", default-features = false, features = ["disk", "system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 
 # Testing
 tempfile = "3.27"
