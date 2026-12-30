@@ -344,9 +344,11 @@ fn a_pdf_receipt_is_drawn_and_one_that_crashes_the_helper_is_only_an_error() {
     let db = init_ledger(dir.path());
     let good = dir.path().join("hyva.pdf");
     std::fs::write(&good, pdf("", b"1 0 0 rg 0 0 300 400 re f")).unwrap();
-    // Nested so deep that reading it overflows the stack.
-    let deep = dir.path().join("syva.pdf");
-    std::fs::write(&deep, pdf("", &b"[".repeat(3_000_000))).unwrap();
+    // Each filter makes 128 bytes of two, over 1 GB in total, so the helper ends at its memory limit.
+    let bomb = dir.path().join("pommi.pdf");
+    let filters = "/Filter[/RunLengthDecode/RunLengthDecode]";
+    let packed = [&b"\x81".repeat(400_000)[..], b"\x80"].concat();
+    std::fs::write(&bomb, pdf(filters, &packed)).unwrap();
 
     let call = |name: &str, arguments: Value| {
         line(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -355,7 +357,7 @@ fn a_pdf_receipt_is_drawn_and_one_that_crashes_the_helper_is_only_an_error() {
     let draft = call(
         "create_staged_voucher",
         json!({ "entry_date": "2026-02-01", "description": "Kuitit", "lines": [],
-            "receipt_paths": [&good, &deep] }),
+            "receipt_paths": [&good, &bomb] }),
     );
     let allow = ["--allow-dir", dir.path().to_str().unwrap()];
     let (created, stderr, _) = session(&db, &allow, &draft);
