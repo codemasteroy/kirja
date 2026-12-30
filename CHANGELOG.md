@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Kirja Kuitti in the Stores:** The phone app is now publicly available, and the README links to it in the App Store and Google Play. The code signing policy also names the App Store.
+
 ## [0.28.0] - 2026-12-29
 
 ### Added
